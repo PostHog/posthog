@@ -2121,7 +2121,8 @@ function productLeg(product, productDirs, shard = null) {
     if (!cwd) {
         throw new Error(`product '${product}' has no directory in the backend:test task list`)
     }
-    return { product, cwd, argv: [...PRODUCT_PYTEST_ARGV], shard }
+    const label = shard ? `${product} [shard ${shard.group}/${shard.splits}]` : product
+    return { product, label, cwd, argv: [...PRODUCT_PYTEST_ARGV], shard }
 }
 
 // optimal_chunks (PostHog pytest-split fork) makes the same contiguous,
@@ -2150,7 +2151,8 @@ function productShard(group, splits) {
 
 // Refuses a matrix the CI loop would run wrong without noticing, so the discover job
 // fails loudly instead: a product that never runs, two legs writing one report, a split
-// product missing a shard, or a working directory outside products/.
+// product missing a shard, a leg with no pytest arguments, or a working directory outside
+// products/.
 function checkMatrix(matrix, products, fileExists = fs.existsSync) {
     const legsByProduct = new Map()
     for (const entry of matrix) {
@@ -2164,7 +2166,17 @@ function checkMatrix(matrix, products, fileExists = fs.existsSync) {
             if (!/^products\/[a-z0-9_]+$/.test(leg.cwd) || !fileExists(path.join(leg.cwd, 'package.json'))) {
                 throw new Error(`leg of '${leg.product}' runs from '${leg.cwd}', which is not a product folder`)
             }
-            legsByProduct.set(leg.product, [...(legsByProduct.get(leg.product) ?? []), leg])
+            if (!Array.isArray(leg.argv) || leg.argv.length === 0) {
+                throw new Error(`leg of '${leg.product}' has no pytest arguments`)
+            }
+            // A shard without its split flags runs the whole product, once per shard.
+            if (leg.shard !== null && (!Array.isArray(leg.shard.argv) || leg.shard.argv.length === 0)) {
+                throw new Error(`shard leg of '${leg.product}' has no split flags`)
+            }
+            if (!legsByProduct.has(leg.product)) {
+                legsByProduct.set(leg.product, [])
+            }
+            legsByProduct.get(leg.product).push(leg)
         }
     }
     for (const product of products) {
@@ -2176,10 +2188,13 @@ function checkMatrix(matrix, products, fileExists = fs.existsSync) {
             continue
         }
         const splits = legs[0].shard?.splits
-        const groups = legs.map((leg) => (leg.shard?.splits === splits ? leg.shard.group : null)).sort((a, b) => a - b)
-        const expected = Array.from({ length: splits ?? 0 }, (_, i) => i + 1)
-        if (JSON.stringify(groups) !== JSON.stringify(expected)) {
-            throw new Error(`split product '${product}' does not run shards 1..${splits} exactly once`)
+        const shardError = `split product '${product}' does not run shards 1..${splits} exactly once`
+        if (legs.some((leg) => leg.shard === null || leg.shard.splits !== splits)) {
+            throw new Error(shardError)
+        }
+        const groups = legs.map((leg) => leg.shard.group).sort((a, b) => a - b)
+        if (groups.length !== splits || groups.some((group, i) => group !== i + 1)) {
+            throw new Error(shardError)
         }
     }
 }
@@ -2469,7 +2484,9 @@ if (legacyChanged) {
             console.error('Schema diff unavailable — falling back to all products + Django')
             products = allProducts
         } else {
-            products = [...new Set([...products, ...schemaProducts])].sort()
+            // The schema scan walks every products/ folder, including the ones with no backend:test task.
+            const testedSchemaProducts = schemaProducts.filter((p) => allProductSet.has(p))
+            products = [...new Set([...products, ...testedSchemaProducts])].sort()
         }
         // Core (posthog/, ee/, etc.) imports schema heavily; always run Django on schema changes.
         runLegacy = true

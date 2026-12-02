@@ -119,6 +119,7 @@ test('buildMatrix splits a product to the shared wall target', () => {
     // 2000s of work, with the imbalance margin, over a (target - overhead) budget.
     assert.equal(matrix.length, productSplitShards({ work: 2000, heavyCount: 0, lightWork: 2000, maxLight: 50, testCount: 40 }))
     assert.match(matrix[0].group, /^big-one \(1\/\d+\)$/)
+    assert.equal(matrix[0].legs[0].label, `big-one [shard 1/${matrix.length}]`)
 })
 
 test('buildMatrix leaves a small product packed', () => {
@@ -129,7 +130,7 @@ test('buildMatrix leaves a small product packed', () => {
     assert.deepEqual(matrix, [
         {
             group: 'small-one',
-            legs: [{ product: 'small-one', cwd: 'products/small_one', argv: [...PRODUCT_PYTEST_ARGV], shard: null }],
+            legs: [{ product: 'small-one', label: 'small-one', cwd: 'products/small_one', argv: [...PRODUCT_PYTEST_ARGV], shard: null }],
         },
     ])
 })
@@ -188,6 +189,29 @@ for (const { name, matrix, error } of [
             { group: 'b', legs: [LEG('b')] },
         ],
         error: /'b' does not run shards 1..2 exactly once/,
+    },
+    {
+        name: 'a product that runs unsplit in two jobs',
+        matrix: [
+            { group: 'a', legs: [LEG('a')] },
+            { group: 'b', legs: [LEG('b')] },
+            { group: 'b again', legs: [LEG('b')] },
+        ],
+        error: /'b' does not run shards/,
+    },
+    {
+        name: 'a leg with no pytest arguments',
+        matrix: [{ group: 'a, b', legs: [LEG('a'), { ...LEG('b'), argv: [] }] }],
+        error: /'b' has no pytest arguments/,
+    },
+    {
+        name: 'a shard leg with no split flags',
+        matrix: [
+            { group: 'a', legs: [LEG('a')] },
+            { group: 'b (1/2)', legs: [LEG('b', SHARD(1, 2))] },
+            { group: 'b (2/2)', legs: [LEG('b', { ...SHARD(2, 2), argv: [] })] },
+        ],
+        error: /shard leg of 'b' has no split flags/,
     },
     {
         name: 'a working directory outside products/',

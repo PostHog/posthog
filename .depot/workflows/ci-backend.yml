@@ -1512,7 +1512,7 @@ jobs:
               # left over. Every leg runs even after an earlier leg failed, and pytest-split flags never
               # reach a job-mate.
               # non_test_failure: the quarantine gate and its rerun see only the failed tests in the
-              # JUnit reports. A leg that collected nothing, wrote no report, crashed, or was refused has
+              # JUnit reports. A leg that collected nothing, wrote no report, or crashed has
               # none, so a quarantined failure in another leg would otherwise turn the shard green.
               env:
                   PRODUCT_LEGS: ${{ toJSON(matrix.legs) }}
@@ -1573,35 +1573,15 @@ jobs:
                       echo "::error::No test legs in this matrix entry; refusing to pass without running tests"
                       exit 1
                   fi
-                  leg_label() {
-                      jq -r ".[$1] | \"\(.product)\(if .shard then \" [shard \(.shard.group)/\(.shard.splits)]\" else \"\" end)\"" <<< "$PRODUCT_LEGS"
-                  }
-                  first_unrun=$leg_count
                   deadline=$((SECONDS + ${TEST_RUN_TIMEOUT%s}))
+                  first_unrun=$leg_count
                   for ((leg_index = 0; leg_index < leg_count; leg_index++)); do
-                      label=$(leg_label "$leg_index")
+                      label=$(jq -r ".[$leg_index].label" <<< "$PRODUCT_LEGS")
                       cwd=$(jq -r ".[$leg_index].cwd" <<< "$PRODUCT_LEGS")
-                      is_shard=$(jq -r ".[$leg_index].shard != null" <<< "$PRODUCT_LEGS")
-                      # A process substitution's exit status is never checked, so a jq error shows up
-                      # only as an empty array. The checks below refuse an empty argv, and a shard whose
-                      # split flags are empty, which would otherwise run the whole product unsplit.
-                      mapfile -t argv < <(jq -e -r ".[$leg_index].argv[]" <<< "$PRODUCT_LEGS")
-                      mapfile -t shard_argv < <(jq -e -r ".[$leg_index].shard.argv[]" <<< "$PRODUCT_LEGS" 2>/dev/null)
-                      refusal=""
-                      if [ "${#argv[@]}" -eq 0 ]; then
-                          refusal="its argv is missing or empty"
-                      elif [ "$is_shard" = "true" ] && [ "${#shard_argv[@]}" -eq 0 ]; then
-                          refusal="it is a shard with no split flags"
-                      elif ! [[ "$cwd" =~ ^products/[a-z0-9_]+$ ]] || [ ! -d "$cwd" ]; then
-                          refusal="its working directory '$cwd' is not a product folder"
-                      fi
-                      if [ -n "$refusal" ]; then
-                          echo "::error::Refusing the $label leg because $refusal"
-                          failed_legs+=("$label: refused, $refusal")
-                          non_test_failure=1
-                          overall=1
-                          continue
-                      fi
+                      # checkMatrix in turbo-discover.js refuses a leg with an empty argv, or a shard
+                      # without its split flags, so the discover job fails before any of these run.
+                      mapfile -t argv < <(jq -r ".[$leg_index].argv[]" <<< "$PRODUCT_LEGS")
+                      mapfile -t shard_argv < <(jq -r ".[$leg_index].shard.argv // [] | .[]" <<< "$PRODUCT_LEGS")
                       remaining=$((deadline - SECONDS))
                       if [ "$remaining" -le 0 ]; then
                           echo "::error::The product tests ran longer than $TEST_RUN_TIMEOUT, so the remaining legs did not run"
@@ -1652,9 +1632,7 @@ jobs:
                       echo "timed_out=true" >> "$GITHUB_OUTPUT"
                       if [ "$first_unrun" -lt "$leg_count" ]; then
                           echo "Legs that did not run:"
-                          for ((leg_index = first_unrun; leg_index < leg_count; leg_index++)); do
-                              echo "  $(leg_label "$leg_index")"
-                          done
+                          jq -r ".[$first_unrun:][] | \"  \(.label)\"" <<< "$PRODUCT_LEGS"
                       fi
                   fi
                   if [ "$non_test_failure" -eq 1 ]; then
@@ -1747,7 +1725,7 @@ jobs:
                   rerun_reports=()
                   for product_dir in "${product_dirs[@]}"; do
                       # Never the shard flags: the failed ids already narrow the run, and they may sit in any shard's files.
-                      mapfile -t argv < <(jq -e -r --arg cwd "$product_dir" 'first(.[] | select(.cwd == $cwd)) | .argv[]' <<< "$PRODUCT_LEGS")
+                      mapfile -t argv < <(jq -r --arg cwd "$product_dir" 'first(.[] | select(.cwd == $cwd)) | .argv // [] | .[]' <<< "$PRODUCT_LEGS")
                       if [ "${#argv[@]}" -eq 0 ]; then
                           echo "::error::$product_dir/junit-product.xml lists failed tests, but no leg of this job runs from $product_dir with an argv."
                           exit 1
@@ -1756,9 +1734,7 @@ jobs:
                       rerun_reports+=("$rerun_report")
                       export PYTEST_ADDOPTS="--reuse-db --lf -o cache_dir=$cache_dir --force-reruns 2 --reruns-delay 1 -r fEsxXR --junitxml=$rerun_report $SNAPSHOT_ARGS"
                       echo "::group::pytest $product_dir (rerun)"
-                      if ! (cd "$product_dir" && pytest "${argv[@]}"); then
-                          rerun_failed=1
-                      fi
+                      (cd "$product_dir" && pytest "${argv[@]}") || rerun_failed=1
                       echo "::endgroup::"
                   done
                   if [ "$rerun_failed" -ne 0 ]; then
@@ -1774,7 +1750,7 @@ jobs:
             # Verdict: red a real failure the gate didn't clear as a quarantined flake, or a masked failure
             # that the rerun did not clear. != 'success' also covers a skipped gate and a rerun that timed out.
             # A test run stopped at TEST_RUN_TIMEOUT always reds the shard, because the rerun covers only failed tests and not the ones that never ran.
-            # A non-test failure (a leg that collected nothing, wrote no report, crashed, or was refused) always reds the shard for the same reason: it has no failed test the rerun could clear.
+            # A non-test failure (a leg that collected nothing, wrote no report, or crashed) always reds the shard for the same reason: it has no failed test the rerun could clear.
             - name: Fail on test failure
               id: test_verdict
               if: ${{ !cancelled() && (steps.prepare_product_junit.outcome == 'failure' || steps.run-product-tests.outputs.timed_out == 'true' || steps.run-product-tests.outputs.non_test_failure == 'true' || (steps.run-product-tests.outcome == 'failure' && (vars.TRUNK_QUARANTINE_ENABLED != 'true' || steps.quarantine_gate.outcome != 'success' || steps.quarantine_rerun.outcome != 'success'))) }}
