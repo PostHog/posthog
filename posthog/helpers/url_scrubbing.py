@@ -48,7 +48,7 @@ _QUOTE = r"\s*+(?:\\?[\"']\s*+)?+"
 _PARAM_START = r"(?:(?<=[?&#;])|(?<=%3[Ff])|(?<=%2[36]))"
 _WORD_START = r"(?:(?<=%[0-9A-Fa-f]{2})|(?<![A-Za-z0-9_]))"
 
-_NETLOC_USER_INFO = re.compile(r"(netloc=['\"])[^'\"@]*@")
+_NETLOC_USER_INFO = re.compile(r"(netloc=(?P<quote>['\"]))(?:\\.|(?!(?P=quote))[^\\])*@")
 _USER_INFO = re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\\?/\\?/)(?:\\[^\s/?#]|[^\s/?#\"\\])*@")
 _ASSIGNMENT = re.compile(
     rf"(?:{_PARAM_START}|(?<![A-Za-z0-9_.%-]))(?P<name>(?:[A-Za-z0-9_.-]|%(?!2[36]|3[DdFf])[0-9A-Fa-f]{{2}}){{1,48}}+)"
@@ -143,21 +143,25 @@ def _cannot_hold_credential(name: str, value: object) -> bool:
 
 def _walk_value(value: object, depth: int) -> object:
     if isinstance(value, str):
-        return scrub_log_text(str(value))
+        return scrub_log_text(value if issubclass(type(value), str) else str(value))
     if value is None or isinstance(value, bool | int | float):
         return value
     if isinstance(value, SplitResult | ParseResult):
         return scrub_log_text(value.geturl())
     if not isinstance(value, dict | list | tuple) and hasattr(type(value), "__structlog__"):
         return _ScrubbedObject(value)
-    if isinstance(value, dict):
-        return {_scrub_key(key): _walk(key, item, depth + 1) for key, item in value.items()}
     if isinstance(value, Mapping):
-        return _ScrubbedObject(value)
+        return {_scrub_key(key): _walk(key, item, depth + 1) for key, item in value.items()}
     if isinstance(value, list | tuple):
-        items = [_walk(None, item, depth + 1) for item in value]
-        return items if type(value) in (list, tuple) else _ScrubbedSequence(items, value)
+        return [_walk(name, item, depth + 1) for name, item in zip(_field_names(value), value)]
     return _ScrubbedObject(value)
+
+
+def _field_names(value: list[object] | tuple[object, ...]) -> list[str | None]:
+    fields = getattr(type(value), "_fields", None)
+    if isinstance(fields, tuple) and len(fields) == len(value):
+        return list(fields)
+    return [None] * len(value)
 
 
 class _ScrubbedObject:
@@ -183,22 +187,6 @@ class _ScrubbedObject:
             return _walk_value(hook(), 1)
         except Exception:
             return REDACTED
-
-
-class _RendersItsSource:
-    _source: object
-
-    def __repr__(self) -> str:
-        return _render(repr, self._source)
-
-    def __str__(self) -> str:
-        return _render(str, self._source)
-
-
-class _ScrubbedSequence(_RendersItsSource, list):
-    def __init__(self, items: list[object], source: object) -> None:
-        super().__init__(items)
-        self._source = source
 
 
 def _render(render: Callable[[object], str], value: object) -> str:
