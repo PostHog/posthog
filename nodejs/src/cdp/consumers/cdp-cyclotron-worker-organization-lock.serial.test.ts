@@ -6,7 +6,6 @@ import { register } from 'prom-client'
 
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
-import { logger } from '~/common/utils/logger'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 
@@ -18,6 +17,7 @@ import {
     createHogFunction,
     insertHogFunction,
 } from '../_tests/fixtures'
+import { startPostgresProxy } from '../_tests/postgres-proxy'
 import { createOrganizationAdmission } from '../services/organization-admission'
 import { CyclotronJobInvocationHogFunction, HogFunctionInvocationGlobalsWithInputs, HogFunctionType } from '../types'
 import { CdpCyclotronWorker } from './cdp-cyclotron-worker.consumer'
@@ -58,16 +58,6 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
             'teamQueriesWaitingOnLock'
         )
         return rows[0].waiting
-    }
-
-    const waitForTeamQueryOnLock = async (): Promise<void> => {
-        const deadline = Date.now() + 30_000
-        while ((await teamQueriesWaitingOnLock()) === 0) {
-            if (Date.now() > deadline) {
-                throw new Error('The team query of the count never waited on the organization lock')
-            }
-            await new Promise((resolve) => setTimeout(resolve, 20))
-        }
     }
 
     beforeEach(async () => {
@@ -117,13 +107,18 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         const uncached = await insertFetchFunction()
         const countBefore = await deactivatedWorkCount()
         const skippedBefore = await skippedCount()
-        const onePoolHub = await createHub({ POSTGRES_CONNECTION_POOL_SIZE: 1 })
+        const proxy = await startPostgresProxy(hub.DATABASE_URL)
+        const onePoolHub = await createHub({
+            POSTGRES_CONNECTION_POOL_SIZE: 1,
+            DATABASE_URL: proxy.url,
+            DATABASE_READONLY_URL: proxy.url,
+        })
         const worker = new CdpCyclotronWorker(
             {
                 ...onePoolHub,
                 HOG_INVOCATION_RESULTS_ENABLED: true,
                 CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow',
-                CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: 60_000,
+                CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: '60000',
             },
             createCdpConsumerDeps(onePoolHub),
             createMockJobQueue()
@@ -132,9 +127,10 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
 
         const results = []
         let lockHeldAfterDelivery = false
+        const lookupSent = proxy.requestContaining('fetch-organization-active */ SELECT')
         try {
             results.push(...(await worker.processInvocations([queuedFor(fn)])))
-            await waitForTeamQueryOnLock()
+            await lookupSent
             for (const hogFunction of [fn, uncached]) {
                 results.push(...(await worker.processInvocations([queuedFor(hogFunction)])))
             }
@@ -143,6 +139,7 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
             await releaseLock(lockHolder)
             await worker.organizationAdmission.settled()
             await closeHub(onePoolHub)
+            await proxy.close()
         }
 
         expect(lockHeldAfterDelivery).toBe(true)
@@ -157,8 +154,8 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
 
     it('ends a team query of the count that waits on the lock past its statement timeout, and counts again later', async () => {
         const admission = createOrganizationAdmission('shadow', hub.postgres, 200)
-        const warn = jest.spyOn(logger, 'warn')
         const countBefore = await deactivatedWorkCount()
+        const skippedBefore = await skippedCount()
         const lockHolder = await lockOrganizationTable('15s')
 
         let lockHeldWhenSettled = false
@@ -172,16 +169,15 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
             await releaseLock(lockHolder)
         }
         const countWhileLocked = (await deactivatedWorkCount()) - countBefore
+        const skippedWhileLocked = (await skippedCount()) - skippedBefore
 
         admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
         await admission.settled()
 
-        expect(warn.mock.calls.map(([, , details]) => String((details as { error?: unknown })?.error))).toContain(
-            'error: canceling statement due to statement timeout'
-        )
         expect(lockHeldWhenSettled).toBe(true)
         expect(waitingWhenSettled).toEqual(0)
         expect(countWhileLocked).toEqual(0)
+        expect(skippedWhileLocked).toEqual(1)
         expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
     })
 })

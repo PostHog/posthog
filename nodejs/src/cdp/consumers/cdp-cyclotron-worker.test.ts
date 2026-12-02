@@ -768,5 +768,20 @@ describe('CdpCyclotronWorker', () => {
         it.each(['enforce', 'on', ''])('refuses to start in mode "%s"', (mode) => {
             expect(() => workerIn(mode)).toThrow('CDP_DEACTIVATED_ORGANIZATIONS_MODE must be off or shadow')
         })
+
+        it.each(['200ms', 'garbage', '5_000', '50'])('refuses to start with the lookup timeout "%s"', (value) => {
+            expect(
+                () =>
+                    new CdpCyclotronWorker(
+                        {
+                            ...hub,
+                            CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow',
+                            CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: value,
+                        },
+                        createCdpConsumerDeps(hub),
+                        jobQueue
+                    )
+            ).toThrow('CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS must be a whole number from 100 to 60000')
+        })
     })
 })

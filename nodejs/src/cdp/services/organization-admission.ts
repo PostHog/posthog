@@ -19,7 +19,7 @@ const deactivatedOrganizationWork = new Counter({
 
 const deactivatedOrganizationCountSkipped = new Counter({
     name: 'cdp_deactivated_organization_count_skipped_total',
-    help: 'Events and invocations left uncounted in shadow mode because the team lookup of an earlier batch of the same stage was still running.',
+    help: 'Events and invocations left uncounted in shadow mode because the team lookup of an earlier batch of the same stage was still running, or because their own lookup failed.',
     labelNames: ['stage'],
 })
 
@@ -35,6 +35,16 @@ const SHADOW_LOOKUP_TIMEOUT_MS = 5_000
 const CLIENT_DEADLINE_MARGIN_MS = 1_000
 const MIN_LOOKUP_TIMEOUT_MS = 100
 const MAX_LOOKUP_TIMEOUT_MS = 60_000
+
+export function parseLookupTimeoutMs(value: string): number {
+    if (!/^\d+$/.test(value.trim())) {
+        throw new Error(lookupTimeoutError(value))
+    }
+    return Number(value.trim())
+}
+
+const lookupTimeoutError = (value: unknown): string =>
+    `CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS must be a whole number from ${MIN_LOOKUP_TIMEOUT_MS} to ${MAX_LOOKUP_TIMEOUT_MS}, got "${value}"`
 
 export function createOrganizationAdmission(
     modeValue: string,
@@ -63,9 +73,7 @@ export class OrganizationAdmission {
             lookupTimeoutMs < MIN_LOOKUP_TIMEOUT_MS ||
             lookupTimeoutMs > MAX_LOOKUP_TIMEOUT_MS
         ) {
-            throw new Error(
-                `CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS must be a whole number from ${MIN_LOOKUP_TIMEOUT_MS} to ${MAX_LOOKUP_TIMEOUT_MS}, got "${lookupTimeoutMs}"`
-            )
+            throw new Error(lookupTimeoutError(lookupTimeoutMs))
         }
         this.organizationActive = new LazyLoader({
             name: 'OrganizationAdmission',
@@ -104,7 +112,10 @@ export class OrganizationAdmission {
             const active = await this.organizationActive.getMany([...new Set(teamIds)].map(String))
             teamIds.forEach((teamId) => this.countTeam({ organization_active: active[String(teamId)] ?? null }, stage))
         } catch (error) {
+            deactivatedOrganizationCountSkipped.inc({ stage }, teamIds.length)
             logger.warn('⚠️', 'Could not load the teams to count work of deactivated organizations', {
+                stage,
+                uncounted: teamIds.length,
                 error: String(error),
             })
         }

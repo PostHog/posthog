@@ -135,7 +135,7 @@ export type CdpConfig = ClickhouseConfig & {
     // flipping it: hog-watcher reads a missing key as healthy with a full token bucket.
     CDP_VALKEY_READ_FEATURES: string
     CDP_DEACTIVATED_ORGANIZATIONS_MODE: string
-    CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: number
+    CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: string
     // Counts crashed attempts of each Kafka cyclotron batch in CDP Valkey.
     //   "off"     - no counting.
     //   "shadow"  - a batch that crashed the worker MAX_ATTEMPTS times is logged and counted, then processed.
@@ -469,7 +469,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_VALKEY_TLS: false,
         CDP_VALKEY_READ_FEATURES: '',
         CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'off',
-        CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: 5_000,
+        CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: '5000',
         CDP_BATCH_QUARANTINE_MODE: 'off',
         CDP_BATCH_QUARANTINE_MAX_ATTEMPTS: 3,
         CDP_BATCH_QUARANTINE_KEY_TTL_SECONDS: 60 * 60,

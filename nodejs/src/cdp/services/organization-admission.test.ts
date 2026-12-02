@@ -1,4 +1,3 @@
-import { AddressInfo, Socket, createConnection, createServer } from 'net'
 import { register } from 'prom-client'
 
 import { defaultConfig } from '~/common/config/config'
@@ -7,64 +6,8 @@ import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 
 import { Hub } from '../../types'
-import { OrganizationAdmission, createOrganizationAdmission } from './organization-admission'
-
-type StallingProxy = {
-    url: string
-    connections: () => number
-    stall: () => Promise<void>
-    resume: () => void
-    close: () => Promise<void>
-}
-
-const startStallingProxy = async (databaseUrl: string): Promise<StallingProxy> => {
-    const target = new URL(databaseUrl)
-    const sockets: Socket[] = []
-    let stalled = false
-    let requestWhileStalled: (() => void) | undefined
-    let connections = 0
-    const server = createServer((downstream) => {
-        connections++
-        const upstream = createConnection(Number(target.port || 5432), target.hostname)
-        sockets.push(downstream, upstream)
-        downstream.on('data', (chunk) => {
-            upstream.write(chunk)
-            if (stalled) {
-                requestWhileStalled?.()
-            }
-        })
-        upstream.on('data', (chunk) => {
-            if (!stalled) {
-                downstream.write(chunk)
-            }
-        })
-        downstream.on('error', () => undefined)
-        upstream.on('error', () => undefined)
-        downstream.on('close', () => upstream.destroy())
-        upstream.on('close', () => downstream.destroy())
-    })
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const url = new URL(databaseUrl)
-    url.hostname = '127.0.0.1'
-    url.port = String((server.address() as AddressInfo).port)
-    return {
-        url: url.toString(),
-        connections: () => connections,
-        stall: () => {
-            stalled = true
-            return new Promise<void>((resolve) => {
-                requestWhileStalled = resolve
-            })
-        },
-        resume: () => {
-            stalled = false
-        },
-        close: async () => {
-            sockets.forEach((socket) => socket.destroy())
-            await new Promise<void>((resolve) => server.close(() => resolve()))
-        },
-    }
-}
+import { startPostgresProxy } from '../_tests/postgres-proxy'
+import { OrganizationAdmission, createOrganizationAdmission, parseLookupTimeoutMs } from './organization-admission'
 
 describe('OrganizationAdmission', () => {
     let hub: Hub
@@ -90,9 +33,22 @@ describe('OrganizationAdmission', () => {
         )
     })
 
+    it.each(['200ms', 'garbage', '5_000', '', '1e3', '-5000'])(
+        'refuses the env value "%s" for the lookup timeout',
+        (value) => {
+            expect(() => parseLookupTimeoutMs(value)).toThrow(
+                'CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS must be a whole number from 100 to 60000'
+            )
+        }
+    )
+
+    it('reads a whole number env value as the lookup timeout', () => {
+        expect(parseLookupTimeoutMs(' 5000 ')).toEqual(5000)
+    })
+
     it('opens no database connection in off mode', async () => {
         const { team } = await createTestTeamFixture(hub.postgres)
-        const proxy = await startStallingProxy(hub.DATABASE_URL)
+        const proxy = await startPostgresProxy(hub.DATABASE_URL)
         const router = new PostgresRouter({ DATABASE_URL: proxy.url, POSTGRES_CONNECTION_POOL_SIZE: 1 })
         try {
             const admission = createOrganizationAdmission('off', router)
@@ -120,7 +76,7 @@ describe('OrganizationAdmission', () => {
             )
         }
         const [warmTeam, laterTeam] = teams
-        const proxy = await startStallingProxy(hub.DATABASE_URL)
+        const proxy = await startPostgresProxy(hub.DATABASE_URL)
         const router = new PostgresRouter({ DATABASE_URL: proxy.url, POSTGRES_CONNECTION_POOL_SIZE: 1 })
         const admission = new OrganizationAdmission('shadow', router, 200)
         const countBefore = await deactivatedWorkCount()
