@@ -1,4 +1,5 @@
 import json
+import time
 from typing import Any, cast
 
 from posthog.test.base import BaseTest
@@ -7,8 +8,11 @@ from unittest.mock import MagicMock, patch
 from django.core.cache import cache
 from django.http.response import HttpResponse
 from django.test import Client, override_settings
+from django.utils import timezone
 
 from parameterized import parameterized
+
+from posthog.uuidt import uuid7
 
 from products.workflows.backend.models import EmailInbox, ReceivedEmail
 from products.workflows.backend.test.test_ses_tenant_events import _CERT_PEM, _signed
@@ -125,6 +129,19 @@ class TestInboundEmailEndpoint(BaseTest):
             receive_inbound_email(json.dumps(_received(f"receipts@{DOMAIN}")))
 
         assert not ReceivedEmail.objects.unscoped().exists()
+
+    def test_gives_new_mail_an_id_after_the_last_one_stored(self) -> None:
+        later = ReceivedEmail.objects.unscoped().create(
+            id=uuid7(unix_ms_time=int(time.time() * 1000) + 60_000),
+            team=self.team,
+            inbox=self.inbox,
+            ses_message_id="ses-earlier",
+            received_at=timezone.now(),
+        )
+
+        self._post(_notification(_received(f"receipts@{DOMAIN}")))
+
+        assert ReceivedEmail.objects.unscoped().exclude(id=later.id).get().id > later.id
 
     @parameterized.expand(
         [

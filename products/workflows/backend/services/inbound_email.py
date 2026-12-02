@@ -12,6 +12,7 @@ from email import message_from_bytes, policy
 from email.message import EmailMessage
 from email.utils import parseaddr
 from typing import Any, cast
+from uuid import UUID
 
 from django.conf import settings
 from django.db import connection, transaction
@@ -25,6 +26,7 @@ from bs4 import BeautifulSoup
 from posthog.api.capture import capture_internal
 from posthog.ingress.contracts import WebhookDelivery
 from posthog.models.team import Team
+from posthog.uuidt import uuid7
 
 from products.workflows.backend.models import EmailInbox, ReceivedEmail
 from products.workflows.backend.services.ses_tenant_events import confirm_sns_subscription
@@ -113,6 +115,7 @@ def receive_inbound_email(sns_message: str) -> None:
                     logger.info("inbound_email_skipped", team_id=team.id, ses_message_id=ses_message_id)
                     continue
                 email = ReceivedEmail.objects.unscoped().create(
+                    id=_next_email_id(inbox),
                     team_id=inbox.team_id,
                     inbox=inbox,
                     ses_message_id=ses_message_id,
@@ -154,6 +157,15 @@ def _over_daily_cap(team_id: int) -> bool:
     since = timezone.now() - timedelta(days=1)
     received = ReceivedEmail.objects.unscoped().filter(team_id=team_id, created_at__gte=since).count()
     return received >= settings.WORKFLOWS_INBOUND_EMAIL_DAILY_CAP
+
+
+def _next_email_id(inbox: EmailInbox) -> UUID:
+    # Pollers page by ID, so under the cap lock a new ID must sort after the last one, also within one millisecond.
+    email_id = uuid7()
+    last_id = ReceivedEmail.objects.unscoped().filter(inbox=inbox).order_by("-id").values_list("id", flat=True).first()
+    if last_id is not None and email_id <= last_id:
+        email_id = uuid7(unix_ms_time=(last_id.int >> 80) + 1)
+    return email_id
 
 
 def _no_nul(text: str) -> str:
