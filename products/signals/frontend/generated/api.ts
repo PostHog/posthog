@@ -127,6 +127,7 @@ import type {
     SignalReportFeedbackRequestApi,
     SignalReportFeedbackResponseApi,
     SignalReportFeedbackStateApi,
+    SignalReportForYouCountApi,
     SignalReportLeaveReviewersApi,
     SignalReportMergeRequestApi,
     SignalReportMergeResponseApi,
@@ -1877,6 +1878,23 @@ export const signalsReportsForMeRetrieve = async (
     })
 }
 
+export const getSignalsReportsForYouCountRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/signals/reports/for_you_count/`
+}
+
+/**
+ * Count the reports in the requesting person's own inbox: the total a list request with `view=for_you` returns. The count is cached for each person for a few minutes, so a client can read it at the start of every session. Takes no parameters.
+ */
+export const signalsReportsForYouCountRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<SignalReportForYouCountApi> => {
+    return apiMutator<SignalReportForYouCountApi>(getSignalsReportsForYouCountRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getSignalsReportsPrCiStatusesUrl = (projectId: string, params: SignalsReportsPrCiStatusesParams) => {
     const normalizedParams = new URLSearchParams()
 
@@ -2206,7 +2224,7 @@ export const getSignalsScoutChatTasksCreateUrl = (projectId: string) => {
 }
 
 /**
- * Create and run a cloud task for one of the fixed scout chat templates (suggest a scout, fleet overview, recent signals). The prompt is server-owned; an `author_scout` chat can carry the user's request, which the server fences inside that prompt. The response carries the task id to navigate to.
+ * Create and run a cloud task for one of the fixed scout chat templates (suggest a scout, fleet overview, recent signals). The prompt is server-owned; an `author_scout` chat can carry the user's request, which the server fences inside that prompt, or the Slack channels picked in the Slack channel scout form. The response carries the task id to navigate to.
  * @summary Start a scout chat task
  */
 export const signalsScoutChatTasksCreate = async (
@@ -3711,7 +3729,7 @@ export const getSignalsSlackChannelScoutsCreateUrl = (projectId: string) => {
 }
 
 /**
- * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about the problems and requests people raise there. A scheduled run is skipped when none of the channels has a new message.
+ * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about what its goal asks for: problems and requests by default, highlights, unanswered questions, or a custom focus. Pass `instructions` to set what it reports instead. The scout records the Slack source as its owner, and a scheduled run is skipped when none of the channels has a new message.
  * @summary Create a Slack channel scout
  */
 export const signalsSlackChannelScoutsCreate = async (

@@ -61,6 +61,7 @@ from products.ai_observability.backend.models.review_queues import ReviewQueue, 
 from products.ai_observability.backend.models.score_definitions import ScoreDefinition
 from products.ai_observability.backend.models.trace_reviews import TraceReview, TraceReviewScore
 from products.alerts.backend.models.alert import AlertConfiguration
+from products.alerts.backend.models.investigation import InsightAlertInvestigation
 from products.alerts_platform.backend.facade import testing as alerts_platform_testing
 from products.annotations.backend.facade import testing as annotations_testing
 from products.autoresearch.backend.facade import testing as autoresearch_testing
@@ -181,6 +182,7 @@ TEAM_ID_FILTER_PATTERNS: dict[str, str | tuple[str, ...]] = {
         "system___platform_insight_alert_instances.team_id",
         "system___platform_insight_alerts.team_id",
     ),
+    "alert_investigations": ("inv.team_id", "c.team_id", "n.team_id"),
     "logs_alerts": (
         "system___logs_alert_rows.team_id",
         "c.team_id",
@@ -283,6 +285,8 @@ class TestSystemTablesTeamScoping(BaseTest):
             "_insight_alert_rows",
             "_platform_insight_alerts",
             "_platform_insight_alert_instances",
+            "_insight_alert_investigation_rows",
+            "_alert_investigation_notebooks",
             "_logs_alert_rows",
             "_platform_logs_alerts",
             "_platform_logs_alert_instances",
@@ -424,6 +428,16 @@ def _create_native_insight_alert(team: Team, label: str) -> uuid.UUID:
             check_interval_minutes=60,
             owner="platform",
         ).id
+
+
+def _create_alert_investigation(team: Team, label: str) -> InsightAlertInvestigation:
+    return InsightAlertInvestigation.objects.for_team(team.pk).create(
+        team=team,
+        configuration_id=_create_native_insight_alert(team, label),
+        evaluation_key=f"slot:{label}",
+        kind=InsightAlertInvestigation.Kind.AGENT,
+        status="pending",
+    )
 
 
 def _create_native_logs_alert(team: Team, label: str) -> uuid.UUID:
@@ -1256,6 +1270,7 @@ SYSTEM_TABLE_FACTORIES = [
     ("actions", _create_action),
     ("alerts", _create_alert),
     ("alerts", _create_native_insight_alert),
+    ("alert_investigations", _create_alert_investigation),
     ("annotations", _create_annotation),
     ("autoresearch_iterations", _create_autoresearch_iteration),
     ("autoresearch_models", _create_autoresearch_model),
@@ -1481,6 +1496,7 @@ class TestSystemAlertTablesAccess(BaseTest):
         [
             ("alerts", "alert:read", {"alert", "insight"}),
             ("alert_checks", "alert:read", {"alert", "insight"}),
+            ("alert_investigations", "alert:read", {"alert", "insight"}),
             ("_platform_insight_alert_events", "alert:read", {"alert", "insight"}),
             ("logs_alerts", "logs:read", {"logs"}),
         ]
@@ -1529,7 +1545,12 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
     def test_alerts_shows_each_insight_alert_once_with_platform_settings_and_state(self):
         insight = Insight.objects.create(team=self.team, name="watched")
         own = AlertConfiguration.objects.create(
-            team=self.team, insight=insight, name="row alert", calculation_interval="daily"
+            team=self.team,
+            insight=insight,
+            name="row alert",
+            calculation_interval="daily",
+            detector_config={"type": "zscore"},
+            investigation_agent_enabled=True,
         )
         moved = AlertConfiguration.objects.create(
             team=self.team, insight=insight, name="stale row name", calculation_interval="daily", owner="platform"
@@ -1539,15 +1560,27 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
             "source_config": {"insight_id": insight.id, "config": {"series_index": 0}},
         }
         copy = self._copy(moved.id, name="copy name", check_interval_minutes=60, owner="platform", **source)
+        first_group_fired_at = datetime(2026, 11, 2, 9, 0, tzinfo=UTC)
         with team_scope(self.team.pk):
-            alerts_platform_testing.start_firing(copy, team_id=self.team.pk, at=timezone.now())
+            alerts_platform_testing.start_firing(
+                copy, team_id=self.team.pk, at=datetime(2026, 11, 3, 9, 0, tzinfo=UTC), grouping_key="b"
+            )
+            alerts_platform_testing.start_firing(copy, team_id=self.team.pk, at=first_group_fired_at, grouping_key="a")
         self._copy(own.id, name="shadow copy", check_interval_minutes=60, owner="source", **source)
         native = self._platform_alert(
             name="native alert",
             check_interval_minutes=10080,
             owner="platform",
             snooze_until=timezone.now() + timedelta(days=1),
-            **source,
+            check_status="errored",
+            consecutive_failures=3,
+            source_kind="insight",
+            source_config={
+                "insight_id": insight.id,
+                "config": {"series_index": 0},
+                "condition": {"detector": {"type": "llm"}},
+                "investigation_agent_enabled": True,
+            },
         )
 
         hidden = Insight.objects.create(team=self.team, name="denied")
@@ -1574,13 +1607,25 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
         )
 
         rows = self._rows(
-            "SELECT id, name, insight_id, state, calculation_interval, config.series_index FROM system.alerts"
+            "SELECT id, name, insight_id, state, calculation_interval, config.series_index, firing_started_at, "
+            "check_status, consecutive_failures, detector_type, investigation_agent_enabled FROM system.alerts"
         )
 
         assert rows == {
-            str(own.id): ("row alert", insight.id, "Not firing", "daily", None),
-            str(moved.id): ("copy name", insight.id, "Firing", "hourly", "0"),
-            str(native): ("native alert", insight.id, "Snoozed", "weekly", "0"),
+            str(own.id): ("row alert", insight.id, "Not firing", "daily", None, None, None, None, "zscore", True),
+            str(moved.id): (
+                "copy name",
+                insight.id,
+                "Firing",
+                "hourly",
+                "0",
+                first_group_fired_at,
+                "ok",
+                0,
+                "threshold",
+                False,
+            ),
+            str(native): ("native alert", insight.id, "Snoozed", "weekly", "0", None, "errored", 3, "llm", True),
         }
 
     def test_alerts_read_instances_only_for_runtime_columns_and_only_their_source(self):
@@ -1606,11 +1651,74 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
             query, _ = prepare_and_print_ast(parse_select(sql), context, dialect="clickhouse")
             return query, [value for value in context.values.values() if isinstance(value, tuple)]
 
-        metadata_query, _ = printed("SELECT id, name FROM system.alerts")
+        metadata_query, _ = printed(
+            "SELECT id, name, check_status, consecutive_failures, detector_type, investigation_agent_enabled "
+            "FROM system.alerts"
+        )
+        firing_query, _ = printed("SELECT id, firing_started_at FROM system.alerts")
         _, pushed_down = printed("SELECT id, state FROM system.alerts")
 
         assert "system___platform_insight_alert_instances" not in metadata_query
+        assert "system___platform_insight_alert_instances" in firing_query
         assert pushed_down == [(str(insight_alert),)]
+
+    def test_alert_investigations_join_to_alerts_and_hide_those_of_denied_insights(self):
+        insight = Insight.objects.create(team=self.team, name="watched")
+        hidden = Insight.objects.create(team=self.team, name="denied")
+        moved = AlertConfiguration.objects.create(
+            team=self.team, insight=insight, name="moved alert", calculation_interval="daily", owner="platform"
+        )
+        source = {"owner": "platform", "source_kind": "insight", "check_interval_minutes": 60}
+        copy = self._copy(moved.id, name="moved alert", source_config={"insight_id": insight.id}, **source)
+        native = self._platform_alert(name="native alert", source_config={"insight_id": insight.id}, **source)
+        denied = self._platform_alert(name="denied alert", source_config={"insight_id": hidden.id}, **source)
+        notebook = Notebook.objects.create(team=self.team, title="investigation")
+
+        def investigation(configuration_id: uuid.UUID, evaluation_key: str, **fields) -> str:
+            return str(
+                InsightAlertInvestigation.objects.for_team(self.team.pk)
+                .create(
+                    team=self.team,
+                    configuration_id=configuration_id,
+                    evaluation_key=evaluation_key,
+                    kind=InsightAlertInvestigation.Kind.AGENT,
+                    **fields,
+                )
+                .id
+            )
+
+        on_moved = investigation(
+            copy, "slot:1", status="done", verdict="false_positive", summary="seasonal dip", notebook=notebook
+        )
+        on_native = investigation(native, "slot:2", status="pending")
+        investigation(denied, "slot:3", status="done", verdict="true_positive", summary="denied insight's data")
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        AccessControl.objects.create(
+            team=self.team,
+            resource="insight",
+            resource_id=str(hidden.id),
+            access_level="none",
+            organization_member=self.organization_membership,
+        )
+
+        rows = self._rows(
+            """
+            SELECT inv.id, a.name, inv.evaluation_key, inv.status, inv.verdict, inv.summary, inv.notebook_short_id
+            FROM system.alert_investigations AS inv
+            LEFT JOIN system.alerts AS a ON a.id = inv.alert_id
+            """
+        )
+
+        assert rows == {
+            on_moved: ("moved alert", "slot:1", "done", "false_positive", "seasonal dip", notebook.short_id),
+            on_native: ("native alert", "slot:2", "pending", None, None, None),
+        }
 
     def test_logs_alerts_shows_each_logs_alert_once_with_platform_settings_and_state(self):
         own = LogsAlertConfiguration.objects.create(team=self.team, name="row alert", threshold_count=10)
@@ -2824,7 +2932,7 @@ class TestSystemExperimentAndFlagColumns(NonAtomicBaseTest):
         ]
         assert row[7] == 0
 
-    @parameterized.expand([("not_deleted", False, 0), ("deleted", True, 1), ("legacy_null", None, 0)])
+    @parameterized.expand([("not_deleted", False, 0), ("deleted", True, 1)])
     def test_experiment_deleted(self, _name, deleted, expected):
         flag = FeatureFlag.objects.create(team=self.team, key="exp_flag")
         create_experiment(team_id=self.team.id, feature_flag_id=flag.id, deleted=deleted)

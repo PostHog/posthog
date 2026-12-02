@@ -1,1 +1,1 @@
-0008_delete_seasonalcampaign
+0010_drop_seasonalcampaign_tables

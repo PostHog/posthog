@@ -135,6 +135,29 @@ class TestWooCommerceSource:
         webhook_manager.webhook_enabled.assert_not_awaited()
         assert result.rows == [{"id": 1}]
 
+    @pytest.mark.parametrize(
+        "schema_name, status",
+        [
+            ("shipping_zones", 400),
+            ("orders", 418),
+        ],
+    )
+    def test_store_side_rejections_are_not_retried(self, schema_name, status):
+        # A firewall or security plugin in front of the store answers with an HTML page, not a
+        # WooCommerce JSON error, and answers the same way on every retry.
+        result = SourceDriver(self.source, self.config).run(
+            schema_name, [ScriptedResponse(status=status, body=b"<html><body>Request blocked</body></html>")]
+        )
+
+        assert result.raised is not None
+        matches = [
+            message
+            for pattern, message in self.source.get_non_retryable_errors().items()
+            if pattern in str(result.raised)
+        ]
+        assert len(matches) == 1
+        assert "cs_test" not in str(result.raised)
+
     def test_webhook_resources_are_distinct(self):
         # Two schemas sharing a resource key would collide in `schema_mapping` and one table
         # would stop receiving deliveries entirely.

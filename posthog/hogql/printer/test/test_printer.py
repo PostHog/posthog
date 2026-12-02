@@ -1,4 +1,5 @@
 import json
+import tracemalloc
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Optional, cast
@@ -56,6 +57,7 @@ from posthog.hogql.errors import ExposedHogQLError, ImpossibleASTError, QueryErr
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing, print_prepared_ast, to_printed_hogql
+from posthog.hogql.printer.clickhouse import PRINTED_SQL_TOO_LARGE_ERROR, ClickHousePrinter
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.query import execute_hogql_query
@@ -209,6 +211,12 @@ class TestPrinter(BaseTest):
             pretty=True,
         )
         return printed
+
+    def _select_column_names(self, query: str) -> list[str]:
+        context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
+        prepared = prepare_ast_for_printing(parse_select(query), context=context, dialect="clickhouse")
+        assert isinstance(prepared, ast.SelectQuery)
+        return ClickHousePrinter(context=context, stack=[prepared]).select_column_names(prepared)
 
     def _print(
         self,
@@ -1302,6 +1310,13 @@ class TestPrinter(BaseTest):
             expected_skip_indexes_used={"properties_group_custom_keys_bf", "properties_group_custom_values_bf"},
         )
 
+        # Only the flag_evaluations table reads one flag from its subcolumn. The events table reads the map.
+        self._test_property_group_comparison(
+            "properties.`$feature/beta` = 'value' as eq",
+            "equals(events.properties_group_feature_flags[%(hogql_val_0)s], %(hogql_val_1)s) AS eq",
+            {"hogql_val_0": "$feature/beta", "hogql_val_1": "value"},
+        )
+
         # Don't optimize comparisons to types that require non-trivial type conversions.
         self._test_property_group_comparison("properties.key = 1", None)
 
@@ -1718,6 +1733,10 @@ class TestPrinter(BaseTest):
         self._test_property_group_comparison(
             "properties.key in [NULL, NULL, NULL]",
             "in(if(has(events.properties_group_custom, %(hogql_val_0)s), events.properties_group_custom[%(hogql_val_1)s], NULL), [NULL, NULL, NULL])",
+        )
+        self._test_property_group_comparison(
+            "properties.`$feature/beta` in NULL",
+            "in(if(has(events.properties_group_feature_flags, %(hogql_val_0)s), events.properties_group_feature_flags[%(hogql_val_1)s], NULL), NULL)",
         )
 
         # Don't optimize comparisons to types that require additional type conversions.
@@ -4543,10 +4562,10 @@ class TestPrinter(BaseTest):
         )
         assert (
             self._with_active_events_table(
-                f"SELECT coalesce(dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_paid', "
-                "(coalesce(%(hogql_val_0)s, ''), 'source')) , "
+                f"SELECT if(isNull(%(hogql_val_0)s), NULL, coalesce(dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_paid', "
+                "(coalesce(%(hogql_val_0)s, ''), 'source')), "
                 f"dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_paid', "
-                "(cutToFirstSignificantSubdomain(coalesce(%(hogql_val_0)s, '')), 'source'))) AS source "
+                "(cutToFirstSignificantSubdomain(coalesce(%(hogql_val_0)s, '')), 'source')))) AS source "
                 f"FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000 SETTINGS "
                 "readonly=2, max_execution_time=10, allow_experimental_object_type=1, "
                 "max_ast_elements=4000000, "
@@ -4562,8 +4581,8 @@ class TestPrinter(BaseTest):
         )
         assert (
             self._with_active_events_table(
-                f"SELECT dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_paid', "
-                "(coalesce(%(hogql_val_0)s, ''), 'medium')) AS medium "
+                f"SELECT if(isNull(%(hogql_val_0)s), NULL, dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_paid', "
+                "(coalesce(%(hogql_val_0)s, ''), 'medium'))) AS medium "
                 f"FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT {MAX_SELECT_RETURNED_ROWS} SETTINGS "
                 f"readonly=2, max_execution_time=10, allow_experimental_object_type=1, max_ast_elements=4000000, max_expanded_ast_elements=4000000, max_bytes_before_external_group_by=0, transform_null_in=1, optimize_min_equality_disjunction_chain_length=4294967295, optimize_rewrite_aggregate_function_with_if=0, optimize_min_inequality_conjunction_chain_length=4294967295, allow_experimental_join_condition=1, use_hive_partitioning=0{self._native_read_settings_suffix()}"
             )
@@ -4577,10 +4596,10 @@ class TestPrinter(BaseTest):
         )
         assert (
             self._with_active_events_table(
-                f"SELECT coalesce(dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_organic', "
+                f"SELECT if(isNull(%(hogql_val_0)s), NULL, coalesce(dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_organic', "
                 "(coalesce(%(hogql_val_0)s, ''), 'source')), "
                 f"dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_organic', "
-                "(cutToFirstSignificantSubdomain(coalesce(%(hogql_val_0)s, '')), 'source'))) AS source "
+                "(cutToFirstSignificantSubdomain(coalesce(%(hogql_val_0)s, '')), 'source')))) AS source "
                 f"FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT 50000 SETTINGS "
                 "readonly=2, max_execution_time=10, allow_experimental_object_type=1, "
                 "max_ast_elements=4000000, "
@@ -4596,13 +4615,69 @@ class TestPrinter(BaseTest):
         )
         assert (
             self._with_active_events_table(
-                f"SELECT dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_organic', "
-                "(coalesce(%(hogql_val_0)s, ''), 'medium')) AS medium "
+                f"SELECT if(isNull(%(hogql_val_0)s), NULL, dictGetOrNull('{CLICKHOUSE_DATABASE}.channel_definition_dict', 'type_if_organic', "
+                "(coalesce(%(hogql_val_0)s, ''), 'medium'))) AS medium "
                 f"FROM events WHERE equals(events.team_id, {self.team.pk}) LIMIT {MAX_SELECT_RETURNED_ROWS} SETTINGS "
                 f"readonly=2, max_execution_time=10, allow_experimental_object_type=1, max_ast_elements=4000000, max_expanded_ast_elements=4000000, max_bytes_before_external_group_by=0, transform_null_in=1, optimize_min_equality_disjunction_chain_length=4294967295, optimize_rewrite_aggregate_function_with_if=0, optimize_min_inequality_conjunction_chain_length=4294967295, allow_experimental_join_condition=1, use_hive_partitioning=0{self._native_read_settings_suffix()}"
             )
             == printed
         )
+
+    @parameterized.expand(
+        [
+            ("convert_currency_amount", "convertCurrency('USD', 'EUR', {})", "1"),
+            ("convert_currency_from_currency", "convertCurrency({}, 'EUR', 1)", "event"),
+            ("channel_source_lookup", "lookupPaidSourceType({})", "event"),
+            ("channel_medium_lookup", "lookupOrganicMediumType({})", "event"),
+            ("nullable_comparison", "({} = properties.b)", "properties.a"),
+        ]
+    )
+    def test_nesting_that_multiplies_printed_sql_is_rejected(self, _name: str, template: str, innermost: str):
+        def nested(depth: int) -> str:
+            expr = innermost
+            for _ in range(depth):
+                expr = template.format(expr)
+            return f"select {expr} from events"
+
+        with patch("posthog.hogql.printer.clickhouse.MAX_PRINTED_SQL_LENGTH", 100_000):
+            self._print(nested(2))
+            with self.assertRaises(QueryError) as context:
+                self._print(nested(12))
+
+        assert str(context.exception) == PRINTED_SQL_TOO_LARGE_ERROR
+
+    @parameterized.expand([("wide",), ("deep",), ("unaliased_column_names",)])
+    def test_large_query_is_rejected_before_its_printed_sql_is_built(self, shape: str):
+        child = "event"
+        for _ in range(6):
+            child = f"convertCurrency({child}, 'EUR', 1)"
+        budget = 1_000_000
+        assert budget // 2 < len(self._print(f"select {child} AS c from events")) < budget
+
+        if shape == "wide":
+            query = f"select {', '.join(f'{child} AS c{i}' for i in range(40))} from events"
+        elif shape == "unaliased_column_names":
+            query = f"select {', '.join(f'{child} + {i}' for i in range(40))} from events"
+        else:
+            nested = "event"
+            for _ in range(40):
+                nested = f"concat({child}, {nested})"
+            query = f"select {nested} AS c from events"
+
+        tracemalloc.start()
+        try:
+            with patch("posthog.hogql.printer.clickhouse.MAX_PRINTED_SQL_LENGTH", budget):
+                with self.assertRaises(QueryError) as context:
+                    if shape == "unaliased_column_names":
+                        self._select_column_names(query)
+                    else:
+                        self._print(query)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        assert str(context.exception) == PRINTED_SQL_TOO_LARGE_ERROR
+        assert peak < 20 * budget
 
     def test_currency_conversion(self):
         printed = self._print(

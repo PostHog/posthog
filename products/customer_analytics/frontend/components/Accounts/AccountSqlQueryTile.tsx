@@ -10,7 +10,12 @@ import { Query } from '~/queries/Query/Query'
 import { DataVisualizationNode, NodeKind } from '~/queries/schema/schema-general'
 import { ChartDisplayType } from '~/types'
 
-import { ACCOUNT_SQL_QUERY_PLACEHOLDER, createAccountSqlVisualizationNode, getAccountSqlQuery } from './accountSqlQuery'
+import {
+    ACCOUNT_SQL_QUERY_PLACEHOLDER,
+    createAccountSqlVisualizationNode,
+    getAccountSqlQuery,
+    getAccountSqlQueryConnectionError,
+} from './accountSqlQuery'
 import { accountSqlQueryLogic } from './accountSqlQueryLogic'
 import type { AccountViewTileConfig } from './accountViewTileConfig'
 
@@ -33,9 +38,13 @@ export function AccountSqlQueryTile({
 }: AccountSqlQueryTileProps): JSX.Element {
     const [resultLoading, setResultLoading] = useState(true)
     const query = getAccountSqlQuery(initialConfig)
-    const { queryNode: node, queryNodeLoading } = useValues(
-        accountSqlQueryLogic({ accountId, externalId, instanceId, query })
-    )
+    const connectionId = initialConfig?.connectionId
+    const connectionError = getAccountSqlQueryConnectionError(connectionId)
+    const {
+        queryNode: node,
+        queryNodeLoading,
+        queryKey,
+    } = useValues(accountSqlQueryLogic({ accountId, externalId, instanceId, query, connectionId }))
     const visualization = useMemo(
         () =>
             node && node.source.kind === NodeKind.HogQLQuery && (initialConfig?.visualization || onVisualizationChange)
@@ -49,6 +58,9 @@ export function AccountSqlQueryTile({
         onLoadingChange?.(queryNodeLoading || (!!node && resultLoading))
     }, [onLoadingChange, queryNodeLoading, node, resultLoading])
     useEffect(() => () => onLoadingChange?.(false), [onLoadingChange])
+    if (connectionError) {
+        return <LemonBanner type="error">{connectionError}</LemonBanner>
+    }
     if (!query.trim()) {
         return (
             <p className="m-0 pb-2 text-sm text-secondary">
@@ -77,7 +89,8 @@ export function AccountSqlQueryTile({
             })}
         >
             <Query
-                uniqueKey={`SQLEditor-account-sql-${accountId}-${externalId}-${instanceId ?? 'tile'}`}
+                key={queryKey}
+                uniqueKey={`SQLEditor-account-sql-${queryKey}`}
                 query={visualization ?? node}
                 setQuery={
                     onVisualizationChange
@@ -94,7 +107,7 @@ export function AccountSqlQueryTile({
                     dataTableCaptureQueryTelemetry: false,
                     dataTableRenderPlainText: true,
                     insightProps: {
-                        dashboardItemId: `new-SQLEditor-account-sql-query-${accountId}-${instanceId ?? 'tile'}-${externalId}`,
+                        dashboardItemId: `new-SQLEditor-account-sql-query-${queryKey}`,
                     },
                 }}
                 readOnly={!onVisualizationChange}

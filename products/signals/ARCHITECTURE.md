@@ -423,8 +423,11 @@ potential → candidate → in_progress → ready
 # RESOLVED is terminal and never re-promotes: a recurrence spawns a fresh report, linked back to the
 # resolved one via a recurrence_of report link (assign_and_emit_signal_activity). A report dismissed with a
 # reason that claims the issue is fixed (already_fixed, fixed_outside_posthog, pr_merged) makes the
-# same claim, so it forks the same way. A wrong_repo dismissal also forks so repository selection
-# can run again; every other dismissal reason absorbs later signals silently
+# same claim, so it forks the same way. A dismissal that rejects the report rather than the issue
+# (wrong_repo, wrong_assignee, report_unclear, analysis_wrong, no_action_needed, verified_manually,
+# other) also forks, so the issue can surface again; wrong_repo also lets repository selection run
+# again. Only wontfix_intentional and wontfix_irrelevant, which say the issue is unwanted, and
+# server-written or unknown codes absorb later signals silently
 # (recurrence.py). The pipeline records each successor with a typed recurrence_of link. Generic related_to
 # links do not control signal assignment. Matching follows this successor chain, including
 # preference-dismissed reports that must keep absorbing signals. Repeated feedback does not break
@@ -1054,6 +1057,8 @@ Important side effects:
 
 Source filters (`config.hogql_filter`) share one rollout gate, `source_filters.writable_sources`: a source appears in `filter_catalogs`, takes a preview, and accepts a saved filter only when its catalog is eligible and its rollout state lets the organization in.
 `filter_preview` (`source_filter_preview.py`) reads the records created in the last 7 days with emission's own window field, built-in conditions and saved scope allowlist, and binds the expression to the active catalog version the save would pin.
+Each emitting table's `SignalSourceTableConfig.preview_record` holds the HogQL expressions that show a record (id, identifier, title, URL).
+A source offers a preview (`preview_supported` in `filter_catalogs`) only when every table that emits its signals sets one.
 Unlike emission, it runs as the requester under warehouse access control, so a user without access to the source table gets `access_denied` and no rows.
 It creates no signals, calls no AI, and moves no sync cursor.
 A source config with a saved filter also returns a read-only `filter_status`, built from its `SignalSourceFilterState` rows: `failing` while a fetch failed and no later fetch succeeded, with the error, the time it failed, and the earliest window still to read again.

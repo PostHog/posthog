@@ -198,6 +198,7 @@ def get_organization_personal_api_keys(organization: "Organization") -> QuerySet
     """
     # organization.py imports this module, so a module-level import is circular.
     from posthog.models.organization import OrganizationMembership
+    from posthog.models.user import UserType
 
     membership = Q(user__organization_membership__organization_id=organization.id)
     if not organization.members_can_use_personal_api_keys and organization.is_feature_available(
@@ -208,7 +209,11 @@ def get_organization_personal_api_keys(organization: "Organization") -> QuerySet
             .filter(organization=organization, resolved_level__gte=OrganizationMembership.Level.ADMIN)
             .values("user_id")
         )
-        membership &= Q(user_id__in=admin_user_ids) | Q(scopes__overlap=list(FEATURE_FLAG_DEFINITIONS_SCOPES))
+        membership &= (
+            Q(user_id__in=admin_user_ids)
+            | Q(user__type=UserType.SERVICE_ACCOUNT)
+            | Q(scopes__overlap=list(FEATURE_FLAG_DEFINITIONS_SCOPES))
+        )
     team_ids = list(organization.teams.values_list("id", flat=True))
     return (
         PersonalAPIKey.objects.filter(membership, user__is_active=True)

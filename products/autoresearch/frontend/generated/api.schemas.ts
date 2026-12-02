@@ -56,6 +56,17 @@ export const AutoresearchPipelineStatusEnumApi = {
 } as const
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -99,6 +110,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -995,6 +1011,23 @@ export const AutoresearchTrainingRunVerdictEnumApi = {
 } as const
 
 /**
+ * Facts the backend computed from its own rows when the run completed, to check the agent's verdict against.
+ */
+export interface AutoresearchResearchEvidenceApi {
+    /** Completed research runs since the last run that promoted a model that beat the champion, this run included. A run that only refreshed the champion is not a gain. Rescue runs do not count. */
+    research_runs_since_gain: number
+    /** Prediction dates with a realized result for the champion after this run. */
+    champion_validated_dates: number
+    /**
+     * UTC date on which the champion's first prediction date matures and can be checked against real outcomes. Null once the champion has a validated date.
+     * @nullable
+     */
+    first_outcome_due: string | null
+    /** Failed research runs in a row just before this run. Rescue runs do not count. */
+    consecutive_failed_runs: number
+}
+
+/**
  * * `kept` - Kept
  * * `discarded` - Discarded
  * * `crashed` - Crashed
@@ -1170,6 +1203,8 @@ export interface AutoresearchTrainingRunApi {
      * @nullable
      */
     readonly verdict_next_run_in_days: number | null
+    /** Facts the backend computed about the pipeline's research when this run completed. Null until the run completes, and for runs completed before the evidence existed or whose evidence could not be computed. */
+    readonly research_evidence: AutoresearchResearchEvidenceApi | null
     /** Per-iteration breakdown — every recipe the agent tried this run, kept or discarded, with its model spec, holdout/train AUC, and one-line rationale. Ordered by iteration_number. */
     readonly iterations: readonly IterationTrailApi[]
     /** Error message if the run failed. */

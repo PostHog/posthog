@@ -1,15 +1,20 @@
 import { useValues } from 'kea'
 import { useEffect } from 'react'
 
-import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@posthog/quill'
+import { IconExternal, IconMegaphone } from '@posthog/icons'
+import { Button, Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@posthog/quill'
 
-import { captureBroadcastEvent } from 'lib/components/NavPanelAdvertisement/navPanelAdEvents'
+import { LazyBroadcastHtml } from 'lib/components/NavPanelAdvertisement/LazyBroadcastHtml'
+import { broadcastCtaClickHandlers, captureBroadcastEvent } from 'lib/components/NavPanelAdvertisement/navPanelAdEvents'
 import {
     BroadcastPayload,
     NAV_PANEL_PLACEMENT,
     broadcastDismissKey,
 } from 'lib/components/NavPanelAdvertisement/navPanelAdShared'
 import { navPanelAdvertisementLogic } from 'lib/components/NavPanelAdvertisement/NavPanelAdvertisementLogic'
+import { findProductPushDisplay } from 'lib/components/NavPanelAdvertisement/navPanelProductPushDisplay'
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { isExternalLink } from 'lib/utils/url'
 
 import { TodayPromoDismissButton } from './TodayPromoDismissButton'
 
@@ -17,6 +22,7 @@ export function TodayBroadcastBanner({ broadcast }: { broadcast: BroadcastPayloa
     const dismissKey = broadcastDismissKey(broadcast)
     const { hidden } = useValues(navPanelAdvertisementLogic({ dismissKey }))
     const { broadcast: slug, productKey } = broadcast
+    const Hoggie = findProductPushDisplay(productKey)?.Hoggie
 
     useEffect(() => {
         if (!hidden) {
@@ -30,16 +36,38 @@ export function TodayBroadcastBanner({ broadcast }: { broadcast: BroadcastPayloa
 
     return (
         <Item variant="outline" className="mb-8" data-attr="today-broadcast-banner">
-            <ItemMedia variant="icon">
-                <span role="img" aria-label={broadcast.emojiLabel}>
-                    {broadcast.emoji}
-                </span>
+            {/* Pinned to the top because quill only top-aligns media next to an ItemDescription, and an HTML body has none. */}
+            <ItemMedia variant={Hoggie ? 'default' : 'icon'} className="self-start">
+                {Hoggie ? <Hoggie className="h-12 w-auto" aria-hidden="true" /> : <IconMegaphone />}
             </ItemMedia>
-            <ItemContent>
+            {/* flex-1 has a zero basis, so the actions would never wrap and would squeeze the text to one word per line on mobile. */}
+            <ItemContent className="min-w-0 flex-[1_1_12rem]">
                 <ItemTitle>{broadcast.title}</ItemTitle>
-                <ItemDescription className="line-clamp-none">{broadcast.text}</ItemDescription>
+                {broadcast.html ? (
+                    // ItemDescription renders a <p>, which cannot hold the paragraphs and lists of an HTML body.
+                    <LazyBroadcastHtml html={broadcast.html} className="text-xs text-muted-foreground" />
+                ) : (
+                    <ItemDescription className="line-clamp-none">{broadcast.text}</ItemDescription>
+                )}
             </ItemContent>
-            <ItemActions>
+            <ItemActions className="flex-wrap">
+                {broadcast.ctas?.map((cta, index) => {
+                    const external = isExternalLink(cta.href)
+                    return (
+                        <Button
+                            key={index}
+                            variant={index === 0 ? 'primary' : 'outline'}
+                            size="sm"
+                            nativeButton={false}
+                            render={<LinkPrimitive to={cta.href} target={external ? '_blank' : undefined} />}
+                            {...broadcastCtaClickHandlers(broadcast, cta, index, NAV_PANEL_PLACEMENT.TODAY_HOME)}
+                            data-attr="today-broadcast-banner-cta"
+                        >
+                            {cta.text}
+                            {external ? <IconExternal /> : null}
+                        </Button>
+                    )
+                })}
                 <TodayPromoDismissButton
                     dismissKey={dismissKey}
                     onDismiss={() => captureBroadcastEvent('dismissed', broadcast, NAV_PANEL_PLACEMENT.TODAY_HOME)}

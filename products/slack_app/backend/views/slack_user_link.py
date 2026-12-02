@@ -52,6 +52,7 @@ from products.slack_app.backend.feature_flags import (
     is_slack_app_slack_mcp_enabled,
 )
 from products.slack_app.backend.logic.onboarding.dispatch import request_onboarding
+from products.slack_app.backend.logic.onboarding.invite_request import post_org_mismatch_message
 from products.slack_app.backend.logic.onboarding.step import OnboardingContext
 from products.slack_app.backend.logic.onboarding.work_focus import start_work_focus
 from products.slack_app.backend.services.slack_user_oauth import (
@@ -60,7 +61,6 @@ from products.slack_app.backend.services.slack_user_oauth import (
     SlackUserOAuthError,
     build_authorize_url,
     exchange_code,
-    granted_user_scopes,
 )
 from products.slack_app.backend.services.workspace_integrations import (
     WorkspaceIntegration,
@@ -262,6 +262,7 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
             posthog_team_id=workspace_integration.team_id,
             organization_id=workspace_integration.team.organization_id,
         )
+        post_org_mismatch_message(workspace_integration, identity.slack_user_id, posthog_user)
         return _link_failed(
             workspace_integration, "org_mismatch", slack_user_id=identity.slack_user_id, posthog_user=posthog_user
         )
@@ -292,10 +293,11 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
         thread_ts=state.thread_ts,
     )
     request_onboarding(workspace_integration, identity.slack_user_id, may_start=False)
-    if state.search_scopes and "search:read.public" in granted_user_scopes(identity.user_scopes):
-        start_work_focus(workspace_integration, identity.slack_user_id)
     if state.search_scopes and is_slack_app_slack_mcp_enabled(workspace_integration, posthog_user.distinct_id):
         _connect_slack_mcp(workspace_integration, posthog_user, link, identity.slack_user_id)
+    # start_work_focus starts nothing without a working Slack MCP, because the agent reads Slack through it. So it
+    # runs after the link connected one, and it also covers a Slack MCP that the person connected before.
+    start_work_focus(workspace_integration, identity.slack_user_id)
 
     return _settings_redirect()
 
