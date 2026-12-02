@@ -34,9 +34,9 @@ export interface CIStatusRollupApi {
     passing: number
     /** Latest runs that ended in failure, timeout, startup failure, or staleness. */
     failing: number
-    /** Latest runs not yet completed (queued or in progress). */
+    /** Latest runs not yet completed (queued or in progress), except runs that stopped reporting. */
     pending: number
-    /** Latest runs that completed without a pass-or-fail verdict: cancelled, skipped, neutral, or action required. Together with the three counts above this covers every run, so a PR whose CI was entirely cancelled is not readable as passing. */
+    /** Latest runs without a pass-or-fail verdict: cancelled, skipped, neutral, action required, or stopped reporting. A run stops reporting when it has not completed and has had no update for a day. Together with the three counts above this covers every run, so a PR whose CI was entirely cancelled is not readable as passing. */
     inconclusive: number
     /** The workflow names behind `failing`, sorted - names what is failing instead of leaving a bare count. */
     failing_workflows?: string[]
@@ -54,7 +54,7 @@ export interface PushCISampleApi {
     wall_seconds: number | null
     /** True when any latest-per-workflow run on this push ended in a decisive failure. */
     failed: boolean
-    /** True when any latest-per-workflow run on this push hasn't completed yet. */
+    /** True when any latest-per-workflow run on this push hasn't completed yet and hasn't stopped reporting. A run stops reporting after a day with no update. */
     pending: boolean
 }
 
@@ -1994,7 +1994,7 @@ export interface RevertShareBucketApi {
     bucket_start: string
     /** PRs merged in this bucket, all authors and bots included. */
     merged_pr_count: number
-    /** Of those, PRs whose title names a revert: GitHub's 'Revert "..."' or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. */
+    /** Of those, PRs whose title names a revert: GitHub's 'Revert "..."', the same wording after a conventional-commit type such as 'fix(scope): revert "..."', or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. */
     reverting_pr_count: number
     /**
      * reverting_pr_count divided by merged_pr_count. Null when nothing merged in the bucket.
@@ -2040,7 +2040,7 @@ export interface RepoOverviewApi {
     merged_pr_count: number
     /** Merged-PR count over the previous window. */
     merged_pr_count_prev: number
-    /** PRs merged in the window whose title names a revert: GitHub's 'Revert "..."' or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. Counts the revert when it merges, not the change it undid, which may have merged in an earlier window. Same population as merged_pr_count. */
+    /** PRs merged in the window whose title names a revert: GitHub's 'Revert "..."', the same wording after a conventional-commit type such as 'fix(scope): revert "..."', or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. Counts the revert when it merges, not the change it undid, which may have merged in an earlier window. Same population as merged_pr_count. */
     reverting_pr_count: number
     /** Reverting-PR count over the previous window. */
     reverting_pr_count_prev: number
@@ -3696,7 +3696,7 @@ export type EngineeringAnalyticsWorkflowHealthParams = {
      */
     source_id?: string
     /**
-     * Optional exact workflow name to scope results to, e.g. 'Backend CI'. Omit to rank every workflow. Pass it when you want one workflow's figures over the whole window rather than the top slice.
+     * Optional exact workflow name to scope results to, e.g. 'Backend CI'. Omit to rank every workflow.
      */
     workflow_name?: string
 }

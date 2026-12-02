@@ -27,6 +27,7 @@ import { type Dashboard, type GridTab, activeGridTab } from '../dashboard/docume
 import { saveDashboard } from '../dashboard/document/sharedPanels'
 import type { DashboardEdit, View } from '../dashboard/edits/dashboardEdits'
 import { type SavedDashboardLogicProps, savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
+import { withFilterValue } from '../filters/filtersContext'
 import { kitchenSinkContents } from '../fixtures/custom/kitchenSinkContents'
 import { kitchenSinkDashboard } from '../fixtures/kitchenSinkDashboard'
 import { createCustomPanel } from '../panels/custom/createCustomPanel'
@@ -202,10 +203,7 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
         filterValues: [
             {} as Record<string, unknown>,
             {
-                setFilterValue: (state, { id, value }) => {
-                    const { [id]: _, ...rest } = state
-                    return value === undefined ? rest : { ...rest, [id]: value }
-                },
+                setFilterValue: (state, { id, value }) => withFilterValue(state, id, value),
                 setFilterValues: (_, { values }) => values,
             },
         ],

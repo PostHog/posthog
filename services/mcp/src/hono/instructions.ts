@@ -251,7 +251,11 @@ export class InstructionsBuilder {
         return this.formatter.buildExecCommandReference(this.buildContext(state))
     }
 
-    buildExecLearnCatalog(state: ResolvedState, skills: SkillCatalog | undefined): ExecLearnCatalog | undefined {
+    buildExecLearnCatalog(
+        state: ResolvedState,
+        skills: SkillCatalog | undefined,
+        onSkillMissed?: (skill: string) => void
+    ): ExecLearnCatalog | undefined {
         const { guidesEnabled, skillsEnabled } = this.getExecLearnCapabilities(state)
         if (!guidesEnabled && !skillsEnabled) {
             return undefined
@@ -280,7 +284,8 @@ export class InstructionsBuilder {
                 }
                 invokedIdentifiers.add(identifier)
                 void trackSkillInvoked(state, invocation)
-            }
+            },
+            onSkillMissed
         )
     }
 
