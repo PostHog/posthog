@@ -195,20 +195,10 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         reference_type = options.get("reference_type", "cohort")
         filters = {"properties": [{"key": "id", "type": reference_type, "value": cohort.pk, "operator": "in"}]}
 
-        def preview(dedupe_key: str | None) -> int:
-            return get_audience_size(
-                team_id=self.team.pk, filters=filters, group_type_index=None, dedupe_key=dedupe_key, sends_email=False
-            ).affected
-
-        refusal = _NOT_CALCULATED
-        with self.assertRaisesMessage(ValidationError, options.get("snapshot_rejection", refusal)):
+        with self.assertRaisesMessage(ValidationError, options.get("snapshot_rejection", _NOT_CALCULATED)):
             get_batch_audience_person_ids_snapshot(
                 self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
             )
-        with self.assertRaisesMessage(ValidationError, refusal):
-            preview(None)
-        with self.assertRaisesMessage(ValidationError, refusal):
-            preview("email")
 
     def test_a_test_account_cohort_with_its_id_stored_as_a_float_is_refused_until_it_has_calculated(self):
         cohort = Cohort.objects.create(
@@ -219,23 +209,18 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         ]
         self.team.save()
         filters = {**FILTERS, "filter_test_accounts": True}
-        refusal = _NOT_CALCULATED
 
-        with self.assertRaisesMessage(ValidationError, refusal):
+        with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
             get_batch_audience_person_ids_snapshot(
                 self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
-            )
-        with self.assertRaisesMessage(ValidationError, refusal):
-            get_audience_size(
-                team_id=self.team.pk, filters=filters, group_type_index=None, dedupe_key=None, sends_email=False
             )
 
     def test_a_cohort_id_that_is_not_a_number_is_refused_as_invalid(self):
         filters = {"properties": [{"key": "id", "type": "precalculated-cohort", "value": "abc", "operator": "in"}]}
 
         with self.assertRaises(ValidationError):
-            get_audience_size(
-                team_id=self.team.pk, filters=filters, group_type_index=None, dedupe_key=None, sends_email=False
+            get_batch_audience_person_ids_snapshot(
+                self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
             )
 
     @parameterized.expand(

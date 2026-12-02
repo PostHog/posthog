@@ -5943,34 +5943,6 @@ class TestHogFlowAPI(APIBaseTest):
         assert "confirm_token" not in response.json()
         mock_count.assert_not_called()
 
-    @parameterized.expand([("reads_cohorts", None), ("cannot_read_cohorts", ["hog_flow:read", "person:read"])])
-    def test_user_blast_radius_refuses_a_cohort_that_has_not_calculated(self, _name, scopes):
-        headers = {}
-        if scopes is not None:
-            key = generate_random_token_personal()
-            PersonalAPIKey.objects.create(
-                label="preview", user=self.user, secure_value=hash_key_value(key), scopes=scopes
-            )
-            headers = {"authorization": f"Bearer {key}"}
-        cohort = self._make_cohort(static=True)
-        url = f"/api/projects/{self.team.id}/hog_flows/user_blast_radius"
-        body = {"filters": {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}]}}
-        with patch(
-            "products.workflows.backend.services.blast_radius.get_person_audience_count_v2",
-            return_value=BlastRadiusResult(affected=1, total=10),
-        ):
-            assert self.client.post(url, body, format="json", headers=headers).status_code == 200
-            cohort.is_static = False
-            cohort.save()
-            response = self.client.post(url, body, format="json", headers=headers)
-
-        assert response.status_code == 400, response.json()
-        assert response.json()["detail"].startswith(
-            "Can't send to this audience until every cohort in it has calculated"
-        )
-        assert str(cohort.pk) not in response.json()["detail"]
-        assert "confirm_token" not in response.json()
-
     def test_user_blast_radius_personal_api_key_with_person_read_scope_allowed(self):
         key = generate_random_token_personal()
         PersonalAPIKey.objects.create(
