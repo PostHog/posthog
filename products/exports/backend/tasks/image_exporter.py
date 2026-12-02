@@ -1046,7 +1046,7 @@ def warm_image_export(exported_asset: ExportedAsset, source: Optional[EventSourc
                 .all()
             )
             hidden_insight_ids = object_ids_creator_cannot_view(
-                exported_asset.created_by, exported_asset.team, [tile.insight for tile in tiles if tile.insight]
+                exported_asset.created_by, [tile.insight for tile in tiles if tile.insight]
             )
             for tile in tiles:
                 insight = tile.insight
