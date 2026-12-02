@@ -18,6 +18,9 @@ import { SETUP_COMMAND } from '../state'
 const SOURCES_DETECTED_EVENT = 'wizard: warehouse sources detected'
 const CATALOG_UNAVAILABLE_EVENT = 'wizard: tool catalog unavailable'
 
+// A monorepo can use dozens of tools, and a wrap-up that long buries the rest of the message.
+export const MAX_SOURCE_LINKS = 6
+
 const SCAN_PROGRAM = 'hog-setup'
 const SCAN_TIMEOUT_MS = 5000
 
@@ -50,6 +53,45 @@ async function recordScan(
             api.post(`/api/projects/${projectId}/wizard/scans/`, body, z.unknown(), { timeoutMs: SCAN_TIMEOUT_MS })
         )
         .catch(() => undefined)
+}
+
+const ConnectLinkSchema = z.object({ connect_url: z.string(), index_url: z.string() })
+
+// The project's connect page lists every source a scan found, and each source has its own page under it,
+// where the person signs in or enters credentials and PostHog creates the source. PostHog builds these
+// links, so they follow its routes. Without them, as on an older self-hosted PostHog, setup links the
+// new-source page.
+async function connectLinks(
+    run: SetupRun,
+    projectId: ProjectId,
+    sourceTypes: string[]
+): Promise<{ index: string; bySource: Map<string, string> } | undefined> {
+    const links = await run
+        .api()
+        .then((api) =>
+            Promise.all(
+                sourceTypes.map((sourceType) =>
+                    api.get(
+                        `/api/projects/${projectId}/external_data_sources/connect_link/?source_type=${encodeURIComponent(sourceType)}`,
+                        ConnectLinkSchema,
+                        { timeoutMs: SCAN_TIMEOUT_MS }
+                    )
+                )
+            )
+        )
+        .catch(() => undefined)
+    if (!links?.[0]) {
+        return undefined
+    }
+    const bySource = new Map<string, string>()
+    links.forEach((link, i) => {
+        // A form opened from here returns to the index, which creates the source, so a person who opens the
+        // link after the agent has stopped still ends with a source.
+        const url = new URL(link.connect_url)
+        url.searchParams.set('return_to', 'index')
+        bySource.set(sourceTypes[i] ?? '', url.toString())
+    })
+    return { index: links[0].index_url, bySource }
 }
 
 // Undefined when the catalog couldn't load, which differs from a folder that uses no source.
@@ -86,15 +128,27 @@ async function detectSources(run: SetupRun): Promise<SourceInfo[] | undefined> {
     }
     await recordScan(run, projectId, scan, tools)
 
+    const links =
+        projectId === undefined || found.length === 0
+            ? undefined
+            : await connectLinks(
+                  run,
+                  projectId,
+                  found.slice(0, MAX_SOURCE_LINKS).map((source) => source.kind)
+              )
+    run.context.sourcesIndexUrl = links?.index
     return found.map((source) => ({
         kind: source.kind,
         label: source.label,
         mode: source.mode,
         signal: source.matchedSignal,
-        url: hostUrl(
-            host,
-            `/project/${projectId ?? ''}/data-warehouse/new-source?kind=${encodeURIComponent(source.kind)}`
-        ).toString(),
+        url:
+            links?.bySource.get(source.kind) ??
+            links?.index ??
+            hostUrl(
+                host,
+                `/project/${projectId ?? ''}/data-warehouse/new-source?kind=${encodeURIComponent(source.kind)}`
+            ).toString(),
     }))
 }
 

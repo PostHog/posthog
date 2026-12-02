@@ -77,6 +77,14 @@ export type ConnectFailureClass = 'invalid_form' | 'file_unreadable' | 'rejected
 
 const LINK_SOURCE_PATTERN = /^[a-z_]{1,32}$/
 
+// pinned: the connect index sends people to a source's form with these, and its links depend on them.
+export const RETURN_TO_PARAM = 'return_to'
+export const RETURN_TO_INDEX = 'index'
+export const INDEX_LINK_SOURCE = 'connect_index'
+// The form hands a saved credential back to the index in these, and the index creates the source.
+export const CREDENTIAL_ID_PARAM = 'credential_id'
+export const SOURCE_TYPE_PARAM = 'source_type'
+
 /** Kinds and flags only: these events never carry what the user typed. */
 function connectEventProperties(
     searchParams: Record<string, any>,
@@ -231,6 +239,7 @@ export interface sourceConnectSceneLogicValues {
     migrationPrefillLoading: boolean
     prefillConfirmed: boolean
     prefilledFieldRows: PrefilledField[]
+    returnToIndex: boolean
     showCredentialsFormErrors: boolean
     sourceConfig: SourceConfigResponseApi | null
     storedCredential: SourceCredentialApi | null
@@ -281,6 +290,9 @@ export interface sourceConnectSceneLogicActions {
     }
     setPrefillConfirmed: (confirmed: boolean) => {
         confirmed: boolean
+    }
+    setReturnToIndex: (returnToIndex: boolean) => {
+        returnToIndex: boolean
     }
     setStoredCredential: (credential: SourceCredentialApi) => {
         credential: SourceCredentialApi
@@ -337,6 +349,7 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
     })),
     actions({
         setKind: (kind: string | null) => ({ kind }),
+        setReturnToIndex: (returnToIndex: boolean) => ({ returnToIndex }),
         setStoredCredential: (credential: SourceCredentialApi) => ({ credential }),
         clearStoredCredential: true,
         loadMigrationPrefill: (migrationId: string, itemId: string) => ({ migrationId, itemId }),
@@ -351,6 +364,12 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
             null as string | null,
             {
                 setKind: (_, { kind }) => kind,
+            },
+        ],
+        returnToIndex: [
+            false,
+            {
+                setReturnToIndex: (_, { returnToIndex }) => returnToIndex,
             },
         ],
         storedCredential: [
@@ -527,6 +546,13 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                     return
                 }
                 posthog.capture(CONNECT_SAVED, eventProperties)
+                if (values.returnToIndex) {
+                    router.actions.push(urls.dataWarehouseSourceConnect(), {
+                        [CREDENTIAL_ID_PARAM]: credential.credential_id,
+                        [SOURCE_TYPE_PARAM]: values.sourceConfig.name,
+                    })
+                    return
+                }
                 actions.setStoredCredential(credential)
             },
         },
@@ -603,10 +629,26 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
         },
     })),
     urlToAction(({ actions, values }) => ({
-        [urls.dataWarehouseSourceConnect()]: (_, searchParams) => {
-            const kind = searchParams.kind ?? null
+        [urls.dataWarehouseSourceConnect()]: (_, searchParams, hashParams) => {
+            const { kind, ...rest } = searchParams
+            // Links from before the form moved under the index name the source in `kind`. Agents keep
+            // handing them out for a day, so they still open the form.
+            if (typeof kind === 'string' && kind) {
+                router.actions.replace(urls.dataWarehouseSourceConnect(kind), rest, hashParams)
+                return
+            }
+            actions.setKind(null)
+        },
+        [`${urls.dataWarehouseSourceConnect()}/:kind`]: ({ kind: pathKind }, searchParams) => {
+            const kind = pathKind ?? null
+            actions.setReturnToIndex(searchParams[RETURN_TO_PARAM] === RETURN_TO_INDEX)
             // A hash change (the side panel opening) runs this again, and must not count as a second visit.
             const kindChanged = kind !== values.kind
+            if (kindChanged && values.kind !== null) {
+                // The index sends people from one source's form to the next, and none may keep another's values.
+                actions.resetCredentialsForm()
+                actions.clearStoredCredential()
+            }
             actions.setKind(kind)
             const { migration_id: migrationId, migration_item_id: itemId } = searchParams
             // Both go into a request path, so anything but an id is ignored.

@@ -140,14 +140,46 @@ describe('sourceConnectSceneLogic', () => {
         unmountAvailableSources()
     })
 
+    // Links from before the form moved under the index carry `?kind=`, and agents hand them out for a day.
     it.each([
-        ['Postgres', 'Postgres'],
-        ['postgres', 'Postgres'],
-        ['HUBSPOT', 'Hubspot'],
-    ])('resolves kind=%s to source config %s case-insensitively', (kind, expectedName) => {
-        router.actions.push(`/data-warehouse/connect?kind=${kind}`)
+        ['/data-warehouse/connect/Postgres', 'Postgres', 'Postgres'],
+        ['/data-warehouse/connect/HUBSPOT', 'HUBSPOT', 'Hubspot'],
+        ['/data-warehouse/connect?kind=postgres&utm_source=wizard', 'postgres', 'Postgres'],
+    ])('opens %s on the form of source config %s', (url, kind, expectedName) => {
+        router.actions.push(url)
+
+        expect(router.values.location.pathname).toMatch(new RegExp(`/data-warehouse/connect/${kind}$`))
         expect(sourceConnectSceneLogic.values.kind).toEqual(kind)
         expect(sourceConnectSceneLogic.values.sourceConfig?.name).toEqual(expectedName)
+    })
+
+    it('hands the saved credential back to the index when the index opened the form', async () => {
+        useMocks({
+            post: {
+                '/api/projects/:team_id/external_data_sources/store_credentials/': () => [
+                    201,
+                    {
+                        credential_id: 'ba07775f-8eaf-4d09-aa6f-50e37f17f243',
+                        source_type: 'Postgres',
+                        created_at: '2026-06-10T00:00:00Z',
+                        expires_at: '2026-06-11T00:00:00Z',
+                    },
+                ],
+            },
+        })
+        router.actions.push('/data-warehouse/connect/Postgres?return_to=index')
+        sourceConnectSceneLogic.actions.setCredentialsFormValue('payload', { host: 'db.example.com' })
+
+        await expectLogic(sourceConnectSceneLogic, () => {
+            sourceConnectSceneLogic.actions.submitCredentialsForm()
+        }).toFinishAllListeners()
+
+        expect(router.values.location.pathname).toMatch(/\/data-warehouse\/connect$/)
+        expect(router.values.searchParams).toEqual({
+            credential_id: 'ba07775f-8eaf-4d09-aa6f-50e37f17f243',
+            source_type: 'Postgres',
+        })
+        expect(sourceConnectSceneLogic.values.kind).toBeNull()
     })
 
     it('returns no source config for an unknown or missing kind', () => {

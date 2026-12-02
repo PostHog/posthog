@@ -50,6 +50,13 @@ class SourceConnectLinkSerializer(serializers.Serializer):
             "credentials never pass through the agent or the chat."
         )
     )
+    index_url = serializers.CharField(
+        help_text=(
+            "URL of the project's connect page without a source picked. It lists the sources PostHog found in "
+            "the project's code and lets the user connect several in a row. Share it instead of one connect_url "
+            "per source when the user has several to connect."
+        )
+    )
     instructions = serializers.CharField(help_text="Next steps for the agent to relay to the user.")
 
 
@@ -416,10 +423,9 @@ class ExternalDataSourceCredentialStoreMixin(base.ExternalDataSourceViewSetBase)
         )
 
         # utm_source names the surface that made the link, so the connect page can attribute its funnel to it.
-        connect_url = (
-            f"{settings.SITE_URL}/project/{self.team_id}/data-warehouse/connect?kind={quote(str(source_type))}"
-            f"&utm_source={get_event_source(request).value}"
-        )
+        connect_page = f"{settings.SITE_URL}/project/{self.team_id}/data-warehouse/connect"
+        link_source = f"utm_source={get_event_source(request).value}"
+        connect_url = f"{connect_page}/{quote(str(source_type), safe='')}?{link_source}"
         create_step = 'call data-warehouse-source-setup with {"credential_id": <id>} in the payload'
         reconnect_step = (
             " To reconnect or rotate the credentials of an existing source instead, call "
@@ -452,6 +458,7 @@ class ExternalDataSourceCredentialStoreMixin(base.ExternalDataSourceViewSetBase)
             "source_type": source_type,
             "auth_method": "oauth" if oauth_field else "credentials",
             "connect_url": connect_url,
+            "index_url": f"{connect_page}?{link_source}",
             "instructions": (
                 f"Share this link with the user. They {action_phrase} directly in PostHog — never ask them to "
                 "paste credentials or tokens into the chat. The page only stores the connection details; it does "
