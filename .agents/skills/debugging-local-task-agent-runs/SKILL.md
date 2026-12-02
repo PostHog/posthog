@@ -27,7 +27,7 @@ hogli tasks:logs <run-id>         # on failure: prompts, replies, tool calls and
 ```
 
 When the stack runs on a devbox, run them from the laptop with `--devbox <name>` on `tasks:doctor`, `tasks:run` and `tasks:logs`, and use `hogli tasks:funnel up --devbox <name>` in place of `tasks:setup`: it runs `tasks:setup` on the box with the laptop's gateway token.
-After `tasks:setup` writes anything, re-activate flox and run `hogli stop && hogli up -d` (on the box for a devbox) — env is read at process start, not hot-reloaded.
+After `tasks:setup` writes anything, re-activate flox and run `hogli stop && hogli up -d` — env is read at process start, not hot-reloaded. On a devbox, the tokens are lent, not written: start the stack with `hogli stop && devbox-secrets run -- hogli up -d`.
 
 Stop and ask the user only for the steps that need a human:
 
