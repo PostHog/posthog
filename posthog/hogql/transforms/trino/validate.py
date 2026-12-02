@@ -110,6 +110,7 @@ _SPECIAL_CALLS = frozenset(
         "extract",
         "extractall",
         "first_value",
+        "grouparray",
         "grouparrayif",
         "groupuniqarrayif",
         "groupuniqarray",
