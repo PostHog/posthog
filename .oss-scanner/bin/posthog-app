@@ -6,8 +6,6 @@ set -uo pipefail
 cd /src
 mkdir -p /var/log/posthog /var/run/posthog
 SERVICES="kafka personhog flags capture plugins ingestion worker web"
-# Present while the ingestion service runs.
-LEADER_WRITE_PATH_MARK=/var/run/posthog/leader-write-path
 PERSONHOG_LEADER_PROCESSES="etcd personhog-identity personhog-leader personhog-router-leader personhog-writer \
   personhog-publisher personhog-changelog-relay"
 INGESTION_PROCESSES="ingestion-analytics-processor ingestion-heatmaps-processor ingestion-clientwarnings-processor \
@@ -30,10 +28,8 @@ load_env() {
   export GRANIAN_WORKERS="${GRANIAN_WORKERS:-1}" POSTHOG_GRANIAN_PRELOAD=true WEB_CONCURRENCY="${WEB_CONCURRENCY:-1}"
   export FEATURE_FLAGS_SERVICE_URL=http://localhost:3001 CDP_API_URL=http://localhost:6738
   export PERSONHOG_ENABLED=true PERSONHOG_ADDR=localhost:50052
-  # Ingestion writes persons through the PersonHog leader, so Django's person deletes go through it too.
-  if [ -e "$LEADER_WRITE_PATH_MARK" ]; then
-    export PERSONHOG_WRITE_PATH=leader PERSONHOG_LIFECYCLE_ADDR=localhost:50054
-  fi
+  # Ingestion writes persons through the PersonHog leader, so every Django process deletes persons through it.
+  export PERSONHOG_WRITE_PATH=leader PERSONHOG_LIFECYCLE_ADDR=localhost:50054
   export CYCLOTRON_NODE_DATABASE_URL=postgres://posthog:posthog@localhost:5432/cyclotron_node
   # The Node services. Redis takes the place of Valkey.
   export CDP_REDIS_HOST=localhost CDP_VALKEY_HOST=localhost CDP_VALKEY_PORT=6379
@@ -65,6 +61,8 @@ wait_for() {
 launch() {
   local name=$1; shift
   running "$name" && return 0
+  # The log keeps the output of earlier runs, so wait_for_log reads from where this run starts.
+  { stat -c %s "/var/log/posthog/$name.log" 2>/dev/null || echo 0; } > "/var/run/posthog/$name.logstart"
   setsid "$@" >> "/var/log/posthog/$name.log" 2>&1 < /dev/null &
   echo $! > "/var/run/posthog/$name.pid"
 }
@@ -85,7 +83,8 @@ start_personhog() {
       RUST_LOG=info rust/target/debug/personhog-replica
   launch personhog env GRPC_ADDRESS=0.0.0.0:50052 REPLICA_URL=http://localhost:50051 BACKEND_TIMEOUT_MS=5000 \
       METRICS_PORT=9101 RUST_LOG=info rust/target/debug/personhog-router
-  wait_for personhog http://localhost:9101/_readiness
+  wait_for personhog http://localhost:9101/_readiness || return 1
+  start_personhog_leader_path && PERSONHOG_READY=1
 }
 start_flags() {
   launch flags env ADDRESS=0.0.0.0:3001 RUST_LOG=info MAXMIND_DB_PATH=/src/share/GeoLite2-City.mmdb \
@@ -110,9 +109,10 @@ start_plugins() {
   wait_for plugins http://localhost:6738/_health
 }
 wait_for_log() {
-  local name=$1 pattern=$2
+  local name=$1 pattern=$2 start
+  start=$(cat "/var/run/posthog/$name.logstart" 2>/dev/null || echo 0)
   for _ in $(seq 1 "${3:-90}"); do
-    grep -q "$pattern" "/var/log/posthog/$name.log" 2>/dev/null && return 0
+    tail -c "+$((start + 1))" "/var/log/posthog/$name.log" 2>/dev/null | grep -q -- "$pattern" && return 0
     running "$name" || break
     sleep 2
   done
@@ -120,7 +120,7 @@ wait_for_log() {
   tail -n 20 "/var/log/posthog/$name.log" >&2
   return 1
 }
-# The PersonHog services the ingestion processors write persons through, as in docker-compose.hobby.yml.
+# The PersonHog services that persons are written and deleted through, as in docker-compose.hobby.yml.
 start_personhog_leader_path() {
   local tables=(PERSON_TABLE=posthog_person PERSON_DISTINCT_ID_TABLE=posthog_persondistinctid
       FF_HASH_KEY_OVERRIDE_TABLE=posthog_featureflaghashkeyoverride LIFECYCLE_OP_TABLE=lifecycle_op
@@ -153,7 +153,6 @@ start_personhog_leader_path() {
   launch personhog-changelog-relay env "${etcd[@]}" KAFKA_HOSTS=localhost:9092 OUTPUT_KAFKA_HOSTS=localhost:9092 \
       METRICS_PORT=9111 RUST_LOG=info rust/target/debug/personhog-changelog-relay
   wait_for personhog-router-leader http://localhost:9104/_readiness || return 1
-  # A processor that handles a batch before the leader owns its partition exits, and nothing here restarts it.
   wait_for_log personhog-leader "partition warmed"
 }
 # One Rust consumer per topic feeds one Node processor per pipeline, as in docker-compose.hobby.yml.
@@ -164,12 +163,12 @@ launch_consumer() {
       WORKER_ADDRESSES="http://127.0.0.1:$processor_port" INGESTION_WORKER_GRPC_PORT_OFFSET=100 BIND_PORT="$port" \
       CONSUMER_PARTITION_BUDGET_EVENTS=10000 CONSUMER_PARTITION_BUDGET_BYTES=33554432 \
       CONSUMER_IN_FLIGHT_EVENTS=100000 CONSUMER_IN_FLIGHT_BYTES=67108864 rust/target/debug/ingestion-consumer
+  wait_for "$name" "http://localhost:$port/_readiness"
 }
 start_ingestion() {
-  # Without the leader path Django keeps its default person write path, here and on its next start.
-  if ! start_personhog_leader_path; then
-    rm -f "$LEADER_WRITE_PATH_MARK"
-    unset PERSONHOG_WRITE_PATH PERSONHOG_LIFECYCLE_ADDR
+  # A processor that handles a batch before the leader owns its partition exits, and nothing here restarts it.
+  if [ "${PERSONHOG_READY:-}" != 1 ]; then
+    echo "ingestion was not started, because personhog did not start." >&2
     return 1
   fi
   launch ingestion-analytics-processor env PLUGIN_SERVER_MODE=ingestion-api INGESTION_PIPELINE=analytics \
@@ -186,12 +185,13 @@ start_ingestion() {
   wait_for ingestion-heatmaps-processor http://localhost:6747/_health || return 1
   wait_for ingestion-clientwarnings-processor http://localhost:6748/_health || return 1
   wait_for ingestion-ai http://localhost:6749/_health || return 1
-  launch_consumer ingestion-analytics-main-consumer events_plugin_ingestion clickhouse-ingestion 6739 3321
+  launch_consumer ingestion-analytics-main-consumer events_plugin_ingestion clickhouse-ingestion 6739 3321 \
+      || return 1
   launch_consumer ingestion-analytics-historical-consumer events_plugin_ingestion_historical \
-      clickhouse-ingestion-historical 6739 3322
+      clickhouse-ingestion-historical 6739 3322 || return 1
   launch_consumer ingestion-analytics-overflow-consumer events_plugin_ingestion_overflow \
-      clickhouse-ingestion-overflow 6739 3323
-  launch_consumer ingestion-heatmaps-consumer heatmaps_ingestion heatmaps_ingestion 6747 3324
+      clickhouse-ingestion-overflow 6739 3323 || return 1
+  launch_consumer ingestion-heatmaps-consumer heatmaps_ingestion heatmaps_ingestion 6747 3324 || return 1
   launch_consumer ingestion-clientwarnings-consumer ingestion-clientwarnings-main-1 ingestion-clientwarnings-main \
       6748 3325
 }
@@ -214,21 +214,13 @@ start_web() {
 
 migrate() { posthog-test-services start && load_env && ./bin/migrate; }
 start() {
-  local wanted=" personhog web $* "
+  # The PersonHog leader writes its changelog to Kafka, so Kafka always starts.
+  local wanted=" kafka personhog web $* "
   [ "${1:-}" = "--all" ] && wanted=" $SERVICES "
-  case "$wanted" in *" capture "*|*" plugins "*|*" ingestion "*) wanted="$wanted kafka " ;; esac
   for name in $wanted; do
     case " $SERVICES " in *" $name "*) ;; *) echo "unknown service: $name (services: $SERVICES)" >&2; return 2 ;; esac
   done
   posthog-test-services start || return 1
-  # Django reads its person write path at start, so it cannot already be running when ingestion first starts.
-  case "$wanted" in *" ingestion "*)
-    if [ ! -e "$LEADER_WRITE_PATH_MARK" ] && { running web || running worker; }; then
-      echo "Run 'posthog-app stop' first: web and worker must start after ingestion to delete persons through it." >&2
-      return 1
-    fi
-    touch "$LEADER_WRITE_PATH_MARK" ;;
-  esac
   load_env
   if ! ./bin/migrate-check > /dev/null 2>&1; then
     echo "Applying the database migrations. Log: /var/log/posthog/migrate.log"
@@ -252,9 +244,8 @@ stop() {
     pid=$(cat "/var/run/posthog/$name.pid")
     for _ in $(seq 1 30); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 1; done
     kill -KILL -- "-$pid" 2>/dev/null
-    rm -f "/var/run/posthog/$name.pid"
+    rm -f "/var/run/posthog/$name.pid" "/var/run/posthog/$name.logstart"
   done
-  rm -f "$LEADER_WRITE_PATH_MARK"
   return 0
 }
 status() {
