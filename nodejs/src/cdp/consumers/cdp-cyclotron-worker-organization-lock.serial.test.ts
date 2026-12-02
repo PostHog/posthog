@@ -6,6 +6,7 @@ import { register } from 'prom-client'
 
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
+import { logger } from '~/common/utils/logger'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 
@@ -88,6 +89,7 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
     })
 
     afterEach(async () => {
+        jest.restoreAllMocks()
         await closeHub(hub)
     })
 
@@ -117,11 +119,15 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         const skippedBefore = await skippedCount()
         const onePoolHub = await createHub({ POSTGRES_CONNECTION_POOL_SIZE: 1 })
         const worker = new CdpCyclotronWorker(
-            { ...onePoolHub, HOG_INVOCATION_RESULTS_ENABLED: true, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
+            {
+                ...onePoolHub,
+                HOG_INVOCATION_RESULTS_ENABLED: true,
+                CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow',
+                CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: 60_000,
+            },
             createCdpConsumerDeps(onePoolHub),
             createMockJobQueue()
         )
-        worker.organizationAdmission = createOrganizationAdmission('shadow', onePoolHub.postgres, 60_000)
         const lockHolder = await lockOrganizationTable('30s')
 
         const results = []
@@ -151,6 +157,7 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
 
     it('ends a team query of the count that waits on the lock past its statement timeout, and counts again later', async () => {
         const admission = createOrganizationAdmission('shadow', hub.postgres, 200)
+        const warn = jest.spyOn(logger, 'warn')
         const countBefore = await deactivatedWorkCount()
         const lockHolder = await lockOrganizationTable('15s')
 
@@ -158,7 +165,6 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         let waitingWhenSettled = -1
         try {
             admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
-            await waitForTeamQueryOnLock()
             await admission.settled()
             lockHeldWhenSettled = await isAlive(lockHolder)
             waitingWhenSettled = await teamQueriesWaitingOnLock()
@@ -170,6 +176,9 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
         await admission.settled()
 
+        expect(warn.mock.calls.map(([, , details]) => String((details as { error?: unknown })?.error))).toContain(
+            'error: canceling statement due to statement timeout'
+        )
         expect(lockHeldWhenSettled).toBe(true)
         expect(waitingWhenSettled).toEqual(0)
         expect(countWhileLocked).toEqual(0)

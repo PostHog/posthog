@@ -45,7 +45,12 @@ export type TeamWork = { team: Team; hogFunctions: HogFunctionType[]; hogFlows: 
 
 export type CdpConsumerBaseConfig = CdpCoreServicesConfig &
     Pick<CommonConfig, 'KAFKA_CLIENT_RACK'> &
-    Pick<CdpConfig, 'CDP_OVERFLOW_QUEUE_ENABLED' | 'CDP_DEACTIVATED_ORGANIZATIONS_MODE'>
+    Pick<
+        CdpConfig,
+        | 'CDP_OVERFLOW_QUEUE_ENABLED'
+        | 'CDP_DEACTIVATED_ORGANIZATIONS_MODE'
+        | 'CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS'
+    >
 
 export interface CdpConsumerBaseDeps extends CdpCoreServicesDeps {
     geoipService: GeoIPService
@@ -129,7 +134,8 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         this.pluginDestinationExecutorService = new LegacyPluginExecutorService(deps.postgres, deps.geoipService)
         this.organizationAdmission = createOrganizationAdmission(
             config.CDP_DEACTIVATED_ORGANIZATIONS_MODE,
-            deps.postgres
+            deps.postgres,
+            config.CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS
         )
     }
 

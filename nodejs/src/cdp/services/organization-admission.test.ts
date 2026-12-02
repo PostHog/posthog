@@ -1,23 +1,30 @@
 import { AddressInfo, Socket, createConnection, createServer } from 'net'
 import { register } from 'prom-client'
 
+import { defaultConfig } from '~/common/config/config'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 
 import { Hub } from '../../types'
-import { OrganizationAdmission } from './organization-admission'
+import { OrganizationAdmission, createOrganizationAdmission } from './organization-admission'
 
-type StallingProxy = { url: string; stall: () => void; resume: () => void; close: () => Promise<void> }
+type StallingProxy = { url: string; stall: () => Promise<void>; resume: () => void; close: () => Promise<void> }
 
 const startStallingProxy = async (databaseUrl: string): Promise<StallingProxy> => {
     const target = new URL(databaseUrl)
     const sockets: Socket[] = []
     let stalled = false
+    let requestWhileStalled: (() => void) | undefined
     const server = createServer((downstream) => {
         const upstream = createConnection(Number(target.port || 5432), target.hostname)
         sockets.push(downstream, upstream)
-        downstream.on('data', (chunk) => upstream.write(chunk))
+        downstream.on('data', (chunk) => {
+            upstream.write(chunk)
+            if (stalled) {
+                requestWhileStalled?.()
+            }
+        })
         upstream.on('data', (chunk) => {
             if (!stalled) {
                 downstream.write(chunk)
@@ -36,6 +43,9 @@ const startStallingProxy = async (databaseUrl: string): Promise<StallingProxy> =
         url: url.toString(),
         stall: () => {
             stalled = true
+            return new Promise<void>((resolve) => {
+                requestWhileStalled = resolve
+            })
         },
         resume: () => {
             stalled = false
@@ -60,7 +70,20 @@ describe('OrganizationAdmission', () => {
     })
 
     afterEach(async () => {
+        jest.useRealTimers()
+        jest.restoreAllMocks()
         await closeHub(hub)
+    })
+
+    it('issues no organization lookup in off mode', async () => {
+        const { team } = await createTestTeamFixture(hub.postgres)
+        const connect = jest.spyOn(hub.postgres, 'connect')
+        const admission = createOrganizationAdmission('off', hub.postgres)
+
+        admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
+        await admission.settled()
+
+        expect(connect).not.toHaveBeenCalled()
     })
 
     it('gives up on a lookup whose connection stops answering, and counts again on a new connection', async () => {
@@ -88,13 +111,21 @@ describe('OrganizationAdmission', () => {
             admission.count([warmTeam.id], (teamId) => teamId, 'hog_function_dispatch')
             await admission.settled()
 
-            proxy.stall()
+            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
+            const requestArrived = proxy.stall()
             admission.count([laterTeam.id], (teamId) => teamId, 'hog_function_dispatch')
-            settledWhileStalled = await Promise.race([
-                admission.settled().then(() => true),
-                new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000)),
-            ])
+            await jest.advanceTimersByTimeAsync(defaultConfig.LAZY_LOADER_DEFAULT_BUFFER_MS)
+            await requestArrived
+            let settled = false
+            void admission.settled().then(() => {
+                settled = true
+            })
+            for (let step = 0; step < 50 && !settled; step++) {
+                await jest.advanceTimersByTimeAsync(100)
+            }
+            settledWhileStalled = settled
             countWhileStalled = (await deactivatedWorkCount()) - countBefore
+            jest.useRealTimers()
 
             proxy.resume()
             admission.count([laterTeam.id], (teamId) => teamId, 'hog_function_dispatch')

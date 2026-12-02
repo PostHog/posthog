@@ -702,14 +702,18 @@ describe('CdpCyclotronWorker', () => {
                 return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
             }
 
-            const results = await worker.processInvocations([queuedFor(fn), queuedFor(fn), queuedFor(activeFn)])
+            const invocations = [queuedFor(fn), queuedFor(fn), queuedFor(activeFn)]
+            const results = await worker.processInvocations(invocations)
             await worker.organizationAdmission.settled()
 
-            expect(results.map((x) => [x.invocation.functionId, x.finished, x.error])).toEqual([
-                [fn.id, true, undefined],
-                [fn.id, true, undefined],
-                [activeFn.id, true, undefined],
-            ])
+            const outcomeById = (id: string): unknown[] | undefined =>
+                results
+                    .filter((x) => x.invocation.id === id)
+                    .map((x) => [x.invocation.functionId, x.finished, x.error])[0]
+            expect(results).toHaveLength(3)
+            invocations.forEach((invocation) =>
+                expect(outcomeById(invocation.id)).toEqual([invocation.functionId, true, undefined])
+            )
             expect((await deactivatedWorkCount()) - countBefore).toEqual(2)
         })
 
