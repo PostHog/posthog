@@ -586,6 +586,8 @@ rules:
                               |WizardWorker
                               |WorkflowIdea
                               |WorkflowImport
+                              |EmailInbox
+                              |ReceivedEmail
                               |WorkflowProposal
                           )$
                 - focus-metavariable: $SINK
@@ -1148,6 +1150,8 @@ rules:
                         |WizardWorker
                         |WorkflowIdea
                         |WorkflowImport
+                        |EmailInbox
+                        |ReceivedEmail
                         |WorkflowProposal
                     )$
           # Exclude when team filter is present
