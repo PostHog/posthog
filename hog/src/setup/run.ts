@@ -1,8 +1,6 @@
 import { join } from 'node:path'
 
 import type { Context } from '@/core/context'
-import { HogError } from '@/core/errors'
-import { isTransient } from '@/posthog/api'
 
 import { AGENTS_FILE, blockStage } from './agents-md'
 import { productLabel, type ProductId } from './products'
@@ -15,7 +13,7 @@ import { project } from './steps/03-project'
 import { agentsMd } from './steps/04-agents-md'
 import { install } from './steps/05-install'
 import { review } from './steps/06-review'
-import { countedEvents, countEvents, eventsContext, failedEvents, verify } from './steps/07-verify'
+import { countedEvents, countEvents, countFailed, eventsContext, failedEvents, verify } from './steps/07-verify'
 import { products } from './steps/08-products'
 import { mcp } from './steps/09-mcp'
 import { connected } from './steps/10-connected'
@@ -62,8 +60,7 @@ async function recentEvents(run: SetupRun): Promise<EventsContext | undefined> {
     const events = eventsContext(Math.max(state.startedAt, run.ctx.runtime.now() - SUMMARY_EVENTS_WINDOW_MS))
     return countEvents(run, events, SUMMARY_QUERY_TIMEOUT_MS).then(
         (count) => countedEvents(events, count),
-        (error: unknown) =>
-            error instanceof HogError && isTransient(error) ? failedEvents(events, error.message) : events
+        (error: unknown) => (countFailed(error) ? failedEvents(events, error.message) : events)
     )
 }
 

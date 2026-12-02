@@ -13,6 +13,7 @@ import { SETUP_COMMAND } from '../state'
 const CLOCK_SKEW = 'interval 1 day'
 
 const CountSchema = z.number().or(z.string().regex(/^\d+$/).transform(Number))
+const UNREADABLE_COUNT = 'events_count_unreadable'
 
 export function eventsContext(startedAt: number): EventsContext {
     const since = new Date(startedAt).toISOString()
@@ -31,7 +32,15 @@ export function failedEvents({ since, query }: EventsContext, error: string): Ev
 
 export async function countEvents(run: SetupRun, events: EventsContext, timeoutMs?: number): Promise<number> {
     const response = await runHogQL(await run.api(), events.query, { timeoutMs, refresh: 'force_blocking' })
-    return CountSchema.catch(0).parse(response.results[0]?.[0])
+    const count = CountSchema.safeParse(response.results[0]?.[0])
+    if (!count.success) {
+        throw new HogError(UNREADABLE_COUNT, "PostHog's answer to the event count had no count in it.")
+    }
+    return count.data
+}
+
+export function countFailed(error: unknown): error is HogError {
+    return error instanceof HogError && (isTransient(error) || error.code === UNREADABLE_COUNT)
 }
 
 // Long enough for an app that just started to send its first event, short enough that the agent
@@ -52,7 +61,7 @@ async function waitForEvents(run: SetupRun, events: EventsContext): Promise<Even
         try {
             answered = countedEvents(events, await countEvents(run, events, timeoutMs))
         } catch (error) {
-            if (!(error instanceof HogError) || !isTransient(error)) {
+            if (!countFailed(error)) {
                 throw error
             }
 

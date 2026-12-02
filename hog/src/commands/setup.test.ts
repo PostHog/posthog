@@ -531,6 +531,11 @@ describe('hog setup', () => {
             () => ({ status: 503, body: { detail: 'Service unavailable.' } }),
             'PostHog answered with HTTP 503.',
         ],
+        [
+            'gets an answer without a count',
+            () => ({ status: 200, body: { results: [] } }),
+            "PostHog's answer to the event count had no count in it.",
+        ],
     ])(
         'an event count that %s is reported as a failed check, not as zero events',
         async (_name, queryFailure, error) => {
