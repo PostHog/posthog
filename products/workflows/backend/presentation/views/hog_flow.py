@@ -208,7 +208,6 @@ from products.workflows.backend.facade.broadcast_conversion import (
 )
 from products.workflows.backend.facade.content import DRAFT_CONTENT_FIELDS, deep_merge, snapshot_content
 from products.workflows.backend.facade.contracts import (
-    EMAIL_FROM_CODE_FLAG,
     EmailDesignRenderFailed,
     EmailDesignRenderingNotConfigured,
     StaffPausedError,
@@ -420,6 +419,7 @@ from products.workflows.backend.presentation.views.hog_flow_fields import (
     HOG_FLOW_VARIABLES_MAX_BYTES,
     HogFlowActionTypeField,
     HogFlowConditionFiltersSerializer,
+    HogFlowFiltersSerializer,
     HogFlowMaskingSerializer,
     HogFlowVariableSerializer,
 )
@@ -466,17 +466,6 @@ def cohort_conditions_rolled_out(user: Any, organization_id: str) -> bool:
 LISTED_ORIGIN_PRODUCTS: list[str] = [
     origin for origin in HogFlowOriginProduct.values if origin != HogFlowOriginProduct.TRANSACTIONAL_EMAIL_KEYS
 ]
-
-
-def _code_sends_rolled_out(team: Any) -> bool:
-    organization_id = str(team.organization_id)
-    return feature_enabled_or_false(
-        EMAIL_FROM_CODE_FLAG,
-        str(team.uuid),
-        groups={"organization": organization_id},
-        group_properties={"organization": {"id": organization_id}},
-        send_feature_flag_events=False,
-    )
 
 
 def _authored_condition(condition: Optional[dict]) -> Optional[dict]:
@@ -1800,7 +1789,7 @@ _HOG_FLOW_WAIT_UNTIL_EVENT_SCHEMA = {
     "type": "object",
     "properties": {
         "filters": {
-            "anyOf": [{"$ref": "#/components/schemas/HogFunctionFilters"}, {"type": "null"}],
+            "anyOf": [{"$ref": "#/components/schemas/HogFlowFilters"}, {"type": "null"}],
             "description": (
                 "Event/action filters; the workflow wakes when a matching event fires. Must target "
                 "at least one event or action (entries targeting neither are dropped)."
@@ -1837,7 +1826,7 @@ HOG_FLOW_ACTION_CONFIG_SCHEMA = {
                     ),
                     "properties": {
                         "filters": {
-                            "anyOf": [{"$ref": "#/components/schemas/HogFunctionFilters"}, {"type": "null"}],
+                            "anyOf": [{"$ref": "#/components/schemas/HogFlowFilters"}, {"type": "null"}],
                             "description": "Property conditions, e.g. {properties: [{key, value, operator, type}]}.",
                         },
                         "name": {"type": "string", "description": "Optional display name."},
@@ -1882,7 +1871,7 @@ class HogFlowActionSerializer(serializers.Serializer):
     )
     created_at = serializers.IntegerField(required=False, help_text="Created at (epoch ms). Frontend-managed.")
     updated_at = serializers.IntegerField(required=False, help_text="Updated at (epoch ms). Frontend-managed.")
-    filters = HogFunctionFiltersSerializer(
+    filters = HogFlowFiltersSerializer(
         required=False, default=None, allow_null=True, help_text="Property filters gating this action."
     )
     type = HogFlowActionTypeField(
@@ -2931,7 +2920,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                 raise serializers.ValidationError({"config": f"delay_until.expression could not be read as SQL: {e}"})
 
 
-@extend_schema_field(HogFunctionFiltersSerializer)
+@extend_schema_field(HogFlowFiltersSerializer)
 class HogFlowConversionEventFiltersField(serializers.JSONField):
     # Schema-typed as HogFunctionFilters for codegen, but runtime-lenient: drafts may hold invalid
     # filters, and HogFlowSerializer.validate compiles/validates these with draft leniency.
@@ -6455,7 +6444,7 @@ class HogFlowViewSet(
             team_id=self.team_id,
             function_kind="hog_flow",
             function_id=str(hog_flow.id),
-            payload={**serializer.data, "replay_code_sends": _code_sends_rolled_out(self.team)},
+            payload={**serializer.data, "replay_code_sends": True},
         )
 
         if res.status_code != 200:

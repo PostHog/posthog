@@ -1,3 +1,5 @@
+import './SankeyLoading.css'
+
 import { SkeletonSvg } from '../../ChartFrameSkeleton'
 
 // Bands from one source node on the left to three target nodes on the right.
@@ -9,7 +11,7 @@ const BANDS = [
 
 export function SankeyLoading(): JSX.Element {
     return (
-        <div className="flex min-h-0 flex-1" aria-busy="true">
+        <div className="SankeyLoading" aria-busy="true">
             <SkeletonSvg viewBox="0 0 300 100">
                 <rect x="0" y="10" width="8" height="80" fill="currentColor" />
                 {BANDS.map((band) => (

@@ -40,7 +40,7 @@ export default defineCommand({
     async run({ options, ctx }): Promise<(Omit<Release, 'id'> & { id: string | null }) | null> {
         const settings = await readOptions(options, ctx)
         const fields = await releaseFields(ctx, settings)
-        const resolved = resolveJsRelease(fields, ctx.runtime.env, ctx.runtime.cwd(), [])
+        const resolved = resolveJsRelease(fields, ctx.runtime, ctx.runtime.cwd(), [])
         if (!resolved) {
             return null
         }

@@ -286,6 +286,13 @@ PostgresErrors = {
         '"postgres.<project-ref>"). Update the username to the pooler username shown in your '
         "Supabase dashboard and try again."
     ),
+    # Supavisor refuses a user (the part before the project ref) or database name that is empty,
+    # longer than 63 bytes, or not printable, which usually means a connection string was pasted
+    # into one of those fields.
+    "Invalid format for user or db_name": (
+        "Your connection pooler rejected the user or database name. Enter only the pooler user, such as "
+        "<role>.<project-ref>, and the database name, such as postgres."
+    ),
     # Some multi-tenant Postgres providers route connections by TLS SNI and reject one that
     # carries none, naming the hostname to use instead: "FATAL: this server requires connecting
     # via <hostname>". SNI is only sent when the configured host is a hostname, so this fires
