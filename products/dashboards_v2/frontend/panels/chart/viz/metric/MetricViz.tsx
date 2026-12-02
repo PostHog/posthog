@@ -1,3 +1,5 @@
+import './MetricViz.css'
+
 import { useResolvedChartTheme } from '@posthog/quill-charts'
 import { Metric, MetricDelta, MetricSparkline, MetricSubtitle, MetricValue } from '@posthog/quill-components/metric'
 
@@ -18,7 +20,7 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
     const first = frames.slice(0, 1)
     const latest = latestValue(first)
     if (latest === null) {
-        return <span className="text-2xl font-semibold">-</span>
+        return <span className="MetricViz__empty">-</span>
     }
     const { labels, series } = timeSeriesFromFrames(first)
     const data = series[0]?.data.filter(Number.isFinite) ?? []
@@ -32,15 +34,15 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
             theme={theme}
             sparklineFill
             // The tile already pads its content, so the card's own padding would inset the number past the title.
-            className="flex min-h-0 w-full flex-1 flex-col px-0"
+            className="MetricViz px-0"
         >
             {/* The change wraps under the value when both do not fit, so a narrow tile cuts the value off last. */}
-            <div className="flex flex-wrap items-center gap-x-2">
+            <div className="MetricViz__headline">
                 <MetricValue />
                 {trend && <MetricDelta />}
             </div>
-            {trend && <MetricSubtitle className="mt-1" />}
-            {trend && <MetricSparkline className="mt-2 min-h-0 flex-1" />}
+            {trend && <MetricSubtitle className="MetricViz__subtitle" />}
+            {trend && <MetricSparkline className="MetricViz__sparkline" />}
         </Metric>
     )
 }

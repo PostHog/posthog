@@ -137,10 +137,12 @@ export function TodayRail(): JSX.Element {
                 // eslint-disable-next-line react/forbid-dom-props
                 style={{ width: TODAY_RAIL_WIDTH }}
             >
+                {/* overflow-hidden clips the first tile's 2px focus ring at the top edge. The matched negative margin
+                    and padding make room for the ring and keep the content height that the fit count measures. */}
                 <div
                     ref={paneListRef}
                     className={cn(
-                        'flex min-h-0 w-full flex-1 flex-col items-center gap-3 overflow-hidden',
+                        'flex min-h-0 w-full flex-1 flex-col items-center gap-3 overflow-hidden -mt-0.5 pt-0.5',
                         TODAY_RAIL_SHORT_STACK_CLASS
                     )}
                 >

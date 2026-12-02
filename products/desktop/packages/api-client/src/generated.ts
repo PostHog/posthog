@@ -5521,6 +5521,12 @@ export namespace Schemas {
      */
     export type BucketingIdentifierEnum = "distinct_id" | "device_id";
     /**
+     * * `add` - add
+     * * `remove` - remove
+     * * `set` - set
+     */
+    export type BulkUpdateTagsActionEnum = "add" | "remove" | "set";
+    /**
      * * `zip` - zip
      */
     export type BundleFormatEnum = "zip";
@@ -13059,7 +13065,7 @@ export namespace Schemas {
         | "person-updates"
         | "data-warehouse-table"
         | "data-warehouse-view";
-    export type HogFunctionFilters = Partial<{
+    export type HogFlowFilters = Partial<{
         source: HogFunctionFiltersSourceEnum & unknown;
         actions: Array<Record<string, unknown>>;
         events: Array<Record<string, unknown>>;
@@ -13075,7 +13081,7 @@ export namespace Schemas {
         /**
          * Event/action filters for this conversion event, same shape as trigger filters: {events: [{id, name, type: 'events', properties?: [<cond>]}], actions?: [...], properties?: [<cond>]}. bytecode is compiled server-side.
          */
-        filters: HogFunctionFilters;
+        filters: HogFlowFilters;
     };
     export type HogFlowConversion = Partial<{
         filters: Array<Record<string, unknown>>;
@@ -13169,7 +13175,7 @@ export namespace Schemas {
         on_error?: (OnErrorEnum | NullEnum) | undefined;
         created_at?: number | undefined;
         updated_at?: number | undefined;
-        filters?: (HogFunctionFilters | null) | undefined;
+        filters?: (HogFlowFilters | null) | undefined;
         /**
          * One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
          *
@@ -13201,7 +13207,7 @@ export namespace Schemas {
                             /**
                              * Property conditions, e.g. {properties: [{key, value, operator, type}]}.
                              */
-                            filters: HogFunctionFilters | null;
+                            filters: HogFlowFilters | null;
                             /**
                              * Optional display name.
                              */
@@ -13217,7 +13223,7 @@ export namespace Schemas {
                                 /**
                                  * Event/action filters; the workflow wakes when a matching event fires. Must target at least one event or action (entries targeting neither are dropped).
                                  */
-                                filters: HogFunctionFilters | null;
+                                filters: HogFlowFilters | null;
                                 /**
                                  * Optional display name.
                                  */
@@ -17682,6 +17688,7 @@ export namespace Schemas {
         sla_due_at: string | null;
         snoozed_until: string | null;
         tags: Array<string>;
+        tags_mode: BulkUpdateTagsActionEnum & unknown;
     }>;
     export type PatchedUser = Partial<{
         date_joined: string;
@@ -19760,6 +19767,7 @@ export namespace Schemas {
         sla_due_at: string | null;
         snoozed_until: string | null;
         tags: Array<string>;
+        tags_mode: BulkUpdateTagsActionEnum & unknown;
     }>;
     export type UserGithubLogin = {
         /**

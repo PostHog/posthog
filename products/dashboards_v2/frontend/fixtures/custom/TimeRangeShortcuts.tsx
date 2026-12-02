@@ -1,7 +1,7 @@
 
 import { ToggleGroup, ToggleGroupItem } from '@posthog/quill'
 
-import { useTimeFilter } from '../../filters/filtersContext'
+import { useTimeFilter } from '../../filters/time/timeFilterSpec'
 
 const SHORTCUTS = [
     { from: 'now-24h', label: 'Today' },

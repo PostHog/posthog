@@ -70,6 +70,22 @@ LATEST_COMPLETED_RUN_FAILED = (
     f"argMaxIf(conclusion IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL}), {LATEST_RUN_ORDER}, status = 'completed')"
 )
 
+
+def run_pending_expr(status: str, stopped_reporting: str) -> str:
+    """True while a run can still report an outcome: it has not completed and has not stopped reporting
+    (``STOPPED_REPORTING_SQL`` in ``logic/views/workflow_runs.py``)."""
+    return f"(({status} IS NULL OR {status} != 'completed') AND NOT ifNull({stopped_reporting}, 0))"
+
+
+# argMax skips a NULL argument, so one argMax per column can mix runs. This never-NULL value is the newest run's.
+LATEST_RUN_VERDICT = f"""ifNull(argMax(multiIf(
+    {SUCCESSFUL_RUN_CONDITION}, 'success',
+    {FAILED_RUN_CONDITION}, 'failure',
+    {run_pending_expr("status", "stopped_reporting")}, 'pending',
+    'inconclusive'
+), run_started_at), 'pending')"""
+
+
 # Absorbs the offset between the window's timezone and the UTC strings the source lands.
 _DATE_FLOOR_SLACK = timedelta(days=1)
 
