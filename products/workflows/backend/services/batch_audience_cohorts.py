@@ -67,36 +67,44 @@ def find_realtime_behavioral_cohort(project_id: int, cohort_ids: list[int | str]
     return None
 
 
-def reject_excluded_cohort_without_members(project_id: int, prop_group: PropertyGroup) -> None:
-    """Refuse an audience that excludes a cohort whose members are not complete yet.
+def reject_cohorts_without_members(project_id: int, prop_group: PropertyGroup) -> None:
+    """Refuse an audience that reads a cohort whose members are not complete yet.
 
-    Cohort expansion turns an included person-property cohort into its own conditions, so it matches
-    before any calculation. An excluded one stays a NOT IN over the stored members: none before a dynamic
-    cohort's first calculation, and a partial list while an upload matches or after it fails, so the send
-    would reach the people it must leave out.
+    An excluded cohort stays a NOT IN over the stored members: none before a dynamic cohort's first calculation,
+    and a partial list while an upload matches or after it fails, so the send would reach the people it must leave
+    out. An included person-property cohort expands into its own conditions before its first calculation, unless
+    those conditions read differently as property filters. Then it stays a reference to members it does not have
+    yet, and the reference hides its exclusions from this check.
     """
     for prop in prop_group.flat:
-        excluded = prop.negation or prop.operator == PropertyOperator.NOT_IN.value
-        if (
-            prop.type not in ("cohort", "static-cohort", "precalculated-cohort")
-            or not excluded
-            or not isinstance(prop.value, str | int)
+        if prop.type not in ("cohort", "static-cohort", "precalculated-cohort") or not isinstance(
+            prop.value, str | int
         ):
             continue
         cohort = Cohort.objects.filter(pk=prop.value, team__project_id=project_id, deleted=False).first()
         if cohort is None:
             continue
-        if cohort.is_static and (cohort.is_calculating or cohort.errors_calculating > 0):
+        excluded = prop.negation or prop.operator == PropertyOperator.NOT_IN.value
+        if excluded and cohort.is_static and (cohort.is_calculating or cohort.errors_calculating > 0):
             raise exceptions.ValidationError(
                 {
                     "filters": f"Can't exclude cohort {cohort.pk} until its uploaded list has matched everyone. "
                     "Wait for the upload to finish, or upload the list again if it failed."
                 }
             )
-        if not cohort.is_static and cohort.last_calculation is None:
+        if cohort.is_static or cohort.last_calculation is not None:
+            continue
+        if excluded:
             raise exceptions.ValidationError(
                 {
                     "filters": f"Can't exclude cohort {cohort.pk} until it has calculated who's in it. "
+                    "Try again when its calculation finishes."
+                }
+            )
+        if prop.type == "cohort" and not _filters_on_behavior(cohort):
+            raise exceptions.ValidationError(
+                {
+                    "filters": f"Can't send to cohort {cohort.pk} until it has calculated who's in it. "
                     "Try again when its calculation finishes."
                 }
             )

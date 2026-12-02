@@ -26,6 +26,8 @@ _ON = datetime(2026, 1, 1, tzinfo=UTC)
 _SUBSCRIBED = {"key": "subscribed", "type": "person", "value": ["true"], "operator": "exact"}
 _PAID = {"key": "plan", "type": "person", "value": ["paid"], "operator": "exact"}
 _FREE = {"key": "plan", "type": "person", "value": ["free"], "operator": "exact"}
+_BETA_FLAG = {"key": "beta", "type": "flag", "value": "true", "operator": "exact"}
+_NOT_CALCULATED = "until it has calculated who's in it"
 
 
 def _uuid(index: int) -> str:
@@ -142,33 +144,37 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("plain_conditions", [{"type": "AND", "values": [_PAID]}], False, [2]),
             (
                 "negated_condition",
                 [{"type": "AND", "values": [_SUBSCRIBED, {**_FREE, "negation": True}]}],
                 False,
-                [],
+                _NOT_CALCULATED,
             ),
-            ("empty_group", [{"type": "AND", "values": [_PAID]}, {"type": "AND", "values": []}], False, []),
-            ("empty_value_list", [{"type": "AND", "values": [{**_PAID, "value": []}]}], False, []),
+            (
+                "empty_group",
+                [{"type": "AND", "values": [_PAID]}, {"type": "AND", "values": []}],
+                False,
+                _NOT_CALCULATED,
+            ),
+            ("empty_value_list", [{"type": "AND", "values": [{**_PAID, "value": []}]}], False, _NOT_CALCULATED),
             (
                 "is_set_with_empty_value_list",
                 [{"type": "AND", "values": [{"key": "plan", "type": "person", "value": [], "operator": "is_set"}]}],
                 False,
-                [],
+                _NOT_CALCULATED,
             ),
-            ("filters_out_test_accounts", [{"type": "AND", "values": [_SUBSCRIBED]}], True, []),
+            ("filters_out_test_accounts", [{"type": "AND", "values": [_SUBSCRIBED]}], True, _NOT_CALCULATED),
+            (
+                "flag_condition_beside_a_negated_one",
+                [{"type": "AND", "values": [{**_FREE, "negation": True}, _BETA_FLAG]}],
+                False,
+                "Feature flags can't be used",
+            ),
         ]
     )
-    def test_an_uncalculated_cohort_never_reaches_people_its_conditions_exclude(
-        self, _name, cohort_groups, filter_test_accounts, expected_indices
+    def test_an_uncalculated_cohort_whose_conditions_cannot_inline_is_refused_until_it_calculates(
+        self, _name, cohort_groups, filter_test_accounts, expected_rejection
     ):
-        self.team.test_account_filters = [{**_FREE, "operator": "is_not"}]
-        self.team.save()
-        for index, plan in [(1, "free"), (2, "paid"), (3, None)]:
-            properties = {"subscribed": "true", **({"plan": plan} if plan else {})}
-            _create_person(team=self.team, distinct_ids=[f"user-{index}"], uuid=_uuid(index), properties=properties)
-        flush_persons_and_events()
         cohort = Cohort.objects.create(
             team=self.team,
             name="Plans",
@@ -179,15 +185,20 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         )
         filters = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk, "operator": "in"}]}
 
-        snapshot = get_batch_audience_person_ids_snapshot(
-            self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
-        )
-        preview = get_audience_size(
-            team_id=self.team.pk, filters=filters, group_type_index=None, dedupe_key=None, sends_email=False
-        )
+        def snapshot() -> list[str]:
+            return get_batch_audience_person_ids_snapshot(
+                self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
+            )
 
-        assert snapshot == [_uuid(i) for i in expected_indices]
-        assert preview.affected == len(expected_indices)
+        def preview() -> int:
+            return get_audience_size(
+                team_id=self.team.pk, filters=filters, group_type_index=None, dedupe_key=None, sends_email=False
+            ).affected
+
+        with self.assertRaisesMessage(ValidationError, expected_rejection):
+            snapshot()
+        with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
+            preview()
 
     @parameterized.expand(
         [

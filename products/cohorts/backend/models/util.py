@@ -1092,11 +1092,9 @@ def simplified_cohort_filter_properties(
     The filters a query reads to match a cohort.
 
     A dynamic cohort that has never calculated expands into its own conditions, so it matches before its first
-    calculation, but only when a property filter reads those conditions the way the cohort calculation does.
-    Every other cohort stays a reference to its membership.
-
-    The cohort calculation passes `for_cohort_calculation`, because it reads negation, empty groups and test-account
-    filters itself, and a reference to a child cohort that never calculated would read no members.
+    calculation, but only when property filters read those conditions the way the cohort calculation does.
+    Every other cohort stays a reference to its members. The cohort calculation expands with
+    `for_cohort_calculation`, because it reads negation and empty groups itself.
     """
     if cohort.is_static:
         return _cohort_reference(cohort, "static-cohort", is_negated)
@@ -1122,7 +1120,6 @@ def _calculation_filter_properties(cohort: Cohort, team: Team, is_negated: bool)
         if prop.type == "behavioral" or (prop.type == "cohort" and is_negated):
             return _cohort_reference(cohort, "cohort", is_negated)
         if prop.type == "cohort":
-            # Cohort creation rejects a cycle, so this recursion ends.
             return expand_cohort_properties(
                 parse_property_group_data(cohort.properties.to_dict()), team, for_cohort_calculation=True
             )
