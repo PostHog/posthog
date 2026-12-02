@@ -1,9 +1,10 @@
 import './InviteModal.scss'
 
 import { useActions, useValues } from 'kea'
+import { Suspense } from 'react'
 
 import { IconPlus, IconTrash } from '@posthog/icons'
-import { LemonInput, LemonSelect, LemonTextArea, Link } from '@posthog/lemon-ui'
+import { LemonInput, LemonSelect, LemonSkeleton, LemonTextArea, Link } from '@posthog/lemon-ui'
 
 import { useRestrictedArea } from 'lib/components/RestrictedArea'
 import { RestrictionScope } from 'lib/components/RestrictedArea'
@@ -16,6 +17,7 @@ import { inviteLogic } from 'lib/logic/inviteLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { organizationMembershipLevelIntegers } from 'lib/utils/permissioning'
+import { lazyWithRetry } from 'lib/utils/retryImport'
 import { pluralize } from 'lib/utils/strings'
 import { isEmail } from 'lib/utils/url'
 import { organizationLogic } from 'scenes/organizationLogic'
@@ -23,8 +25,6 @@ import { userLogic } from 'scenes/userLogic'
 
 import { AvailableFeature } from '~/types'
 
-import { InviteAccessDefaults } from './InviteAccessDefaults'
-import { InviteAccessStep } from './InviteAccessStep'
 import { ProjectAccessSelector } from './ProjectAccessSelector'
 import { QuillEmailUnavailableForInvitesBanner } from './QuillEmailUnavailableForInvitesBanner'
 
@@ -33,6 +33,14 @@ const PLACEHOLDER_NAMES: string[] = [...Array(10).fill('Jane'), ...Array(10).fil
     () => Math.random() - 0.5
 )
 export const MAX_INVITES_AT_ONCE = 20
+
+// The invite modal mounts on every logged-in page, and these render only when inviting from a dashboard.
+const InviteAccessDefaults = lazyWithRetry(() =>
+    import('./InviteAccessDefaults').then((m) => ({ default: m.InviteAccessDefaults }))
+)
+const InviteAccessStep = lazyWithRetry(() =>
+    import('./InviteAccessStep').then((m) => ({ default: m.InviteAccessStep }))
+)
 
 export function EmailUnavailableForInvitesBanner(): JSX.Element {
     const quillSurface = useQuillSurface()
@@ -269,7 +277,9 @@ export function InviteTeamMatesComponent({
             )}
 
             {showsInviteAccessSummary && (
-                <InviteAccessDefaults invitesToSend={invitesToSend} inviteAccessSummaries={inviteAccessSummaries} />
+                <Suspense fallback={<LemonSkeleton className="h-32 mt-4" />}>
+                    <InviteAccessDefaults invitesToSend={invitesToSend} inviteAccessSummaries={inviteAccessSummaries} />
+                </Suspense>
             )}
 
             {inviteContainsOwnerLevel && (
@@ -420,7 +430,9 @@ export function InviteModal({ isOpen, onClose }: { isOpen: boolean; onClose: () 
                 }
             >
                 {showsAccessStep ? (
-                    <InviteAccessStep />
+                    <Suspense fallback={<LemonSkeleton className="h-32" />}>
+                        <InviteAccessStep />
+                    </Suspense>
                 ) : (
                     <InviteTeamMatesComponent hideProjectAccessSelector={showsInviteAccessStep} />
                 )}
