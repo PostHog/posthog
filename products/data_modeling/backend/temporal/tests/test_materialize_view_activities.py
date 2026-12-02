@@ -511,6 +511,12 @@ class TestFailMaterializationActivity:
         if expect_captured:
             assert isinstance(capture.call_args.args[0], DataModelingJob.DoesNotExist)
 
+        # The node is marked failed even though the job it ran for is gone.
+        await database_sync_to_async(anode.refresh_from_db)()
+        system_props = anode.properties.get("system", {})
+        assert system_props["last_run_status"] == DataModelingJobStatus.FAILED
+        assert system_props["last_run_error"] == "Query failed: timeout"
+
     @pytest.mark.parametrize(
         "status,error",
         [
@@ -1050,7 +1056,7 @@ class TestFailedJobThatSavedProgress:
         await database_sync_to_async(jobs[0].refresh_from_db)()
         if progressed:
             assert jobs[0].error == (
-                "Built through 2026-11-18 00:00:00+00:00 so far. Progress is saved, and the next run "
+                "Built through 2026-11-18 00:00:00 UTC so far. Progress is saved, and the next run "
                 "continues from there. Last error: Timeout exceeded"
             )
         else:

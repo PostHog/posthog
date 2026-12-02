@@ -26,10 +26,16 @@ import structlog
 from structlog.testing import capture_logs
 
 from posthog.sync import database_sync_to_async
-from posthog.temporal.common.clickhouse import ClickHouseQueryTimeoutError
+from posthog.temporal.common.clickhouse import (
+    ClickHouseMemoryLimitExceededError,
+    ClickHouseQueryTimeoutError,
+    ClickHouseTooManyBytesError,
+    ClickHouseTooManyRowsOrBytesError,
+)
 
 from products.data_modeling.backend.facade.api import get_incremental_state, set_incremental_state
 from products.data_modeling.backend.facade.models import DataModelingJobEngine
+from products.data_modeling.backend.logic.incremental import save_window_span
 from products.data_modeling.backend.temporal.activities import (
     FailMaterializationInputs,
     MaterializeViewInputs,
@@ -1415,6 +1421,9 @@ class TestWindowedMaterialization:
         "error",
         [
             pytest.param(ClickHouseQueryTimeoutError("Code: 159. Timeout exceeded"), id="timeout"),
+            pytest.param(ClickHouseMemoryLimitExceededError("Code: 241. Memory limit exceeded"), id="memory_limit"),
+            pytest.param(ClickHouseTooManyBytesError("Code: 307. Too many bytes"), id="too_many_bytes"),
+            pytest.param(ClickHouseTooManyRowsOrBytesError("Code: 396. Too many result rows"), id="too_many_rows"),
             pytest.param(HANG, id="stream_never_returns"),
         ],
     )
@@ -1575,6 +1584,29 @@ class TestWindowedMaterialization:
         assert windows == [None]
         assert _rows(result.table_uri) == rows
 
+    async def test_data_that_starts_after_1970_builds_in_windows_from_the_epoch(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        # The doubling search steps past the epoch before it finds a bound with no row below it.
+        rows = [(datetime(1975, 1, 1, tzinfo=UTC), 1), (RECENT_0, 10), (RECENT_2, 30)]
+        windows: list[Any] = []
+
+        with _settings(bucket_name):
+            result = await _run_windowed(
+                activity_environment,
+                ateam,
+                anode,
+                ajob,
+                adag,
+                _WindowedSource(rows, windows=windows),
+                (rows[0][0], RECENT_2),
+            )
+
+        assert windows[0] is not None
+        assert windows[0].since == datetime(1970, 1, 1, tzinfo=UTC)
+        assert _rows(result.table_uri) == rows
+
     async def test_an_existence_check_closes_its_stream_as_soon_as_it_returns(self, ateam):
         closed: list[bool] = []
 
@@ -1721,6 +1753,27 @@ class TestWindowedMaterialization:
         assert len(windows) == 1
         assert windows[0].until is None
 
+    async def test_a_run_that_fits_one_window_forgets_a_span_an_earlier_run_halved_to(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        recent = datetime.now(UTC) - timedelta(hours=6)
+
+        with _settings(bucket_name):
+            await _run(activity_environment, ateam, anode, ajob, adag, _batch([recent], [10]))
+            await database_sync_to_async(save_window_span)(asaved_query, 3600)
+            await _run_windowed(
+                activity_environment,
+                ateam,
+                anode,
+                ajob,
+                adag,
+                _WindowedSource([(recent, 10)], windows=[]),
+                (recent, recent),
+            )
+
+        assert (await _state(asaved_query)).window_span is None
+
     @pytest.mark.parametrize("sink", ["cdp", "person_property"])
     async def test_a_view_that_stages_rows_for_subscribers_builds_in_one_query(
         self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag, sink
@@ -1752,45 +1805,3 @@ class TestWindowedMaterialization:
 
         assert windows == [None]
         assert _rows(result.table_uri) == rows
-
-    @pytest.mark.skip(
-        reason="Not built: stage CDP and person-property rows per window, publish them when the build finishes"
-    )
-    async def test_a_view_that_stages_rows_for_subscribers_resumes_and_delivers_each_row_once(
-        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
-    ):
-        await _configure(asaved_query)
-        rows = [(RECENT_0, 10), (RECENT_1, 20), (RECENT_2, 30)]
-
-        with _settings(bucket_name):
-            with (
-                _patch_producer(_RecordingProducer()),
-                pytest.raises(RuntimeError, match="worker restarted"),
-            ):
-                await _run_windowed(
-                    activity_environment,
-                    ateam,
-                    anode,
-                    ajob,
-                    adag,
-                    _WindowedSource(
-                        rows, windows=[], fail=_fails_when_window_holds(RECENT_2, RuntimeError("worker restarted"))
-                    ),
-                    (RECENT_0, RECENT_2),
-                )
-            interrupted = await _state(asaved_query)
-
-            producer = _RecordingProducer()
-            with _patch_producer(producer):
-                await _run_windowed(
-                    activity_environment,
-                    ateam,
-                    anode,
-                    ajob,
-                    adag,
-                    _WindowedSource(rows, windows=[]),
-                    (RECENT_0, RECENT_2),
-                )
-
-        assert interrupted.watermark is not None, "a view with subscribers saves progress like any other"
-        assert producer.staged_rows() == rows
