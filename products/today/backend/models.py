@@ -77,6 +77,7 @@ class TodayPlaces(ProductTeamModel):
         constraints = [
             models.UniqueConstraint(fields=["team_id", "user_id"], name="today_places_unique_user"),
         ]
+        indexes = [models.Index(fields=["user_id"], name="today_places_user")]
 
     def __str__(self) -> str:
         return f"{self.user_id} places v{self.version}"

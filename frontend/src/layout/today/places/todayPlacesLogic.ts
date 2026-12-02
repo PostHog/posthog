@@ -345,7 +345,14 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             const editsAtStart = cache.edits ?? 0
             try {
                 const response = await todayPlacesRetrieve(String(values.currentProjectId))
-                if ((cache.edits ?? 0) !== editsAtStart || cache.saving || cache.unsaved) {
+                const editedDuringLoad = (cache.edits ?? 0) !== editsAtStart || cache.saving || cache.unsaved
+                if (editedDuringLoad && values.placesVersion !== null) {
+                    return
+                }
+                if (editedDuringLoad && response.places) {
+                    cache.serverDisplay = response.rail_display
+                    actions.setPlacesVersion(response.version)
+                    actions.savePlaces()
                     return
                 }
                 if (response.places) {
@@ -353,7 +360,9 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                     return
                 }
                 const seeded = await todayPlacesUpdate(String(values.currentProjectId), {
-                    places: (response.version === 0 ? values.places : defaultPlaces()).map(placeToApi),
+                    places: (response.version === 0 || editedDuringLoad ? values.places : defaultPlaces()).map(
+                        placeToApi
+                    ),
                     rail_display: response.version === 0 ? values.railDisplay : response.rail_display,
                     base_version: response.version,
                 })
@@ -399,9 +408,12 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                 } while (cache.dirty)
                 cache.unsaved = false
                 cache.saveFailures = 0
+                cache.disposables.dispose('placesSaveRetry')
             } catch (error) {
                 if (error instanceof ApiError && error.status === 409) {
                     cache.unsaved = false
+                    cache.saveFailures = 0
+                    cache.disposables.dispose('placesSaveRetry')
                     lemonToast.info('Your rail changed somewhere else, so it now shows the latest version')
                     cache.saving = false
                     actions.loadPlaces()

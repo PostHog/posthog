@@ -114,6 +114,7 @@ export function TodayPlaceEditPopover({ placeId, itemId }: { placeId: string; it
                                 </FieldLabel>
                                 <Input
                                     id="today-place-name"
+                                    maxLength={120}
                                     size="sm"
                                     autoFocus
                                     defaultValue={item ? placeItemLabel(item) : place.name}

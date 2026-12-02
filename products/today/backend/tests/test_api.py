@@ -680,14 +680,31 @@ class TestTodayPlacesAPI(TodayTeamScopedTestMixin, APIBaseTest):
         assert (read.status_code, reset.status_code) == (status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN)
         assert TodayPlaces.objects.unscoped().get(user_id=self.user.id).places is not None
 
-    def test_a_place_with_two_items_sharing_an_id_is_refused(self) -> None:
+    @parameterized.expand(
+        [
+            (
+                "two items sharing an id",
+                {},
+                [
+                    {"id": "same", "kind": "link", "label": "Docs", "href": "/insights"},
+                    {**{"id": "same", "kind": "link", "label": "Docs", "href": "/insights"}, "label": "Other"},
+                ],
+            ),
+            ("an unknown tile icon", {"icon": "constructor"}, []),
+            (
+                "an unknown link icon",
+                {},
+                [{**{"id": "same", "kind": "link", "label": "Docs", "href": "/insights"}, "icon": "__proto__"}],
+            ),
+        ]
+    )
+    def test_an_invalid_rail_is_refused(self, _name: str, place: dict, items: list[dict]) -> None:
         self._seed()
-        item = {"id": "same", "kind": "link", "label": "Docs", "href": "/insights"}
 
         response = self._call(
             "put",
             body={
-                "places": [{**SEED_PLACES[1], "items": [item, {**item, "label": "Other"}]}],
+                "places": [{**SEED_PLACES[1], **place, "items": items}],
                 "rail_display": "icons-labels",
                 "base_version": 1,
             },

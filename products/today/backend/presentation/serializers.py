@@ -690,6 +690,14 @@ class SeasonalProgressSerializer(DataclassSerializer):
         dataclass = SeasonalProgress
 
 
+def _known_icon(value: str | None) -> str | None:
+    if not value:
+        return value
+    if value not in PlaceIcon.values:
+        raise serializers.ValidationError("Unknown icon. Pick one of the keys from the places icons list.")
+    return value
+
+
 PLACE_HREF_HELP = "Path of the page inside PostHog, starting with /, such as /insights or /dashboard/12. Leave out the /project/<id> prefix. Links to other sites are rejected."
 PLACE_ICON_HELP = "Icon key. Leave out to show the icon of the product the link points to."
 
@@ -729,6 +737,9 @@ class PlaceItemSerializer(DataclassSerializer):
     class Meta:
         dataclass = PlaceItem
 
+    def validate_icon(self, value: str | None) -> str | None:
+        return _known_icon(value)
+
 
 class PlaceLinkTargetSerializer(DataclassSerializer):
     href = serializers.CharField(max_length=2000, help_text=PLACE_HREF_HELP)
@@ -755,6 +766,10 @@ class PlaceSerializer(DataclassSerializer):
     icon = serializers.CharField(
         max_length=40, allow_blank=True, help_text="Icon key of the tile. Empty on a link tile shows the page's icon."
     )
+
+    def validate_icon(self, value: str) -> str:
+        return _known_icon(value) or ""
+
     items = PlaceItemSerializer(
         many=True, help_text="Links and section headings in the place's sidebar, in order. Empty for a link tile."
     )

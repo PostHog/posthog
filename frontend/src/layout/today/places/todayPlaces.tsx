@@ -104,8 +104,12 @@ export const TODAY_PLACE_ICONS: Record<string, { label: string; render: () => JS
     headset: { label: 'Headset', render: () => <IconHeadset /> },
 }
 
+export function isPlaceIconKey(icon: unknown): icon is string {
+    return typeof icon === 'string' && Object.prototype.hasOwnProperty.call(TODAY_PLACE_ICONS, icon)
+}
+
 export function TodayPlaceIcon({ icon }: { icon: string }): JSX.Element {
-    return (TODAY_PLACE_ICONS[icon] ?? TODAY_PLACE_ICONS.folder).render()
+    return (isPlaceIconKey(icon) ? TODAY_PLACE_ICONS[icon] : TODAY_PLACE_ICONS.folder).render()
 }
 
 export interface TodayPlaceLink {
@@ -540,7 +544,7 @@ function validDragItem(value: unknown): TodayPlaceDragItem | null {
             iconType: optionalString(draft.iconType, 100),
             iconColor: iconColor as TodayPlaceLink['iconColor'],
             name: optionalString(draft.name, 200),
-            icon: optionalString(draft.icon, 40),
+            icon: isPlaceIconKey(draft.icon) ? draft.icon : undefined,
         }),
         ...source,
     }
