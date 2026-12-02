@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use common_log_redaction::{ScrubbingFields, ScrubbingMakeWriter};
 use serde_json::{json, Value};
+use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt;
 
@@ -53,7 +54,9 @@ fn json_lines(buffer: &Buffer) -> Vec<Value> {
 fn scrubs_a_flattened_json_event_and_its_current_span() {
     let buffer = Buffer::default();
     let layer = tracing_subscriber::fmt::layer()
-        .with_writer(ScrubbingMakeWriter::new(buffer.clone()))
+        .with_writer(ScrubbingMakeWriter::new(
+            buffer.clone().with_max_level(tracing::Level::WARN),
+        ))
         .json()
         .flatten_event(true)
         .with_current_span(true);

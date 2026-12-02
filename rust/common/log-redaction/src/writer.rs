@@ -1,5 +1,6 @@
 use std::io;
 
+use tracing::Metadata;
 use tracing_subscriber::fmt::MakeWriter;
 
 use crate::scrub_value;
@@ -23,6 +24,12 @@ impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for ScrubbingMakeWriter<M> {
     fn make_writer(&'a self) -> Self::Writer {
         ScrubbingWriter {
             inner: self.inner.make_writer(),
+        }
+    }
+
+    fn make_writer_for(&'a self, meta: &Metadata<'_>) -> Self::Writer {
+        ScrubbingWriter {
+            inner: self.inner.make_writer_for(meta),
         }
     }
 }
