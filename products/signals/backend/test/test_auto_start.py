@@ -82,6 +82,7 @@ from products.signals.backend.report_generation.research import (
     PriorityAssessment,
 )
 from products.signals.backend.report_generation.resolve_reviewers import ReviewerIdentitySet
+from products.signals.backend.report_generation.select_repo import DiscoveryTargets
 from products.signals.backend.reviewer_rules import ReviewerProposal, ReviewerRules
 from products.signals.backend.scout_harness.tools.report import set_scout_report_reviewers
 from products.signals.backend.signal_metadata import ReportSignalMeta, SignalSourceReference
@@ -135,7 +136,10 @@ def test_settled_report_can_choose_an_implementation_target(
         SignalReportArtefact.objects.create(team=team, report=report, type=kind, content=content.model_dump_json())
     target = "example/app"
     with (
-        patch("products.signals.backend.report_generation.select_repo.discovery_candidates", return_value=[target]),
+        patch(
+            "products.signals.backend.report_generation.select_repo.discovery_targets",
+            return_value=DiscoveryTargets(scope=scope, candidates=[target]),
+        ),
         patch("products.signals.backend.auto_start.discovery_candidates", return_value=[target]),
         patch(
             "products.signals.backend.report_generation.select_repo.select_repository_for_team",
