@@ -1695,6 +1695,27 @@ class TestSQLV2RunResult(APIBaseTest):
         mock_status.side_effect = QueryNotFoundError()
         self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
 
+    @parameterized.expand(
+        [
+            ("before_system_reads_none", False, "none", 403),
+            ("before_system_reads_viewer", False, "viewer", 200),
+            ("after_system_reads_none", True, "none", 200),
+        ]
+    )
+    def test_a_run_recorded_before_system_reads_is_gated_on_its_query(
+        self, _name, system_reads_recorded, access_level, expected
+    ):
+        _set_tracing_access(self, "viewer")
+        AccessControl.objects.create(team=self.team, resource="feature_flag", access_level=access_level)
+        envelope = {"first_page": [["flag"]], "read_scopes": []}
+        if system_reads_recorded:
+            envelope["system_reads_recorded"] = True
+        run = self._create_run(NotebookNodeRun.Status.DONE, envelope=envelope)
+        NotebookNodeRun.objects.for_team(self.team.id).filter(id=run.id).update(
+            code="select key from system.feature_flags"
+        )
+        self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
+
     @parameterized.expand([("none", 403), ("viewer", 200)])
     @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=_TRACE_STATUS)
     def test_kernel_run_output_follows_what_its_kernel_read(self, access_level, expected, _mock_status):

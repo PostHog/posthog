@@ -26,6 +26,7 @@ from posthog.schema import HogQLQuery
 from posthog.hogql import ast
 from posthog.hogql.database.database import (
     READ_SCOPES_RECORDED_QUERY_STATUS_LABEL,
+    SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL,
     access_controlled_posthog_tables,
     credential_denied_scopes,
 )
@@ -281,10 +282,17 @@ def _query_status_timings(status: Any) -> dict[str, float]:
     return timings
 
 
+SYSTEM_READS_RECORDED_ENVELOPE_KEY = "system_reads_recorded"
+
+
 def stored_run_read_scopes(run: NotebookNodeRun, team: Team) -> list[str]:
     """The gated product resources a run's rows were read from, for runs stored before they were recorded too."""
-    recorded = (run.envelope or {}).get("read_scopes")
+    envelope = run.envelope or {}
+    recorded = envelope.get("read_scopes")
     if recorded is not None:
+        if run.node_type == NotebookNodeRun.NodeType.HOGQL and not envelope.get(SYSTEM_READS_RECORDED_ENVELOPE_KEY):
+            # Recorded before `system.*` reads were, so those are judged from the query.
+            return sorted(set(recorded) | set(legacy_result_read_scopes(HogQLQuery(query=run.code), team)))
         return list(recorded)
     gated = set(access_controlled_posthog_tables().values())
     if run.node_type != NotebookNodeRun.NodeType.HOGQL:
@@ -354,6 +362,7 @@ def sync_direct_run(run: NotebookNodeRun) -> list[list[Any]] | None:
         labels = getattr(status, "labels", None) or []
         if READ_SCOPES_RECORDED_QUERY_STATUS_LABEL in labels:
             envelope["read_scopes"] = sorted(read_scopes_from_labels(labels))
+            envelope[SYSTEM_READS_RECORDED_ENVELOPE_KEY] = SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL in labels
         # The direct lane never involves the sandbox or the frame store, so labeling it
         # keeps those runs out of the inline bucket they would otherwise fall into and makes
         # a transport comparison count only the runs a transport choice applies to.

@@ -869,6 +869,8 @@ def _access_controlled_posthog_table_types() -> Mapping[type, APIScopeObject]:
 READ_SCOPE_QUERY_STATUS_LABEL_PREFIX = "read-scope:"
 # On every status a worker that records read scopes completes, so a status without it predates them.
 READ_SCOPES_RECORDED_QUERY_STATUS_LABEL = "read-scopes-recorded"
+# Also on those statuses once `system.*` reads are recorded, so a result stored before then is judged from its query.
+SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL = "system-reads-recorded"
 
 _read_posthog_table_scopes: ContextVar[set[str] | None] = ContextVar("read_posthog_table_scopes", default=None)
 

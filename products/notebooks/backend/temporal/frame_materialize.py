@@ -56,6 +56,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import (
     READ_SCOPE_QUERY_STATUS_LABEL_PREFIX,
     READ_SCOPES_RECORDED_QUERY_STATUS_LABEL,
+    SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL,
     read_posthog_table_scopes,
 )
 from posthog.hogql.errors import ExposedHogQLError, QueryError
@@ -786,6 +787,7 @@ def _finalize_status(
         status.labels = [
             *(status.labels or []),
             READ_SCOPES_RECORDED_QUERY_STATUS_LABEL,
+            SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL,
             *(f"{READ_SCOPE_QUERY_STATUS_LABEL_PREFIX}{scope}" for scope in sorted(read_scopes)),
         ]
     status.end_time = dt.datetime.now(dt.UTC)
