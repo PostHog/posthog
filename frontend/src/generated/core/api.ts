@@ -35,6 +35,7 @@ import type {
     EventsValuesRetrieveParams,
     ExportedAssetApi,
     ExportedAssetCreateApi,
+    ExportsContentRetrieveParams,
     ExportsListParams,
     FileSystemApi,
     FileSystemDestroyParams,
@@ -1990,12 +1991,29 @@ export const exportsRetrieve = async (
     })
 }
 
-export const getExportsContentRetrieveUrl = (projectId: string, id: number) => {
-    return `/api/projects/${projectId}/exports/${id}/content/`
+export const getExportsContentRetrieveUrl = (projectId: string, id: number, params?: ExportsContentRetrieveParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/exports/${id}/content/?${stringifiedParams}`
+        : `/api/projects/${projectId}/exports/${id}/content/`
 }
 
-export const exportsContentRetrieve = async (projectId: string, id: number, options?: RequestInit): Promise<void> => {
-    return apiMutator<void>(getExportsContentRetrieveUrl(projectId, id), {
+export const exportsContentRetrieve = async (
+    projectId: string,
+    id: number,
+    params?: ExportsContentRetrieveParams,
+    options?: RequestInit
+): Promise<Blob> => {
+    return apiMutator<Blob>(getExportsContentRetrieveUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })

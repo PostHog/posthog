@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from django.conf import settings
@@ -12,7 +12,8 @@ from django.utils.timezone import now
 import structlog
 import posthoganalytics
 from asgiref.sync import async_to_sync
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import mixins, serializers, viewsets
 from rest_framework.exceptions import ErrorDetail, NotFound, PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
@@ -55,9 +56,11 @@ from products.exports.backend.asset_access import can_user_view_exported_asset, 
 from products.exports.backend.facade.contracts import AssetRenderRequest
 from products.exports.backend.facade.exporters import get_asset_renderer, get_export_content_path, is_product_export
 from products.exports.backend.models.exported_asset import (
+    MAX_AGE_CONTENT,
     ExportedAsset,
     get_content_response,
     is_valid_session_recording_id,
+    read_content,
 )
 from products.exports.backend.source_authentication import (
     ExportTarget,
@@ -66,6 +69,7 @@ from products.exports.backend.source_authentication import (
     required_scopes_for_export_target,
 )
 from products.exports.backend.stuck_exports import STUCK_EXPORT_MESSAGE, is_stuck_export
+from products.exports.backend.tasks.image_size import CropOutsideImageError, crop_png_band
 from products.exports.backend.url_security import is_heatmap_url_allowed
 from products.product_analytics.backend.facade.models import Insight
 
@@ -84,6 +88,11 @@ def get_full_video_exports_limit_for_organization(organization: Organization | N
 
 
 logger = structlog.get_logger(__name__)
+
+IMAGE_WIDTH_HEADER = "X-PostHog-Image-Width"
+IMAGE_HEIGHT_HEADER = "X-PostHog-Image-Height"
+MIN_CROP_HEIGHT = 100
+MAX_CROP_HEIGHT = 5000
 
 # An API caller waits on its export so that the response can carry the content. The wait stays
 # well under the web request timeout, and each team can hold only a few waiting requests, so a
@@ -167,6 +176,11 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             "user_access_level",
         ]
         read_only_fields = ["id", "created_at", "has_content", "filename", "expires_after", "exception"]
+        extra_kwargs = {
+            "expires_after": {
+                "help_text": "When the export expires. Expired exports no longer appear in the API, and their content is deleted."
+            },
+        }
 
     def to_representation(self, instance):
         """Override to show stuck exports as having an exception.
@@ -633,6 +647,80 @@ class ExportedAssetCreateSerializer(ExportedAssetSerializer):
         ],
         help_text="File format to generate. Dataset JSONL exports use the dataset export endpoint.",
     )
+    expires_after = serializers.DateTimeField(
+        required=False,
+        help_text="When the export expires, as an ISO 8601 datetime. Use it to delete a short-lived export sooner "
+        "than the default. Must be in the future and no later than the default expiry for the format: 7 days for "
+        "CSV and XLSX, 30 days for video, and 180 days for other formats. Rounded up to the next UTC midnight. "
+        "Omit it to use the default.",
+    )
+
+    def validate(self, data: dict) -> dict:
+        data = super().validate(data)
+        expires_after = data.get("expires_after")
+        if expires_after is not None:
+            data["expires_after"] = self._validate_expires_after(expires_after, data["export_format"])
+        return data
+
+    @staticmethod
+    def _validate_expires_after(expires_after: datetime, export_format: str) -> datetime:
+        current_time = now()
+        if expires_after <= current_time:
+            raise ValidationError({"expires_after": ["expires_after must be in the future."]})
+        if expires_after > current_time + ExportedAsset.get_expiry_delta(export_format):
+            raise ValidationError(
+                {"expires_after": ["expires_after can't be later than the default expiry for this export format."]}
+            )
+        return ExportedAsset.round_up_expiry(expires_after)
+
+
+class ExportContentQuerySerializer(serializers.Serializer):
+    download = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text="Set to `true` to serve the file as an attachment download.",
+    )
+    direct = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text="Set to `true` to serve a PNG export's bytes from PostHog instead of redirecting to a presigned "
+        "object storage URL. Other formats ignore it.",
+    )
+    crop_top = serializers.IntegerField(
+        required=False,
+        min_value=0,
+        help_text="First pixel row of a horizontal band to return from a PNG export. Must be less than the image "
+        "height. Requires crop_height. The response is always the PNG bytes, and its X-PostHog-Image-Width and "
+        "X-PostHog-Image-Height headers give the size of the full image.",
+    )
+    crop_height = serializers.IntegerField(
+        required=False,
+        min_value=MIN_CROP_HEIGHT,
+        max_value=MAX_CROP_HEIGHT,
+        help_text=f"Height in pixels of the band to return, from {MIN_CROP_HEIGHT} to {MAX_CROP_HEIGHT}. "
+        "A band that runs past the bottom of the image ends at the bottom. Requires crop_top.",
+    )
+
+    def validate(self, data: dict) -> dict:
+        if ("crop_top" in data) != ("crop_height" in data):
+            raise ValidationError("crop_top and crop_height must be given together.")
+        return data
+
+
+def get_png_band_response(asset: ExportedAsset, top: int, height: int) -> HttpResponse:
+    if asset.export_format != ExportedAsset.ExportFormat.PNG:
+        raise ValidationError({"crop_top": ["Cropping is only supported for PNG exports."]})
+    try:
+        band = crop_png_band(bytes(read_content(asset)), top=top, height=height)
+    except CropOutsideImageError as e:
+        raise ValidationError({"crop_top": [f"crop_top must be less than the image height of {e.image_height}."]})
+
+    response = HttpResponse(band.content, content_type=ExportedAsset.ExportFormat.PNG)
+    response[IMAGE_WIDTH_HEADER] = str(band.full_width)
+    response[IMAGE_HEIGHT_HEADER] = str(band.full_height)
+    if not settings.DEBUG:
+        response["Cache-Control"] = f"max-age={MAX_AGE_CONTENT}"
+    return response
 
 
 def _rendered_on_a_read_scope_by(request: Request, asset: ExportedAsset) -> bool:
@@ -793,10 +881,28 @@ class ExportedAssetViewSet(
         return instance
 
     # TODO: This should be removed as it is only used by frontend exporter and can instead use the api/sharing.py endpoint
+    @extend_schema(
+        parameters=[ExportContentQuerySerializer],
+        responses={
+            200: OpenApiResponse(
+                response=OpenApiTypes.BINARY,
+                description="The export file, or the requested band of a PNG export. Without crop or direct, a file "
+                "in object storage redirects to a presigned URL instead.",
+            ),
+            400: OpenApiResponse(description="The query parameters are invalid for this export."),
+        },
+    )
     @action(methods=["GET"], detail=True)
     def content(self, request: Request, *args: Any, **kwargs: Any) -> HttpResponse:
+        params = ExportContentQuerySerializer(data=request.query_params)
+        params.is_valid(raise_exception=True)
+        crop_top: int | None = params.validated_data.get("crop_top")
+        crop_height: int | None = params.validated_data.get("crop_height")
+
         instance = self.get_object()
         if is_product_export(export_format=instance.export_format, kind=instance.export_kind):
+            if crop_top is not None:
+                raise ValidationError({"crop_top": ["Cropping isn't supported for this export."]})
             owner_path = get_export_content_path(
                 export_format=instance.export_format,
                 kind=instance.export_kind,
@@ -808,8 +914,10 @@ class ExportedAssetViewSet(
                 raise NotFound()
             query = request.META.get("QUERY_STRING")
             return HttpResponseRedirect(f"{owner_path}?{query}" if query else owner_path)
+        if crop_top is not None and crop_height is not None:
+            return get_png_band_response(instance, top=crop_top, height=crop_height)
         return get_content_response(
             instance,
-            download=request.query_params.get("download") == "true",
-            direct=request.query_params.get("direct") == "true",
+            download=params.validated_data.get("download") == "true",
+            direct=params.validated_data.get("direct") == "true",
         )

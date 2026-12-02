@@ -1,3 +1,4 @@
+import io
 import json
 import asyncio
 from contextlib import nullcontext
@@ -18,6 +19,7 @@ import requests.exceptions
 from boto3 import resource
 from botocore.client import Config
 from parameterized import parameterized
+from PIL import Image
 from prometheus_client import CollectorRegistry, Counter
 from rest_framework import status
 
@@ -85,6 +87,14 @@ def get_counter_value(counter: Counter, labels: dict) -> float:
         return 0.0
     value_container = getattr(metric, "_value", None)
     return value_container.get() if value_container else 0.0
+
+
+def _two_color_png(width: int, height: int) -> bytes:
+    image = Image.new("RGB", (width, height), (255, 0, 0))
+    image.paste((0, 0, 255), (0, height // 2, width, height))
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
 
 
 class TestExports(APIBaseTest):
@@ -523,7 +533,7 @@ class TestExports(APIBaseTest):
         expected_status: int,
         rendered_by_this_key: bool,
     ) -> None:
-        content = b"export bytes"
+        content = _two_color_png(4, 4)
         token = generate_random_token_personal()
         key = PersonalAPIKey.objects.create(
             user=self.user,
@@ -674,45 +684,42 @@ class TestExports(APIBaseTest):
         mock_exporter_task.assert_called_once()
         assert mock_exporter_task.call_args[0][0].id == data["id"]
 
+    @parameterized.expand(
+        [
+            ("an hour ahead", "image/png", timedelta(hours=1), 201, "2021-08-26T00:00:00Z"),
+            ("the default for its format", "text/csv", timedelta(days=7), 201, "2021-09-02T00:00:00Z"),
+            ("in the past", "image/png", timedelta(minutes=-1), 400, None),
+            ("past the default for its format", "text/csv", timedelta(days=7, minutes=1), 400, None),
+        ]
+    )
     @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
-    def test_can_create_export_with_ttl(self, mock_exporter_task) -> None:
-        one_week_from_now = datetime.now() + timedelta(weeks=1)
+    @time_machine.travel("2021-08-25T22:09:14Z", tick=False)
+    def test_create_with_expires_after(
+        self,
+        _name: str,
+        export_format: str,
+        offset: timedelta,
+        expected_status: int,
+        expected_expiry: str | None,
+        mock_exporter_task,
+    ) -> None:
         response = self.client.post(
             f"/api/projects/{self.team.id}/exports",
             {
-                "export_format": "image/png",
+                "export_format": export_format,
                 "dashboard": self.dashboard.id,
-                "expires_after": one_week_from_now.isoformat(),
+                "expires_after": (now() + offset).isoformat(),
             },
         )
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        data = response.json()
 
-        # Expiry is determined by format (PNG = 180 days), not the provided value
-        expected_expiry = (
-            (now() + timedelta(days=180) + timedelta(days=1))
-            .replace(hour=0, minute=0, second=0, microsecond=0)
-            .isoformat()
-            .replace("+00:00", "Z")
-        )
-
-        created_date = datetime.fromisoformat(data["created_at"]).strftime("%Y-%m-%d-%H%M%S")
-        assert data == {
-            "id": data["id"],
-            "created_at": data["created_at"],
-            "dashboard": self.dashboard.id,
-            "exception": None,
-            "export_format": "image/png",
-            "filename": f"export-example-dashboard-{created_date}.png",
-            "has_content": False,
-            "insight": None,
-            "export_context": None,
-            "expires_after": expected_expiry,
-            "user_access_level": "manager",
-        }
-
-        mock_exporter_task.assert_called_once()
-        assert mock_exporter_task.call_args[0][0].id == data["id"]
+        assert response.status_code == expected_status, response.json()
+        if expected_status == status.HTTP_201_CREATED:
+            assert response.json()["expires_after"] == expected_expiry
+            stored = ExportedAsset.objects.get(pk=response.json()["id"])
+            assert stored.expires_after == datetime.fromisoformat(expected_expiry)
+        else:
+            assert response.json()["attr"] == "expires_after"
+            mock_exporter_task.assert_not_called()
 
     @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
     def test_accepts_legacy_insight_api_path_export(self, mock_exporter_task) -> None:
@@ -1207,12 +1214,13 @@ class TestExports(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("an owner path", "/api/owner/content", 302, "/api/owner/content?download=true"),
-            ("no owner path", None, 404, None),
+            ("an owner path", "/api/owner/content", "download=true", 302, "/api/owner/content?download=true"),
+            ("no owner path", None, "download=true", 404, None),
+            ("a crop", "/api/owner/content", "crop_top=0&crop_height=100", 400, None),
         ]
     )
     def test_registered_exports_are_hidden_and_their_content_goes_to_the_owner(
-        self, _name: str, owner_path: str | None, content_status: int, location: str | None
+        self, _name: str, owner_path: str | None, query: str, content_status: int, location: str | None
     ) -> None:
         with patch.dict(export_handlers._export_format_handlers):
             export_handlers.register_export_format_handler(
@@ -1230,10 +1238,87 @@ class TestExports(APIBaseTest):
             )
 
             retrieve = self.client.get(f"/api/projects/{self.team.id}/exports/{asset.id}")
-            content = self.client.get(f"/api/projects/{self.team.id}/exports/{asset.id}/content?download=true")
+            content = self.client.get(f"/api/projects/{self.team.id}/exports/{asset.id}/content?{query}")
 
         self.assertEqual(retrieve.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual((content.status_code, content.get("Location")), (content_status, location))
+
+    @parameterized.expand(
+        [
+            ("a band inside the image", 100, 100, 100, [(255, 0, 0), (0, 0, 255)]),
+            ("a band past the bottom", 250, 100, 50, [(0, 0, 255), (0, 0, 255)]),
+        ]
+    )
+    def test_content_crop_returns_a_band_of_a_png(
+        self,
+        _name: str,
+        crop_top: int,
+        crop_height: int,
+        expected_height: int,
+        expected_first_and_last_rows: list[tuple[int, int, int]],
+    ) -> None:
+        asset = ExportedAsset.objects.create(
+            team=self.team,
+            dashboard=self.dashboard,
+            export_format=ExportedAsset.ExportFormat.PNG,
+            created_by=self.user,
+            content=_two_color_png(width=40, height=300),
+        )
+
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/exports/{asset.id}/content/?crop_top={crop_top}&crop_height={crop_height}"
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert (response["Content-Type"], response["X-PostHog-Image-Width"], response["X-PostHog-Image-Height"]) == (
+            "image/png",
+            "40",
+            "300",
+        )
+        with Image.open(io.BytesIO(response.content)) as band:
+            rgb = band.convert("RGB")
+            assert rgb.size == (40, expected_height)
+            assert [rgb.getpixel((0, 0)), rgb.getpixel((0, expected_height - 1))] == expected_first_and_last_rows
+
+    @parameterized.expand(
+        [
+            ("a non-PNG export", ExportedAsset.ExportFormat.CSV, "crop_top=0&crop_height=100", "crop_top"),
+            (
+                "a crop starting below the image",
+                ExportedAsset.ExportFormat.PNG,
+                "crop_top=300&crop_height=100",
+                "crop_top",
+            ),
+            (
+                "a band shorter than the minimum",
+                ExportedAsset.ExportFormat.PNG,
+                "crop_top=0&crop_height=99",
+                "crop_height",
+            ),
+            (
+                "a band taller than the maximum",
+                ExportedAsset.ExportFormat.PNG,
+                "crop_top=0&crop_height=5001",
+                "crop_height",
+            ),
+            ("crop_top without crop_height", ExportedAsset.ExportFormat.PNG, "crop_top=0", None),
+        ]
+    )
+    def test_content_crop_rejects_invalid_requests(
+        self, _name: str, export_format: str, query: str, expected_attr: str | None
+    ) -> None:
+        asset = ExportedAsset.objects.create(
+            team=self.team,
+            dashboard=self.dashboard,
+            export_format=export_format,
+            created_by=self.user,
+            content=_two_color_png(width=40, height=300),
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/exports/{asset.id}/content/?{query}")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == expected_attr
 
     def test_dataset_id_metadata_does_not_hide_an_ordinary_export(self) -> None:
         ordinary_export = ExportedAsset.objects.create(
