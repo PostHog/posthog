@@ -199,8 +199,7 @@ COPY --from=nodejs-build --chown=posthog:posthog /code/nodejs/bin /code/nodejs/b
 
 # Setup ENV
 ENV NODE_ENV=production \
-    BUILD_LIBRDKAFKA=0 \
-    MMDB_FILE_LOCATION=/code/share/GeoLite2-City.mmdb
+    BUILD_LIBRDKAFKA=0
 
 # Expose the port from which we serve OpenMetrics data
 EXPOSE 8001
