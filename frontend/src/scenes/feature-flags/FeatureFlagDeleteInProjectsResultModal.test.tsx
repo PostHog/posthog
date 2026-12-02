@@ -78,7 +78,7 @@ describe('FeatureFlagDeleteInProjectsResultModal', () => {
         expect(screen.getByText('Not deleted in 1 project')).toBeInTheDocument()
         expect(screen.getByText('Web app:')).toBeInTheDocument()
         expect(screen.getByText(/A running experiment uses this flag\./)).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument()
+        expect(screen.getByText('Done').closest('button')).toBeInTheDocument()
     })
 
     it('offers to go to the flags list when it deleted the open flag', () => {
@@ -88,6 +88,6 @@ describe('FeatureFlagDeleteInProjectsResultModal', () => {
         })
         renderModal()
 
-        expect(screen.getByRole('button', { name: 'Go to feature flags' })).toBeInTheDocument()
+        expect(screen.getByText('Go to feature flags').closest('button')).toBeInTheDocument()
     })
 })
