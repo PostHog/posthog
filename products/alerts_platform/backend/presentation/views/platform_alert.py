@@ -18,6 +18,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from posthog import permissions
+from posthog.api.fields import JSONTolerantListField, RepeatedOrCommaSeparatedListField
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import PrecountedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -334,14 +335,19 @@ class PlatformAlertConfigurationSerializer(serializers.Serializer):
         return list(extras.destination_types) if extras else []
 
 
+class _SourceKindQueryField(RepeatedOrCommaSeparatedListField, JSONTolerantListField):
+    # The JSON parse runs first, so the comma split never cuts a JSON array the MCP client sends.
+    pass
+
+
 class PlatformAlertConfigurationListQuerySerializer(serializers.Serializer):
     legacy_configuration_id = serializers.UUIDField(
         required=False,
         help_text="Only the alert copied from, or created with, this source configuration, such as a logs alert's id.",
     )
-    source_kind = serializers.MultipleChoiceField(
+    source_kind = _SourceKindQueryField(
         required=False,
-        choices=PlatformAlertConfigurationSourceKind.choices,
+        child=serializers.ChoiceField(choices=PlatformAlertConfigurationSourceKind.choices),
         help_text="Only alerts of these source kinds, such as metrics. Repeat the parameter for more than one kind. "
         "A kind the caller cannot read returns no alerts.",
     )
