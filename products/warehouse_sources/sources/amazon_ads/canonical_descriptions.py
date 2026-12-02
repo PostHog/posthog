@@ -337,6 +337,16 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "errors": "Registration errors of the account, keyed by country code.",
         },
     },
+    "account_users": {
+        "description": "A user with access to a global advertising account.",
+        "docs_url": "https://advertising.amazon.com/API/docs/en-us/user-permissions#tag/List-Users/operation/ListUsers",
+        "columns": {
+            "adsAccountId": "Identifier of the global advertising account the user can access.",
+            "userId": "Unique identifier for the user.",
+            "emailAddress": "Email address of the user.",
+            "countryCodes": "Two-letter codes of the countries in which the user has access to the account.",
+        },
+    },
     "invoices": {
         "description": "An advertising invoice summary for a profile: billed amounts, taxes, and payment status.",
         "docs_url": "https://advertising.amazon.com/API/docs/en-us/billing#tag/invoice/operation/getAdvertiserInvoices",

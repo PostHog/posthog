@@ -46,6 +46,7 @@ from ..facade import api
 from ..facade.enums import HOGQL_DEFINITION_KIND, INSIGHT_DEFINITION_KINDS, NODE_DEFINITION_KINDS
 from ..facade.models import Metric, RelationshipProposal, TableCertification
 from .serializers import (
+    CatalogAttentionSerializer,
     CertificationCreateSerializer,
     CertificationSerializer,
     MetricApproveRequestSerializer,
@@ -118,11 +119,12 @@ class CatalogSearchFilter(SearchFilter):
 
 class MetricSearchFilter(CatalogSearchFilter):
     search_description = (
-        "Find metrics for a measure instead of reading the whole catalog. Send the user's words, the likely "
-        "metric name, and the spelled-out form of an acronym, separated by commas, such as "
-        "'mrr, monthly recurring revenue'. Results come best match first, 20 by default, and match_reason "
-        "says why each one matched. Words match by stem in the name, display name, description, and "
-        "definition. Synonyms do not match unless the metric's text contains them."
+        "Word search, plus semantic search when the organization approved AI data processing. "
+        f"Send up to {api.MAX_SEARCH_PHRASINGS} key terms for the metric, separated by commas: its likely name, a "
+        "synonym, and any acronym with its spelled-out form, such as "
+        "'mrr, monthly recurring revenue, subscription revenue'. "
+        f"Results come best match first, {api.SEARCH_DEFAULT_LIMIT} by default, and match_reason says why each one "
+        "matched."
     )
 
 
@@ -595,7 +597,6 @@ class RelationshipProposalViewSet(
             joining_table_key=data["joining_table_key"],
             field_name=data["field_name"],
             configuration=data.get("configuration"),
-            confidence=data.get("confidence"),
             reasoning=data.get("reasoning", ""),
             evidence=data.get("evidence"),
             request=request,
@@ -723,3 +724,13 @@ class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def metric_availability(self, request: Request, **kwargs) -> Response:
         """Whether the project has any live metric. Skips the list's per-table access checks, which build the whole HogQL schema."""
         return Response(MetricAvailabilitySerializer({"has_metrics": api.metrics_for_team(self.team).exists()}).data)
+
+
+class CatalogAttentionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
+    scope_object = "INTERNAL"
+
+    @action(detail=False, methods=["GET"], responses={200: CatalogAttentionSerializer})
+    def attention(self, request: Request, **kwargs) -> Response:
+        """The review and model counts of the catalog's navigation badge. Each part you can't read counts 0."""
+        attention = api.catalog_attention(self.team, cast(User, request.user), self.user_access_control)
+        return Response(CatalogAttentionSerializer(attention).data)

@@ -26,6 +26,13 @@ export type SessionScopedState = {
     appliedPinOrgId: string | undefined
 }
 
+export type DefaultContextState = Pick<SessionScopedState, 'defaultContext' | 'defaultProjectId'>
+
+export type CredentialDefaultsState = DefaultContextState & {
+    /** When a read of the frozen project last succeeded or failed without showing it was lost. */
+    defaultCheckedAt: number | undefined
+}
+
 /**
  * The resolver snapshots the session selection and optional pin per request.
  * The token cache is shared across sessions, so it cannot hold their selections.
@@ -189,6 +196,8 @@ export type Tool<TSchema extends z.ZodType = z.ZodType, TResult = unknown> = {
      * nothing. PostHog's own tools leave this unset and stay Zod-derived.
      */
     rawInputSchema?: Record<string, unknown>
+    /** Short top-level field descriptions for exec `info`; each must point to `schema <tool> <field>`, which keeps the full text. */
+    infoFieldDescriptions?: Record<string, string>
     handler: (context: Context, params: z.infer<TSchema>) => Promise<TResult>
     scopes: string[]
     annotations: {

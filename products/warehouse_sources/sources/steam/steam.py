@@ -19,9 +19,11 @@ from products.warehouse_sources.sources.sdk import (
 from products.warehouse_sources.sources.steam.settings import (
     CURRENT_PLAYERS,
     FRIENDS,
+    GAME_SCHEMA,
     GLOBAL_ACHIEVEMENT_PERCENTAGES,
     OWNED_GAMES,
     PLAYER_ACHIEVEMENTS,
+    PLAYER_STATS,
     PLAYERS,
     PLAYTIME_SNAPSHOTS,
     PRIMARY_KEYS,
@@ -174,18 +176,21 @@ def _playtime_snapshots(
             yield rows
 
 
+def _played_app_ids_with_stats(session: Session, api_key: str, steam_id: str) -> list[int]:
+    # A game never played has no player stats or unlocked achievements, so only played games with stats are read.
+    return [
+        game["appid"]
+        for game in _owned_game_list(session, api_key, steam_id)
+        if game.get("has_community_visible_stats") and game.get("playtime_forever")
+    ]
+
+
 def _player_achievements(
     session: Session, api_key: str, team_id: int, steam_ids: list[str], logger: FilteringBoundLogger
 ) -> Iterator[list[dict[str, Any]]]:
     for steam_id in steam_ids:
         key = player_key(team_id, steam_id)
-        # A game never played has no unlocked achievements, so only played games with stats are read.
-        app_ids = [
-            game["appid"]
-            for game in _owned_game_list(session, api_key, steam_id)
-            if game.get("has_community_visible_stats") and game.get("playtime_forever")
-        ]
-        for app_id in app_ids:
+        for app_id in _played_app_ids_with_stats(session, api_key, steam_id):
             response = _send(
                 session,
                 api_key,
@@ -210,6 +215,43 @@ def _player_achievements(
                     "unlocked_at": _timestamp(achievement.get("unlocktime")),
                 }
                 for achievement in (stats or {}).get("achievements") or []
+            ]
+            if rows:
+                yield rows
+
+
+def _float(value: Any) -> float | None:
+    # Steam sends a percentage as a string, for example "49.5", and a stat as an integer or a float.
+    # One type keeps each column the same in every batch.
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _player_stats(
+    session: Session, api_key: str, team_id: int, steam_ids: list[str], logger: FilteringBoundLogger
+) -> Iterator[list[dict[str, Any]]]:
+    for steam_id in steam_ids:
+        key = player_key(team_id, steam_id)
+        for app_id in _played_app_ids_with_stats(session, api_key, steam_id):
+            response = _send(
+                session,
+                api_key,
+                "/ISteamUserStats/GetUserStatsForGame/v2/",
+                {"steamid": steam_id, "appid": app_id},
+            )
+            stats = _json(response).get("playerstats")
+            # Steam answers 400 for a game with no stats and 403 for private game details, both with
+            # a `playerstats` body. A rejected key gets a 403 with no such body.
+            if response.status_code in (400, 403) and isinstance(stats, dict):
+                logger.info("Steam returned no stats for a game.", player_key=key, app_id=app_id)
+                continue
+            _raise_for_status(response)
+            # The response also lists unlocked achievements. The player_achievements table holds those.
+            rows = [
+                {"player_key": key, "app_id": app_id, "stat_name": stat["name"], "value": _float(stat.get("value"))}
+                for stat in (stats or {}).get("stats") or []
             ]
             if rows:
                 yield rows
@@ -269,14 +311,6 @@ def _current_players(session: Session, api_key: str, steam_ids: list[str]) -> It
             yield [{"app_id": app_id, "player_count": count, "captured_at": captured_at}]
 
 
-def _percent(value: Any) -> float | None:
-    # Steam sends the percentage as a string, for example "49.5".
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def _global_achievement_percentages(
     session: Session, api_key: str, steam_ids: list[str]
 ) -> Iterator[list[dict[str, Any]]]:
@@ -289,8 +323,48 @@ def _global_achievement_percentages(
             continue
         _raise_for_status(response)
         rows = [
-            {"app_id": app_id, "api_name": achievement["name"], "percent": _percent(achievement.get("percent"))}
+            {"app_id": app_id, "api_name": achievement["name"], "percent": _float(achievement.get("percent"))}
             for achievement in (_json(response).get("achievementpercentages") or {}).get("achievements") or []
+        ]
+        if rows:
+            yield rows
+
+
+def _game_schema(session: Session, api_key: str, steam_ids: list[str]) -> Iterator[list[dict[str, Any]]]:
+    for app_id in _owned_app_ids(session, api_key, steam_ids, with_stats_only=True):
+        response = _send(session, api_key, "/ISteamUserStats/GetSchemaForGame/v2/", {"appid": app_id, "l": "english"})
+        # Steam answers 400 for an app it has no schema for. A rejected key gets a 403.
+        if response.status_code == 400:
+            continue
+        _raise_for_status(response)
+        game = _json(response).get("game") or {}
+        available = game.get("availableGameStats") or {}
+        rows = [
+            {
+                "app_id": app_id,
+                "type": "stat",
+                "api_name": stat["name"],
+                "display_name": stat.get("displayName"),
+                "description": None,
+                "default_value": _float(stat.get("defaultvalue")),
+                "hidden": None,
+                "icon_url": None,
+                "icon_gray_url": None,
+            }
+            for stat in available.get("stats") or []
+        ] + [
+            {
+                "app_id": app_id,
+                "type": "achievement",
+                "api_name": achievement["name"],
+                "display_name": achievement.get("displayName"),
+                "description": achievement.get("description"),
+                "default_value": None,
+                "hidden": bool(achievement.get("hidden")),
+                "icon_url": achievement.get("icon"),
+                "icon_gray_url": achievement.get("icongray"),
+            }
+            for achievement in available.get("achievements") or []
         ]
         if rows:
             yield rows
@@ -313,6 +387,10 @@ def steam_source(
             yield from _current_players(session, api_key, steam_ids)
         elif endpoint == GLOBAL_ACHIEVEMENT_PERCENTAGES:
             yield from _global_achievement_percentages(session, api_key, steam_ids)
+        elif endpoint == PLAYER_STATS:
+            yield from _player_stats(session, api_key, team_id, steam_ids, logger)
+        elif endpoint == GAME_SCHEMA:
+            yield from _game_schema(session, api_key, steam_ids)
         else:
             yield from _playtime_snapshots(session, api_key, team_id, steam_ids, logger)
 

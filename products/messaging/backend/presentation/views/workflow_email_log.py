@@ -4,16 +4,18 @@ from uuid import UUID
 
 import posthoganalytics
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, OpenApiResponse
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.response import Response
 
+from posthog.api.cdp_permissions import CDPLogPropertyAccessPermission
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.models import User
 from posthog.scopes.catalog import APIScopeObject
+from posthog.utils import flag_identity
 
 from products.messaging.backend.facade.contracts import EmailDeliveryStatus, WorkflowEmailSend
 from products.messaging.backend.facade.transactional_email_log import ACTIVITY_WINDOW_DAYS
@@ -108,8 +110,10 @@ def _send_data(send: WorkflowEmailSend) -> dict[str, Any]:
     return {**asdict(send), "status": send.status.value}
 
 
+@extend_schema(extensions={"x-swagger-tag": "email_logs"})
 class WorkflowEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     schema = _PageSchema()
+    permission_classes = [CDPLogPropertyAccessPermission]
     scope_object = "hog_flow"
     scope_object_read_actions = ["list", "retrieve", "activity"]
 
@@ -124,14 +128,13 @@ class WorkflowEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def initial(self, request: Any, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
         user = request.user
-        if not isinstance(user, User) or not posthoganalytics.feature_enabled(
+        identity = flag_identity(user, self.team, self.organization) if isinstance(user, User) else None
+        if identity is None or not posthoganalytics.feature_enabled(
             FEATURE_FLAG,
-            user.distinct_id or str(user.uuid),
-            groups={"organization": str(self.team.organization_id), "project": str(self.team.id)},
-            group_properties={
-                "organization": {"id": str(self.team.organization_id)},
-                "project": {"id": str(self.team.id)},
-            },
+            identity.distinct_id,
+            groups=identity.groups,
+            group_properties=identity.group_properties,
+            person_properties=identity.person_properties,
             send_feature_flag_events=False,
         ):
             raise NotFound()

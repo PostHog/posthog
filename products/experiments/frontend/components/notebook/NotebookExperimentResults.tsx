@@ -4,9 +4,9 @@ import { LemonSkeleton } from '@posthog/lemon-ui'
 
 import { CachedNewExperimentQueryResponse, ExperimentMetric } from '~/queries/schema/schema-general'
 import { experimentMetricsLogic } from '~/scenes/experiments/experimentMetricsLogic'
-import { getChanceToWin, isBayesianResult } from '~/scenes/experiments/MetricsView/shared/utils'
 import { Experiment } from '~/types'
 
+import { getChanceToWin, isBayesianResult } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { ResultsTag } from 'products/experiments/frontend/components/ResultsTag'
 
 import { NotebookCompactTable } from './NotebookCompactTable'

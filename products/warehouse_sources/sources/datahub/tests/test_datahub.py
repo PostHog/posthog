@@ -11,6 +11,7 @@ from products.warehouse_sources.sources.datahub import datahub
 from products.warehouse_sources.sources.datahub._config import DatahubSourceConfig
 from products.warehouse_sources.sources.datahub.datahub import (
     PAGE_SIZE,
+    ROW_TOO_LARGE_ERROR,
     DatahubHostNotAllowedError,
     DatahubResponseTooLargeError,
     DatahubResumeConfig,
@@ -169,26 +170,34 @@ class TestDatahub:
 
     # --- get_rows ---
 
-    def test_scroll_aborts_past_page_budget(self, monkeypatch: Any) -> None:
+    @parameterized.expand(
+        [
+            ("default_page", "datasets", 3, 3),
+            # The budget counts requested rows, so a smaller page size does not lower the row ceiling.
+            ("smaller_page", "queries", 1, 5),
+        ]
+    )
+    def test_scroll_aborts_past_page_budget(
+        self, _name: str, endpoint: str, max_pages: int, expected_pages: int
+    ) -> None:
         # A hostile instance can echo a fresh non-empty page and cursor forever; the empty-page
-        # guard never fires, so the sweep must abort at the page budget instead of writing rows
-        # until the activity times out.
-        monkeypatch.setattr(datahub, "MAX_PAGES_PER_SWEEP", 3)
-
+        # guard never fires, so the sweep must abort at the budget instead of writing rows until
+        # the activity times out.
         def endless_page(request: RecordedRequest) -> ScriptedResponse:
             cursor = request.param("scrollId")
             n = int(cursor) + 1 if cursor else 1
             return ScriptedResponse(json={"scrollId": str(n), "entities": [{"urn": f"u{n}"}]})
 
-        result = self._driver().run("datasets", endless_page)
+        with patch.object(datahub, "MAX_PAGES_PER_SWEEP", max_pages):
+            result = self._driver().run(endpoint, endless_page)
 
         # Pages up to the budget are still yielded; the cursor past the budget is never persisted,
         # so a resume restarts from the last good page rather than walking deeper into the stream.
         assert isinstance(result.raised, DatahubTooManyPagesError)
-        assert [r["urn"] for r in result.rows] == ["u1", "u2", "u3"]
-        assert result.params("scrollId") == [None, "1", "2"]
-        assert result.saved_states == [DatahubResumeConfig(scroll_id="1"), DatahubResumeConfig(scroll_id="2")]
-        assert result.final_state == DatahubResumeConfig(scroll_id="2")
+        assert [r["urn"] for r in result.rows] == [f"u{n}" for n in range(1, expected_pages + 1)]
+        assert result.params("scrollId") == [None, *(str(n) for n in range(1, expected_pages))]
+        assert result.saved_states == [DatahubResumeConfig(scroll_id=str(n)) for n in range(1, expected_pages)]
+        assert result.final_state == DatahubResumeConfig(scroll_id=str(expected_pages - 1))
 
     @pytest.mark.parametrize("status_code", [400, 404, 410])
     def test_stale_resumed_cursor_restarts_from_scratch(self, status_code: int) -> None:
@@ -258,6 +267,40 @@ class TestDatahub:
         # The endpoint takes no sort parameter, so none of the entity scroll's sort params apply.
         assert result.params("sortCriteria") == [None, None]
         assert result.saved_states == [DatahubResumeConfig(scroll_id="cursor-1")]
+
+    @parameterized.expand(
+        [
+            # Query rows carry whole SQL statements: an over-cap page is asked for again with half
+            # the rows, on the same cursor, until it fits.
+            ("shrinks_until_the_page_fits", 5, ["20", "10", "5"], None),
+            # One row over the cap can never be read, so the sweep fails instead of retrying forever.
+            ("fails_when_one_row_is_over_the_cap", 0, ["20", "10", "5", "2", "1"], ROW_TOO_LARGE_ERROR),
+        ]
+    )
+    def test_oversized_page_is_retried_with_fewer_rows(
+        self,
+        _name: str,
+        max_fitting_count: int,
+        expected_counts: list[str],
+        expected_error: Optional[str],
+    ) -> None:
+        with patch.object(datahub, "MAX_PAGE_RESPONSE_BYTES", 200):
+
+            def page(request: RecordedRequest) -> ScriptedResponse:
+                if int(request.param("count") or 0) > max_fitting_count:
+                    return ScriptedResponse(json={"entities": [{"urn": "urn:li:query:" + "x" * 500}]})
+                return ScriptedResponse(json={"entities": [{"urn": "urn:li:query:1"}]})
+
+            result = self._driver().run("queries", page)
+
+        assert result.params("count") == expected_counts
+        if expected_error is None:
+            assert result.raised is None
+            assert [r["urn"] for r in result.rows] == ["urn:li:query:1"]
+        else:
+            assert isinstance(result.raised, DatahubResponseTooLargeError)
+            assert expected_error in str(result.raised)
+            assert result.rows == []
 
     def test_timeseries_full_page_without_a_cursor_fails_instead_of_truncating(self, monkeypatch: Any) -> None:
         # DataHub before v1.4.0 never returns a scroll cursor from the timeseries endpoint, so the

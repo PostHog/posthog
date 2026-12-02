@@ -39,7 +39,12 @@ from products.ai_observability.backend.logic.traces.summary_store import (
     write_summary,
 )
 from products.ai_observability.backend.logic.traces.trace_export import TraceExportRequest
-from products.ai_observability.backend.logic.traces.trace_queries import FeedbackEventRow, LoadedTrace, TraceEventRow
+from products.ai_observability.backend.logic.traces.trace_queries import (
+    DistributedIdRow,
+    FeedbackEventRow,
+    LoadedTrace,
+    TraceEventRow,
+)
 from products.ai_observability.backend.models.evaluations import Evaluation
 from products.engineering_analytics.backend.facade import api as engineering_analytics_api
 from products.engineering_analytics.backend.facade.contracts import BranchPRMatch, GitHubSourceNotConnectedError
@@ -95,16 +100,29 @@ def test_root_node_is_the_trace_and_nodes_keep_event_uuids() -> None:
     assert [row.id for row in trace.timeline] == ["span-uuid", "gen-uuid"]
 
 
-@parameterized.expand([("under the event cap", 3, False), ("at the event cap", 2, True)])
-def test_totals_are_partial_when_the_read_reached_the_event_cap(_name: str, cap: int, partial: bool) -> None:
+@parameterized.expand(
+    [
+        ("under the event cap", 3, None, (False, False)),
+        ("at the event cap", 2, None, (True, False)),
+        ("from the shared table at the edge of its start", 3, T0 - timedelta(minutes=1), (True, True)),
+    ]
+)
+def test_totals_are_partial_when_the_read_may_have_missed_events(
+    _name: str, cap: int, read_start: datetime | None, partial: tuple[bool, bool]
+) -> None:
     rows = (make_row(uuid="span-uuid", timestamp=T0), make_row(uuid="gen-uuid", event="$ai_generation", timestamp=T1))
     with (
-        patch.object(api, "load_trace", return_value=LoadedTrace(rows=rows, person=None)),
+        patch.object(api, "load_trace", return_value=LoadedTrace(rows=rows, person=None, read_start=read_start)),
         patch.object(trace_queries, "MAX_TRACE_EVENTS", cap),
     ):
         trace = api.get_trace(team=Team(), user=None, trace_id="trace-1", timestamp_hint=None)
 
-    assert trace.totals_partial is partial
+    assert (trace.totals_partial, trace.cost_and_latency_partial) == partial
+
+
+@pytest.mark.django_db
+def test_starting_a_run_for_a_deleted_team_does_not_start_it() -> None:
+    assert api.start_eval_suggestions_run(999_999_999, "scheduled", "batch", "run") is None
 
 
 def test_missing_trace_raises_not_found() -> None:
@@ -622,6 +640,47 @@ class TestGetTracePullRequest:
         lookup, resolve_branch = self._lookup(rows, **resolve)
 
         assert (lookup.pull_request, resolve_branch.called) == (None, resolves)
+
+
+AI_TRACE_HEX = "4bf92f3577b34da6a3ce929d0e0e4736"
+ROOT_HEX = "11111111111111111111111111111111"
+STEP_HEX = "22222222222222222222222222222222"
+STEP_SPAN = "00f067aa0ba902b7"
+DISTRIBUTED_ID_ROWS = (
+    DistributedIdRow(
+        uuid="gen-uuid", event="$ai_generation", timestamp=T1, otel_trace_id=STEP_HEX, otel_span_id=STEP_SPAN
+    ),
+    DistributedIdRow(uuid="trace-uuid", event="$ai_trace", timestamp=T0, otel_trace_id=ROOT_HEX, otel_span_id=None),
+)
+
+
+class TestGetTraceDistributedTraces:
+    def _links(self, stored: frozenset[str]) -> tuple[contracts.TraceDistributedTraces, MagicMock]:
+        with (
+            patch.object(api, "load_trace_distributed_id_rows", return_value=DISTRIBUTED_ID_ROWS),
+            patch.object(api, "load_stored_trace_ids", return_value=stored) as load_stored,
+        ):
+            links = api.get_trace_distributed_traces(
+                team=TEAM,  # type: ignore[arg-type]
+                user=None,
+                trace_id=AI_TRACE_HEX,
+                timestamp_hint=T0,
+            )
+        return links, load_stored
+
+    def test_links_the_header_and_steps_tracing_stores(self) -> None:
+        links, load_stored = self._links(frozenset({ROOT_HEX, STEP_HEX}))
+
+        assert load_stored.call_args.args == (TEAM, None, (AI_TRACE_HEX, ROOT_HEX, STEP_HEX))
+        assert links == contracts.TraceDistributedTraces(
+            trace=contracts.DistributedTraceLink(trace_id=ROOT_HEX),
+            steps=[contracts.StepDistributedTraceLink(node_id="gen-uuid", trace_id=STEP_HEX, span_id=STEP_SPAN)],
+        )
+
+    def test_no_links_when_tracing_stores_none(self) -> None:
+        links, _load_stored = self._links(frozenset())
+
+        assert links == contracts.TraceDistributedTraces(trace=None, steps=[])
 
 
 SPAN = "00000000-0000-0000-0000-000000000011"

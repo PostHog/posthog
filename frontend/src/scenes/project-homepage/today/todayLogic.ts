@@ -19,8 +19,8 @@ import { withTimeout } from 'lib/utils/async'
 import { isObject } from 'lib/utils/guards'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { objectsEqual } from 'lib/utils/objects'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { teamLogic } from 'scenes/teamLogic'
-import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { fileSystemFrequentList } from '~/generated/core/api'
@@ -31,7 +31,9 @@ import { TeamPublicType, TeamType, UserType } from '~/types'
 import type { ProductPushCampaignApi } from 'products/growth/frontend/generated/api.schemas'
 import { signalsReportsList, signalsReportsRetrieve } from 'products/signals/frontend/generated/api'
 import {
+    NO_TODAY_REPORT_RANKING,
     TodayReportList,
+    TodayReportRanking,
     TodayReportSnapshot,
     captureTodayReportAction,
     captureTodayReportsImpressed,
@@ -91,6 +93,8 @@ export interface TodayReportOpenContext {
     rank: number | null
     listSize: number | null
     source: TodayReportOpenSource | 'step'
+    /** Read from the list row, because the report page loads the report without its personal fields. */
+    ranking?: TodayReportRanking
 }
 
 /** Where a question to PostHog AI came from, sent with the `today ai asked` event. */
@@ -105,6 +109,7 @@ export interface TodayReports {
     count: number
     /** The personal ranking that ordered the list, so the reports past it keep the same order. */
     rankingId?: string | null
+    rankerId?: string | null
 }
 
 export interface TodayMoreReports {
@@ -112,6 +117,7 @@ export interface TodayMoreReports {
     results: SignalReport[]
     count: number
     hasMore: boolean
+    rankerId?: string | null
 }
 
 /** The report a Today report page shows, read from a path such as `/project/1/home/reports/abc`. */
@@ -145,13 +151,25 @@ async function currentReportContext(
     return { report: current ?? report, canAct: !!current && isActionCapableReport(current) }
 }
 
-export function signalReportSnapshot(report: SignalReport): TodayReportSnapshot {
+function todayReportRanking(report: SignalReport, rankerId: string | null | undefined): TodayReportRanking {
+    return {
+        rankerId: rankerId ?? null,
+        personalTier: report.personal_tier ?? null,
+        personalReasonShown: !!report.personal_reason,
+    }
+}
+
+export function signalReportSnapshot(
+    report: SignalReport,
+    ranking: TodayReportRanking = NO_TODAY_REPORT_RANKING
+): TodayReportSnapshot {
     return {
         reportId: report.id,
         priority: report.priority ?? null,
         hasPr: reportPullRequests(report).length > 0,
         signalCount: report.signal_count,
         sourceProducts: report.source_products ?? [],
+        ...ranking,
     }
 }
 
@@ -266,8 +284,14 @@ export interface todayLogicActions {
         report: SignalReport | undefined
         source: TodayAskSource
     }
-    askAiFinished: () => {
-        value: true
+    askAiFinished: (
+        prompt: string,
+        reportId: string | null,
+        opened: boolean
+    ) => {
+        opened: boolean
+        prompt: string
+        reportId: string | null
     }
     exploreOpened: (
         product: string,
@@ -506,7 +530,7 @@ export const todayLogic = kea<todayLogicType>([
     actions({
         // `report` is the report the person reads. Without it, the context is the report list.
         askAi: (prompt: string, source: TodayAskSource, report?: SignalReport) => ({ prompt, source, report }),
-        askAiFinished: true,
+        askAiFinished: (prompt: string, reportId: string | null, opened: boolean) => ({ prompt, reportId, opened }),
         reportOpened: (report: SignalReport, source: TodayReportOpenSource) => ({ report, source }),
         toggleReportRow: (rowKey: string, reportId: string) => ({ rowKey, reportId }),
         exploreOpened: (product: string, position: number) => ({ product, position }),
@@ -595,6 +619,7 @@ export const todayLogic = kea<todayLogicType>([
                         results: response.results as unknown as SignalReport[],
                         count: response.count,
                         rankingId: response.ranking_id,
+                        rankerId: response.ranker ?? null,
                     }
                 },
             },
@@ -621,6 +646,7 @@ export const todayLogic = kea<todayLogicType>([
                         results,
                         count: response.count,
                         hasMore: response.results.length === MORE_REPORTS_PAGE_SIZE && results.length < response.count,
+                        rankerId: response.ranker ?? null,
                     }
                 },
             },
@@ -911,6 +937,11 @@ export const todayLogic = kea<todayLogicType>([
         ],
     }),
     listeners(({ actions, values, cache }) => {
+        const rowRanking = (report: SignalReport, source: TodayReportOpenSource): TodayReportRanking =>
+            todayReportRanking(
+                report,
+                source === 'more' ? values.currentMoreReports?.rankerId : values.topReports?.rankerId
+            )
         // The ranking dataset reads these as the home's exposure log: one impression per report per mount,
         // like the Inbox list.
         const impress = (list: TodayReportList, ranked: TodayRankedReport[], listSize: number): void => {
@@ -936,7 +967,7 @@ export const todayLogic = kea<todayLogicType>([
             impress(
                 'briefing',
                 reportRows(rows, 'list').map((row, index) => ({
-                    report: signalReportSnapshot(row.report),
+                    report: signalReportSnapshot(row.report, rowRanking(row.report, 'list')),
                     rank: index + 1,
                 })),
                 values.reports.length
@@ -944,7 +975,10 @@ export const todayLogic = kea<todayLogicType>([
             const moreRows = reportRows(rows, 'more')
             impress(
                 'sidebar_more',
-                moreRows.map((row, index) => ({ report: signalReportSnapshot(row.report), rank: index + 1 })),
+                moreRows.map((row, index) => ({
+                    report: signalReportSnapshot(row.report, rowRanking(row.report, 'more')),
+                    rank: index + 1,
+                })),
                 moreRows.length
             )
         }
@@ -979,6 +1013,7 @@ export const todayLogic = kea<todayLogicType>([
                 }
             },
             askAi: async ({ prompt, source, report }, breakpoint) => {
+                const disposables = cache.disposables
                 let context: TodayAskContext
                 // Sample reports have ids that do not exist, so PostHog AI gets no context to look up. A real
                 // report can still open while sample mode is on, so a report decides by its own id.
@@ -990,8 +1025,14 @@ export const todayLogic = kea<todayLogicType>([
                 } else {
                     context = values.useSampleData ? { kind: 'none' } : { kind: 'reports', reports: values.reports }
                 }
-                actions.askAiFinished()
-                router.actions.push(urls.ai(undefined, todayAskPrompt(prompt, context)))
+                const opened = await openAiPrompt(todayAskPrompt(prompt, context), {
+                    target: 'scene',
+                    isCancelled: () => disposables.isDisposed,
+                })
+                actions.askAiFinished(prompt, report?.id ?? null, opened)
+                if (!opened) {
+                    return
+                }
                 // pinned: analytics event name and properties. Renaming them breaks dashboards.
                 posthog.capture('today ai asked', {
                     source,
@@ -1106,12 +1147,14 @@ export const todayLogic = kea<todayLogicType>([
             reportOpened: ({ report, source }) => {
                 const listRows = reportRows(values.forYouRows.rows, source)
                 const rank = listRows.findIndex((row) => row.report.id === report.id) + 1
+                const ranking = rowRanking(report, source)
                 actions.setReportOpenContext({
                     reportId: report.id,
                     list: source === 'more' ? 'sidebar_more' : 'briefing',
                     rank: rank || null,
                     listSize: listRows.length,
                     source,
+                    ranking,
                 })
                 if (values.useSampleData) {
                     return
@@ -1122,6 +1165,9 @@ export const todayLogic = kea<todayLogicType>([
                     priority: report.priority ?? null,
                     has_pr: !!report.implementation_pr_url,
                     source,
+                    ranker_id: ranking.rankerId,
+                    personal_tier: ranking.personalTier,
+                    personal_reason_shown: ranking.personalReasonShown,
                 })
             },
         }
