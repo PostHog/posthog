@@ -107,6 +107,9 @@ def is_batch_already_processed(
     on Kafka redelivery we'd otherwise re-write the same batch and produce
     duplicate rows.
 
+    The slow path reads the commits of the table `delta_table_ref` names, so a caller checking a projection
+    other than `identity` passes the table that projection writes.
+
     `is_first_attempt` skips that slow path. A batch that has never been delivered has
     no earlier write to find, so the scan can only answer "no" — and it is not cheap:
     it opens the table and reads the last 50 commits, both of which grow with the

@@ -43,7 +43,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     IncompleteRunError,
     process_message,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    SCD2_PROJECTION,
+    ExportSignalMessage,
+)
 from products.warehouse_sources_queue.backend.core.jobs_db import UnfinishedEarlierBatches
 
 _PROCESSOR = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor"
@@ -198,7 +201,7 @@ class TestDelivery(DeliveryTestCase):
         a = self._destination("warehouse a")
 
         written = delivery.deliver_batch_to_destinations(
-            dataclasses.replace(self._signal([str(a.id)]), projections=["scd2"])
+            dataclasses.replace(self._signal([str(a.id)]), projections=[SCD2_PROJECTION])
         )
 
         assert written == 0
