@@ -7,10 +7,11 @@ import { NumberFieldGroup, NumberFieldInput, NumberFieldRoot } from '@posthog/qu
 import { RestrictionScope, useRestrictedArea } from 'lib/components/RestrictedArea'
 import { TeamMembershipLevel } from 'lib/constants'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
+
 import {
     DEFAULT_SEQUENTIAL_TUNING_PARAMETER,
     MAX_SEQUENTIAL_TUNING_PARAMETER,
-} from 'scenes/experiments/ExperimentView/sequential'
+} from 'products/experiments/frontend/components/ExperimentView/sequential'
 
 import { experimentsConfigLogic } from './experimentsConfigLogic'
 

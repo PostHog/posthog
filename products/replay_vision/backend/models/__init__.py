@@ -18,6 +18,7 @@ from products.replay_vision.backend.models.replay_scanner_semantics import (
     ReplayScannerSearchTheme,
     ReplayScannerSemanticCenter,
 )
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.models.replay_vision_learned_ruleset import ReplayVisionLearnedRuleset
 from products.replay_vision.backend.models.replay_vision_org_admission_budget import ReplayVisionOrgAdmissionBudget
 from products.replay_vision.backend.models.team_replay_vision_config import TeamReplayVisionConfig
@@ -41,6 +42,7 @@ __all__ = [
     "ReplayObservationView",
     "ReplayScanner",
     "ReplayScannerBackfill",
+    "ReplayScannerSweepState",
     "ReplayScannerFeedGroup",
     "ReplayScannerSearchTheme",
     "ReplayScannerSemanticCenter",

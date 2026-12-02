@@ -562,7 +562,7 @@ export interface RepositoryCacheStateApi {
 export interface RepositorySearchResponseApi {
     /** Path matches, then README excerpts. */
     results: RepositorySearchHitApi[]
-    /** Cache state for each repository that was searched. */
+    /** Cache state for each repository that was searched. Empty when no repository is selected for business knowledge, so there is nothing to search. */
     repositories: RepositoryCacheStateApi[]
 }
 

@@ -7,7 +7,7 @@ Customer.io import in `customerio.py` stays available next to it.
 from collections.abc import Callable, Mapping
 from dataclasses import field
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from django.utils import timezone
@@ -46,8 +46,17 @@ TEMPLATE_IMAGES_FLAG = "workflows-import-template-images"
 CONTACT_STEPS = frozenset({"contacts", NEW_PEOPLE_STEP, "contact_properties"})
 
 
+RejectionReason = Literal[
+    "unknown_provider", "invalid_steps", "invalid_settings", "missing_credentials", "invalid_credentials"
+]
+
+
 class ProviderImportRejected(Exception):
     """The request can't start an import: unknown provider or step, or missing or invalid credentials."""
+
+    def __init__(self, message: str, reason: RejectionReason) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class ProviderImportConflict(Exception):
@@ -253,7 +262,7 @@ def start_provider_import(
         ImportCredentialsMissing,
         ImportCredentialsInvalid,
     ) as e:
-        raise ProviderImportRejected(_rejection_message(e)) from e
+        raise ProviderImportRejected(_rejection_message(e), _rejection_reason(e)) from e
     except (runs.ProviderImportAlreadyRunning, ImportCredentialsConflict) as e:
         raise ProviderImportConflict(str(e)) from e
     except ImportProviderUnavailable as e:
@@ -276,6 +285,18 @@ def _rejection_message(error: Exception) -> str:
     if isinstance(error, UnknownImportProvider):
         return f"Unknown import provider: {error}."
     return str(error)
+
+
+def _rejection_reason(error: Exception) -> RejectionReason:
+    if isinstance(error, UnknownImportProvider):
+        return "unknown_provider"
+    if isinstance(error, runs.InvalidImportSteps):
+        return "invalid_steps"
+    if isinstance(error, runs.InvalidImportSettings):
+        return "invalid_settings"
+    if isinstance(error, ImportCredentialsMissing):
+        return "missing_credentials"
+    return "invalid_credentials"
 
 
 def _to_state(run: ProviderImportRun, with_items: bool = True) -> ProviderImportRunState:

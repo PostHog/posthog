@@ -19,20 +19,15 @@ from posthog.temporal.common.search_attributes import (
     POSTHOG_TEAM_ID_KEY,
 )
 
+from products.replay_vision.backend.capacity import count_in_flight, count_in_flight_rows, in_flight_headroom
 from products.replay_vision.backend.core.constants import (
     APPLY_SCANNER_EXECUTION_TIMEOUT,
     APPLY_SCANNER_WORKFLOW_NAME,
-    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
-    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
     build_apply_scanner_workflow_id,
+    team_in_flight_cap,
 )
 from products.replay_vision.backend.core.metrics import record_scanner_limit_reached
-from products.replay_vision.backend.enqueue_claims import (
-    pending_enqueue_claims_for_scanner,
-    pending_enqueue_claims_for_team,
-    release_enqueue_claim,
-    try_claim_enqueue_slot,
-)
+from products.replay_vision.backend.enqueue_claims import release_enqueue_claim, try_claim_enqueue_slot
 from products.replay_vision.backend.models.replay_observation import (
     TERMINAL_STATUSES,
     ObservationTrigger,
@@ -59,8 +54,8 @@ class WorkflowStartOutcome(enum.Enum):
 
 def check_team_in_flight_capacity(team_id: int) -> None:
     """Raise 429 when in-flight rows plus enqueued-but-not-yet-persisted claims hit the team cap."""
-    count = ReplayObservation.in_flight_for_team(team_id).count() + pending_enqueue_claims_for_team(team_id)
-    if count >= MAX_IN_FLIGHT_APPLIES_PER_TEAM:
+    count = count_in_flight(team_id).team
+    if count >= team_in_flight_cap(scheduled=False):
         raise Throttled(detail=f"This team already has {count} observations running. Try again in a few minutes.")
 
 
@@ -115,11 +110,7 @@ def _admission_still_within_caps(scanner: ReplayScanner) -> bool:
     """Validate a fresh claim against fresh counts. The claim is already registered, so this read
     sees every competitor, and rows younger than the decay grace are still covered by their claims;
     a pre-claim row snapshot staler than the grace self-corrects here instead of over-admitting."""
-    in_flight = ReplayObservation.in_flight_for_team(scanner.team_id)
-    if in_flight.count() + pending_enqueue_claims_for_team(scanner.team_id) > MAX_IN_FLIGHT_APPLIES_PER_TEAM:
-        return False
-    scanner_rows = in_flight.filter(scanner_id=scanner.id).count()
-    return scanner_rows + pending_enqueue_claims_for_scanner(scanner.id) <= MAX_IN_FLIGHT_APPLIES_PER_SCANNER
+    return in_flight_headroom(count_in_flight(scanner.team_id, scanner.id), scheduled=False) >= 0
 
 
 def claim_apply_scanner_slot(
@@ -133,12 +124,10 @@ def claim_apply_scanner_slot(
     caller owns the claim and must either pass `slot_already_claimed=True` to
     `start_apply_scanner_workflow` or release it."""
     workflow_id = build_apply_scanner_workflow_id(scanner.id, session_id)
-    if team_in_flight_rows is None:
-        team_in_flight_rows = ReplayObservation.in_flight_for_team(scanner.team_id).count()
-    if scanner_in_flight_rows is None:
-        scanner_in_flight_rows = (
-            ReplayObservation.in_flight_for_team(scanner.team_id).filter(scanner_id=scanner.id).count()
-        )
+    if team_in_flight_rows is None or scanner_in_flight_rows is None:
+        rows = count_in_flight_rows(scanner.team_id, scanner.id)
+        team_in_flight_rows = rows.team if team_in_flight_rows is None else team_in_flight_rows
+        scanner_in_flight_rows = rows.scanner if scanner_in_flight_rows is None else scanner_in_flight_rows
     if not try_claim_enqueue_slot(
         team_id=scanner.team_id,
         scanner_id=scanner.id,

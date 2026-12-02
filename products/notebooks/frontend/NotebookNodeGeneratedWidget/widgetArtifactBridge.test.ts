@@ -113,6 +113,35 @@ describe('widgetArtifactBridge', () => {
         expect(onExhausted).toHaveBeenCalledTimes(1)
     })
 
+    it('keeps long-lived input writes and renewable reads on the same connection', async () => {
+        jest.useFakeTimers()
+        try {
+            const post = jest.fn()
+            const onSetInput = jest.fn()
+            const { route } = createWidgetHostMessageRouter(post, () => ({
+                live: true,
+                onSetInput,
+                onDataRequest: () => frame,
+            }))
+            const request = (method: string, key: string): Promise<void> =>
+                route({ channel: 'posthog-canvas', type: 'data-request', id: '1', method, payload: { key, value: 10 } })
+            for (let second = 0; second < 4; second++) {
+                for (let i = 0; i < 60; i++) {
+                    await request('stateSet', '__posthog_notebook_input__:limit')
+                    await request('stateGet', NOTEBOOK_FRAME_KEY_PREFIX + 'pandas_df')
+                }
+                jest.advanceTimersByTime(1_000)
+            }
+            expect(onSetInput).toHaveBeenCalledTimes(240)
+            expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false }))
+            jest.advanceTimersByTime(60_000)
+            await request('stateGet', NOTEBOOK_FRAME_KEY_PREFIX + 'pandas_df')
+            expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true, result: frame }))
+        } finally {
+            jest.useRealTimers()
+        }
+    })
+
     it('counts rejected requests toward the artifact limit', async () => {
         const responses: Record<string, unknown>[] = []
         const onDataRequest = jest.fn()

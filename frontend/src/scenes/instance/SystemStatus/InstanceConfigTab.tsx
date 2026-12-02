@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 
 import { IconWarning } from '@posthog/icons'
-import { LemonButton, Link } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, Link } from '@posthog/lemon-ui'
 
 import { useKeyboardHotkeys } from 'lib/hooks/useKeyboardHotkeys'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
@@ -19,12 +19,25 @@ import { ConfigMode, systemStatusLogic } from './systemStatusLogic'
 
 export function InstanceConfigTab(): JSX.Element {
     const { configOptions, preflightLoading } = useValues(preflightLogic)
-    const { editableInstanceSettings, instanceSettingsLoading, instanceConfigMode, instanceConfigEditingState } =
-        useValues(systemStatusLogic)
-    const { loadInstanceSettings, setInstanceConfigMode, updateInstanceConfigValue, clearInstanceConfigEditing } =
-        useActions(systemStatusLogic)
+    const {
+        editableInstanceSettings,
+        instanceSettingsLoading,
+        instanceConfigMode,
+        instanceConfigEditingState,
+        movedInstanceSettings,
+    } = useValues(systemStatusLogic)
+    const {
+        loadInstanceSettings,
+        loadMovedInstanceSettings,
+        setInstanceConfigMode,
+        updateInstanceConfigValue,
+        clearInstanceConfigEditing,
+    } = useActions(systemStatusLogic)
 
-    useOnMountEffect(loadInstanceSettings)
+    useOnMountEffect(() => {
+        loadInstanceSettings()
+        loadMovedInstanceSettings()
+    })
 
     useKeyboardHotkeys({
         e: {
@@ -74,7 +87,6 @@ export function InstanceConfigTab(): JSX.Element {
                     key: record.key,
                     emptyNullLabel: 'Unset',
                     value_type: record.value_type,
-                    isSecret: record.is_secret,
                 }
                 return instanceConfigMode === ConfigMode.View
                     ? RenderMetricValue(_, props)
@@ -101,19 +113,28 @@ export function InstanceConfigTab(): JSX.Element {
 
     return (
         <>
+            {movedInstanceSettings.length > 0 && (
+                <LemonBanner type="warning" className="mb-4">
+                    <p>
+                        These settings are now read only from environment variables. PostHog ignores the values stored
+                        for them here, so set each one as an environment variable:
+                    </p>
+                    <ul className="list-disc pl-4">
+                        {movedInstanceSettings.map(({ key, status }) => (
+                            <li key={key}>
+                                <code>{key}</code>:{' '}
+                                {status === 'env_var_not_set' ? 'not set' : 'set to a different value'}
+                            </li>
+                        ))}
+                    </ul>
+                </LemonBanner>
+            )}
             <div className="flex items-center gap-2 mb-4">
                 <div className="flex-1">
                     <h3>Instance configuration</h3>
                     <div>
-                        Changing these settings will take effect on your entire instance.{' '}
-                        <Link
-                            to="https://posthog.com/docs/self-host/configure/instance-settings"
-                            target="_blank"
-                            targetBlankIcon
-                        >
-                            Learn more
-                        </Link>
-                        .
+                        Changes apply to the whole instance within about a minute, without a deploy. Any staff user can
+                        change these values, and they are stored in plain text.
                     </div>
                 </div>
                 {instanceConfigMode === ConfigMode.View ? (
@@ -152,6 +173,15 @@ export function InstanceConfigTab(): JSX.Element {
                     </>
                 )}
             </div>
+
+            <LemonBanner type="info" className="mb-4">
+                Use instance settings only for values that need a live change, such as kill switches. Set everything
+                else with{' '}
+                <Link to="https://posthog.com/docs/self-host/configure/environment-variables" target="_blank">
+                    environment variables
+                </Link>
+                . They are reviewed with your deployment, and they are the only place for secrets.
+            </LemonBanner>
 
             <LemonTable
                 dataSource={editableInstanceSettings}

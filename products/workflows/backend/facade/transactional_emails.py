@@ -1,7 +1,6 @@
 """Transactional emails: a message template made sendable over the API, backed by a one-step workflow."""
 
 from products.workflows.backend.facade.contracts import (
-    EMAIL_FROM_CODE_FLAG,
     CodeEmailWorkflow,
     SendingDomainSetup,
     TransactionalEmailContent,
@@ -24,7 +23,6 @@ from products.workflows.backend.services.transactional_email_workflows import (
 
 __all__ = [
     "CodeEmailWorkflow",
-    "EMAIL_FROM_CODE_FLAG",
     "SendingDomainSetup",
     "TransactionalEmailContent",
     "TransactionalEmailContentInvalid",
