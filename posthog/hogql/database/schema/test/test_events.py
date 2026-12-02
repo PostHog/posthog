@@ -11,7 +11,7 @@ from posthog.hogql.database.database import Database
 from posthog.hogql.errors import QueryError
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing, print_prepared_ast
-from posthog.hogql.printer.clickhouse import ClickHousePrinter
+from posthog.hogql.printer.enum_arrays import EnumArrayTracker
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.uuidt import uuid7
@@ -412,9 +412,9 @@ class TestEvents(ClickhouseTestMixin, APIBaseTest):
         expired_budget.deadline = time.monotonic() - 1.0
         token = compilation_budget.set(expired_budget)
         try:
-            printer = ClickHousePrinter(context=context, stack=[prepared])
+            tracker = EnumArrayTracker(context=context, stack=[prepared])
             with self.assertRaises(QueryError):
-                printer._is_enum_array_expr(prepared.select[0])
+                tracker.is_enum_array_expr(prepared.select[0], [prepared])
         finally:
             compilation_budget.reset(token)
 
@@ -466,9 +466,9 @@ class TestEvents(ClickhouseTestMixin, APIBaseTest):
             ],
         )
 
-        printer = ClickHousePrinter(context=context)
-        printer._register_query_node(q_a_node)
-        printer._register_query_node(q_b_node)
+        tracker = EnumArrayTracker(context=context)
+        tracker.register_query_node(q_a_node)
+        tracker.register_query_node(q_b_node)
 
-        assert printer._is_enum_array_expr(ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=q_a_type)))
-        assert printer._is_enum_array_expr(ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=q_b_type)))
+        assert tracker.is_enum_array_expr(ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=q_a_type)))
+        assert tracker.is_enum_array_expr(ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=q_b_type)))
