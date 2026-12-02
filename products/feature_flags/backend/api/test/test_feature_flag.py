@@ -5526,11 +5526,11 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             filters = {"groups": [other_group, cohort_group]}
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
         elif save == "add_variants":
-            filters = {
+            variant_filters = {
                 "groups": [cohort_group, other_group],
                 "multivariate": {"variants": [{"key": "test", "rollout_percentage": 100}]},
             }
-            response = self.client.patch(flag_url, {"filters": filters}, format="json")
+            response = self.client.patch(flag_url, {"filters": variant_filters}, format="json")
         elif save in ("restore_form_encoded", "enable_form_encoded"):
             field = "deleted=false" if save.startswith("restore") else "active=true"
             response = self.client.patch(
@@ -5603,7 +5603,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         flag_url = f"/api/projects/{self.team.id}/feature_flags/{flag.id}/"
         # Each request is allowed against the flag it validates on. A concurrent writer then changes the
         # flag before the update takes the row lock.
-        request_data, concurrent_change = {
+        races: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
             "enable": ({"active": True}, {"active": False}),
             "resend": (
                 {"filters": self.client.get(flag_url).json()["filters"]},
@@ -5615,7 +5615,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 {"name": "Renamed", "active": True, "version": flag.version, "original_flag": {"active": True}},
                 {"active": False, "version": (flag.version or 0) + 1},
             ),
-        }[race]
+        }
+        request_data, concurrent_change = races[race]
         validate = FeatureFlagSerializer.validate
 
         def validate_then_race(serializer: FeatureFlagSerializer, attrs: dict[str, Any]) -> dict[str, Any]:

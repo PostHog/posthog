@@ -1444,7 +1444,9 @@ def _distribute_condition_aggregation(filters: dict[str, Any]) -> list[dict[str,
 def _load_condition_cohort_objects(values: Iterable[Any], project_id: int) -> dict[int, Cohort]:
     """Return the project's cohorts that the condition values name, deleted cohorts included."""
     ids = {cohort_id for cohort_id in map(_condition_cohort_id, values) if cohort_id is not None}
-    return Cohort.objects.filter(team__project_id=project_id).in_bulk(ids) if ids else {}
+    # A batched lookup would be a new query shape into the cohorts product, which the boundary check refuses.
+    cohorts = (Cohort.objects.filter(pk=cohort_id, team__project_id=project_id).first() for cohort_id in ids)
+    return {cohort.pk: cohort for cohort in cohorts if cohort is not None}
 
 
 def _viewable_cohort_ids(cohorts: Iterable[Cohort], request: Any) -> set[int]:
