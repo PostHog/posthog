@@ -2950,14 +2950,14 @@ Re-audited 2026-11-19 against <https://developers.chameleon.io/apis/overview.md>
 
 ## Channel.io — gaps
 
-Today (7): `bots`, `campaigns`, `chat_tags`, `groups`, `managers`, `messages`, `user_chats`
+Today (11): `bots`, `call_logs`, `campaign_users`, `campaigns`, `chat_tags`, `groups`, `managers`, `messages`, `one_time_msg_users`, `one_time_msgs`, `user_chats`
 
 Diffed against: <https://api-doc.channel.io/docs/openapi.en.yaml>
 
-- [ ] `One-time messages (GET /open/mkt/one-time-msgs)` — one-off marketing blasts with state (draft, waiting, sent, canceled), the sibling of the campaigns table we sync (medium)
-- [ ] `Campaign recipients (GET /open/mkt/campaigns/{campaignId}/campaign-users)` — per-user delivery and engagement of each campaign we already sync (medium)
-- [ ] `One-time message recipients (GET /open/mkt/one-time-msgs/{id}/one-time-msg-users)` — per-user delivery results for each one-time message (medium)
-- [ ] `Meet call logs (GET /open/meet/call/log)` — voice and video call history with agents, not covered by chats or messages (medium)
+- [x] `One-time messages (GET /open/mkt/one-time-msgs)` — one-off marketing blasts with state (draft, waiting, sent, canceled), the sibling of the campaigns table we sync (medium)
+- [x] `Campaign recipients (GET /open/mkt/campaigns/{campaignId}/campaign-users)` — per-user delivery and engagement of each campaign we already sync (medium)
+- [x] `One-time message recipients (GET /open/mkt/one-time-msgs/{id}/one-time-msg-users)` — per-user delivery results for each one-time message (medium)
+- [x] `Meet call logs (GET /open/meet/call/log)` — voice and video call history with agents, not covered by chats or messages (medium)
 - [ ] `Plugins (GET /open/plugins)` — lookup of installed chat plugins for the channel (low)
 
 Note: Parsed the OpenAPI YAML served at /docs/openapi.en.yaml (Scalar page). The API has no list-users route (only GET by id), and user events are per user, so both were left out. Call logs need from and to in Unix ms and at most a 90 day window, so sync in windows. Recipients routes are fan-outs under campaigns and one-time messages with cursor paging. Webhooks, redirections and announce routes are config or write actions.
