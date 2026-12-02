@@ -819,9 +819,20 @@ def test_build_skill_rejects_reserved_name_after_rendering(tmp_path: Path) -> No
             "Alias 'instrument-logs' in products/alpha/skills/skill-a/SKILL.md is a skill name that PostHog/context-mill owns",
         ),
         ({"skill-a": "Old_Name"}, "alias 'Old_Name' is not a valid skill name"),
+        ({"skill-a": "old--name"}, "alias 'old--name' is not a valid skill name"),
+        ({"skill-a": "old-name-"}, "alias 'old-name-' is not a valid skill name"),
         ({"skill-a": "skill-a"}, "alias 'skill-a' is the skill's own name"),
     ],
-    ids=["valid", "another-skills-name", "claimed-twice", "context-mill-name", "not-a-name", "own-name"],
+    ids=[
+        "valid",
+        "another-skills-name",
+        "claimed-twice",
+        "context-mill-name",
+        "not-a-name",
+        "double-hyphen",
+        "trailing-hyphen",
+        "own-name",
+    ],
 )
 def test_lint_and_build_reject_an_alias_that_does_not_name_one_skill(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], aliases: dict[str, str], error: str | None

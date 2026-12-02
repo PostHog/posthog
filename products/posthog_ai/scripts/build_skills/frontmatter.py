@@ -25,7 +25,9 @@ RUNTIME_SKILL_PREFIXES = (
 )
 
 
-_SKILL_NAME_RE = re.compile(SKILL_NAME_PATTERN)
+# Stricter than SKILL_NAME_PATTERN: it matches `SKILL_NAME` in services/mcp/src/skills/skill-catalog.ts, and the
+# MCP server and hog silently drop an alias outside it, so the build must refuse one instead of publishing it.
+_ALIAS_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
 def comma_list(value: str) -> list[str]:
@@ -41,7 +43,7 @@ def parse_aliases(value: object, name: str) -> list[str]:
         raise ValueError("`metadata.aliases` must be skill names separated by commas")
     aliases = comma_list(value)
     for alias in aliases:
-        if not _SKILL_NAME_RE.match(alias):
+        if not _ALIAS_NAME_RE.match(alias):
             raise ValueError(f"alias '{alias}' is not a valid skill name")
         if alias == name:
             raise ValueError(f"alias '{alias}' is the skill's own name")
