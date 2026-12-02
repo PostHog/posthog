@@ -69,7 +69,7 @@ export default ({ config, projectRoot }: ConfigContext): ExpoConfig => {
         slug: 'posthog',
         owner: 'posthog',
         scheme,
-        version: '1.16.0',
+        version: '1.16.1',
         orientation: 'default',
         userInterfaceStyle: 'automatic',
         icon: icons.png,
@@ -154,7 +154,7 @@ export default ({ config, projectRoot }: ConfigContext): ExpoConfig => {
             'expo-router',
             ['expo-secure-store', { configureAndroidBackup: false }],
             './plugins/withAndroidChartWidgetBackup',
-            'expo-notifications',
+            ['expo-notifications', { icon: './assets/notification-icon.png' }],
             'expo-web-browser',
             [
                 'expo-splash-screen',
