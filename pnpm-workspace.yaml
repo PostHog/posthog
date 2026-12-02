@@ -264,6 +264,7 @@ minimumReleaseAgeExclude:
     - posthog-js-lite
     - posthog-node
     - '@posthog/*'
+    - hog
     - kea@4.0.0-pre.6
     - kea-router@3.4.2
     - '@earendil-works/*'
