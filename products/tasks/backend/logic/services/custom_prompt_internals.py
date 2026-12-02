@@ -1140,7 +1140,10 @@ def _check_logs(task_run, skip_lines: int = 0) -> TurnLogState:
     `refused` flags a provider refusal (stopReason "refusal") — a terminal turn
     state: without it the poll loop would wait out its whole budget on a turn that already died.
     """
-    log_content = read_run_log(task_run.log)
+    return _check_log_content(read_run_log(task_run.log), skip_lines)
+
+
+def _check_log_content(log_content: str, skip_lines: int = 0) -> TurnLogState:
     if not log_content.strip():
         return TurnLogState(
             agent_finished=False,

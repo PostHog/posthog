@@ -5,6 +5,7 @@ import sys
 import json
 import shlex
 import subprocess
+import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -63,6 +64,7 @@ OnEvent = Callable[[dict[str, Any]], None]
 class Collected:
     events: list[dict[str, Any]] = field(default_factory=list)
     noise: list[str] = field(default_factory=list)
+    returncode: int | None = None
 
     def first(self, name: str) -> dict[str, Any] | None:
         return next((event for event in self.events if event["event"] == name), None)
@@ -99,9 +101,11 @@ def tasks_run(
     args += _optional("--repo", repo) + _optional("--user-email", user_email) + _optional("--team-id", team_id)
     if wait:
         args.append("--wait")
+    if smoke:
+        args.append("--no-github")
     collected = execute(args, devbox_target, as_json)
     report = run_report(collected, smoke=smoke, wait=wait)
-    _finish(report, as_json, lambda: _print_run_footer(collected, report, wait=wait))
+    _finish(report, as_json, lambda: _print_run_footer(report, wait=wait, devbox_target=devbox_target))
 
 
 @click.command(name="tasks:logs", help="Show a run's conversation.")
@@ -114,7 +118,7 @@ def tasks_logs(run_id: str, follow: bool, timeout_seconds: int, devbox_target: s
     args = ["logs", run_id, "--timeout", str(timeout_seconds)] + (["--follow"] if follow else [])
     collected = execute(args, devbox_target, as_json)
     report = logs_report(collected)
-    _finish(report, as_json, lambda: _print_logs_footer(collected, report))
+    _finish(report, as_json, lambda: _print_logs_footer(report))
 
 
 def execute(args: list[str], devbox_target: str | None, as_json: bool) -> Collected:
@@ -134,10 +138,12 @@ def execute(args: list[str], devbox_target: str | None, as_json: bool) -> Collec
         raise click.ClickException(f"could not start `{shlex.join(command)}`: {error}") from error
     assert process.stdout is not None
     try:
-        return consume(process.stdout, None if as_json else render_event)
+        collected = consume(process.stdout, None if as_json else render_event)
     finally:
         process.stdout.close()
-        process.wait()
+        returncode = process.wait()
+    collected.returncode = returncode
+    return collected
 
 
 def management_command(args: list[str], devbox: str | None) -> list[str]:
@@ -153,7 +159,7 @@ def consume(lines: Iterable[str], on_event: OnEvent | None) -> Collected:
         event = _parse_event(text)
         if event is None:
             if text.strip():
-                collected.noise.append(text)
+                collected.noise.append(_terminal_text(text))
             continue
         collected.events.append(event)
         if on_event is not None:
@@ -170,7 +176,15 @@ def _parse_event(text: str) -> dict[str, Any] | None:
         return None
     if not isinstance(event, dict) or event.pop(PROTOCOL_KEY, None) != PROTOCOL_VERSION:
         return None
-    return event if isinstance(event.get("event"), str) else None
+    if not isinstance(event.get("event"), str):
+        return None
+    return {key: _terminal_text(value) if isinstance(value, str) else value for key, value in event.items()}
+
+
+def _terminal_text(text: str) -> str:
+    return "".join(
+        character for character in text if character == "\n" or unicodedata.category(character) not in {"Cc", "Cf"}
+    )
 
 
 def run_report(collected: Collected, *, smoke: bool, wait: bool) -> dict[str, Any]:
@@ -208,7 +222,15 @@ def _report(collected: Collected, header: dict[str, Any] | None) -> dict[str, An
         "errors": errors,
         "issues": issues,
         "hints": [hint for marker, hint in HINTS if any(marker in text for text in texts)],
+        "output": _unexplained_output(collected),
+        "exit_status": collected.returncode,
     }
+
+
+def _unexplained_output(collected: Collected) -> list[str]:
+    if collected.first("result") is not None or collected.first("error") is not None:
+        return []
+    return collected.noise[-NOISE_TAIL_LINES:]
 
 
 def _run_exit_code(collected: Collected, report: dict[str, Any], *, wait: bool) -> int:
@@ -275,25 +297,31 @@ def render_item(item: dict[str, Any]) -> None:
     _shared.echo(f"  {click.style(mark, fg=color)} {body}")
 
 
-def _print_run_footer(collected: Collected, report: dict[str, Any], *, wait: bool) -> None:
+def _print_run_footer(report: dict[str, Any], *, wait: bool, devbox_target: str | None) -> None:
+    follow = _follow_command(report["run_id"], devbox_target)
     if report["run_id"] is None:
-        _print_failure(collected)
+        _print_failure(report)
     elif not wait:
-        _shared.echo(f"  Follow: hogli tasks:logs {report['run_id']} --follow")
+        _shared.echo(f"  Follow: {follow}")
     else:
-        _print_result(report)
-        _print_failure(collected)
+        _print_result(report, follow)
+        _print_failure(report)
     _print_hints(report["hints"])
 
 
-def _print_result(report: dict[str, Any]) -> None:
+def _follow_command(run_id: object, devbox_target: str | None) -> str:
+    devbox = "" if devbox_target is None else f" --devbox {shlex.quote(devbox_target)}"
+    return f"hogli tasks:logs {run_id} --follow{devbox}"
+
+
+def _print_result(report: dict[str, Any], follow: str) -> None:
     elapsed = _elapsed(report)
     outcome = report["outcome"]
     if outcome is None:
         return
     if outcome == "timeout":
         _shared.print_check(False, f"Still {report['status']} after {elapsed}")
-        _shared.echo(f"  Follow: hogli tasks:logs {report['run_id']} --follow")
+        _shared.echo(f"  Follow: {follow}")
         return
     if outcome == "turn_completed":
         summary = f"Turn ended after {elapsed} (run {report['status']})"
@@ -310,13 +338,13 @@ def _print_result(report: dict[str, Any]) -> None:
         _shared.print_check(passed, f"Smoke test {verdict}")
 
 
-def _print_logs_footer(collected: Collected, report: dict[str, Any]) -> None:
+def _print_logs_footer(report: dict[str, Any]) -> None:
     if report["outcome"] == "timeout":
         _shared.print_check(False, f"Still {report['status']} after {_elapsed(report)}")
     elif report["status"] is not None:
         _shared.echo(click.style(f"Run {report['status']} ({_elapsed(report)})", bold=True))
         _print_error(report)
-    _print_failure(collected)
+    _print_failure(report)
     _print_hints(report["hints"])
 
 
@@ -325,11 +353,11 @@ def _print_error(report: dict[str, Any]) -> None:
         _shared.echo(f"  {click.style('Error:', fg='red', bold=True)} {report['error']}")
 
 
-def _print_failure(collected: Collected) -> None:
-    if collected.first("result") is not None or collected.first("error") is not None or not collected.noise:
+def _print_failure(report: dict[str, Any]) -> None:
+    if not report["output"]:
         return
     _shared.echo(click.style("No result. Last output:", fg="red"))
-    for line in collected.noise[-NOISE_TAIL_LINES:]:
+    for line in report["output"]:
         _shared.echo(f"    {line}")
 
 
