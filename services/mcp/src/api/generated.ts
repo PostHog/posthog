@@ -45222,7 +45222,7 @@ export namespace Schemas {
       /** The email address that delivers mail to this inbox. */
       readonly address: string;
       /**
-         * Strongly recommended. Sender addresses ('ops@acme.com') or domains ('acme.com') this inbox takes mail from. Mail from anyone else is dropped, and a sender only matches when the mail passes DMARC, so a forged From is dropped too. Empty takes mail from anyone who knows the address.
+         * Strongly recommended. Sender addresses ('ops@acme.com') or domains ('acme.com') this inbox takes mail from. Mail from anyone else is dropped, and a sender only matches when the mail passes DMARC, so a forged From is dropped too. DMARC vouches for the organization domain, so anyone who can send for one of its subdomains can match. Empty takes mail from anyone who knows the address.
          * @maxItems 100
          * @items.maxLength 320
          */
@@ -94682,7 +94682,7 @@ export namespace Schemas {
 
     export interface PatchedAllowedSenders {
       /**
-         * Sender addresses or domains this inbox takes mail from. Empty takes mail from anyone.
+         * Sender addresses or domains this inbox takes mail from, replacing the current list. Empty takes mail from anyone. Leave it out to keep the current list.
          * @maxItems 100
          * @items.maxLength 320
          */

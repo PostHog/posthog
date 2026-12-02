@@ -157,7 +157,7 @@ def _addressed_inboxes(recipients: Any) -> list[EmailInbox]:
 
 
 def _sender_allowed(allowed_senders: list[str], from_address: str, verdicts: dict[str, str]) -> bool:
-    # Anyone can write any From, and only a DMARC pass ties it to the sending domain.
+    # Anyone can write any From. A DMARC pass ties it to the sender's organization domain, not the exact subdomain.
     if verdicts["dmarc"] != "PASS":
         return False
     address = from_address.lower()

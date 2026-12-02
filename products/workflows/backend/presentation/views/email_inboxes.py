@@ -30,7 +30,8 @@ class EmailInboxSerializer(serializers.Serializer):
         help_text=(
             "Strongly recommended. Sender addresses ('ops@acme.com') or domains ('acme.com') this inbox takes mail from. "
             "Mail from anyone else is dropped, and a sender only matches when the mail passes DMARC, so a forged From "
-            "is dropped too. Empty takes mail from anyone who knows the address."
+            "is dropped too. DMARC vouches for the organization domain, so anyone who can send for one of its "
+            "subdomains can match. Empty takes mail from anyone who knows the address."
         ),
     )
     created_at = serializers.DateTimeField(read_only=True, help_text="When the inbox was created.")
@@ -39,8 +40,12 @@ class EmailInboxSerializer(serializers.Serializer):
 class AllowedSendersSerializer(serializers.Serializer):
     allowed_senders = serializers.ListField(
         child=serializers.CharField(max_length=320),
+        required=False,
         max_length=100,
-        help_text="Sender addresses or domains this inbox takes mail from. Empty takes mail from anyone.",
+        help_text=(
+            "Sender addresses or domains this inbox takes mail from, replacing the current list. "
+            "Empty takes mail from anyone. Leave it out to keep the current list."
+        ),
     )
 
 
@@ -122,11 +127,12 @@ class EmailInboxViewSet(_InboxesEnabledMixin, viewsets.ViewSet):
 
     @validated_request(request_serializer=AllowedSendersSerializer, responses={200: EmailInboxSerializer})
     def partial_update(self, request: ValidatedRequest, pk: str, **kwargs: Any) -> Response:
+        senders = request.validated_data.get("allowed_senders")
+        if senders is None:
+            return Response(EmailInboxSerializer(self._get(pk)).data)
         try:
             inbox = email_inboxes.set_allowed_senders(
-                team_id=self.team_id,
-                inbox_id=_uuid(pk),
-                allowed_senders=_senders(request.validated_data["allowed_senders"]),
+                team_id=self.team_id, inbox_id=_uuid(pk), allowed_senders=_senders(senders)
             )
         except EmailInboxNotFound:
             raise NotFound()

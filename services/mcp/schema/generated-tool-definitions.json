@@ -5795,7 +5795,7 @@
         "feature_flag": "workflows-inbound-email"
     },
     "email-inbox-update": {
-        "description": "Replace the sender addresses or domains an email inbox takes mail from. Mail from anyone else, or with a From that fails DMARC, is dropped. An empty list takes mail from anyone who knows the address.",
+        "description": "Replace the sender addresses or domains an email inbox takes mail from. Mail from anyone else, or with a From that fails DMARC, is dropped. DMARC vouches for the organization domain, so anyone who can send for one of its subdomains can match. An empty list takes mail from anyone who knows the address.",
         "category": "Workflows",
         "feature": "workflows",
         "summary": "Set an inbox's allowed senders",
