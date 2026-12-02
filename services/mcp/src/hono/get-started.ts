@@ -224,10 +224,21 @@ async function getStartedCard(context: Context, state: ResolvedState): Promise<G
         hog_prompt: `Set up PostHog in this app.\n\n${codingAgentSteps(context, project)}`,
         github_connect_url: await cardGitHubConnectUrl(context, state, projectId),
         snippet: buildJsSnippet({ projectToken: project.api_token, apiHost: project.api_host }),
+        conversation_id: cardConversationId(state.requestContext),
         _posthogUrl: settingsUrl(context, projectId),
         analytics_groups: state.analyticsContext ? buildMCPAnalyticsGroups(state.analyticsContext) : {},
     }
     return { ...card, [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: await getStartedText(context, state, read) }
+}
+
+// The card sends this back as `conversation_id` on each check. That argument selects the project only when the call
+// carries no MCP session and no client conversation id.
+function cardConversationId({
+    mcpSessionId,
+    clientConversation,
+    mcpConversationId,
+}: ResolvedState['requestContext']): string | null {
+    return mcpSessionId || clientConversation ? null : (mcpConversationId ?? null)
 }
 
 async function getStartedText(

@@ -25,7 +25,7 @@ import {
     type CheckStopReason,
     FIRST_EVENT_CHECK_INTERVAL_MS,
     FIRST_EVENT_CHECK_LIMIT_MS,
-    GET_STARTED_TOOL_NAME,
+    firstEventCheckCall,
     type GetStartedCardData,
 } from '../apps/get-started-card'
 import { parseToolResultContent } from '../hooks/useToolResult'
@@ -88,7 +88,7 @@ export function GetStartedCard({
         firstDelayMs: FIRST_EVENT_CHECK_INTERVAL_MS,
     }))
     const [detected, setDetected] = useState(false)
-    const [continueSent, setContinueSent] = useState(false)
+    const [continueState, setContinueState] = useState<'ready' | 'sending' | 'sent'>('ready')
     const [copied, setCopied] = useState<CardAction | null>(null)
     const [manualCopy, setManualCopy] = useState<string | null>(null)
     const manualCopyId = useId()
@@ -131,6 +131,7 @@ export function GetStartedCard({
     useFirstEventCheck({
         app,
         projectId: initial.project_id,
+        conversationId: initial.conversation_id,
         active: check.state === 'checking',
         deadline: checkWindow.deadline,
         firstDelayMs: checkWindow.firstDelayMs,
@@ -157,6 +158,7 @@ export function GetStartedCard({
     }
 
     const continueInChat = async (): Promise<void> => {
+        setContinueState('sending')
         const result = await app
             ?.sendMessage({
                 role: 'user',
@@ -169,7 +171,7 @@ export function GetStartedCard({
             })
             .catch(() => undefined)
         const sent = result !== undefined && !result.isError
-        setContinueSent(sent)
+        setContinueState(sent ? 'sent' : 'ready')
         track('mcp_ui_app_get_started_action_clicked', { action: 'continue_in_chat', sent })
     }
 
@@ -228,11 +230,12 @@ export function GetStartedCard({
                             variant="primary"
                             size="sm"
                             className="self-start"
-                            disabled={continueSent}
+                            loading={continueState === 'sending'}
+                            disabled={continueState === 'sent'}
                             onClick={() => void continueInChat()}
                         >
                             <MessageSquare className="h-3.5 w-3.5" />
-                            {continueSent ? 'Sent to the chat' : 'Continue in chat'}
+                            {continueState === 'sent' ? 'Sent to the chat' : 'Continue in chat'}
                         </Button>
                     ) : null}
                     {check.state === 'received'
@@ -307,6 +310,7 @@ function FirstEventStatus({ check, onCheckAgain }: { check: CheckState; onCheckA
 function useFirstEventCheck({
     app,
     projectId,
+    conversationId,
     active,
     deadline,
     firstDelayMs,
@@ -315,6 +319,7 @@ function useFirstEventCheck({
 }: {
     app: App | null
     projectId: number
+    conversationId: string | null
     active: boolean
     deadline: number
     firstDelayMs: number
@@ -327,7 +332,6 @@ function useFirstEventCheck({
         }
         let timer: ReturnType<typeof setTimeout> | undefined
         let stopped = false
-        let answered = false
         let sawWaiting = false
         let failures = 0
 
@@ -343,22 +347,20 @@ function useFirstEventCheck({
             if (document.visibilityState !== 'hidden') {
                 let answer: Parameters<typeof checkStep>[0]
                 try {
-                    const result = await app.callServerTool(
-                        { name: GET_STARTED_TOOL_NAME, arguments: {} },
-                        { timeout: CHECK_TIMEOUT_MS }
-                    )
+                    const result = await app.callServerTool(firstEventCheckCall(conversationId), {
+                        timeout: CHECK_TIMEOUT_MS,
+                    })
                     answer = {
                         card: parseToolResultContent<GetStartedCardData>(result.structuredContent, result._meta),
                         isError: result.isError,
                     }
-                } catch {
-                    answer = 'failed'
+                } catch (error) {
+                    answer = { error }
                 }
                 if (stopped) {
                     return
                 }
-                const step = checkStep(answer, { answered, failures, projectId })
-                answered = answered || answer !== 'failed'
+                const step = checkStep(answer, { failures, projectId })
                 if (step.state === 'received') {
                     stopped = true
                     onFirstEvent(sawWaiting)
@@ -380,5 +382,5 @@ function useFirstEventCheck({
             stopped = true
             clearTimeout(timer)
         }
-    }, [app, active, projectId, deadline, firstDelayMs, onFirstEvent, onStop])
+    }, [app, active, projectId, conversationId, deadline, firstDelayMs, onFirstEvent, onStop])
 }

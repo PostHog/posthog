@@ -1,3 +1,4 @@
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
 import { describe, expect, it } from 'vitest'
 
 import { cardActions, checksFirstEvent, checkStep, FIRST_EVENT_CHECK_LIMIT_MS } from '@/ui-apps/apps/get-started-card'
@@ -44,55 +45,54 @@ describe('get-started card', () => {
 
     it.each([
         {
-            answer: 'a first call that fails',
-            input: 'failed',
-            answered: false,
+            answer: 'a first call that times out',
+            input: { error: new McpError(ErrorCode.RequestTimeout, 'Request timed out', { timeout: 15_000 }) },
+            failures: 0,
+            expected: { state: 'checking', failures: 1 },
+        },
+        {
+            answer: 'a host that has no tools/call handler for apps',
+            input: { error: new McpError(ErrorCode.MethodNotFound, 'Method not found') },
             failures: 0,
             expected: { state: 'stopped', reason: 'unsupported' },
         },
         {
-            answer: 'a later call that fails',
-            input: 'failed',
-            answered: true,
+            answer: 'a call the host fails to pass on',
+            input: { error: new McpError(ErrorCode.InternalError, 'Tool call failed') },
             failures: 0,
             expected: { state: 'checking', failures: 1 },
         },
         {
             answer: 'a third failure in a row',
-            input: 'failed',
-            answered: true,
+            input: { error: new McpError(ErrorCode.RequestTimeout, 'Request timed out', { timeout: 15_000 }) },
             failures: 2,
             expected: { state: 'stopped', reason: 'errors' },
         },
         {
             answer: 'an error result',
             input: { card: null, isError: true },
-            answered: true,
             failures: 0,
             expected: { state: 'checking', failures: 1 },
         },
         {
             answer: 'the same project, still without events',
             input: { card: { project_id: 7, has_events: false } },
-            answered: true,
             failures: 2,
             expected: { state: 'checking', failures: 0 },
         },
         {
             answer: 'the same project with its first event',
             input: { card: { project_id: 7, has_events: true } },
-            answered: false,
             failures: 0,
             expected: { state: 'received' },
         },
         {
             answer: 'another project that has events',
             input: { card: { project_id: 8, has_events: true } },
-            answered: true,
             failures: 0,
             expected: { state: 'stopped', reason: 'other_project' },
         },
-    ] as const)('steps on $answer', ({ input, answered, failures, expected }) => {
-        expect(checkStep(input, { answered, failures, projectId: 7 })).toEqual(expected)
+    ] as const)('steps on $answer', ({ input, failures, expected }) => {
+        expect(checkStep(input, { failures, projectId: 7 })).toEqual(expected)
     })
 })

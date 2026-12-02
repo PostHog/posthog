@@ -1,3 +1,5 @@
+import { ErrorCode } from '@modelcontextprotocol/sdk/types.js'
+
 import type { ShellAccess } from '../../lib/client-detection'
 
 export const GET_STARTED_TOOL_NAME = 'get-started'
@@ -11,6 +13,7 @@ export interface GetStartedCardData {
     hog_prompt: string
     github_connect_url: string | null
     snippet: string
+    conversation_id: string | null
     _posthogUrl: string
     analytics_groups: Record<string, string>
 }
@@ -24,7 +27,9 @@ export type CheckStep =
     | { state: 'stopped'; reason: CheckStopReason }
     | { state: 'checking'; failures: number }
 
-export type CheckAnswer = { card: Pick<GetStartedCardData, 'project_id' | 'has_events'> | null; isError?: boolean }
+export type CheckAnswer =
+    | { card: Pick<GetStartedCardData, 'project_id' | 'has_events'> | null; isError?: boolean }
+    | { error: unknown }
 
 export const FIRST_EVENT_CHECK_INTERVAL_MS = 60_000
 export const FIRST_EVENT_CHECK_LIMIT_MS = 30 * 60_000
@@ -42,15 +47,27 @@ export function checksFirstEvent(card: Pick<GetStartedCardData, 'has_events' | '
     return !card.has_events && now < Date.parse(card.issued_at) + FIRST_EVENT_CHECK_LIMIT_MS
 }
 
-// Only a failed first call shows that the host cannot call tools from an app. A later failure can pass on its own.
+export function firstEventCheckCall(conversationId: string | null): {
+    name: string
+    arguments: Record<string, string>
+} {
+    return { name: GET_STARTED_TOOL_NAME, arguments: conversationId ? { conversation_id: conversationId } : {} }
+}
+
+// A host without a `tools/call` handler for apps answers MethodNotFound. Any other failure, such as a timeout, can
+// pass on its own.
+function hostCannotCallTools(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && 'code' in error && error.code === ErrorCode.MethodNotFound
+}
+
 export function checkStep(
-    answer: CheckAnswer | 'failed',
-    { answered, failures, projectId }: { answered: boolean; failures: number; projectId: number }
+    answer: CheckAnswer,
+    { failures, projectId }: { failures: number; projectId: number }
 ): CheckStep {
-    if (answer === 'failed' && !answered) {
+    if ('error' in answer && hostCannotCallTools(answer.error)) {
         return { state: 'stopped', reason: 'unsupported' }
     }
-    if (answer !== 'failed' && !answer.isError && typeof answer.card?.has_events === 'boolean') {
+    if (!('error' in answer) && !answer.isError && typeof answer.card?.has_events === 'boolean') {
         if (answer.card.project_id !== projectId) {
             return { state: 'stopped', reason: 'other_project' }
         }
