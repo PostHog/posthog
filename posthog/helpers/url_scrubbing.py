@@ -47,8 +47,9 @@ _WORD_START = r"(?:(?<=%[0-9A-Fa-f]{2})|(?<![A-Za-z0-9_]))"
 _USER_INFO = re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^\s/?#]*@")
 _ASSIGNMENT = re.compile(
     rf"(?:{_PARAM_START}|(?<![A-Za-z0-9_.%-]))(?P<name>(?:[A-Za-z0-9_.-]|%(?!2[36]|3[DdFf])[0-9A-Fa-f]{{2}}){{1,48}}+)"
-    rf"{_QUOTE}(?:[=:]|%3[Dd]){_QUOTE}(?:(?i:bearer|basic|token|digest)\s++)?(?P<value>{_VALUE})"
+    rf"{_QUOTE}(?:[=:]|%3[Dd]){_QUOTE}(?:(?i:bearer|basic|token|digest)\s++)?"
 )
+_CREDENTIAL_VALUE = re.compile(_VALUE)
 _AMBIGUOUS_PARAM = re.compile(rf"{_PARAM_START}((?i:code|key|sig|auth|appid)(?:=|%3[Dd])){_VALUE}")
 _BEARER = re.compile(rf"({_WORD_START}(?i:bearer)(?:\s++|%20|\+))([A-Za-z0-9._~+/=%-]{{16,}}+)")
 _SECRET_SHAPES = re.compile(
@@ -87,12 +88,11 @@ def _redact_assignments(text: str) -> str:
     parts: list[str] = []
     position = 0
     while (match := _ASSIGNMENT.search(text, position)) is not None:
-        if is_credential_name(unquote(match["name"])):
-            parts += [text[position : match.start("value")], REDACTED]
-            position = match.end()
-        else:
-            parts.append(text[position : match.start("value")])
-            position = match.start("value")
+        parts.append(text[position : match.end()])
+        position = match.end()
+        if is_credential_name(unquote(match["name"])) and (value := _CREDENTIAL_VALUE.match(text, position)):
+            parts.append(REDACTED)
+            position = value.end()
     parts.append(text[position:])
     return "".join(parts)
 
