@@ -263,6 +263,7 @@ jobs:
             product_yamls: ${{ steps.filter.outputs.product_yamls || 'false' }}
             repo_invariants: ${{ steps.filter.outputs.repo_invariants || 'false' }}
             hoglint: ${{ steps.filter.outputs.hoglint || 'false' }}
+            posthog_cli: ${{ steps.filter.outputs.posthog_cli || 'false' }}
             sdk_manifests: ${{ steps.filter.outputs.sdk_manifests || 'true' }}
             product_yamls_files: ${{ steps.filter.outputs.product_yamls_files }}
             reused: ${{ steps.filter.outputs.reused }}
@@ -649,6 +650,10 @@ jobs:
                         # That check and the other hogli commands in repo-checks import modules from
                         # this tree, and the backend filter matches only the ones the test setup imports.
                         - 'tools/hogli-commands/**'
+                      # repo-checks fails a change to posthog-cli, which is frozen. This filter stays out of
+                      # reuse-filters: a reuse clears those, and would skip the check after the label comes off.
+                      posthog_cli:
+                        - 'cli/**'
                       hoglint:
                         # Hoglint reads every Python file under the repo root (hoglint.toml
                         # `source_roots`), and the backend filter leaves some of them out, such as
@@ -1947,7 +1952,8 @@ jobs:
         needs: [changes]
         # product_yamls: ownership-only PRs still need the owners.yaml lint below.
         # hoglint: Python the backend filter leaves out still needs `hoglint compare`.
-        if: (needs.changes.outputs.backend == 'true' || needs.changes.outputs.product_yamls == 'true' || needs.changes.outputs.repo_invariants == 'true' || needs.changes.outputs.hoglint == 'true') && github.event_name != 'schedule'
+        # posthog_cli: a change under cli/ needs the freeze check.
+        if: (needs.changes.outputs.backend == 'true' || needs.changes.outputs.product_yamls == 'true' || needs.changes.outputs.repo_invariants == 'true' || needs.changes.outputs.hoglint == 'true' || needs.changes.outputs.posthog_cli == 'true') && github.event_name != 'schedule'
         # Room for the Hoglint step's own 5-minute cap and the scaffold check on top of the other checks.
         timeout-minutes: 15
         outputs:
@@ -2144,6 +2150,18 @@ jobs:
             - name: Check for new files under ee/
               if: github.event_name == 'pull_request'
               run: python .github/scripts/check-no-new-ee-files.py --against HEAD^1 --committed
+            # posthog-cli takes no new work. The label lets through the changes Team Growth agrees to.
+            # The merge queue's PR carries no labels, and the PR's own run already checked its diff.
+            # Only the Trunk app's PR skips it, since any author can name a branch trunk-merge/.
+            - name: Check posthog-cli stays frozen
+              id: posthog-cli-frozen
+              if: >
+                  github.event_name == 'pull_request' &&
+                  !(github.event.pull_request.head.repo.full_name == github.repository &&
+                  github.event.pull_request.user.login == 'trunk-io[bot]' &&
+                  startsWith(github.head_ref, 'trunk-merge/')) &&
+                  !contains(github.event.pull_request.labels.*.name, 'posthog-cli-maintenance')
+              run: python .github/scripts/check-posthog-cli-frozen.py --against HEAD^1 --committed
             - name: Check for test files left with no team owner
               if: github.event_name == 'pull_request'
               run: ./bin/hogli lint:test-owners --against HEAD^1 --committed
