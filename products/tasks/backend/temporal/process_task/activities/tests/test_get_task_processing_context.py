@@ -53,6 +53,7 @@ from products.tasks.backend.logic.services.agent_egress_enrollment import (
 )
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
 from products.tasks.backend.logic.services.agent_instructions import AgentInstructionsStore
+from products.tasks.backend.logic.services.agentsh import INFRASTRUCTURE_DOMAINS, RUN_INFRASTRUCTURE_DOMAINS
 from products.tasks.backend.models import (
     TASK_OWNERSHIP_VERSION_STATE_KEY,
     SandboxCustomImage,
@@ -1343,7 +1344,7 @@ class TestGetTaskProcessingContextActivity:
         assert result.allowed_domains == []
 
     @pytest.mark.django_db(transaction=True)
-    def test_get_task_processing_context_keeps_the_dream_to_infrastructure_egress(
+    def test_get_task_processing_context_keeps_the_dream_off_shared_infrastructure(
         self, activity_environment, test_task
     ):
         test_task.profile = "context_layer.dream"
@@ -1353,7 +1354,8 @@ class TestGetTaskProcessingContextActivity:
         input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
         result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
 
-        assert result.allowed_domains == []
+        shared_only = set(INFRASTRUCTURE_DOMAINS) - set(RUN_INFRASTRUCTURE_DOMAINS)
+        assert not shared_only & {*result.agentsh_domain_allowlist, *result.modal_domain_allowlist}
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.parametrize(
