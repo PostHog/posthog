@@ -471,10 +471,14 @@ class TestExports(APIBaseTest):
             scopes=scopes,
             scoped_teams=[self.team.id],
         )
-        headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+        authorization = f"Bearer {token}"
 
-        retrieve = self.client.get(f"/api/projects/{self.team.id}/exports/{asset.id}/", **headers)
-        fetched = self.client.get(f"/api/projects/{self.team.id}/exports/{asset.id}/content/?direct=true", **headers)
+        retrieve = self.client.get(
+            f"/api/projects/{self.team.id}/exports/{asset.id}/", HTTP_AUTHORIZATION=authorization
+        )
+        fetched = self.client.get(
+            f"/api/projects/{self.team.id}/exports/{asset.id}/content/?direct=true", HTTP_AUTHORIZATION=authorization
+        )
 
         assert retrieve.status_code == expected_status
         assert fetched.status_code == expected_status
