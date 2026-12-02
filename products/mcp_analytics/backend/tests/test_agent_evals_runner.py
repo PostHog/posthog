@@ -59,13 +59,17 @@ class TestRunnerBoundaries(SimpleTestCase):
                 "401 for 'https://MCP.Example.com:443'",
             ),
             ("header_value", "rejected X-Api-Key k-123", "rejected X-Api-Key [redacted]"),
+            ("credential_with_its_scheme", "rejected Bearer t-456", "rejected [redacted]"),
+            ("credential_without_its_scheme", "invalid token t-456", "invalid token [redacted]"),
         ]
     )
     def test_recorded_failures_carry_neither_a_path_nor_a_header_value(
         self, _name: str, message: str, expected: str
     ) -> None:
         config = dataclasses.replace(
-            CONFIG, url="https://mcp.example.com/mcp/cap-secret", headers={"X-Api-Key": "k-123"}
+            CONFIG,
+            url="https://mcp.example.com/mcp/cap-secret",
+            headers={"X-Api-Key": "k-123", "Authorization": "Bearer t-456"},
         )
 
         assert runner.describe_failure(ConnectionError(message), config) == expected

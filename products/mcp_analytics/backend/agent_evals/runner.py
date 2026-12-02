@@ -202,8 +202,10 @@ def describe_failure(error: Exception, config: RunConfig) -> str:
     # so every URL is cut to its origin rather than matched against the configured one.
     text = _URL.sub(lambda match: server_origin(match.group(0)), _describe(error))
     for value in config.headers.values():
-        if value:
-            text = text.replace(value, "[redacted]")
+        # A server can quote a credential without its scheme, so "Bearer abc" hides "abc" as well.
+        for secret in (value, value.rpartition(" ")[2]):
+            if secret:
+                text = text.replace(secret, "[redacted]")
     return text
 
 
