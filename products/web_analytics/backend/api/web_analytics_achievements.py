@@ -196,14 +196,14 @@ class WebAnalyticsAchievementsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericVi
         request_serializer = RecordVisitRequestSerializer(data=request.data)
         request_serializer.is_valid(raise_exception=True)
         if not isinstance(request.successful_authenticator, SessionAuthentication) or is_impersonated_session(request):
-            return Response({"recorded": False})
+            return Response(RecordVisitResponseSerializer({"recorded": False}).data)
         record_web_analytics_visit(self.team, user)
         if request_serializer.validated_data["recompute_achievements"]:
             try:
                 recompute_web_analytics_achievements(self.team.parent_team or self.team, user)
             except Exception as e:
                 capture_exception(e)
-        return Response({"recorded": True})
+        return Response(RecordVisitResponseSerializer({"recorded": True}).data)
 
     @extend_schema(
         operation_id="web_analytics_achievements_acknowledge_celebration",
