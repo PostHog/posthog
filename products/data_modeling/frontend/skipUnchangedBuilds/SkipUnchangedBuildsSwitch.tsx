@@ -2,6 +2,7 @@ import { useActions, useValues } from 'kea'
 
 import { LemonBanner, LemonSkeleton, LemonSwitch } from '@posthog/lemon-ui'
 
+import { canCheckAgain } from './eligibilityNote'
 import { SKIP_UNCHANGED_BUILDS_DESCRIPTION, SKIP_UNCHANGED_BUILDS_LABEL } from './skipUnchangedBuildsCopy'
 import { skipUnchangedBuildsLogic } from './skipUnchangedBuildsLogic'
 
@@ -15,7 +16,7 @@ export function SkipUnchangedBuildsSwitch({
 }): JSX.Element | null {
     const logic = skipUnchangedBuildsLogic({ savedQueryId })
     const { node, nodeLoading, isMaterializedView, skipsUnchangedBuilds, note, saving } = useValues(logic)
-    const { setSkipUnchangedBuilds } = useActions(logic)
+    const { setSkipUnchangedBuilds, checkEligibilityAgain } = useActions(logic)
 
     if (nodeLoading && !node) {
         return <LemonSkeleton className="h-6 w-60" />
@@ -36,7 +37,19 @@ export function SkipUnchangedBuildsSwitch({
             <div className="text-xs text-secondary">{SKIP_UNCHANGED_BUILDS_DESCRIPTION}</div>
             {note?.kind === 'checking' && <div className="text-xs text-secondary">{note.text}</div>}
             {note && note.kind !== 'checking' && (
-                <LemonBanner type="warning" className="text-xs">
+                <LemonBanner
+                    type="warning"
+                    className="text-xs"
+                    action={
+                        canCheckAgain(note)
+                            ? {
+                                  children: 'Check again',
+                                  onClick: checkEligibilityAgain,
+                                  'data-attr': 'materialization-skip-unchanged-builds-check-again',
+                              }
+                            : undefined
+                    }
+                >
                     {note.text}
                 </LemonBanner>
             )}

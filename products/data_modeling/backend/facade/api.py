@@ -132,6 +132,7 @@ _LAZY = {
     "clear_legacy_sync_interval": "logic.cadence_changes",
     "skips_unchanged_builds": "logic.unchanged_inputs",
     "skip_eligibility": "logic.unchanged_inputs",
+    "SkipEligibility": "facade.contracts",
     "write_skip_unchanged_builds": "logic.unchanged_inputs",
     "clear_node_suspension": "logic.node_suspension",
     "clear_suspension_markers": "logic.suspension_clearing",

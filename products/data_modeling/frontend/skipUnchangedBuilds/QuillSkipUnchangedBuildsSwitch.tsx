@@ -1,21 +1,21 @@
 import { useActions, useValues } from 'kea'
-import { useId } from 'react'
 
 import { IconWarning } from '@posthog/icons'
 import {
+    Button,
     Callout,
+    CalloutActions,
     CalloutContent,
     CalloutDescription,
     CalloutIcon,
     Field,
-    FieldContent,
     FieldDescription,
-    FieldLabel,
     Skeleton,
     Switch,
     Text,
 } from '@posthog/quill'
 
+import { canCheckAgain } from './eligibilityNote'
 import { SKIP_UNCHANGED_BUILDS_DESCRIPTION, SKIP_UNCHANGED_BUILDS_LABEL } from './skipUnchangedBuildsCopy'
 import { skipUnchangedBuildsLogic } from './skipUnchangedBuildsLogic'
 
@@ -27,10 +27,9 @@ export function QuillSkipUnchangedBuildsSwitch({
     savedQueryId: string
     disabledReason?: string
 }): JSX.Element | null {
-    const switchId = useId()
     const logic = skipUnchangedBuildsLogic({ savedQueryId })
     const { node, nodeLoading, isMaterializedView, skipsUnchangedBuilds, note, saving } = useValues(logic)
-    const { setSkipUnchangedBuilds } = useActions(logic)
+    const { setSkipUnchangedBuilds, checkEligibilityAgain } = useActions(logic)
 
     if (nodeLoading && !node) {
         return <Skeleton className="h-6 w-60 max-w-full" />
@@ -40,18 +39,17 @@ export function QuillSkipUnchangedBuildsSwitch({
     }
     return (
         <div className="flex flex-col gap-2 max-w-160">
-            <Field orientation="horizontal">
+            <Field>
+                {/* The label is the switch's child, so hovering it shows why the switch is disabled. */}
                 <Switch
-                    id={switchId}
                     checked={skipsUnchangedBuilds}
                     onCheckedChange={(checked: boolean) => setSkipUnchangedBuilds(checked)}
                     disabledReason={saving ? 'Saving' : disabledReason}
                     data-attr="materialization-skip-unchanged-builds"
-                />
-                <FieldContent>
-                    <FieldLabel htmlFor={switchId}>{SKIP_UNCHANGED_BUILDS_LABEL}</FieldLabel>
-                    <FieldDescription>{SKIP_UNCHANGED_BUILDS_DESCRIPTION}</FieldDescription>
-                </FieldContent>
+                >
+                    {SKIP_UNCHANGED_BUILDS_LABEL}
+                </Switch>
+                <FieldDescription>{SKIP_UNCHANGED_BUILDS_DESCRIPTION}</FieldDescription>
             </Field>
             {note?.kind === 'checking' && (
                 <Text size="xs" variant="muted" className="m-0">
@@ -66,6 +64,18 @@ export function QuillSkipUnchangedBuildsSwitch({
                     <CalloutContent>
                         <CalloutDescription className="text-xs">{note.text}</CalloutDescription>
                     </CalloutContent>
+                    {canCheckAgain(note) && (
+                        <CalloutActions>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={checkEligibilityAgain}
+                                data-attr="materialization-skip-unchanged-builds-check-again"
+                            >
+                                Check again
+                            </Button>
+                        </CalloutActions>
+                    )}
                 </Callout>
             )}
         </div>

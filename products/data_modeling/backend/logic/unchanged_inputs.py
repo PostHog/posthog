@@ -42,6 +42,7 @@ from posthog.dataclasses import frozen
 from posthog.models import Team
 from posthog.ph_client import feature_enabled_or_false
 
+from products.data_modeling.backend.facade.contracts import SkipEligibility
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
 from products.data_modeling.backend.logic.incremental import get_incremental_config
 from products.data_modeling.backend.logic.incremental_filter import WINDOW_START_PLACEHOLDER, parse_model_query
@@ -483,16 +484,6 @@ def write_skip_unchanged_builds(team_id: int, saved_query_id: UUID, enabled: boo
                 set_skip_unchanged_builds(node, enabled)
                 changed = True
     return changed
-
-
-@frozen
-class SkipEligibility:
-    """Whether a scheduled run of the model can skip, as the model stands now."""
-
-    # Why every scheduled run builds the model. None when a run can skip.
-    reason: str | None
-    # Ways the model can change that a skip does not see. Only a model that can skip has them.
-    warnings: tuple[str, ...] = ()
 
 
 def skip_eligibility(team_id: int, saved_query_id: UUID, *, now: datetime) -> SkipEligibility:
