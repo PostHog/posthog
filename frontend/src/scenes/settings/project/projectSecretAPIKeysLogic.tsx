@@ -432,7 +432,7 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
                 PROJECT_SECRET_API_KEY_SCOPE_PRESETS.filter(
                     ({ value }) =>
                         (value !== 'llm_gateway' || user?.is_staff) &&
-                        (value !== 'transactional_push' ||
+                        (value !== 'push_notifications' ||
                             !!featureFlags[FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_PUSH_API])
                 ),
         ],

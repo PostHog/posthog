@@ -70,7 +70,7 @@ describe('<ProjectSecretAPIKeys />', () => {
 
         const presets = logic.values.availablePresets.map(({ value }) => value)
 
-        expect(presets.includes('transactional_push')).toBe(offered)
+        expect(presets.includes('push_notifications')).toBe(offered)
         expect(presets).toContain('transactional_email')
     })
 

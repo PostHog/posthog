@@ -179,8 +179,8 @@ class TestTransactionalPushTemplates(APIBaseTest):
     @parameterized.expand(
         [
             ("email_scope", ["transactional_email:write"], False, True),
-            ("push_scope", ["transactional_push:write"], True, False),
-            ("both_scopes", ["transactional_email:write", "transactional_push:write"], True, True),
+            ("push_scope", ["messaging:write"], True, False),
+            ("both_scopes", ["transactional_email:write", "messaging:write"], True, True),
             ("workflow_scope", ["hog_flow:write"], True, True),
             ("workflow_read_scope", ["hog_flow:read"], False, False),
         ]
@@ -260,8 +260,8 @@ class TestTransactionalPushTemplates(APIBaseTest):
     @parameterized.expand(
         [
             ("email_scope", ["transactional_email:write"]),
-            ("push_scope", ["transactional_push:write"]),
-            ("both_scopes", ["transactional_email:write", "transactional_push:write"]),
+            ("push_scope", ["messaging:write"]),
+            ("both_scopes", ["transactional_email:write", "messaging:write"]),
             ("workflow_read_scope", ["hog_flow:read"]),
         ]
     )
@@ -285,7 +285,7 @@ class TestTransactionalPushTemplates(APIBaseTest):
         assert {answer.status_code for answer in answers} == {status.HTTP_403_FORBIDDEN}
         assert len({json.dumps(answer.json()) for answer in answers}) == 1, [answer.json() for answer in answers]
 
-    @parameterized.expand([("email_scope", "transactional_email:write"), ("push_scope", "transactional_push:write")])
+    @parameterized.expand([("email_scope", "transactional_email:write"), ("push_scope", "messaging:write")])
     def test_either_send_scope_gets_404_for_an_unknown_template(self, _flag, _name, scope):
         response = self._pak_client([scope]).post(
             f"{self.templates_url}{uuid4()}/make_transactional/", {}, format="json"
@@ -356,7 +356,7 @@ class TestTransactionalPushTemplates(APIBaseTest):
             )
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
-        assert response.json()["extra"]["missing_scopes"] == ["transactional_push:write"], response.json()
+        assert response.json()["extra"]["missing_scopes"] == ["messaging:write"], response.json()
 
     def test_a_transactional_template_cannot_change_between_email_and_push(self, _flag):
         template = self._template()
@@ -461,17 +461,23 @@ class TestTransactionalPushSend(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("push_scope", ["transactional_push:write"], "transactional_push"),
-            ("workflow_scope", ["hog_flow:write"], "hog_flow"),
+            ("push_scope", ["messaging:write"], "messaging", False),
+            ("workflow_scope", ["hog_flow:write"], "hog_flow", False),
+            ("personal_key_workflow_scope", ["hog_flow:write"], "hog_flow", True),
         ]
     )
-    def test_queues_the_push_for_the_person(self, mock_post, _flag, capture, _name, scopes, authorized_by):
+    def test_queues_the_push_for_the_person(
+        self, mock_post, _flag, capture, _name, scopes, authorized_by, personal_key
+    ):
         mock_post.return_value = MagicMock(status_code=202, json=lambda: {"invocation_id": "invocation-1"})
+        if personal_key:
+            client = APIClient()
+            client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.create_personal_api_key_with_scopes(scopes)}")
+        else:
+            client = self._psak_client(scopes)
 
         with override_settings(CDP_TRANSACTIONAL_PUSH_API_URL="http://push-only"):
-            response = self._psak_client(scopes).post(
-                self.url, self.body, format="json", headers={"Idempotency-Key": "order-42"}
-            )
+            response = client.post(self.url, self.body, format="json", headers={"Idempotency-Key": "order-42"})
 
         assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
         assert response.json() == {"message_id": "invocation-1", "replayed": False}
@@ -619,7 +625,7 @@ class TestTransactionalPushBatchSend(APIBaseTest):
         self.hog_flow_id = make_transactional(
             self.team.id, self.template.id, user_id=self.user.id, from_integration_id=None
         )
-        self._key(["transactional_push:write"])
+        self._key(["messaging:write"])
         self.url = f"/api/projects/{self.team.id}/messaging/send/push_batch/"
 
     def _key(self, scopes: list[str], team: Team | None = None) -> None:
@@ -869,7 +875,7 @@ class TestTransactionalPushBatchSend(APIBaseTest):
         rate_limit.get_team_allow_list.cache_clear()
         self.addCleanup(rate_limit.is_rate_limit_enabled.cache_clear)
         self.addCleanup(rate_limit.get_team_allow_list.cache_clear)
-        self._key(["transactional_push:write", "transactional_email:write"])
+        self._key(["messaging:write", "transactional_email:write"])
         base = base.format(team_id=self.team.id)
 
         def answer(route: str) -> int:
@@ -917,7 +923,7 @@ class TestTransactionalPushBatchSend(APIBaseTest):
                 application=application,
                 token="pha_test",
                 expires=timezone.now() + timedelta(hours=1),
-                scope="transactional_push:write hog_flow:write",
+                scope="messaging:write hog_flow:write",
             )
             client = APIClient()
             client.credentials(HTTP_AUTHORIZATION=f"Bearer {token.token}")
@@ -933,7 +939,7 @@ class TestTransactionalPushBatchSend(APIBaseTest):
         def authenticate_workload(authenticator: Any, request: Any) -> Any:
             if caller != "workload":
                 return None
-            authenticator.scopes = ["transactional_push:write"]
+            authenticator.scopes = ["messaging:write"]
             authenticator.organization_id = str(self.organization.id)
             authenticator.team_id = self.team.id
             authenticator.policy_id = str(uuid4())
@@ -952,9 +958,9 @@ class TestTransactionalPushBatchSend(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("push_key", ["transactional_push:write"], None, status.HTTP_200_OK),
+            ("push_key", ["messaging:write"], None, status.HTTP_200_OK),
             ("email_key", ["transactional_email:write"], None, status.HTTP_403_FORBIDDEN),
-            ("other_project", ["transactional_push:write"], "other", status.HTTP_404_NOT_FOUND),
+            ("other_project", ["messaging:write"], "other", status.HTTP_404_NOT_FOUND),
         ]
     )
     def test_a_project_key_sends_on_the_path_without_a_project(
