@@ -47,6 +47,7 @@ TRANSIENT_EGRESS_PROXY_ERRORS: tuple[str, ...] = (
     "Unable to connect to proxy', ConnectTimeoutError",
     "Unable to connect to proxy', ReadTimeoutError",
     "Unable to connect to proxy', RemoteDisconnected",
+    "Unable to connect to proxy', ConnectionResetError",
 )
 
 

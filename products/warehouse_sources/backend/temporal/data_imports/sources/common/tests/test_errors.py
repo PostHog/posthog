@@ -1,4 +1,5 @@
 import socket
+import struct
 import threading
 import contextlib
 from collections.abc import Iterator
@@ -66,6 +67,9 @@ def _local_proxy(behavior: str) -> Iterator[int]:
             connection.recv(1024)
             if behavior == "hangs_up":
                 connection.close()
+            if behavior == "resets":
+                connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                connection.close()
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
@@ -78,7 +82,7 @@ def _local_proxy(behavior: str) -> Iterator[int]:
         thread.join()
 
 
-@pytest.mark.parametrize("behavior", ["refused", "connect_timeout", "hangs_up", "never_answers"])
+@pytest.mark.parametrize("behavior", ["refused", "connect_timeout", "hangs_up", "resets", "never_answers"])
 def test_matches_proxy_failures_in_the_wording_urllib3_builds(behavior: str) -> None:
     session = requests.Session()
     session.trust_env = False

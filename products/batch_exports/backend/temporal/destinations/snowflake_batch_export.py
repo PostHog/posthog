@@ -25,6 +25,7 @@ from structlog.contextvars import bind_contextvars
 from temporalio import activity, exceptions, workflow
 from temporalio.common import RetryPolicy
 
+from posthog import proxy_tunnel_errors
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationNotFound
 from posthog.models.integration import SnowflakeIntegration
@@ -751,6 +752,7 @@ class SnowflakeClient:
         """
         self.logger.debug("Initializing Snowflake connection")
         self.ensure_snowflake_logger_level("INFO")
+        proxy_tunnel_errors.install_for_vendored_snowflake()
 
         async def open_connection() -> SnowflakeConnection:
             # The semaphore is held for the connect call only, and released before any

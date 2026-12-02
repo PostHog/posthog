@@ -1,5 +1,6 @@
 import socket
 import threading
+import contextlib
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -1550,20 +1551,24 @@ class TestSnowflakeValidateCredentials:
 
 
 def test_a_proxy_hanging_up_on_connect_is_a_transient_egress_error_in_the_vendored_urllib3() -> None:
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
 
-        def hang_up() -> None:
+    def hang_up() -> None:
+        with contextlib.suppress(OSError):
             connection, _ = listener.accept()
             with connection:
                 connection.recv(1024)
 
-        thread = threading.Thread(target=hang_up, daemon=True)
-        thread.start()
+    thread = threading.Thread(target=hang_up, daemon=True)
+    thread.start()
+    try:
         manager = vendored_urllib3.ProxyManager(f"http://127.0.0.1:{listener.getsockname()[1]}")
         with pytest.raises(vendored_urllib3.exceptions.ProxyError) as raised:
             manager.request("GET", "https://account.snowflakecomputing.com/", retries=False, timeout=1)
+    finally:
+        listener.close()
         thread.join()
 
     assert is_transient_egress_proxy_error(str(raised.value))

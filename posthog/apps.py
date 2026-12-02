@@ -53,9 +53,6 @@ class PostHogConfig(AppConfig):
         # shell) would lose them. They live in dedicated import-light modules — never wire
         # ready() through an API module, even one that looks light today.
         import posthog.checks  # noqa: F401, PLC0415
-        from posthog import proxy_tunnel_errors  # noqa: PLC0415
-
-        proxy_tunnel_errors.install()
         import posthog.proxy_signal_handlers  # noqa: F401, PLC0415
         import posthog.user_analytics_deletion  # noqa: F401, PLC0415
         import posthog.request_log_signal_handlers  # noqa: F401, PLC0415
@@ -64,6 +61,11 @@ class PostHogConfig(AppConfig):
         import posthog.integrations.mirror.signal_handlers  # noqa: F401, PLC0415
         import posthog.caching.organization_serializer_cache  # noqa: F401, PLC0415
         import posthog.models.activity_logging.signal_handlers  # noqa: F401, PLC0415
+
+        # Keeps egress-proxy failures classifiable by message under urllib3 2, in every process.
+        from posthog import proxy_tunnel_errors  # noqa: PLC0415
+
+        proxy_tunnel_errors.install()
 
         if settings.COMMAND_EXEC_AUDIT_ENABLED:
             from posthog.security.command_exec_audit import install as install_command_exec_audit  # noqa: PLC0415

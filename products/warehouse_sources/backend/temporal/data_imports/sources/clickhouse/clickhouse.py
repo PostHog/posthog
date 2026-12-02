@@ -173,6 +173,7 @@ _TRANSIENT_CONNECT_DROP_SUBSTRINGS = (
     "Unable to connect to proxy', ConnectTimeoutError",
     "Unable to connect to proxy', ReadTimeoutError",
     "Unable to connect to proxy', RemoteDisconnected",
+    "Unable to connect to proxy', ConnectionResetError",
 )
 
 
