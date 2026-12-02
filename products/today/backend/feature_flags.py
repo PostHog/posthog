@@ -8,6 +8,7 @@ from posthog.ph_client import feature_enabled_or_false
 logger = structlog.get_logger(__name__)
 
 TODAY_RAIL_NAV_FLAG = "today-rail-nav"
+TODAY_CUSTOM_PLACES_FLAG = "today-custom-places"
 TODAY_REPORT_JEV_FLAG = "today-report-jev"
 TODAY_SEASONAL_CHECKLIST_FLAG = "today-seasonal-checklist"
 
@@ -15,6 +16,11 @@ TODAY_SEASONAL_CHECKLIST_FLAG = "today-seasonal-checklist"
 def is_enabled_for(user: User, team: Team) -> bool:
     """Whether the new navigation (and so the Today home) is on for this person. Fails closed."""
     return _flag_on(TODAY_RAIL_NAV_FLAG, user, team)
+
+
+def is_places_enabled_for(user: User, team: Team) -> bool:
+    """Whether this person can build their own rail of places. Fails closed."""
+    return is_enabled_for(user, team) and _flag_on(TODAY_CUSTOM_PLACES_FLAG, user, team)
 
 
 def is_seasonal_checklist_enabled_for(user: User, team: Team) -> bool:

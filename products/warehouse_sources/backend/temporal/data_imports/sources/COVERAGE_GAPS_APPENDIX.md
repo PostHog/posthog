@@ -2882,7 +2882,7 @@ Note: CQC publishes no reachable OpenAPI of its own (api.cqc.org.uk/public/v1/sw
 
 ## CAST AI — **thin**
 
-Today (7): `cluster_cost_reports`, `cluster_savings_history`, `cluster_savings_reports`, `clusters`, `workload_cost_reports`, `workload_data_transfer_costs`, `workload_efficiency_reports`
+Today (11): `cluster_cost_reports`, `cluster_nodes`, `cluster_resource_usage`, `cluster_savings_history`, `cluster_savings_reports`, `clusters`, `platform_usage_details`, `workload_cost_reports`, `workload_data_transfer_costs`, `workload_efficiency_reports`, `workload_event_metrics`
 
 Diffed against: <https://api.cast.ai/v1/spec/openapi.json>
 
@@ -2890,11 +2890,11 @@ Diffed against: <https://api.cast.ai/v1/spec/openapi.json>
 - [x] `Cluster savings report (GET /v1/cost-reports/clusters/{clusterId}/savings)` — measure realized savings from downscaling and spot instances, separately from estimated savings (high)
 - [x] `Workload efficiency report (GET /v1/cost-reports/clusters/{clusterId}/workload-efficiency)` — identify workloads with excess CPU or memory allocation (medium)
 - [x] `Workload data transfer costs (GET /v1/cost-reports/clusters/{clusterId}/datatransfer-costs)` — attribute network transfer spending to workloads and traffic destinations (medium)
-- [ ] `Cluster resource usage (GET /v1/cost-reports/clusters/{clusterId}/resource-usage)` — compare resource consumption with cluster costs over time (medium)
-- [ ] `Cluster nodes (GET /v1/kubernetes/external-clusters/{clusterId}/nodes)` — analyze node inventory, instance types, and capacity within each imported cluster (medium)
-- [ ] `Workload event metrics (GET /v1/cost-reports/clusters/{clusterId}/workload-event-metrics)` — connect memory failures and workload events with optimization and cost changes (medium)
+- [x] `Cluster resource usage (GET /v1/cost-reports/clusters/{clusterId}/resource-usage)` — compare resource consumption with cluster costs over time (medium)
+- [x] `Cluster nodes (GET /v1/kubernetes/external-clusters/{clusterId}/nodes)` — analyze node inventory, instance types, and capacity within each imported cluster (medium)
+- [x] `Workload event metrics (GET /v1/cost-reports/clusters/{clusterId}/workload-event-metrics)` — connect memory failures and workload events with optimization and cost changes (medium)
 - [ ] `Audit events (GET /v2/audit/events)` — explain infrastructure changes and correlate optimization actions with cost movements (medium)
-- [ ] `Platform usage detail (GET /v1/billing/platform-usage-detail)` — attribute CAST AI feature usage to clusters for billing analysis (medium)
+- [x] `Platform usage detail (GET /v1/billing/platform-usage-detail)` — attribute CAST AI feature usage to clusters for billing analysis (medium)
 
 Note: Fetched the official OpenAPI specification and checked collection GET operations, nested reports, and response fields. Existing cost rows contain cluster totals; estimated savings history does not contain the realized savings breakdown. Most additions require requests for each cluster, with time ranges and endpoint-specific pagination. Authentication, deployment scripts, configuration writes, and deprecated alternatives are excluded.
 
@@ -2964,7 +2964,7 @@ Note: Parsed the OpenAPI YAML served at /docs/openapi.en.yaml (Scalar page). The
 
 ## Chargebee — gaps
 
-Today (17): `Coupons`, `CreditNotes`, `CreditUnits`, `Customers`, `Disputes`, `Einvoices`, `Events`, `Invoices`, `ItemPrices`, `Items`, `Meters`, `Orders`, `PaymentSchedules`, `PaymentSources`, `Subscriptions`, `Transactions`, `Usages`
+Today (21): `CouponCodes`, `Coupons`, `CreditNotes`, `CreditUnits`, `Customers`, `Disputes`, `Einvoices`, `Events`, `Features`, `Invoices`, `ItemFamilies`, `ItemPrices`, `Items`, `Meters`, `Orders`, `PaymentSchedules`, `PaymentSources`, `PromotionalCredits`, `Subscriptions`, `Transactions`, `Usages`
 
 Diffed against: <https://raw.githubusercontent.com/chargebee/openapi/main/spec/chargebee_api_v2_pc_v2_spec.json>
 
@@ -2980,18 +2980,20 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/chargebee/open
 
 - [x] `Credit notes (GET /credit_notes)` — refunds and credits issued against invoices, needed with invoices to get net revenue (high)
 - [x] `Coupons (GET /coupons)` — discount definitions that invoices and subscriptions reference (medium)
-- [ ] `Coupon codes (GET /coupon_codes)` — individual redeemable codes under each coupon set (low)
-- [ ] `Item families (GET /item_families)` — lookup resolving the item_family_id carried on items (medium)
-- [ ] `Promotional credits (GET /promotional_credits)` — credit grants and deductions on customer accounts (medium)
+- [x] `Coupon codes (GET /coupon_codes)` — individual redeemable codes under each coupon set (low)
+- [x] `Item families (GET /item_families)` — lookup resolving the item_family_id carried on items (medium)
+- [x] `Promotional credits (GET /promotional_credits)` — credit grants and deductions on customer accounts (medium)
 - [x] `Payment sources (GET /payment_sources)` — customer payment methods with type and status, resolves payment_source_id on subscriptions and transactions (medium)
 - [ ] `Quotes (GET /quotes)` — sales quotes and their status for quote-to-subscription analysis (low)
 - [x] `Usages (GET /usages)` — metered usage records on subscriptions for classic usage billing (medium)
-- [ ] `Features (GET /features)` — feature catalog behind entitlements (low)
+- [x] `Features (GET /features)` — feature catalog behind entitlements (low)
 - [ ] `Unbilled charges (GET /unbilled_charges)` — charges queued for the next invoice (low)
 
 Note (2026-11-19): Listed all GET routes in the pc_v2 OpenAPI spec and removed the ones we sync or that need a parent id (ledger_operations, grant_blocks, ramps, addresses). The list routes above need no required filter. Usages may need a filter such as subscription id in practice, so check before building. Existing appendix skips (email_logs, ledger_entries, metered_features) are not repeated. Gateway logs, hosted pages and webhook endpoints were excluded as plumbing.
 
 Note (2026-11-22): Credit notes, coupons, payment sources and usages were built. The pc_v2 spec gives `GET /usages` no required filter, so it is a site-wide list. A usage is read through `/subscriptions/{id}/usages`, so the table keys on `subscription_id` and `id`. Coupons sync as full refresh only, because a coupon's `updated_at` does not change when its `redemptions` count changes.
+
+Note (2026-12-02): Coupon codes, item families, promotional credits and features were built. Item families sync incrementally on `updated_at`, and promotional credits on `created_at`, because each credit entry is immutable. Features and coupon codes have no server-side timestamp filter, so they sync as full refresh only. Coupon codes have no `id`, so that table keys on `code`, which the API documents as unique.
 
 ## Chargedesk — adequate
 
@@ -3249,12 +3251,12 @@ Note: Parsed the Admin API V2 swagger.yaml (linked from the Swagger UI index) an
 
 ## Circleback — gaps
 
-Today (6): `action_items`, `companies`, `meetings`, `people`, `tags`, `transcripts`
+Today (8): `action_items`, `calendar_events`, `companies`, `folders`, `meetings`, `people`, `tags`, `transcripts`
 
 Diffed against: <https://circleback.ai/docs/api/folders/list-folders.md>
 
-- [ ] `Folders (GET /folder)` — Folder lookup for grouping and filtering meetings by folder; list-meetings accepts a folder filter (medium)
-- [ ] `Calendar events (GET /calendar/events)` — Upcoming events from connected calendars, to compare scheduled meetings with captured ones (low)
+- [x] `Folders (GET /folder)` — Folder lookup for grouping and filtering meetings by folder; list-meetings accepts a folder filter (medium) → `folders` (full refresh)
+- [x] `Calendar events (GET /calendar/events)` — Upcoming events from connected calendars, to compare scheduled meetings with captured ones (low) → `calendar_events` (full refresh, snapshot of the API's upcoming window)
 
 Note: Parsed the per-page OpenAPI served as .md under circleback.ai/docs/api and the page index. Meetings, action items, transcripts, people, companies and tags are already synced. Excluded write endpoints (create, update, delete, share, import) and search (a query, not a collection). Calendar events are forward-looking only, so they suit snapshots, not history. Pagination is cursor based via the Link header.
 
@@ -3536,7 +3538,7 @@ Note: Also present but below the cut: POST reports (detailed, summary, weekly, a
 
 ## Clockodo — gaps
 
-Today (12): `absences`, `customers`, `entries`, `lumpsum_services`, `projects`, `services`, `surcharges`, `target_hours`, `teams`, `user_reports`, `users`, `work_times`
+Today (17): `absences`, `customers`, `entries`, `holidays_carry`, `holidays_quota`, `lumpsum_services`, `nonbusiness_days`, `nonbusiness_groups`, `overtime_carry`, `projects`, `services`, `surcharges`, `target_hours`, `teams`, `user_reports`, `users`, `work_times`
 
 Diffed against: <https://www.clockodo.com/en/api/>
 
@@ -3544,10 +3546,10 @@ Diffed against: <https://www.clockodo.com/en/api/>
 - [x] `/v2/worktimes` — clock-in/clock-out attendance records, distinct from the project time entries we sync (high)
 - [x] `/v2/userreports` — per-user yearly report (target vs actual hours, overtime, holidays) - the vendor's headline utilization metric (high)
 - [x] `/v2/targethours` — target working hours per user, the denominator for any utilization or overtime calculation (high)
-- [ ] `/v2/entrygroups` — grouped/aggregated entry rollups by customer, project or service - the built-in report breakdown (medium)
-- [ ] `/v2/nonbusinessdays (+ /nonbusinessgroups)` — public holiday calendars and their groups, needed for working-day normalization (medium)
-- [ ] `/v2/holidaysquota and /v2/holidayscarry` — leave entitlement and carry-over balances per user and year (medium)
-- [ ] `/v2/overtimecarry` — overtime carried into each year, required for correct cumulative overtime totals (medium)
+- [ ] `/v2/entrygroups` — grouped/aggregated entry rollups by customer, project or service - the built-in report breakdown (medium). Skipped: a report query that needs a time range and a chosen `grouping`, and returns sums of the rows that the `entries` table already syncs.
+- [x] `/v2/nonbusinessdays (+ /nonbusinessgroups)` — public holiday calendars and their groups, needed for working-day normalization (medium)
+- [x] `/v2/holidaysquota and /v2/holidayscarry` — leave entitlement and carry-over balances per user and year (medium)
+- [x] `/v2/overtimecarry` — overtime carried into each year, required for correct cumulative overtime totals (medium)
 - [ ] `/v2/worktimes/changerequests` — attendance correction requests and their approval state (low)
 - [ ] `/v2/entriestexts` — lookup of reusable entry description texts referenced by entries (low)
 - [ ] `/v2/users/access/customers-projects and /users/access/services` — per-user access scoping, useful to explain gaps in who books to what (low)
