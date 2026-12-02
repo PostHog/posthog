@@ -3620,17 +3620,17 @@ Note (2026-11-19): Read the Admin API index and the per-group .md pages (tags, m
 
 ## Cloudsmith — gaps
 
-Today (11): `audit_log`, `entitlements`, `members`, `package_dependencies`, `packages`, `quota_history`, `repositories`, `repository_audit_log`, `teams`, `vulnerabilities`, `webhooks`
+Today (14): `audit_log`, `entitlements`, `license_policy_violations`, `members`, `package_dependencies`, `packages`, `quota_history`, `repositories`, `repository_audit_log`, `team_members`, `teams`, `vulnerabilities`, `vulnerability_policy_violations`, `webhooks`
 
 Diffed against: <https://api.cloudsmith.io/openapi/?format=openapi>
 
 - [ ] `Package usage metrics (GET /metrics/packages/{owner}/{repo}/)` — analyze package downloads over time and identify heavily used versions (high); skipped, the endpoint returns one repository-wide summary object (active and inactive package counts plus download and bandwidth aggregates), not per-package or per-period rows
 - [x] `Quota history (GET /quota/history/{owner}/)` — track bandwidth and storage consumption over time to forecast package hosting costs (high). Added as `quota_history`.
 - [x] `Package dependencies (GET /packages/{owner}/{repo}/{identifier}/dependencies/)` — connect packages to direct and transitive dependencies for vulnerability impact analysis (medium). Added as `package_dependencies` (fan-out over repositories, then packages).
-- [ ] `Entitlement usage metrics (GET /metrics/entitlements/{owner}/)` — attribute package consumption to customers or distribution entitlements (medium)
-- [ ] `Team members (GET /orgs/{org}/teams/{team}/members)` — connect synced teams to organization members for access and ownership analysis (medium)
-- [ ] `License policy violations (GET /orgs/{org}/license-policy-violation/)` — identify packages that breach license policies and measure compliance exposure (medium)
-- [ ] `Vulnerability policy violations (GET /orgs/{org}/vulnerability-policy-violation/)` — distinguish policy failures from scan findings and prioritize affected packages (medium)
+- [ ] `Entitlement usage metrics (GET /metrics/entitlements/{owner}/)` — attribute package consumption to customers or distribution entitlements (medium). Skipped: the endpoint returns one workspace-wide summary object (active, inactive and total token counts plus download and bandwidth aggregates), not per-token or per-period rows.
+- [x] `Team members (GET /orgs/{org}/teams/{team}/members)` — connect synced teams to organization members for access and ownership analysis (medium). Added as `team_members` (fan-out over teams).
+- [x] `License policy violations (GET /orgs/{org}/license-policy-violation/)` — identify packages that breach license policies and measure compliance exposure (medium). Added as `license_policy_violations`.
+- [x] `Vulnerability policy violations (GET /orgs/{org}/vulnerability-policy-violation/)` — distinguish policy failures from scan findings and prioritize affected packages (medium). Added as `vulnerability_policy_violations`.
 - [x] `Repository audit log (GET /audit-log/{owner}/{repo}/)` — analyze repository activity through its dedicated log beyond the namespace log currently synced (medium). Added as `repository_audit_log` (fan-out over repositories).
 
 Note: The official OpenAPI specification was parsed for all GET operations and response schemas. Existing repository requests already cover packages, entitlements, and webhooks; the audit table calls the namespace log. Dependencies need requests per package, while team membership needs requests per team. Credentials, policy configuration, and upload operations were excluded.
