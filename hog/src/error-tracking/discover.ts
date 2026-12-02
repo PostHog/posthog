@@ -14,6 +14,8 @@ const JS_EXTENSIONS = ['.js', '.mjs', '.cjs'] as const
 // composed map is what PostHog symbolicates with.
 const HERMES_BUNDLE_EXTENSIONS = ['.bundle', '.jsbundle'] as const
 
+export const JVM_BUNDLE_EXTENSION = '.jvmbundle'
+
 export function isHermesBundlePath(path: string): boolean {
     return HERMES_BUNDLE_EXTENSIONS.some((extension) => path.endsWith(extension))
 }
@@ -88,6 +90,13 @@ const DETECTORS: readonly Detector[] = [
         kind: 'dsym',
         extensions: null,
         matches: (path, answers) => answers.macho.has(path),
+    },
+    {
+        // Only `hog error-tracking bundle` writes this extension, so the name is enough here. The
+        // upload reads each bundle and rejects one that isn't valid.
+        kind: 'jvm',
+        extensions: [JVM_BUNDLE_EXTENSION],
+        matches: (path) => path.endsWith(JVM_BUNDLE_EXTENSION),
     },
 ]
 

@@ -182,10 +182,12 @@ describe('hog error-tracking upload', () => {
         expect(result.exitCode).toBe(EXIT_SUCCESS)
         expect(result.json()).toEqual({
             dryRun: true,
+            noCredentials: false,
             release: { name: 'app', version: '2.0', id: null },
             skipped: [],
             warnings: [],
             deletedMaps: [],
+            meta: null,
             symbolSets: [
                 {
                     path: 'build/mapping.txt',
@@ -1047,6 +1049,131 @@ describe('hog error-tracking upload', () => {
             error_code: 'storage_unreachable',
             http_status: null,
         })
+    })
+
+    const JVM_PROJECT = {
+        'app/build.gradle.kts': '',
+        'app/src/main/java/com/example/shop/Cart.java': 'package com.example.shop;\n\nclass Cart {}\n',
+        'app/src/main/kotlin/billing/Invoice.kt': 'package com.example.billing\n\nclass Invoice\n',
+        'app/src/main/java/com/example/build/Tool.java': 'package com.example.build;\n\nclass Tool {}\n',
+        'app/src/test/java/com/example/shop/CartTest.java': 'package com.example.shop;\n\nclass CartTest {}\n',
+        'app/build/generated/com/example/Generated.java': 'package com.example;\n\nclass Generated {}\n',
+    }
+    const JvmBundleOutput = z.object({
+        id: z.string(),
+        contentHash: z.string(),
+        path: z.string(),
+        fileCount: z.number(),
+    })
+    const RELEASE = { id: 'REL-1', hash_id: 'hash', version: 'c0ffee00', project: 'example-app' }
+
+    test('process uploads the JVM sources from posthog.json without a release, then writes their ID and the release ID', async () => {
+        const folder = project({
+            ...GIT_REPO,
+            ...JVM_PROJECT,
+            'posthog.json': JSON.stringify({ errorTracking: { sources: [{ path: 'app', kind: 'jvm' }] } }),
+            'out/posthog-meta.properties': 'io.posthog.proguard.mapid=from-an-earlier-build\n',
+        })
+        const bundled = await runHog(['et', 'bundle', 'app/src/main', '--output-dir', 'bundles'], {
+            env: { CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+        })
+        const bundle = bundled.json(JvmBundleOutput)
+        // Cart, Invoice and Tool, whose package folder is named build but holds no build output.
+        expect(bundle.fileCount).toBe(3)
+
+        const result = await runHog(['et', 'process', '--meta-out', 'out'], {
+            env: { ...TEST_CREDENTIALS, CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+            respond: (url) => {
+                if (url.includes('/error_tracking/releases')) {
+                    return { status: url.includes('/releases/hash/') ? 404 : 200, body: RELEASE }
+                }
+                if (url.endsWith('/bulk_check_upload')) {
+                    return { status: 200, body: { chunk_ids_to_upload: [] } }
+                }
+                return { status: 404, body: { detail: 'Not found.' } }
+            },
+        })
+
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
+        const check = result.requests.find((request) => request.url.endsWith('/bulk_check_upload'))
+        expect(check?.body).toMatchObject({
+            symbol_sets: [{ chunk_id: bundle.id, release_id: null, content_hash: bundle.contentHash }],
+        })
+        expect(readFileSync(join(folder, 'out/posthog-meta.properties'), 'utf8')).toBe(
+            `io.posthog.proguard.mapid=${bundle.id}\nio.posthog.release.id=rel-1\n`
+        )
+    })
+
+    test('upload sends the bundle that bundle wrote, and bundle keeps only its newest bundle in the folder', async () => {
+        const folder = project(JVM_PROJECT)
+        const bundle = async (): Promise<z.output<typeof JvmBundleOutput>> =>
+            (
+                await runHog(['et', 'bundle', 'app', '--output-dir', 'bundles'], {
+                    env: { CLAUDECODE: '1' },
+                    cwd: folder,
+                    useDisk: true,
+                })
+            ).json(JvmBundleOutput)
+        const first = await bundle()
+        writeFileSync(join(folder, 'app/src/main/java/com/example/shop/Cart.java'), 'package com.example.shop;\n')
+        const second = await bundle()
+
+        const result = await runHog(['et', 'upload', 'bundles', '--dry-run'], {
+            env: { CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+        })
+
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
+        expect(second.id).not.toBe(first.id)
+        expect(result.json(UploadOutput).symbolSets).toEqual([
+            expect.objectContaining({
+                path: second.path,
+                kind: 'jvm',
+                chunkId: second.id,
+                contentHash: second.contentHash,
+            }),
+        ])
+    })
+
+    test('--skip-without-credentials removes the ID of an earlier upload and passes without a request', async () => {
+        const folder = project({
+            ...JVM_PROJECT,
+            'out/posthog-meta.properties': 'io.posthog.proguard.mapid=from-an-earlier-build\n',
+        })
+        const result = await runHog(
+            ['et', 'process', 'app', '--kind', 'jvm', '--meta-out', 'out', '--skip-without-credentials'],
+            { env: { CLAUDECODE: '1', HOG_HOME: join(folder, 'no-home') }, cwd: folder, useDisk: true }
+        )
+
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
+        expect(result.json()).toMatchObject({ noCredentials: true, symbolSets: [] })
+        expect(existsSync(join(folder, 'out/posthog-meta.properties'))).toBe(false)
+        expect(result.requests).toEqual([])
+    })
+
+    test.each([
+        ['upload of a source folder', ['upload', 'app', '--kind', 'jvm'], 'jvm_sources_not_bundled'],
+        [
+            '--meta-out without a JVM bundle',
+            ['upload', 'build', '--map-id', 'map-1', '--meta-out', 'out'],
+            'meta_out_needs_one_jvm_bundle',
+        ],
+    ])('%s fails before any request', async (_name, args, code) => {
+        const folder = project({ ...JVM_PROJECT, 'build/mapping.txt': SMALL_MAPPING })
+        const result = await runHog(['et', ...args, '--dry-run'], {
+            env: { CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+        })
+
+        expect(result.exitCode).toBe(EXIT_USAGE)
+        expect(result.error()).toMatchObject({ code, hint: expect.any(String) })
+        expect(result.requests).toEqual([])
     })
 
     test.each([

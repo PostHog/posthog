@@ -9,6 +9,7 @@ import { absolutePath, canonical, isInside } from '@/core/paths'
 
 import { discover, isHermesBundlePath, isIgnored, listFiles, type Artifact, type Root } from './discover'
 import { GitError, gitInfo, type GitInfo } from './git'
+import { bundleSources, readBundle, writeMeta } from './jvm'
 import { packageNative } from './native'
 import { injectPairs, isBundle, preparePairs, readPairs, type InjectedPairs, type OwnedPair } from './pairs'
 import { resolveRelease, type Release } from './release'
@@ -37,6 +38,22 @@ export interface SymbolSetReport {
     status: UploadStatus | 'planned'
 }
 
+// posthog.json can come from someone else, and hog rewrites, deletes and uploads files under these
+// folders. A folder on the command line is the person's own choice, so it can be anywhere.
+export function checkSourcesInsideProject(root: string, sources: readonly { path: string }[]): void {
+    const project = canonical(root)
+    for (const source of sources) {
+        const folder = canonical(absolutePath(root, source.path))
+        if (folder !== project && !isInside(project, folder)) {
+            throw new HogError(
+                'unsafe_source_path',
+                `posthog.json lists ${source.path} under errorTracking.sources, which resolves outside the project, so hog won't read it.`,
+                'Pass that folder on the command line instead, or list a folder inside the project in posthog.json.'
+            )
+        }
+    }
+}
+
 export async function select(ctx: Context, paths: string[], options: ErrorTrackingOptions): Promise<Selection> {
     let roots: Root[]
     let cwd: string
@@ -54,20 +71,7 @@ export async function select(ctx: Context, paths: string[], options: ErrorTracki
                 EXIT_USAGE
             )
         }
-        // posthog.json can come from someone else, and hog rewrites and can delete files under these
-        // folders. A folder on the command line is the person's own choice, so it can be anywhere.
-        const project = canonical(loaded.root)
-        for (const source of sources) {
-            const folder = canonical(absolutePath(loaded.root, source.path))
-            if (folder !== project && !isInside(project, folder)) {
-                throw new HogError(
-                    'unsafe_source_path',
-                    `posthog.json lists ${source.path} under errorTracking.sources, which resolves outside the project, so hog won't read it.`,
-                    'Pass that folder on the command line instead, or list a folder inside the project in posthog.json.'
-                )
-            }
-        }
-
+        checkSourcesInsideProject(loaded.root, sources)
         roots = sources.map((source) => ({ ...source, kind: options.kind ?? source.kind }))
         cwd = loaded.root
     }
@@ -77,11 +81,35 @@ export async function select(ctx: Context, paths: string[], options: ErrorTracki
 
 export interface UploadReport {
     dryRun: boolean
+    noCredentials: boolean
     release: ReleaseReport | null
     symbolSets: SymbolSetReport[]
     skipped: Skip[]
     warnings: string[]
     deletedMaps: string[]
+    meta: string | null
+}
+
+export function skippedWithoutCredentials(): UploadReport {
+    return {
+        dryRun: false,
+        noCredentials: true,
+        release: null,
+        symbolSets: [],
+        skipped: [],
+        warnings: [],
+        deletedMaps: [],
+        meta: null,
+    }
+}
+
+// Folders of JVM sources: roots of the `jvm` kind that hold no bundle `hog error-tracking bundle`
+// wrote. `process` bundles them, and `upload` refuses them.
+export function jvmSourceRoots(selection: Selection): Root[] {
+    const withBundles = new Set(
+        selection.artifacts.filter((artifact) => artifact.kind === 'jvm').map((artifact) => artifact.root)
+    )
+    return selection.roots.filter((root) => root.kind === 'jvm' && !withBundles.has(root))
 }
 
 interface Planned {
@@ -145,11 +173,12 @@ export async function upload(
     selection: Selection,
     options: ErrorTrackingOptions,
     session: Session = new Session(ctx),
-    injected?: InjectedPairs
+    injected?: InjectedPairs,
+    bundleJvmSources = false
 ): Promise<UploadReport> {
     const folder = options.dryRun ? null : mkdtempSync(join(tmpdir(), CONTAINER_FOLDER_PREFIX))
     try {
-        return await uploadFrom(ctx, selection, options, session, injected, folder)
+        return await uploadFrom(ctx, selection, options, session, injected, folder, bundleJvmSources)
     } finally {
         if (folder !== null) {
             rmSync(folder, { recursive: true, force: true })
@@ -163,7 +192,8 @@ async function uploadFrom(
     options: ErrorTrackingOptions,
     session: Session,
     injected: InjectedPairs | undefined,
-    folder: string | null
+    folder: string | null,
+    bundleJvmSources: boolean
 ): Promise<UploadReport> {
     const worker = commandWorker(ctx)
     const skipped: Skip[] = [...(injected?.skipped ?? [])]
@@ -172,6 +202,84 @@ async function uploadFrom(
     const fields = await releaseFields(ctx, options)
     const planned: Planned[] = []
     let reported: ReleaseReport | null = injected?.release ?? null
+
+    const sourceRoots = jvmSourceRoots(selection)
+    if (sourceRoots.length > 0 && !bundleJvmSources) {
+        throw new HogError(
+            'jvm_sources_not_bundled',
+            `${sourceRoots[0]!.path} holds JVM source files, and upload sends only the bundle made from them.`,
+            'Run `hog error-tracking bundle` on the folder first, or use `hog error-tracking process`, which does both.',
+            EXIT_USAGE
+        )
+    }
+    const jvmBundles = selection.artifacts.filter((artifact) => artifact.kind === 'jvm')
+    const jvmCount = jvmBundles.length + (sourceRoots.length > 0 ? 1 : 0)
+    if (options.metaOut !== undefined && jvmCount !== 1) {
+        throw new HogError(
+            'meta_out_needs_one_jvm_bundle',
+            jvmCount === 0
+                ? '--meta-out writes the ID of a JVM source bundle, and hog found none to upload.'
+                : `--meta-out writes the ID of one JVM source bundle, and hog found ${jvmCount}.`,
+            jvmCount === 0
+                ? 'Pass the folder `hog error-tracking bundle` wrote to, or source folders with --kind jvm to `hog error-tracking process`.'
+                : 'Upload one bundle at a time, or leave out --meta-out.',
+            EXIT_USAGE
+        )
+    }
+    // The bundle uploads without a release, so that unchanged sources in a new release reuse the
+    // stored symbol set. The release ID goes into posthog-meta.properties instead, and the server
+    // SDK sends it as `$release_id` with each exception.
+    const jvmPolicy = {
+        force: options.force,
+        skipOnConflict: options.skipOnConflict,
+        batchSize: options.batchSize ?? 50,
+    }
+    const jvmPlanned: Planned[] = []
+    let gitStart: string | undefined
+    if (sourceRoots.length > 0) {
+        const bundled = await bundleSources(ctx, sourceRoots, selection.cwd, folder)
+        skipped.push(...bundled.skipped)
+        warnings.push(...bundled.warnings)
+        gitStart = resolve(selection.cwd, sourceRoots[0]!.path)
+        jvmPlanned.push({
+            artifact: { kind: 'jvm', path: gitStart, display: bundled.sources.join(', '), root: sourceRoots[0]! },
+            upload: {
+                chunkId: bundled.id,
+                releaseId: null,
+                file: bundled.file,
+                size: bundled.size,
+                contentHash: bundled.contentHash,
+            },
+            policy: jvmPolicy,
+        })
+    }
+    for (const artifact of jvmBundles) {
+        const read = await readBundle(ctx, artifact.path, artifact.display)
+        gitStart ??= dirname(artifact.path)
+        jvmPlanned.push({
+            artifact,
+            upload: {
+                chunkId: read.id,
+                releaseId: null,
+                file: artifact.path,
+                size: read.size,
+                contentHash: read.contentHash,
+            },
+            policy: jvmPolicy,
+        })
+    }
+    let metaReleaseId: string | null = null
+    if (options.metaOut !== undefined && gitStart !== undefined) {
+        const resolved = resolveJsRelease(fields, ctx.runtime, gitStart, warnings)
+        if (resolved) {
+            reported = { name: resolved.name, version: resolved.version, id: null }
+            if (!options.dryRun) {
+                metaReleaseId = (await releases.get(resolved.name, resolved.version, resolved.git)).id
+                reported.id = metaReleaseId
+            }
+        }
+    }
+    planned.push(...jvmPlanned)
 
     const mappings = selection.artifacts.filter((artifact) => artifact.kind === 'proguard')
     if (mappings.length > 0) {
@@ -432,11 +540,13 @@ async function uploadFrom(
     if (options.dryRun) {
         return {
             dryRun: true,
+            noCredentials: false,
             release: reported,
             symbolSets: planned.map((item) => report(item, 'planned')),
             skipped,
             warnings,
             deletedMaps: [],
+            meta: null,
         }
     }
 
@@ -491,6 +601,11 @@ async function uploadFrom(
     }
     finished()
 
+    let meta: string | null = null
+    if (options.metaOut !== undefined) {
+        meta = relative(ctx.runtime.cwd(), writeMeta(options.metaOut, jvmPlanned[0]!.upload.chunkId, metaReleaseId))
+    }
+
     let deletedMaps: string[] = []
     if (options.deleteAfter && jsUploadable) {
         const rootPaths = selection.roots.map((root) => resolve(selection.cwd, root.path))
@@ -514,11 +629,13 @@ async function uploadFrom(
     }
     return {
         dryRun: false,
+        noCredentials: false,
         release: reported,
         symbolSets: planned.map((item) => report(item, statuses.get(item.upload.chunkId) ?? 'already_present')),
         skipped,
         warnings,
         deletedMaps,
+        meta,
     }
 }
 
@@ -541,7 +658,7 @@ export async function processArtifacts(
     const injected = selection.artifacts.some(isBundle)
         ? await injectPairs(ctx, selection, options, session, preset, false)
         : undefined
-    const report = await upload(ctx, selection, options, session, injected)
+    const report = await upload(ctx, selection, options, session, injected, true)
     return { ...report, injected: injected?.injected ?? [] }
 }
 

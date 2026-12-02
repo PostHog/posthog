@@ -1,9 +1,12 @@
+import { resolve } from 'node:path'
+
 import type { OptionSpec } from '@/core/command'
 import { ARTIFACT_KINDS, type ArtifactKind } from '@/core/config'
 import type { Context } from '@/core/context'
 import { EXIT_USAGE, HogError } from '@/core/errors'
 import type { Output, Report } from '@/core/output'
 import { plural } from '@/core/text'
+import { removeMeta } from '@/error-tracking/jvm'
 import type { UploadReport } from '@/error-tracking/run'
 import type { ErrorTrackingOptions, InjectedReport } from '@/error-tracking/session'
 
@@ -98,6 +101,17 @@ export const UPLOAD_OPTIONS = {
         placeholder: 'count',
         description: 'Parallel file uploads (default HOG_UPLOAD_CONCURRENCY, then 10)',
     },
+    metaOut: {
+        type: 'string',
+        placeholder: 'folder',
+        description:
+            'JVM only: after the upload, write posthog-meta.properties into this folder, with the ID of the source bundle and of the release. Package it on the classpath so the PostHog SDK sends both with each exception',
+    },
+    skipWithoutCredentials: {
+        type: 'boolean',
+        description:
+            'When hog finds no PostHog credentials, skip the upload with a warning instead of failing. For build plugins, so builds without credentials still pass',
+    },
 } as const satisfies Record<string, OptionSpec>
 
 export const DRY_RUN_OPTION = {
@@ -122,6 +136,8 @@ interface RawOptions {
     includeSource?: boolean
     batchSize?: string
     concurrency?: string
+    metaOut?: string
+    skipWithoutCredentials?: boolean
     dryRun?: boolean
 }
 
@@ -178,7 +194,30 @@ export async function readOptions(options: RawOptions, ctx: Context): Promise<Er
         concurrency: count('--concurrency', options.concurrency ?? env.HOG_UPLOAD_CONCURRENCY, 10),
         deleteAfter: options.deleteAfter === true,
         includeSource: options.includeSource === true,
+        metaOut: options.metaOut === undefined ? undefined : resolve(ctx.runtime.cwd(), options.metaOut),
+        skipWithoutCredentials: options.skipWithoutCredentials === true,
         dryRun: options.dryRun === true,
+    }
+}
+
+// The first step of `upload` and `process`. It removes the posthog-meta.properties an earlier run
+// wrote before anything can skip or fail the upload, and answers whether to skip the upload
+// because --skip-without-credentials found no credentials. A dry run needs none, so it never skips.
+export async function skipUpload(settings: ErrorTrackingOptions, ctx: Context): Promise<boolean> {
+    if (settings.metaOut !== undefined) {
+        removeMeta(settings.metaOut)
+    }
+    if (!settings.skipWithoutCredentials || settings.dryRun) {
+        return false
+    }
+    try {
+        await ctx.credentials()
+        return false
+    } catch (error) {
+        if (error instanceof HogError && error.code === 'not_authenticated') {
+            return true
+        }
+        throw error
     }
 }
 
@@ -198,6 +237,9 @@ export function renderInjected(out: Output, injected: InjectedReport[]): void {
 }
 
 function uploadResult(report: UploadReport): Pick<Report, 'status' | 'result'> {
+    if (report.noCredentials) {
+        return { status: 'unchanged', result: 'Skipped the upload because hog found no PostHog credentials' }
+    }
     if (report.dryRun) {
         return {
             status: 'unchanged',
@@ -222,6 +264,7 @@ export function renderUpload(out: Output, report: UploadReport, effects: readonl
         effects: [
             ...releaseLines(out, report.release),
             ...effects,
+            ...(report.meta === null ? [] : [`Wrote ${report.meta}`]),
             ...report.deletedMaps.map((path) => `Deleted ${path}`),
         ],
     })
@@ -237,5 +280,11 @@ export function renderUpload(out: Output, report: UploadReport, effects: readonl
             report.symbolSets.map((set) => [set.path, set.kind, set.chunkId, set.size, set.status.replace('_', ' ')])
         )
     }
-    out.notes({ warnings: warningLines(report) })
+    out.notes({
+        warnings: report.noCredentials
+            ? [
+                  'Exceptions from this build will have unreadable stack traces. Run `hog auth login`, or set HOG_PERSONAL_API_KEY, to upload.',
+              ]
+            : warningLines(report),
+    })
 }

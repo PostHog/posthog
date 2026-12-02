@@ -1,0 +1,451 @@
+use posthog_symbol_data::{
+    read_symbol_data_with_byte_count_limited, write_symbol_data, JvmBundle, MAX_JVM_BUNDLE_SOURCES,
+    MAX_JVM_SOURCE_FILE_BYTES,
+};
+use rayon::prelude::*;
+use serde::Serialize;
+use std::{collections::BTreeMap, fs, path::Path};
+use uuid::Uuid;
+
+use crate::{node, upload::content_hash};
+
+pub const BUNDLE_EXTENSION: &str = "jvmbundle";
+
+// Fixed namespace for the bundle id (UUIDv5). The same sources give the same id on every machine,
+// in every build and in every release, so a re-upload is skipped instead of conflicting with the
+// symbol set already stored under that id.
+const BUNDLE_ID_NAMESPACE: Uuid = Uuid::from_u128(0x096b_bc25_8f67_4bc9_8edc_cb21_b94f_0169);
+
+// Caps what reading a bundle file can expand to, so that a file hog did not write cannot exhaust
+// memory.
+const MAX_READ_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
+#[derive(Serialize)]
+pub struct Skipped {
+    path: String,
+    reason: String,
+}
+
+#[derive(Serialize)]
+pub struct Conflict {
+    key: String,
+    paths: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BundleFile {
+    id: String,
+    content_hash: String,
+    size: usize,
+    path: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bundled {
+    skipped: Vec<Skipped>,
+    conflicts: Vec<Conflict>,
+    file_count: usize,
+    max_files: usize,
+    bundle: Option<BundleFile>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Read {
+    Invalid {
+        invalid: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Bundle {
+        id: String,
+        content_hash: String,
+        size: usize,
+        file_count: usize,
+    },
+}
+
+enum Source {
+    Read { key: String, content: String },
+    Skipped(String),
+}
+
+fn read_source(path: &Path) -> Result<Source, String> {
+    let size = fs::metadata(path)
+        .map_err(|error| node::message(&error, "stat", path))?
+        .len();
+    if size > MAX_JVM_SOURCE_FILE_BYTES as u64 {
+        return Ok(Source::Skipped(format!(
+            "it is larger than {MAX_JVM_SOURCE_FILE_BYTES} bytes, the largest source file PostHog reads"
+        )));
+    }
+    let content = match node::read_text(path) {
+        Ok(content) => content,
+        Err(message) => return Ok(Source::Skipped(message)),
+    };
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let key = match package_name(&content) {
+        Some(package) => format!("{}/{file_name}", package.replace('.', "/")),
+        None => file_name,
+    };
+    Ok(Source::Read { key, content })
+}
+
+/// The id comes from the bundle bytes alone, which hold only the lookup keys and file contents,
+/// never a local path, so a checkout in any folder gives the same id.
+pub fn bundle(files: &[String], output: Option<&Path>) -> Result<Bundled, String> {
+    let read: Vec<Source> = files
+        .par_iter()
+        .map(|path| read_source(Path::new(path)))
+        .collect::<Result<_, _>>()?;
+
+    let mut skipped = Vec::new();
+    let mut candidates: BTreeMap<String, Vec<(&String, String)>> = BTreeMap::new();
+    for (path, source) in files.iter().zip(read) {
+        match source {
+            Source::Read { key, content } => {
+                candidates.entry(key).or_default().push((path, content))
+            }
+            Source::Skipped(reason) => skipped.push(Skipped {
+                path: path.clone(),
+                reason,
+            }),
+        }
+    }
+
+    let mut conflicts = Vec::new();
+    let mut sources = BTreeMap::new();
+    for (key, mut found) in candidates {
+        if found.iter().any(|(_, content)| *content != found[0].1) {
+            // A stack frame names only the package and the file, so PostHog cannot tell these
+            // files apart. Showing no code is better than showing the code of the wrong file.
+            conflicts.push(Conflict {
+                key,
+                paths: found.iter().map(|(path, _)| (*path).clone()).collect(),
+            });
+            continue;
+        }
+        sources.insert(key, found.swap_remove(0).1);
+    }
+
+    let file_count = sources.len();
+    let bundle = if file_count == 0 || file_count > MAX_JVM_BUNDLE_SOURCES {
+        None
+    } else {
+        Some(write(sources, output)?)
+    };
+    Ok(Bundled {
+        skipped,
+        conflicts,
+        file_count,
+        max_files: MAX_JVM_BUNDLE_SOURCES,
+        bundle,
+    })
+}
+
+fn bundle_id(canonical: &[u8]) -> String {
+    Uuid::new_v5(&BUNDLE_ID_NAMESPACE, canonical).to_string()
+}
+
+fn write(sources: BTreeMap<String, String>, output: Option<&Path>) -> Result<BundleFile, String> {
+    let bundle = JvmBundle {
+        mapping: None,
+        sources,
+    };
+    // Compressed bytes can differ between zstd versions, so the id and the server's
+    // identical-content check use the uncompressed bytes, which stay stable across hog releases.
+    let canonical = bundle.canonical_bytes();
+    let id = bundle_id(&canonical);
+    let content_hash = content_hash([&canonical]);
+    let bytes = write_symbol_data(bundle).map_err(|error| error.to_string())?;
+
+    let path = match output {
+        Some(folder) => {
+            let path = folder.join(format!("{id}.{BUNDLE_EXTENSION}"));
+            fs::write(&path, &bytes).map_err(|error| node::message(&error, "open", &path))?;
+            Some(path.to_string_lossy().into_owned())
+        }
+        None => None,
+    };
+    Ok(BundleFile {
+        id,
+        content_hash,
+        size: bytes.len(),
+        path,
+    })
+}
+
+/// The id and content hash come from what the bundle holds, not from its file name, so a renamed
+/// file can't upload under another bundle's id.
+pub fn read(path: &Path) -> Result<Read, String> {
+    let bytes = node::read(path)?;
+    let bundle = match read_symbol_data_with_byte_count_limited::<JvmBundle>(&bytes, MAX_READ_BYTES)
+    {
+        Ok((bundle, _)) => bundle,
+        Err(error) => {
+            return Ok(Read::Invalid {
+                invalid: error.to_string(),
+            })
+        }
+    };
+    let canonical = bundle.canonical_bytes();
+    Ok(Read::Bundle {
+        id: bundle_id(&canonical),
+        content_hash: content_hash([&canonical]),
+        size: bytes.len(),
+        file_count: bundle.sources.len(),
+    })
+}
+
+/// The package a Java or Kotlin file declares, or `None` for the default package. Comments and
+/// file annotations (`@file:JvmName("Utils")`) may come before the declaration.
+pub fn package_name(source: &str) -> Option<String> {
+    let mut rest = source.trim_start_matches('\u{feff}');
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("//") {
+            rest = after.split_once('\n').map_or("", |(_, next)| next);
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            rest = after.split_once("*/").map_or("", |(_, next)| next);
+        } else if rest.starts_with('@') {
+            rest = skip_annotation(rest);
+        } else {
+            break;
+        }
+    }
+
+    let declaration = rest.strip_prefix("package")?;
+    if !declaration.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let line = declaration
+        .split(['\n', ';'])
+        .next()
+        .unwrap_or_default()
+        .split("//")
+        .next()
+        .unwrap_or_default()
+        .split("/*")
+        .next()
+        .unwrap_or_default();
+    let name: String = line
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '`')
+        .collect();
+    let valid = !name.is_empty()
+        && name
+            .split('.')
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_'));
+    valid.then_some(name)
+}
+
+fn skip_annotation(source: &str) -> &str {
+    let after_at = &source[1..];
+    let name_end = after_at
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | ':')))
+        .unwrap_or(after_at.len());
+    let after_name = &after_at[name_end..];
+    match after_name.trim_start().chars().next() {
+        Some(open @ ('(' | '[')) => skip_balanced(after_name.trim_start(), open),
+        _ => after_name,
+    }
+}
+
+// Skips one bracketed group, such as an annotation's arguments. Brackets inside string literals
+// do not count, so `@file:Suppress("a)b")` ends at the real closing bracket.
+fn skip_balanced(source: &str, open: char) -> &str {
+    let close = if open == '(' { ')' } else { ']' };
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, c) in source.char_indices() {
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            c if c == open => depth += 1,
+            c if c == close => {
+                depth -= 1;
+                if depth == 0 {
+                    return &source[index + c.len_utf8()..];
+                }
+            }
+            _ => {}
+        }
+    }
+    ""
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn scratch() -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("hog-worker-jvm-{}", Uuid::new_v4()));
+        fs::create_dir(&folder).expect("the scratch folder is created");
+        folder
+    }
+
+    #[test]
+    fn package_name_reads_the_declaration() {
+        let cases = [
+            ("package com.acme;\n\nclass Foo {}", Some("com.acme")),
+            ("package com.acme.billing\n\nimport java.util.List", Some("com.acme.billing")),
+            (
+                "/*\n * Copyright (c) Acme. package com.wrong;\n */\n// package com.wrong\npackage com.acme;",
+                Some("com.acme"),
+            ),
+            ("\u{feff}package com.acme;", Some("com.acme")),
+            ("@file:JvmName(\"Utils\")\n\npackage com.acme.util", Some("com.acme.util")),
+            ("@file:Suppress(\"a)b\", \"c\")\npackage com.acme", Some("com.acme")),
+            ("@Deprecated\npackage com.acme.old;", Some("com.acme.old")),
+            ("package com.acme // the billing package\n", Some("com.acme")),
+            ("package com.acme.`fun`\n", Some("com.acme.fun")),
+            ("import java.util.List;\n\nclass Foo {}", None),
+            ("class packaged {}", None),
+            ("", None),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(package_name(source).as_deref(), expected, "{source:?}");
+        }
+    }
+
+    fn write_file(root: &Path, relative: &str, content: &str) -> String {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn sources_are_keyed_by_package_and_ambiguous_keys_are_dropped() {
+        let root = &scratch();
+        let files = [
+            // Kotlin does not require the folder to match the package.
+            write_file(
+                root,
+                "app/src/main/kotlin/billing/Invoice.kt",
+                "package com.acme.billing\n",
+            ),
+            write_file(
+                root,
+                "a/com/acme/Clash.java",
+                "package com.acme;\nclass Clash { int a; }\n",
+            ),
+            write_file(
+                root,
+                "b/com/acme/Clash.java",
+                "package com.acme;\nclass Clash { int b; }\n",
+            ),
+            write_file(
+                root,
+                "a/com/acme/Same.java",
+                "package com.acme;\nclass Same {}\n",
+            ),
+            write_file(
+                root,
+                "b/com/acme/Same.java",
+                "package com.acme;\nclass Same {}\n",
+            ),
+            write_file(root, "Default.java", "class Default {}\n"),
+        ];
+
+        let bundled = bundle(&files, None).unwrap();
+
+        assert_eq!(bundled.file_count, 3);
+        assert_eq!(bundled.conflicts.len(), 1);
+        assert_eq!(bundled.conflicts[0].key, "com/acme/Clash.java");
+        assert_eq!(bundled.conflicts[0].paths, files[1..3]);
+    }
+
+    #[test]
+    fn a_large_or_unreadable_file_is_skipped_with_its_reason() {
+        let root = &scratch();
+        let large = write_file(
+            root,
+            "Large.java",
+            &"a".repeat(MAX_JVM_SOURCE_FILE_BYTES + 1),
+        );
+        let binary = root.join("Binary.java");
+        fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
+        let kept = write_file(root, "Kept.java", "class Kept {}\n");
+
+        let bundled = bundle(&[large, binary.to_string_lossy().into_owned(), kept], None).unwrap();
+
+        assert_eq!(bundled.file_count, 1);
+        let reasons: Vec<&str> = bundled
+            .skipped
+            .iter()
+            .map(|skip| skip.reason.as_str())
+            .collect();
+        assert!(
+            reasons[0].contains("larger than 1048576 bytes"),
+            "{reasons:?}"
+        );
+        assert!(
+            reasons[1].contains("not valid for encoding utf-8"),
+            "{reasons:?}"
+        );
+    }
+
+    #[test]
+    fn a_written_bundle_reads_back_with_the_id_and_hash_it_was_written_with() {
+        let output = scratch();
+        let ids: Vec<String> = [scratch(), scratch()]
+            .iter()
+            .map(|checkout| {
+                let file = write_file(
+                    checkout,
+                    "src/Foo.java",
+                    "package com.acme;\nclass Foo {}\n",
+                );
+                bundle(&[file], Some(&output)).unwrap().bundle.unwrap().id
+            })
+            .collect();
+        assert_eq!(
+            ids[0], ids[1],
+            "the id must not depend on the checkout folder"
+        );
+
+        let written = bundle(
+            &[write_file(
+                &output,
+                "Foo.java",
+                "package com.acme;\nclass Foo {}\n",
+            )],
+            Some(&output),
+        )
+        .unwrap()
+        .bundle
+        .unwrap();
+        let Read::Bundle {
+            id, content_hash, ..
+        } = read(Path::new(written.path.as_deref().unwrap())).unwrap()
+        else {
+            panic!("the bundle must read back");
+        };
+        assert_eq!((id, content_hash), (written.id, written.content_hash));
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_bundle_is_invalid() {
+        let path = write_file(&scratch(), "notes.jvmbundle", "not a bundle");
+
+        assert!(matches!(
+            read(Path::new(&path)).unwrap(),
+            Read::Invalid { .. }
+        ));
+    }
+}

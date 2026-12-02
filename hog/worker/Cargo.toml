@@ -24,7 +24,10 @@ dunce = "1.0.5"
 # platform deflates the same way and none needs a zlib of its own.
 libz-sys = { version = "=1.1.25", features = ["static"] }
 magic_string = "=0.3.4"
-posthog-symbol-data = "=0.5.2"
+# The release that adds JVM bundles is not on crates.io yet, so the worker builds the crate from
+# this repository. Replace the path with `=` and that version once it is published, because the
+# release build sees only hog/.
+posthog-symbol-data = { path = "../../rust/common/symbol_data" }
 proguard = "=5.7.0"
 rayon = "1.11.0"
 serde = { version = "=1.0.228", features = ["derive"] }
