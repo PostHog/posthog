@@ -1,0 +1,21 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "after": {
+            "description": "Only return mail stored after the email with this ID, in the order it was stored. To poll, pass the last ID you have seen, and repeat until fewer than limit come back.",
+            "type": "string"
+        },
+        "inbox_id": {
+            "type": "string"
+        },
+        "limit": {
+            "default": 50,
+            "description": "How many emails to return.",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "number"
+        }
+    },
+    "required": ["inbox_id"],
+    "type": "object"
+}

@@ -1,0 +1,11 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "name": {
+            "description": "A label for the inbox, such as 'Receipts'.",
+            "maxLength": 200,
+            "type": "string"
+        }
+    },
+    "type": "object"
+}

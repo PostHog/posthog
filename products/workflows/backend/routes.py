@@ -8,6 +8,7 @@ from posthog.utils import opt_slash_path
 from products.workflows.backend.presentation.views import (
     broadcast_audience_suggestions,
     email_drafts,
+    email_inboxes,
     hog_flow,
     hog_flow_template,
     people_imports,
@@ -43,6 +44,9 @@ webhook_urlpatterns: list[URLPattern] = [
 
 
 def register_routes(routers: RouterRegistry) -> None:
+    routers.projects.register(
+        r"email_inboxes", email_inboxes.EmailInboxViewSet, "project_email_inboxes", ["team_id"]
+    ).register(r"emails", email_inboxes.ReceivedEmailViewSet, "project_email_inbox_emails", ["team_id", "inbox_id"])
     routers.projects.register(r"hog_flows", hog_flow.HogFlowViewSet, "project_hog_flows", ["team_id"])
     routers.projects.register(
         r"workflow_tasks", workflow_tasks.WorkflowTaskViewSet, "project_workflow_tasks", ["team_id"]

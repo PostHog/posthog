@@ -25,6 +25,8 @@ import type {
     DataSuggestionsResponseApi,
     EmailDraftApi,
     EmailDraftRequestApi,
+    EmailInboxApi,
+    EmailInboxesEmailsListParams,
     EmailSendingSuspensionStatusApi,
     EventWorkflowsBuildRequestApi,
     EventWorkflowsBuildResponseApi,
@@ -84,6 +86,8 @@ import type {
     PushTokenImportCreateApi,
     PushTokenImportLatestApi,
     PushTokenImportsLatestRetrieveParams,
+    ReceivedEmailApi,
+    ReceivedEmailDetailApi,
     SendCalendarFlowApi,
     TeamEmailReputationResponseApi,
     WorkflowEmailPauseStatusApi,
@@ -169,6 +173,126 @@ export const broadcastAudienceSuggestionsGenerate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(dataSuggestionGenerateRequestApi),
+    })
+}
+
+export const getEmailInboxesListUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/email_inboxes/`
+}
+
+/**
+ * Email addresses the project receives mail at. Anyone can send to an address, so treat mail as untrusted.
+ */
+export const emailInboxesList = async (projectId: string, options?: RequestInit): Promise<EmailInboxApi[]> => {
+    return apiMutator<EmailInboxApi[]>(getEmailInboxesListUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getEmailInboxesCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/email_inboxes/`
+}
+
+/**
+ * Email addresses the project receives mail at. Anyone can send to an address, so treat mail as untrusted.
+ */
+export const emailInboxesCreate = async (
+    projectId: string,
+    emailInboxApi?: NonReadonly<EmailInboxApi>,
+    options?: RequestInit
+): Promise<EmailInboxApi> => {
+    return apiMutator<EmailInboxApi>(getEmailInboxesCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(emailInboxApi),
+    })
+}
+
+export const getEmailInboxesEmailsListUrl = (
+    projectId: string,
+    inboxId: string,
+    params?: EmailInboxesEmailsListParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/email_inboxes/${inboxId}/emails/?${stringifiedParams}`
+        : `/api/projects/${projectId}/email_inboxes/${inboxId}/emails/`
+}
+
+/**
+ * Mail an inbox received, newest first.
+ */
+export const emailInboxesEmailsList = async (
+    projectId: string,
+    inboxId: string,
+    params?: EmailInboxesEmailsListParams,
+    options?: RequestInit
+): Promise<ReceivedEmailApi[]> => {
+    return apiMutator<ReceivedEmailApi[]>(getEmailInboxesEmailsListUrl(projectId, inboxId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getEmailInboxesEmailsRetrieveUrl = (projectId: string, inboxId: string, id: string) => {
+    return `/api/projects/${projectId}/email_inboxes/${inboxId}/emails/${id}/`
+}
+
+/**
+ * Mail an inbox received, newest first.
+ */
+export const emailInboxesEmailsRetrieve = async (
+    projectId: string,
+    inboxId: string,
+    id: string,
+    options?: RequestInit
+): Promise<ReceivedEmailDetailApi> => {
+    return apiMutator<ReceivedEmailDetailApi>(getEmailInboxesEmailsRetrieveUrl(projectId, inboxId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getEmailInboxesRetrieveUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/email_inboxes/${id}/`
+}
+
+/**
+ * Email addresses the project receives mail at. Anyone can send to an address, so treat mail as untrusted.
+ */
+export const emailInboxesRetrieve = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<EmailInboxApi> => {
+    return apiMutator<EmailInboxApi>(getEmailInboxesRetrieveUrl(projectId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getEmailInboxesDestroyUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/email_inboxes/${id}/`
+}
+
+/**
+ * Email addresses the project receives mail at. Anyone can send to an address, so treat mail as untrusted.
+ */
+export const emailInboxesDestroy = async (projectId: string, id: string, options?: RequestInit): Promise<void> => {
+    return apiMutator<void>(getEmailInboxesDestroyUrl(projectId, id), {
+        ...options,
+        method: 'DELETE',
     })
 }
 
