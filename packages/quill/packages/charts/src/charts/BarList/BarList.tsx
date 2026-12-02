@@ -39,6 +39,8 @@ export interface BarListProps<Meta = unknown> {
     renderLabel?: (series: Series<Meta>) => React.ReactNode
     /** Replaces the default tooltip. `ctx.seriesData[0].series.meta` is the `meta` of the hovered row. */
     tooltip?: (ctx: TooltipContext<Meta>) => React.ReactNode
+    /** Called with the clicked row's series when a bar is clicked. */
+    onRowClick?: (series: Series<Meta>) => void
     /** `data-attr` applied to the chart wrapper. */
     dataAttr?: string
     onError?: (error: Error, info: React.ErrorInfo) => void
@@ -66,6 +68,7 @@ function BarListInner<Meta = unknown>({
     valueFormatter = defaultValueFormatter,
     renderLabel,
     tooltip,
+    onRowClick,
     dataAttr,
     onError,
 }: BarListProps<Meta>): React.ReactElement | null {
@@ -133,6 +136,7 @@ function BarListInner<Meta = unknown>({
                 />
             )}
             tooltip={tooltip}
+            onPointClick={onRowClick && (({ dataIndex }) => rows[dataIndex] && onRowClick(rows[dataIndex].series))}
             dataAttr={dataAttr}
             onError={onError}
         />

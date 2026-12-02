@@ -1,7 +1,6 @@
 """Which Slack mentions need the team's code, and which PostHog can answer without a repository?
 
-Behind `slack-app-jev-needs-repo`, every mention from a person with a connected repository
-reaches `classify_needs_repo_with_jev`, which asks Jev, a System One decision model, one
+Every mention from a person with a connected repository reaches `classify_needs_repo_with_jev`, which asks Jev, a System One decision model, one
 yes/no question. At or above `NEEDS_REPO_MIN_PROBABILITY` the run gets a repository.
 
 A false yes clones a repository the run never reads. A false no starts the run without one,

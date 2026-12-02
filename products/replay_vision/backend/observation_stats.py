@@ -16,6 +16,7 @@ from django.db.models.functions import Cast, TruncDate
 from django.utils import timezone
 
 from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
+from products.replay_vision.backend.core.scanners.stored_config import ScorerConfig, parse_scanner_config
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
 
@@ -311,12 +312,10 @@ def _scorer_stats(scanner: ReplayScanner, queryset: QuerySet[ReplayObservation])
         return {"summary": None, "histogram": None}
 
     # Span the configured scale (falling back to observed range) so clustered scores still show the full axis.
-    config = scanner.scanner_config if isinstance(scanner.scanner_config, dict) else {}
-    scale_obj = config.get("scale") if isinstance(config.get("scale"), dict) else None
-    scale_min = scale_obj.get("min") if scale_obj else None
-    scale_max = scale_obj.get("max") if scale_obj else None
-    bucket_lo = math.floor(scale_min) if isinstance(scale_min, (int, float)) else math.floor(lo)
-    bucket_hi = math.ceil(scale_max) if isinstance(scale_max, (int, float)) else math.ceil(hi)
+    config = parse_scanner_config(scanner.scanner_type, scanner.scanner_config)
+    scale = config.scale if isinstance(config, ScorerConfig) else None
+    bucket_lo = math.floor(scale.min) if scale is not None and scale.min is not None else math.floor(lo)
+    bucket_hi = math.ceil(scale.max) if scale is not None and scale.max is not None else math.ceil(hi)
     span = max(0, bucket_hi - bucket_lo)
     bucket_width = max(1, math.ceil((span + 1) / _HISTOGRAM_BUCKET_TARGET))
     bucket_count = math.floor(span / bucket_width) + 1

@@ -11,7 +11,8 @@ export type MarkdownConfig = z.infer<typeof markdownConfigSchema>
 
 export const markdownSpec: PanelSpec<MarkdownConfig, 'markdown'> = {
     type: 'markdown',
-    size: { w: 8, h: 8, minW: 3, minH: 3 },
+    // Five rows fit a heading and two lines of text, so a shrunk card still shows some of its body.
+    size: { w: 8, h: 8, minW: 4, minH: 5 },
     configSchema: markdownConfigSchema,
     allowedCustomizations: ['backgroundColor'],
 }

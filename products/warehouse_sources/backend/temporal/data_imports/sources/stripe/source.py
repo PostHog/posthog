@@ -98,22 +98,17 @@ STRIPE_OAUTH_REFRESH_FAILED_ERROR = (
 )
 
 # Stripe's 403 for an OAuth (Stripe App) token names this scope when the app's granted permissions
-# don't cover the endpoint. The user can't grant it on the token: only an accepted app permission
-# update or a restricted API key gives access.
-STRIPE_OAUTH_MISSING_SCOPE_PATTERN = "Having the 'read_only' permission"
-STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP = (
-    "If your Stripe dashboard shows a pending permission update for the PostHog app, approve it. "
-    "Otherwise, connect with a restricted API key that has read access to this table."
-)
+# don't cover the endpoint. The user can't add a permission to the app, so a restricted API key is
+# the way to read the table.
+STRIPE_OAUTH_MISSING_SCOPE_PATTERN = "Having the 'read_only' scope"
+STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP = "Connect Stripe with a restricted API key that has read access instead."
 STRIPE_OAUTH_MISSING_SCOPE_ERROR = (
     f"The PostHog Stripe app doesn't have access to this table. {STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP}"
 )
 # get_non_retryable_errors has no auth method, so this copy also has to hold for an API key.
 STRIPE_READ_ONLY_SCOPE_SYNC_ERROR = (
     "Your Stripe connection doesn't have read access to this table, so syncing for it was turned off. "
-    "If you connected with OAuth and your Stripe dashboard shows a pending permission update for the PostHog app, "
-    "approve it. Otherwise, connect with a restricted API key that has read access to this table. "
-    "Then turn syncing back on."
+    "Connect Stripe with a restricted API key that has read access, then turn syncing back on."
 )
 
 STRIPE_FULL_ACCESS_KEY_REJECTED_PATTERN = "Full access secret keys aren't allowed for this API"

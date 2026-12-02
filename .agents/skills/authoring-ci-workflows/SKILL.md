@@ -30,7 +30,7 @@ The linters own the mechanical rules (below); this skill is the **judgment calls
 
 Run `bin/hogli lint:workflows` and `actionlint` before pushing — they gate CI, and they (not this list) are the source of truth for what's enforced.
 Today that's: `timeout-minutes` on every job, the canonical PR concurrency block, a repo-wide budget for unscoped PR event dispatches, `dorny/paths-filter` negation safety, justification for full-depth checkouts, cache-write gating, semgrep service coverage, MCP path-filter coverage of the trees the MCP build compiles, Storybook path-filter coverage of every `staticDirs` source, required-check gate hygiene, secrets a reusable workflow reads being declared and passed by its callers, runner labels that name an OS version rather than a floating `-latest` alias, `#`-free values for the action inputs an inner shell re-parses, and generic GHA correctness (bad `secrets.*` / `needs:` refs, deprecated `::set-output`, unknown runner labels).
-Renovate does not bump actions. Action bumps are manual.
+Renovate bumps actions in a weekly PR and regenerates `actions.lock` in the same PR.
 
 ## Check what a condition does before you push it
 
@@ -299,8 +299,8 @@ Measured checkout-step durations, from the GitHub API on real runs:
 ## Pinning and tool versions
 
 - **Pin third-party actions to full 40-character commit SHAs** with `# vX.Y.Z` comments.
-  Workflows already listed in `.github/workflows/actions.lock` may use exact version tags backed by locked commits.
-  Before editing one or the lockfile, read [Maintaining workflow lockfiles](references/workflow-lockfiles.md).
+  Workflows already listed in `.github/workflows/actions.lock` may use exact version tags backed by locked commits, or keep a locked branch name when `gh-actions-lock` rewrites a branch-tip commit.
+  Before editing one or the lockfile, read [Maintaining workflow lockfiles](references/workflow-lockfiles.md) for the exact rule and follow-up.
   Keep inline SHA pins elsewhere: copying an onboarded workflow does not onboard its copy.
   The other sanctioned exception is a debug-only action.
   In-repo composites use a local path with no ref (`uses: ./.github/actions/pnpm-install`).

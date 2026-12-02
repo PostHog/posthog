@@ -15,6 +15,7 @@ from posthog.hogql.direct_sql.raw_sql import (
     MAX_DIRECT_SQL_NESTING_DEPTH,
     ensure_single_direct_statement,
     nestable_direct_statement,
+    parse_direct_statements,
 )
 from posthog.hogql.direct_sql.redshift_adapter import ensure_read_only_raw_redshift_statement
 from posthog.hogql.direct_sql.snowflake_adapter import ensure_read_only_raw_snowflake_statement
@@ -23,6 +24,27 @@ from posthog.hogql.errors import ExposedHogQLError
 
 
 class TestDirectSQLQuoting(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("default_escape", r'SELECT U&"r\00E9gion"'),
+            ("custom_escape", """SELECT u&"r!00E9gion" UESCAPE '!'"""),
+        ]
+    )
+    def test_postgres_guard_rejects_encoded_identifiers(self, _name: str, sql: str) -> None:
+        with self.assertRaisesMessage(ExposedHogQLError, "literal characters in double quotes"):
+            parse_direct_statements(sql, dialect="postgres")
+
+    @parameterized.expand(
+        [
+            ("unicode_identifier", 'SELECT "région"'),
+            ("quoted_value", """SELECT 'U&"region"' AS label"""),
+            ("bitwise_expression", 'SELECT u & "mask"'),
+            ("adjacent_bitwise_expression", 'SELECT menu&"mask"'),
+        ]
+    )
+    def test_postgres_guard_accepts_literal_names_and_values(self, _name: str, sql: str) -> None:
+        self.assertEqual(len(parse_direct_statements(sql, dialect="postgres")), 1)
+
     @parameterized.expand(
         [
             ("postgres", r"SELECT '\\logs\\' AS label"),

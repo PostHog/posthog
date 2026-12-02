@@ -23,10 +23,10 @@ import { useHealthFindingReporting } from 'products/experiments/frontend/health/
 import { zeroExposureCause } from 'products/experiments/frontend/health/zeroExposureCause'
 import { ZeroExposureCauseHeader } from 'products/experiments/frontend/health/ZeroExposureCauseHeader'
 import { ZeroExposureCauseState } from 'products/experiments/frontend/health/ZeroExposureCauseState'
+import { filterLowMultipleVariant, resolveMultipleVariantHandling } from 'products/experiments/frontend/utils'
 
 import { experimentLogic } from '../experimentLogic'
 import { experimentSceneLogic } from '../experimentSceneLogic'
-import { filterLowMultipleVariant, resolveMultipleVariantHandling } from '../utils'
 import { exposureCriteriaModalLogic } from './exposureCriteriaModalLogic'
 import { buildExposureSeries, getExposureCriteriaLabel } from './exposuresTransforms'
 import { MicroChart } from './MicroChart'

@@ -2,6 +2,8 @@ import {readFileSync} from 'fs'
 import * as path from 'path'
 import * as yaml from 'js-yaml'
 import {ChangeStatus, Filter, Paths, POLICY_PATH, bindChannels, loadPolicy, policyDigest, serializePolicy} from '../src/shared-image'
+import {channelRegistryBudgetMs} from '../src/shared-image-publisher'
+import {copyAttemptSeconds, publishTimeoutMs, readTimeoutMs} from '../src/shared-image-registry'
 
 const destination = {repository: 'posthog-temporal-workers/data-warehouse-metadata'}
 const source = 'posthog-cloud'
@@ -40,9 +42,14 @@ describe('shared-image publication bindings and fingerprints', () => {
     const publish = job.steps.find(step => step.with?.[budgetInput] !== undefined)
     const budget = publish?.with?.[budgetInput]
     if (publish === undefined || budget === undefined) throw new Error(`Missing ${budgetInput} in shared_image_channels`)
-    const {maxChannels, concurrency, fetchMs, comparisonMs, channelMs, totalMs} = JSON.parse(budget) as Record<string, number>
+    const {maxChannels, concurrency, fetchMs, comparisonMs, registryMs, copySeconds, readbackSeconds, channelMs, totalMs} = JSON.parse(budget) as Record<string, number>
     const channelCount = Object.keys(bindings).length
     expect(channelCount).toBeLessThanOrEqual(maxChannels)
+    const channelRegistryMs = channelRegistryBudgetMs({registryMs, copySeconds, readbackSeconds})
+    if (!(channelRegistryMs <= channelMs)) {
+      throw new Error(`Channel registry work (assuming one inventory page, with copy attempts ${copyAttemptSeconds(copySeconds).join('/')}s) can take ${channelRegistryMs} ms, ` +
+        `above channelMs ${channelMs}: in ${workflowPath} lower registryMs, copySeconds or readbackSeconds, or raise channelMs and totalMs with it`)
+    }
     const worstCaseMs = fetchMs + 2 * comparisonMs + Math.ceil(channelCount / concurrency) * channelMs
     if (!(worstCaseMs <= totalMs)) {
       throw new Error(`${channelCount} channels that all publish can take ${worstCaseMs} ms (fetchMs + 2 x comparisonMs + ceil(channels / concurrency) x channelMs), ` +
@@ -96,6 +103,17 @@ describe('shared-image publication bindings and fingerprints', () => {
     expect(serializePolicy([{modified: 'b', added: ['c', 'a']}])).toBe('{"paths":[{"added":["c","a"],"modified":"b"}],"version":1}')
     const policy = loadPolicy(fixture)
     expect(policyDigest(policy.filters.metadataAlias)).toBe(policyDigest(policy.filters.dataWarehouseMetadata))
+  })
+
+  test('derives copy attempts and channel registry budget bounds', () => {
+    expect(copyAttemptSeconds(1)).toEqual([1, 1])
+    expect(copyAttemptSeconds(3)).toEqual([2, 3])
+    expect(copyAttemptSeconds(120)).toEqual([60, 120])
+    expect(copyAttemptSeconds(121)).toEqual([61, 121])
+    expect(readTimeoutMs({readbackSeconds: 30})).toBe(45000)
+    expect(publishTimeoutMs(60, 30)).toBe(105000)
+    expect(publishTimeoutMs(120, 30)).toBe(165000)
+    expect(channelRegistryBudgetMs({registryMs: 15000, copySeconds: 120, readbackSeconds: 30})).toBe(360000)
   })
 
 })

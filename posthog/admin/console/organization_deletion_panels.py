@@ -78,7 +78,7 @@ def data_counts(organization: Organization) -> list[Notice | Table]:
     """The rows organization deletion removes from the default database, and a note on the persons database."""
     team_ids = list(organization.teams.values_list("id", flat=True))
     if not team_ids:
-        return [Notice(text="The organization has no teams, so it holds no team data.")]
+        return [Notice(text="The organization has no projects, so it holds no project data.")]
     rows = [
         _count_row(label, partial(_model_count, model_label, team_field, team_ids))
         for model_label, team_field, label in BULK_DELETE_MODEL_REGISTRY
@@ -104,22 +104,22 @@ def preview_deletion(request: HttpRequest, obj: Model, form: forms.Form) -> Page
             )
         ),
         Table(
-            columns=("Team", "ID"),
+            columns=("Project", "ID"),
             rows=tuple(
                 Row(cells=(Cell(text=team.name, href=team_record.url(team)), Cell(text=str(team.pk), mono=True)))
                 for team in shown
             ),
-            empty_text="The organization has no teams. Deletion removes only the organization.",
+            empty_text="The organization has no projects. Deletion removes only the organization.",
         ),
     ]
     if len(teams) > len(shown):
-        blocks.append(Notice(text=f"Deletion also removes {obj.teams.count() - len(shown)} more teams."))
+        blocks.append(Notice(text=f"Deletion also removes {obj.teams.count() - len(shown)} more projects."))
     if teams:
         # Exact counts can take long on a large organization, so the preview links to them instead of
         # blocking the confirm on them.
         blocks.append(
             Notice(
-                text="Deletion also removes the team data of these teams.",
+                text="Deletion also removes the project data of these projects.",
                 link_text="See row counts",
                 href=data_tool_url(obj),
             )

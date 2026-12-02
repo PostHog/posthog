@@ -120,6 +120,7 @@ const autoresearchList = (): ToolBase<
                     'effective_agent_reasoning_effort',
                     'training_phase',
                     'next_research_at',
+                    'research_backoff_failed_runs',
                     'last_scored_at',
                     'created_at',
                     'updated_at',
