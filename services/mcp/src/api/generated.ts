@@ -115408,24 +115408,24 @@ export namespace Schemas {
      * * `agentic` - agentic
      * * `person` - person
      */
-    export type WizardTraitSourceEnum = typeof WizardTraitSourceEnum[keyof typeof WizardTraitSourceEnum];
+    export type WizardProjectTraitSourceEnum = typeof WizardProjectTraitSourceEnum[keyof typeof WizardProjectTraitSourceEnum];
 
 
-    export const WizardTraitSourceEnum = {
+    export const WizardProjectTraitSourceEnum = {
       Static: 'static',
       Decisions: 'decisions',
       Agentic: 'agentic',
       Person: 'person',
     } as const;
 
-    export interface WizardTraitSourceAnswer {
-      /** Where the answer came from: static detection, a model source, or the person.
+    export interface WizardProjectTraitSourceAnswer {
+      /** The trait source: static rules, the Decisions model, an agent, or a person.
        *
        * * `static` - static
        * * `decisions` - decisions
        * * `agentic` - agentic
        * * `person` - person */
-      source: WizardTraitSourceEnum;
+      source: WizardProjectTraitSourceEnum;
       /** The value this source gave the trait. */
       value: unknown;
       /**
@@ -115438,24 +115438,24 @@ export namespace Schemas {
     }
 
     /**
-     * The settled value of each trait, keyed by trait name, such as `framework` or `posthogInstalled`.
+     * The settled value of each trait, an attribute of the project such as `framework`, keyed by trait name.
      */
     export type WizardDiscoveredProjectTraits = {[key: string]: unknown};
 
     /**
-     * The answer each source gave for a trait, keyed by trait name.
+     * The value each trait source gave, keyed by trait name.
      */
-    export type WizardDiscoveredProjectSources = {[key: string]: WizardTraitSourceAnswer[]};
+    export type WizardDiscoveredProjectSources = {[key: string]: WizardProjectTraitSourceAnswer[]};
 
     export interface WizardDiscoveredProject {
       /**
-         * Path of the project from the workspace root. `.` is that root.
+         * Path of the project, a directory that could be an app, from the repository root. `.` is that root.
          * @maxLength 512
          */
       path: string;
-      /** The settled value of each trait, keyed by trait name, such as `framework` or `posthogInstalled`. */
+      /** The settled value of each trait, an attribute of the project such as `framework`, keyed by trait name. */
       traits: WizardDiscoveredProjectTraits;
-      /** The answer each source gave for a trait, keyed by trait name. */
+      /** The value each trait source gave, keyed by trait name. */
       sources: WizardDiscoveredProjectSources;
       /**
          * Names of the traits whose sources disagree.
@@ -115467,7 +115467,7 @@ export namespace Schemas {
 
     export interface WizardProjectOption {
       /**
-         * Path of the project from the workspace root. `.` is that root.
+         * Path of the project, a directory that could be an app, from the repository root. `.` is that root.
          * @maxLength 512
          */
       path: string;
@@ -115510,7 +115510,7 @@ export namespace Schemas {
       Default: 'default',
     } as const;
 
-    export interface WizardDiscoverySelection {
+    export interface WizardProjectDiscoverySelection {
       /**
          * The program whose project selection this is, such as `posthog-integration`.
          * @maxLength 50
@@ -115518,7 +115518,7 @@ export namespace Schemas {
          */
       program_id: string;
       /**
-         * The projects the program was offered, eligible or not.
+         * The options: each project as this program sees it, eligible or not.
          * @maxItems 25
          */
       projects: WizardProjectOption[];
@@ -115541,7 +115541,7 @@ export namespace Schemas {
     }
 
     export interface WizardProjectDiscovery {
-      /** Whether the workspace holds several projects or one.
+      /** Whether the repository holds several projects or one.
        *
        * * `monorepo` - monorepo
        * * `single` - single */
@@ -115552,7 +115552,7 @@ export namespace Schemas {
          * @nullable
          */
       workspace_tool?: string | null;
-      /** False when the setup agent could not look at the whole workspace, so projects can be missing. */
+      /** False when the setup agent could not look at the whole repository, so projects can be missing. */
       complete: boolean;
       /**
          * How many projects the setup agent found. This can be more than the number of projects listed.
@@ -115565,8 +115565,8 @@ export namespace Schemas {
          * @maxItems 25
          */
       projects: WizardDiscoveredProject[];
-      /** The program's project selection and its result. Null for a program that picks no project. */
-      selection?: WizardDiscoverySelection | null;
+      /** The selection: the options, the default and the project picked. Null for a program that picks no project. */
+      selection?: WizardProjectDiscoverySelection | null;
     }
 
     export interface RecordWizardScanRequest {

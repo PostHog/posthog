@@ -143,7 +143,7 @@ export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
                     .enum(['monorepo', 'single'])
                     .describe('\* `monorepo` - monorepo\n\* `single` - single')
                     .describe(
-                        'Whether the workspace holds several projects or one.\n\n\* `monorepo` - monorepo\n\* `single` - single'
+                        'Whether the repository holds several projects or one.\n\n\* `monorepo` - monorepo\n\* `single` - single'
                     ),
                 workspace_tool: zod
                     .string()
@@ -153,7 +153,7 @@ export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
                 complete: zod
                     .boolean()
                     .describe(
-                        'False when the setup agent could not look at the whole workspace, so projects can be missing.'
+                        'False when the setup agent could not look at the whole repository, so projects can be missing.'
                     ),
                 project_count: zod
                     .number()
@@ -168,11 +168,13 @@ export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
                             path: zod
                                 .string()
                                 .max(wizardDiscoveryCreateBodyDiscoveryOneProjectsItemPathMax)
-                                .describe('Path of the project from the workspace root. `.` is that root.'),
+                                .describe(
+                                    'Path of the project, a directory that could be an app, from the repository root. `.` is that root.'
+                                ),
                             traits: zod
                                 .record(zod.string(), zod.unknown())
                                 .describe(
-                                    'The settled value of each trait, keyed by trait name, such as `framework` or `posthogInstalled`.'
+                                    'The settled value of each trait, an attribute of the project such as `framework`, keyed by trait name.'
                                 ),
                             sources: zod
                                 .record(
@@ -186,7 +188,7 @@ export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
                                                         '\* `static` - static\n\* `decisions` - decisions\n\* `agentic` - agentic\n\* `person` - person'
                                                     )
                                                     .describe(
-                                                        'Where the answer came from: static detection, a model source, or the person.\n\n\* `static` - static\n\* `decisions` - decisions\n\* `agentic` - agentic\n\* `person` - person'
+                                                        'The trait source: static rules, the Decisions model, an agent, or a person.\n\n\* `static` - static\n\* `decisions` - decisions\n\* `agentic` - agentic\n\* `person` - person'
                                                     ),
                                                 value: zod.unknown().describe('The value this source gave the trait.'),
                                                 confidence: zod
@@ -205,7 +207,7 @@ export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
                                         )
                                         .max(wizardDiscoveryCreateBodyDiscoveryOneProjectsItemSourcesMaxOne)
                                 )
-                                .describe('The answer each source gave for a trait, keyed by trait name.'),
+                                .describe('The value each trait source gave, keyed by trait name.'),
                             unsettled: zod
                                 .array(
                                     zod.string().max(wizardDiscoveryCreateBodyDiscoveryOneProjectsItemUnsettledItemMax)
@@ -232,7 +234,9 @@ export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
                                         path: zod
                                             .string()
                                             .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProjectsItemPathMax)
-                                            .describe('Path of the project from the workspace root. `.` is that root.'),
+                                            .describe(
+                                                'Path of the project, a directory that could be an app, from the repository root. `.` is that root.'
+                                            ),
                                         framework: zod
                                             .string()
                                             .max(
@@ -270,7 +274,7 @@ export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
                                     })
                                 )
                                 .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneProjectsMax)
-                                .describe('The projects the program was offered, eligible or not.'),
+                                .describe('The options: each project as this program sees it, eligible or not.'),
                             default_project: zod
                                 .string()
                                 .max(wizardDiscoveryCreateBodyDiscoveryOneSelectionOneDefaultProjectMax)
@@ -290,7 +294,7 @@ export const WizardDiscoveryCreateBody = /* @__PURE__ */ zod.object({
                     ])
                     .optional()
                     .describe(
-                        "The program's project selection and its result. Null for a program that picks no project."
+                        'The selection: the options, the default and the project picked. Null for a program that picks no project.'
                     ),
             }),
             zod.null(),

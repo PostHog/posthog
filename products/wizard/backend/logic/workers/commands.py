@@ -6,7 +6,7 @@ from django.conf import settings
 
 from posthog.utils import get_instance_region
 
-from products.wizard.backend.facade.config import WIZARD_DISCOVERY_MAX_BYTES, WIZARD_PULL_REQUEST_BRANCH_PREFIX
+from products.wizard.backend.facade.config import WIZARD_PROJECT_DISCOVERY_MAX_BYTES, WIZARD_PULL_REQUEST_BRANCH_PREFIX
 from products.wizard.backend.facade.validation import is_context_mill_version, is_executable_wizard_version
 from products.wizard.backend.logic.artifacts.config import MAX_GIT_DIFF_BYTES
 from products.wizard.backend.logic.workers.config import (
@@ -126,7 +126,7 @@ def build_wizard_command(
 
 def build_read_discovery_command() -> str:
     # One byte past the limit, so an oversized result fails to parse instead of being cut to valid JSON.
-    return f"head -c {WIZARD_DISCOVERY_MAX_BYTES + 1} {shlex.quote(WIZARD_DISCOVERY_OUTPUT_PATH)}"
+    return f"head -c {WIZARD_PROJECT_DISCOVERY_MAX_BYTES + 1} {shlex.quote(WIZARD_DISCOVERY_OUTPUT_PATH)}"
 
 
 def build_local_wizard_preparation_command() -> str:

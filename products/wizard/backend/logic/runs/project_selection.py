@@ -8,7 +8,7 @@ import structlog
 from pydantic import JsonValue
 
 from products.wizard.backend.facade.config import (
-    WIZARD_DISCOVERY_MAX_PROJECTS,
+    WIZARD_PROJECT_DISCOVERY_MAX_PROJECTS,
     WIZARD_PROJECT_PATH_MAX_LENGTH,
     WIZARD_PROJECT_SELECTION_TEXT_MAX_LENGTH,
     WIZARD_PROJECT_SELECTION_WAIT,
@@ -50,7 +50,7 @@ def selection_from_discovery(result: JsonValue, now: datetime) -> WizardRunProje
     has_choice = False
     if selection is not None:
         options = _list(_mapping(selection), "projects")
-        if len(options) > WIZARD_DISCOVERY_MAX_PROJECTS:
+        if len(options) > WIZARD_PROJECT_DISCOVERY_MAX_PROJECTS:
             raise ValueError("Wizard project selection lists too many projects")
         projects = tuple(_option(option) for option in options)
         default_project = _path(_mapping(selection), "default_project")

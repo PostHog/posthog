@@ -10,20 +10,20 @@ from rest_framework import serializers
 from rest_framework.settings import api_settings
 
 from products.wizard.backend.facade.config import (
-    WIZARD_DISCOVERY_MAX_BYTES,
-    WIZARD_DISCOVERY_MAX_PROJECTS,
+    WIZARD_PROJECT_DISCOVERY_MAX_BYTES,
+    WIZARD_PROJECT_DISCOVERY_MAX_PROJECTS,
     WIZARD_PROJECT_PATH_MAX_LENGTH,
     WIZARD_REASON_MAX_LENGTH,
     WIZARD_REASON_PATTERN,
 )
 from products.wizard.backend.facade.contracts import (
     WizardDiscoveredProject,
-    WizardDiscoverySelection,
     WizardProjectDiscovery,
+    WizardProjectDiscoverySelection,
     WizardProjectOption,
-    WizardTraitSourceAnswer,
+    WizardProjectTraitSourceAnswer,
 )
-from products.wizard.backend.facade.enums import WizardProjectPickedBy, WizardRepoType, WizardTraitSource
+from products.wizard.backend.facade.enums import WizardProjectPickedBy, WizardProjectTraitSource, WizardRepoType
 
 MAX_TRAITS_PER_PROJECT = 64
 MAX_TRAIT_NAME_LENGTH = 64
@@ -34,14 +34,14 @@ PROGRAM_ID_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
 
 
 @extend_schema_field(OpenApiTypes.ANY)
-class WizardTraitValueField(serializers.JSONField):
+class WizardProjectTraitValueField(serializers.JSONField):
     """Any JSON value. The setup agent owns the trait names and the type of each trait."""
 
 
 class WizardProjectOptionSerializer(serializers.Serializer):
     path = serializers.CharField(
         max_length=WIZARD_PROJECT_PATH_MAX_LENGTH,
-        help_text="Path of the project from the workspace root. `.` is that root.",
+        help_text="Path of the project, a directory that could be an app, from the repository root. `.` is that root.",
     )
     framework = serializers.CharField(
         max_length=64,
@@ -93,9 +93,13 @@ _NULL_CHARACTER = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")
 def check_body_before_validation(data: object) -> None:
     # Field validation costs far more for each byte than this pass, so an oversized body must stop here.
     body = json.dumps(data, default=str)
-    if len(body) > WIZARD_DISCOVERY_MAX_BYTES:
+    if len(body) > WIZARD_PROJECT_DISCOVERY_MAX_BYTES:
         raise serializers.ValidationError(
-            {api_settings.NON_FIELD_ERRORS_KEY: [f"Send at most {WIZARD_DISCOVERY_MAX_BYTES // 1024} KB of data."]}
+            {
+                api_settings.NON_FIELD_ERRORS_KEY: [
+                    f"Send at most {WIZARD_PROJECT_DISCOVERY_MAX_BYTES // 1024} KB of data."
+                ]
+            }
         )
     # Postgres refuses a null character inside JSON, so the write would fail after validation passed.
     if _NULL_CHARACTER.search(body):
@@ -109,12 +113,12 @@ def check_body_before_validation(data: object) -> None:
         )
 
 
-class WizardTraitSourceAnswerSerializer(serializers.Serializer):
+class WizardProjectTraitSourceAnswerSerializer(serializers.Serializer):
     source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
-        choices=WizardTraitSource.choices,
-        help_text="Where the answer came from: static detection, a model source, or the person.",
+        choices=WizardProjectTraitSource.choices,
+        help_text="The trait source: static rules, the Decisions model, an agent, or a person.",
     )
-    value = WizardTraitValueField(allow_null=True, help_text="The value this source gave the trait.")
+    value = WizardProjectTraitValueField(allow_null=True, help_text="The value this source gave the trait.")
     confidence = serializers.FloatField(
         min_value=0,
         max_value=1,
@@ -128,15 +132,17 @@ class WizardTraitSourceAnswerSerializer(serializers.Serializer):
 class WizardDiscoveredProjectSerializer(serializers.Serializer):
     path = serializers.CharField(
         max_length=WIZARD_PROJECT_PATH_MAX_LENGTH,
-        help_text="Path of the project from the workspace root. `.` is that root.",
+        help_text="Path of the project, a directory that could be an app, from the repository root. `.` is that root.",
     )
     traits = serializers.DictField(
-        child=WizardTraitValueField(allow_null=True),
-        help_text="The settled value of each trait, keyed by trait name, such as `framework` or `posthogInstalled`.",
+        child=WizardProjectTraitValueField(allow_null=True),
+        help_text="The settled value of each trait, an attribute of the project such as `framework`, keyed by trait name.",
     )
     sources = serializers.DictField(
-        child=serializers.ListField(child=WizardTraitSourceAnswerSerializer(), max_length=MAX_SOURCE_ANSWERS_PER_TRAIT),
-        help_text="The answer each source gave for a trait, keyed by trait name.",
+        child=serializers.ListField(
+            child=WizardProjectTraitSourceAnswerSerializer(), max_length=MAX_SOURCE_ANSWERS_PER_TRAIT
+        ),
+        help_text="The value each trait source gave, keyed by trait name.",
     )
     unsettled = serializers.ListField(
         child=serializers.CharField(max_length=MAX_TRAIT_NAME_LENGTH),
@@ -160,7 +166,7 @@ def _validate_trait_names(traits: Mapping[str, object]) -> None:
         raise serializers.ValidationError(f"Use trait names of at most {MAX_TRAIT_NAME_LENGTH} characters.")
 
 
-class WizardDiscoverySelectionSerializer(serializers.Serializer):
+class WizardProjectDiscoverySelectionSerializer(serializers.Serializer):
     program_id = serializers.RegexField(
         PROGRAM_ID_PATTERN,
         max_length=50,
@@ -168,8 +174,8 @@ class WizardDiscoverySelectionSerializer(serializers.Serializer):
     )
     projects = serializers.ListField(
         child=WizardProjectOptionSerializer(),
-        max_length=WIZARD_DISCOVERY_MAX_PROJECTS,
-        help_text="The projects the program was offered, eligible or not.",
+        max_length=WIZARD_PROJECT_DISCOVERY_MAX_PROJECTS,
+        help_text="The options: each project as this program sees it, eligible or not.",
     )
     default_project = serializers.CharField(
         max_length=WIZARD_PROJECT_PATH_MAX_LENGTH,
@@ -190,7 +196,7 @@ class WizardDiscoverySelectionSerializer(serializers.Serializer):
 class WizardProjectDiscoverySerializer(serializers.Serializer):
     repo_type = serializers.ChoiceField(
         choices=WizardRepoType.choices,
-        help_text="Whether the workspace holds several projects or one.",
+        help_text="Whether the repository holds several projects or one.",
     )
     workspace_tool = serializers.CharField(
         max_length=64,
@@ -200,7 +206,7 @@ class WizardProjectDiscoverySerializer(serializers.Serializer):
         help_text="The workspace tool of a monorepo, such as `turbo` or `pnpm`. Null when there is none.",
     )
     complete = serializers.BooleanField(
-        help_text="False when the setup agent could not look at the whole workspace, so projects can be missing."
+        help_text="False when the setup agent could not look at the whole repository, so projects can be missing."
     )
     project_count = serializers.IntegerField(
         min_value=0,
@@ -209,14 +215,14 @@ class WizardProjectDiscoverySerializer(serializers.Serializer):
     )
     projects = serializers.ListField(
         child=WizardDiscoveredProjectSerializer(),
-        max_length=WIZARD_DISCOVERY_MAX_PROJECTS,
+        max_length=WIZARD_PROJECT_DISCOVERY_MAX_PROJECTS,
         help_text="The projects the setup agent found, with their traits.",
     )
-    selection = WizardDiscoverySelectionSerializer(
+    selection = WizardProjectDiscoverySelectionSerializer(
         required=False,
         allow_null=True,
         default=None,
-        help_text="The program's project selection and its result. Null for a program that picks no project.",
+        help_text="The selection: the options, the default and the project picked. Null for a program that picks no project.",
     )
 
     def to_internal_value(self, data: object) -> dict[str, object]:
@@ -243,8 +249,8 @@ def _project_to_contract(project: Mapping[str, object]) -> WizardDiscoveredProje
         traits=dict(cast(Mapping[str, JsonValue], project["traits"])),
         sources={
             trait: tuple(
-                WizardTraitSourceAnswer(
-                    source=WizardTraitSource(cast(str, answer["source"])),
+                WizardProjectTraitSourceAnswer(
+                    source=WizardProjectTraitSource(cast(str, answer["source"])),
                     value=cast(JsonValue, answer["value"]),
                     confidence=cast(float | None, answer["confidence"]),
                 )
@@ -256,8 +262,8 @@ def _project_to_contract(project: Mapping[str, object]) -> WizardDiscoveredProje
     )
 
 
-def _selection_to_contract(selection: Mapping[str, object]) -> WizardDiscoverySelection:
-    return WizardDiscoverySelection(
+def _selection_to_contract(selection: Mapping[str, object]) -> WizardProjectDiscoverySelection:
+    return WizardProjectDiscoverySelection(
         program_id=cast(str, selection["program_id"]),
         projects=project_options_to_contract(cast(list[Mapping[str, object]], selection["projects"])),
         default_project=cast(str, selection["default_project"]),

@@ -98,12 +98,16 @@ class WizardPullRequestState(LabeledStrEnum):
 
 
 class WizardRepoType(LabeledStrEnum):
+    """How many projects a repository holds."""
+
+    # Several projects, usually managed by a monorepo tool such as `turbo` or `pnpm`.
     MONOREPO = "monorepo", "monorepo"
+    # One project at the repository root.
     SINGLE = "single", "single"
 
 
-class WizardTraitSource(LabeledStrEnum):
-    """Where a trait's value came from in the wizard."""
+class WizardProjectTraitSource(LabeledStrEnum):
+    """Where the wizard got the value of a project's trait."""
 
     # Rules that read manifests and marker files. No model is asked.
     STATIC = "static", "static"
@@ -125,7 +129,7 @@ class WizardRunProjectPickedBy(LabeledStrEnum):
 
 
 class WizardProjectPickedBy(LabeledStrEnum):
-    """Who chose the project a run works in."""
+    """Who picked the project a run works in from its selection."""
 
     # A person, on the project picker in the terminal or in PostHog.
     PERSON = "person", "person"

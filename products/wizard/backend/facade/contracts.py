@@ -16,6 +16,7 @@ from posthog.dataclasses import frozen
 
 from .enums import (
     WizardProjectPickedBy,
+    WizardProjectTraitSource,
     WizardPullRequestState,
     WizardRepoType,
     WizardRunArtifactType,
@@ -25,7 +26,6 @@ from .enums import (
     WizardSessionRunPhase,
     WizardSessionTaskStatus,
     WizardTaskStatus,
-    WizardTraitSource,
 )
 
 STALE_AFTER = timedelta(minutes=10)
@@ -218,30 +218,38 @@ class WizardRunTaskDTO:
     error_message: str | None
 
 
-@frozen
-class WizardTraitSourceAnswer:
-    """What one of the wizard's detection sources said for one trait of a project."""
+# Project discovery: what the wizard finds in a repository before it changes anything.
+#
+# - Project: a directory in a repository that could be an app, such as `apps/web`. `.` is the repository root.
+# - Trait: one attribute of a project, such as its framework, its architecture, whether it is a microservice,
+#   or its industry. The wizard names the traits. PostHog stores them without reading the names.
+# - Trait source: where the wizard got a trait's value, such as static rules or a model.
+# - Option: a project as one program sees it: whether the program can run there, and why not.
+# - Selection: the options one program offers, the default, and the project picked.
+# - Discovery: all of the above for one run: the projects with their traits, and the selection.
 
-    source: WizardTraitSource
+
+@frozen
+class WizardProjectTraitSourceAnswer:
+    """The value one trait source gave one trait of a project."""
+
+    source: WizardProjectTraitSource
     # Any JSON value: the wizard owns the trait names and the type of each trait.
     value: JsonValue
+    # How sure a model source is, from 0 to 1. None for the other sources.
     confidence: float | None = None
 
 
 @frozen
 class WizardDiscoveredProject:
-    """
-    One project the wizard found in a workspace, whatever program ran.
+    """One project the wizard found, with its traits."""
 
-    A trait is one named fact about the project, such as `framework` or `posthogInstalled`.
-    PostHog stores traits as the wizard sends them and reads none of their names.
-    """
-
-    # Path from the workspace root. "." is that root.
+    # Path from the repository root. "." is that root.
     path: str
-    # The settled value of each trait, keyed by the wizard's trait name.
+    # The settled value of each trait, keyed by trait name.
     traits: dict[str, JsonValue]
-    sources: dict[str, tuple[WizardTraitSourceAnswer, ...]]
+    # What each trait source said, keyed by trait name.
+    sources: dict[str, tuple[WizardProjectTraitSourceAnswer, ...]]
     # Names of the traits whose sources disagree.
     unsettled: tuple[str, ...]
 
@@ -260,12 +268,8 @@ class WizardProjectOption:
 
 
 @frozen
-class WizardDiscoverySelection:
-    """
-    One program's view of the discovered projects, and the project its run works in.
-
-    A discovered project says what a folder holds. An option says whether this program can run in it.
-    """
+class WizardProjectDiscoverySelection:
+    """The options one program offered, its default, and the project the run worked in."""
 
     program_id: str
     projects: tuple[WizardProjectOption, ...]
@@ -276,18 +280,19 @@ class WizardDiscoverySelection:
 
 @frozen
 class WizardProjectDiscovery:
-    """What the wizard found in a workspace on one run: its projects, their traits, and the program's selection."""
+    """What the wizard found in a repository on one run: its projects with their traits, and the selection."""
 
     repo_type: WizardRepoType
+    # The monorepo tool, such as `turbo` or `pnpm`. None when there is none.
     workspace_tool: str | None
-    # False when the wizard could not look at the whole workspace. Its file walk stops at a cap,
+    # False when the wizard could not look at the whole repository. Its file walk stops at a cap,
     # it reads at most 50 workspace roots, and framework detection covers 50 projects in 5 seconds.
     complete: bool
     # What the wizard found: more than `projects` when the report's cap cut the list, fewer than exist when `complete` is false.
     project_count: int
     projects: tuple[WizardDiscoveredProject, ...]
     # None for a program that picks no project.
-    selection: WizardDiscoverySelection | None
+    selection: WizardProjectDiscoverySelection | None
 
 
 @frozen
