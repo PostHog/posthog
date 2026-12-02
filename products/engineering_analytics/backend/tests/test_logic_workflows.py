@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from itertools import count
@@ -15,6 +16,8 @@ from parameterized import parameterized
 
 from posthog.hogql.database.database import Database
 
+from posthog.models.team import Team
+
 from products.engineering_analytics.backend.facade import api
 from products.engineering_analytics.backend.facade.contracts import (
     CIEngine,
@@ -22,8 +25,10 @@ from products.engineering_analytics.backend.facade.contracts import (
     CITimingKind,
     CITimingSample,
     DeliveryStage,
+    NotFoundError,
 )
 from products.engineering_analytics.backend.logic import build_workflow_health
+from products.engineering_analytics.backend.logic._shared import _parse_date
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
 from products.engineering_analytics.backend.logic.queries._workflow_filters import UNPAGED_SCAN_LIMIT
 from products.engineering_analytics.backend.logic.queries.pr_cost import query_cost_per_merge_series, query_pr_cost
@@ -64,6 +69,11 @@ class TestWorkflowEndpointMapping(BaseTest):
         super().setUp()
         # The source resolver must succeed before the mocked query runs.
         connect_github_source_without_data(self.team)
+
+    @parameterized.expand([(api.get_workflow_run,), (api.get_run_failure_logs,)])
+    def test_unknown_run_raises_not_found(self, read: Callable[..., object]) -> None:
+        with mock.patch(_RUN_QUERY, return_value=_resp([])), pytest.raises(NotFoundError):
+            read(team=self.team, run_id=99999)
 
     @parameterized.expand(
         [
@@ -267,6 +277,53 @@ class TestWorkflowHealthWindowCap(BaseTest):
         curated = CuratedGitHubSource(team=self.team, tables=GitHubTables(pull_requests="pr", workflow_runs="wr"))
         with pytest.raises(ValueError, match="the maximum is 366"):
             build_workflow_health(curated=curated, date_from=date_from)
+
+
+class TestDateGrammar(SimpleTestCase):
+    team = Team(timezone="Europe/Madrid")
+
+    @parameterized.expand(
+        [
+            ("-24h",),
+            ("-7d",),
+            ("7d",),
+            ("-2w",),
+            ("-3m",),
+            ("-1q",),
+            ("-1y",),
+            ("-30M",),
+            ("-45s",),
+            ("dStart",),
+            ("-1dStart",),
+            ("-1wEnd",),
+            ("mStart",),
+            ("yStart",),
+            ("2026-01-31",),
+            ("2026-01-31T09:30:00",),
+            ("2026-01-31T09:30:00Z",),
+            ("2026-01-31T09:30:00+02:00",),
+        ]
+    )
+    def test_accepts_iso_and_relative_dates(self, value: str) -> None:
+        assert _parse_date(self.team, value, param="date_from").tzinfo is not None
+
+    @parameterized.expand(
+        [
+            ("banana",),
+            ("yesterday-ish",),
+            ("all",),
+            ("+7d",),
+            ("-7D",),
+            ("7 days",),
+            ("2026-02-31",),
+            ("-1x",),
+            ("d",),
+            ("-h",),
+        ]
+    )
+    def test_rejects_anything_else_naming_the_parameter(self, value: str) -> None:
+        with pytest.raises(ValueError, match=r"^date_to must be an ISO 8601 date"):
+            _parse_date(self.team, value, param="date_to")
 
 
 class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
@@ -1093,7 +1150,8 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         assert run.repo.owner == "PostHog" and run.repo.name == "posthog"
         assert run.duration_seconds is not None
 
-        assert api.get_workflow_run(team=self.team, run_id=99999) is None
+        with pytest.raises(NotFoundError):
+            api.get_workflow_run(team=self.team, run_id=99999)
 
     def test_workflow_run_list_scoped_to_workflow(self) -> None:
         self._create_table(
@@ -1456,6 +1514,8 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         e2e = next(j for j in jobs if j.name == "e2e")
         assert e2e.runner_provider == "github_hosted" and e2e.estimated_cost_usd is None
         assert e2e.steps == []
+        with pytest.raises(NotFoundError):
+            api.list_workflow_jobs(team=self.team, run_id=99999)
 
     def test_job_aggregates_branch_filter_matches_depot_jobs_through_their_run(self) -> None:
         started, completed = _ago_with_duration(1, 120)

@@ -4482,6 +4482,8 @@ export namespace Schemas {
       readonly message_count: number;
       /** Participants included in the email thread. */
       readonly participants: readonly AccountEmailThreadParticipant[];
+      /** Participants who sent at least one captured message in the thread. */
+      readonly senders: readonly AccountEmailThreadParticipant[];
     }
 
     export interface AccountEmailThreadAddress {
@@ -127610,10 +127612,10 @@ export namespace Schemas {
       /** Absolute URL to the research task detail page (carries `?ph_debug=true`). */
       task_view_url: string;
       /**
-         * Presigned S3 URL for the research run's JSONL log transcript (valid ~1 hour).
+         * Absolute URL to the run log API for the research run, which returns its JSONL log transcript. Null when the research run row is gone.
          * @nullable
          */
-      log_url: string | null;
+      log_entries_url: string | null;
     }
 
     /**
@@ -127727,11 +127729,8 @@ export namespace Schemas {
       mention_workflow_url: string | null;
       /** Absolute URL to the task detail page focused on this run. */
       task_view_url: string;
-      /**
-         * Presigned S3 URL for the run's full JSONL log transcript (valid ~1 hour).
-         * @nullable
-         */
-      log_url: string | null;
+      /** Absolute URL to the run log API for this run. It returns the run's JSONL log transcript, preceded by the logs of any runs it resumed from. */
+      log_entries_url: string;
       /** The discovery-agent sandbox that picked this run's repo, when the mention was ambiguous. */
       repo_research: SlackThreadContextRepoResearch | null;
       /** Absolute URL to the TaskRun row in Django admin (includes a log download action). */
@@ -150136,11 +150135,11 @@ export namespace Schemas {
      */
     author: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150163,11 +150162,11 @@ export namespace Schemas {
      */
     author: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150320,11 +150319,11 @@ export namespace Schemas {
      */
     author: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150347,11 +150346,11 @@ export namespace Schemas {
      */
     author?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150370,22 +150369,22 @@ export namespace Schemas {
 
     export type EngineeringAnalyticsDepotCiUsageParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     };
 
     export type EngineeringAnalyticsDoraParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150429,7 +150428,7 @@ export namespace Schemas {
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150476,11 +150475,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150549,11 +150548,11 @@ export namespace Schemas {
 
     export type EngineeringAnalyticsLlmSpendCoverageParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150572,11 +150571,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h.
+     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150655,11 +150654,11 @@ export namespace Schemas {
      */
     author?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150686,7 +150685,7 @@ export namespace Schemas {
      */
     author?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
@@ -150737,11 +150736,11 @@ export namespace Schemas {
 
     export type EngineeringAnalyticsRepoOverviewParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150764,11 +150763,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150802,11 +150801,11 @@ export namespace Schemas {
 
     export type EngineeringAnalyticsRevertOutcomesParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150852,7 +150851,7 @@ export namespace Schemas {
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150879,7 +150878,7 @@ export namespace Schemas {
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150910,7 +150909,7 @@ export namespace Schemas {
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150944,11 +150943,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h.
+     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151043,11 +151042,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151084,11 +151083,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151125,11 +151124,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
