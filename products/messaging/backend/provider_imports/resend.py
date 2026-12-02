@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import quote
 
 from django.conf import settings
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils.dateparse import parse_datetime
 
 import structlog
@@ -33,9 +33,13 @@ from posthog.models.integration.email import (
     UnverifiedEmailDomainLimitReached,
     disposable_email_domains_list,
     free_email_domains_list,
+    lock_sender_domain,
     organization_email_domains,
 )
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 from products.messaging.backend.models.message_preferences import (
     ALL_MESSAGE_PREFERENCE_CATEGORY_ID,
     MessageRecipientPreference,
@@ -46,6 +50,7 @@ from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.provider_import_run import ImportProviderKey
 from products.messaging.backend.provider_imports.base import (
     DomainSetupCheck,
+    ImportAccessLost,
     ImportContext,
     ImportCredentials,
     ImportCredentialsInvalid,
@@ -1184,6 +1189,11 @@ def _save_domain_setup(context: ImportContext, domains: list[dict[str, Any]]) ->
 
     Templates and automations run after this step, so they find the new sender by the domain they send from.
     """
+    # The page keeps the organization lock from its first sender, so taking a later domain's lock after it could
+    # deadlock with someone adding that domain by hand, who takes the domain lock first.
+    with connection.cursor() as cursor:
+        for name in sorted({str(domain.get("name") or "").strip().lower() for domain in domains} - {""}):
+            lock_sender_domain(cursor, name)
     senders_by_domain = _senders_by_domain(context.team_id)
     team = (
         Team.objects.select_related("organization")
@@ -1191,6 +1201,13 @@ def _save_domain_setup(context: ImportContext, domains: list[dict[str, Any]]) ->
         .get(id=context.team_id)
     )
     created_by = User.objects.filter(id=context.created_by_id).first() if context.created_by_id else None
+    # Starting the step needed project admin, and the run checks only workflow access on each page.
+    if created_by is None or not authorization.check(
+        resource=Resource.project(context.team_id), action=Action.EDIT, subject=Subject(user_id=created_by.pk)
+    ):
+        raise ImportAccessLost(
+            "The person who started this import can't add sending domains in this project anymore, so it stopped."
+        )
     items: list[ImportItem] = []
     counts: Counter[str] = Counter()
     for domain in domains:

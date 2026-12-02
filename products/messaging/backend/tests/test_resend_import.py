@@ -25,6 +25,7 @@ from parameterized import parameterized
 from prometheus_client import REGISTRY
 
 from posthog.integrations import IntegrationManager, IntegrationRecord
+from posthog.models.organization import OrganizationMembership
 
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
@@ -42,6 +43,7 @@ from products.messaging.backend.models.provider_import_run import ProviderImport
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
 from products.messaging.backend.provider_imports import contacts, resend, runs
 from products.messaging.backend.provider_imports.base import (
+    ImportAccessLost,
     ImportCredentialsInvalid,
     ImportProviderUnavailable,
     ImportStepBlocked,
@@ -156,6 +158,10 @@ class TestResendImport(BaseTest):
         patcher = patch(target, *replacement)
         self.addCleanup(patcher.stop)
         return patcher.start()
+
+    def _make_project_admin(self) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
 
     def _run(self, steps: list[str] | None = None, api_key: str = API_KEY) -> ProviderImportRun:
         run = runs.start_run(self.team.id, "resend", steps or ALL_STEPS, api_key, self.user.id)
@@ -669,6 +675,7 @@ class TestResendImport(BaseTest):
         assert not Cohort.objects.filter(team_id=self.team.id, is_static=True).exists()
 
     def test_domain_setup_adds_verified_domains_that_imported_templates_then_send_from(self) -> None:
+        self._make_project_admin()
         create_ses_domain = self._patch("products.workflows.backend.facade.api.create_ses_email_domain")
 
         run = self._run(["domains", "domain_setup", "templates"])
@@ -695,7 +702,21 @@ class TestResendImport(BaseTest):
         assert len(IntegrationManager.email.credentials.list(self.team.id)) == 2
         assert create_ses_domain.call_count == 2
 
+    def test_domain_setup_stops_when_its_creator_is_no_longer_a_project_admin(self) -> None:
+        self._make_project_admin()
+        self._patch("products.workflows.backend.facade.api.create_ses_email_domain")
+        run = runs.start_run(self.team.id, "resend", ["domain_setup"], API_KEY, self.user.id)
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+
+        with self.assertRaises(ImportAccessLost):
+            runs.run_step(self.team.id, run.id, "domain_setup", attempt=1)
+
+        assert IntegrationManager.email.credentials.list(self.team.id) == []
+
     def test_an_ses_error_on_one_domain_keeps_the_others_it_added(self) -> None:
+        self._make_project_admin()
+
         def create_ses_domain(domain: str, **_: Any) -> None:
             if domain == "mail.example.org":
                 raise ClientError({"Error": {"Code": "TooManyRequestsException"}}, "CreateTenant")
@@ -720,6 +741,7 @@ class TestResendImport(BaseTest):
     def test_domain_setup_check_says_which_domains_the_organization_limit_leaves_out(
         self, _name: str, pending: int, fits: list[str], wont_fit: list[str]
     ) -> None:
+        self._make_project_admin()
         self._patch("products.workflows.backend.facade.api.create_ses_email_domain")
         for index in range(pending):
             domain = f"pending-{index}.example"

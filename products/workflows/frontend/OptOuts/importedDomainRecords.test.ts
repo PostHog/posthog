@@ -32,6 +32,11 @@ describe('importedDomainRecords', () => {
                 value: 'abc.dkim.amazonses.com',
             }),
             record({ kind: 'spf', hostname: 'example.com', value: 'v=spf1 include:amazonses.com ~all' }),
+            record({
+                kind: 'mail_from_spf',
+                hostname: 'bounce.example.com',
+                value: 'v=spf1 include:amazonses.com ~all',
+            }),
             record({ kind: 'dmarc', hostname: '_dmarc.example.com', value: 'v=DMARC1; p=none;', status: 'verified' }),
         ])
 

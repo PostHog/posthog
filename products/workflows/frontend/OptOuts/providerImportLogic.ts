@@ -39,6 +39,7 @@ import { ImportEntryPoint, sortProvidersByName } from './providerImportOrder'
 
 const IMPORT_RUN_POLL_INTERVAL_MS = 2000
 const DOMAIN_SETUP_CHECK_DEBOUNCE_MS = 500
+const DOMAIN_STATUS_BATCH_SIZE = 4
 const MAX_RUN_DETAIL_RETRIES = 5
 const ACTIVE_IMPORT_RUN_STATUSES: ProviderImportRunApi['status'][] = ['queued', 'running']
 
@@ -458,27 +459,35 @@ export const providerImportLogic = kea<providerImportLogicType>([
                 loadImportedDomainStatuses: async ({ refresh }, breakpoint) => {
                     const teamId = String(values.currentTeamIdStrict)
                     const statuses = { ...values.importedDomainStatuses }
-                    await Promise.all(
-                        values.importedDomainSenders.map(async ({ integrationId }) => {
-                            // A check the person asked for may write: verify asks the provider to look again, and
-                            // records a domain it already verified. A plain status read never does.
-                            if (refresh && !statuses[integrationId]?.verified) {
-                                try {
-                                    // nosemgrep: prefer-codegen-api-namespaced-integrations -- the generated integrationsEmailVerifyCreate returns void and demands a config body the endpoint ignores
-                                    await api.integrations.verifyEmail(integrationId)
-                                } catch {
-                                    // The status read below still shows where the domain is.
+                    const senders = values.importedDomainSenders
+                    // Each check reads SES, so a batch at a time keeps a long list from getting throttled.
+                    for (let start = 0; start < senders.length; start += DOMAIN_STATUS_BATCH_SIZE) {
+                        await Promise.all(
+                            senders.slice(start, start + DOMAIN_STATUS_BATCH_SIZE).map(async ({ integrationId }) => {
+                                // A check the person asked for may write: verify asks the provider to look again, and
+                                // records a domain it already verified. A plain status read never does.
+                                if (refresh && !statuses[integrationId]?.verified) {
+                                    try {
+                                        // nosemgrep: prefer-codegen-api-namespaced-integrations -- the generated integrationsEmailVerifyCreate returns void and demands a config body the endpoint ignores
+                                        await api.integrations.verifyEmail(integrationId)
+                                    } catch {
+                                        // The status read below still shows where the domain is.
+                                    }
                                 }
-                            }
-                            try {
-                                statuses[integrationId] = await integrationsEmailStatusRetrieve(teamId, integrationId, {
-                                    refresh,
-                                })
-                            } catch {
-                                // A deleted sender or an unreachable provider keeps the last status it had.
-                            }
-                        })
-                    )
+                                try {
+                                    statuses[integrationId] = await integrationsEmailStatusRetrieve(
+                                        teamId,
+                                        integrationId,
+                                        {
+                                            refresh,
+                                        }
+                                    )
+                                } catch {
+                                    // A deleted sender or an unreachable provider keeps the last status it had.
+                                }
+                            })
+                        )
+                    }
                     breakpoint()
                     return statuses
                 },

@@ -60,9 +60,9 @@ function zoneValue(record: ImportedDomainRecord): string {
 
 /** The records still to publish in BIND zone file syntax, which most DNS hosts can import. */
 export function dnsRecordsAsZoneFile(records: ImportedDomainRecord[]): string {
-    // A domain can hold only one SPF record, and a moved domain usually has one, so the include is merged by hand.
+    // A name can hold only one SPF record, and one may already exist, so the include is merged by hand.
     const lines = recordsToPublish(records)
-        .filter((record) => record.kind !== 'spf')
+        .filter((record) => record.kind !== 'spf' && record.kind !== 'mail_from_spf')
         .map((record) =>
             [absoluteName(record.hostname), ZONE_TTL_SECONDS, 'IN', record.type, zoneValue(record)].join('\t')
         )

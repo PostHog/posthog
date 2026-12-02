@@ -116,7 +116,7 @@ export function ImportedDomainsDnsTable(): JSX.Element | null {
                                         type="secondary"
                                         icon={<IconDownload />}
                                         onClick={downloadZoneFile}
-                                        tooltip="A BIND zone file, which most DNS hosts can import. It leaves out records you already published and the SPF record, so add or update your SPF record yourself."
+                                        tooltip="A BIND zone file, which most DNS hosts can import. It leaves out records you already published and the SPF records, so add or update your SPF records yourself."
                                         data-attr="imported-domains-download-zone-file"
                                     >
                                         Download zone file
