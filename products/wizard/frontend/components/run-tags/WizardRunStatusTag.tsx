@@ -1,9 +1,24 @@
-import { IconCheckCircle, IconClock, IconX, IconXCircle } from '@posthog/icons'
+import { IconCheckCircle, IconClock, IconMinus, IconX, IconXCircle } from '@posthog/icons'
 import { Badge, Spinner } from '@posthog/quill-primitives'
 
 import type { WizardRunApi } from '../../generated/api.schemas'
 
-export function WizardRunStatusTag({ status }: { status: WizardRunApi['status'] }): JSX.Element {
+export function WizardRunStatusTag({
+    status,
+    nothingToSetUp = false,
+}: {
+    status: WizardRunApi['status']
+    nothingToSetUp?: boolean
+}): JSX.Element {
+    if (status === 'completed' && nothingToSetUp) {
+        return (
+            <Badge variant="default">
+                <IconMinus />
+                Nothing to set up
+            </Badge>
+        )
+    }
+
     if (status === 'completed') {
         return (
             <Badge variant="success">
