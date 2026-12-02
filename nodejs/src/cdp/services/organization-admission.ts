@@ -138,8 +138,9 @@ export class OrganizationAdmission {
         }
         client.on('error', onClientError)
         try {
-            await run('BEGIN')
-            await run(`SET LOCAL statement_timeout = ${this.lookupTimeoutMs}`)
+            await run(
+                `BEGIN; SET LOCAL statement_timeout = ${this.lookupTimeoutMs}; SET LOCAL idle_in_transaction_session_timeout = ${this.lookupTimeoutMs}`
+            )
             const { rows } = await run<{ id: number; is_active: boolean | null }>(
                 `SELECT t.id, o.is_active FROM posthog_team t
                  JOIN posthog_organization o ON o.id = t.organization_id

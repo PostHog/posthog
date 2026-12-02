@@ -115,4 +115,38 @@ describe('OrganizationAdmission', () => {
         expect(countWhileStalled).toEqual(1)
         expect((await deactivatedWorkCount()) - countBefore).toEqual(2)
     })
+
+    it('has Postgres end the transaction of a lookup whose replies and disconnect never arrive', async () => {
+        const [warmTeam, laterTeam] = [
+            (await createTestTeamFixture(hub.postgres)).team,
+            (await createTestTeamFixture(hub.postgres)).team,
+        ]
+        const proxy = await startPostgresProxy(hub.DATABASE_URL)
+        const router = new PostgresRouter({ DATABASE_URL: proxy.url, POSTGRES_CONNECTION_POOL_SIZE: 1 })
+        const admission = new OrganizationAdmission('shadow', router, 200)
+
+        let serverSession = 'still open'
+        let deadline: NodeJS.Timeout | undefined
+        try {
+            admission.count([warmTeam.id], (teamId) => teamId, 'hog_function_dispatch')
+            await admission.settled()
+
+            const serverClosed = proxy.serverClosed().then(() => 'ended by Postgres')
+            void proxy.stall()
+            admission.count([laterTeam.id], (teamId) => teamId, 'hog_function_dispatch')
+            await admission.settled()
+            serverSession = await Promise.race([
+                serverClosed,
+                new Promise<string>((resolve) => {
+                    deadline = setTimeout(() => resolve('still open'), 3_000)
+                }),
+            ])
+        } finally {
+            clearTimeout(deadline)
+            await proxy.close()
+            await router.end()
+        }
+
+        expect(serverSession).toEqual('ended by Postgres')
+    })
 })

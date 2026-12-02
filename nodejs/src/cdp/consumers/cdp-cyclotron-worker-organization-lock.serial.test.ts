@@ -128,14 +128,24 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         const results = []
         let lockHeldAfterDelivery = false
         const lookupSent = proxy.requestContaining(`${ORGANIZATION_ACTIVE_QUERY_TAG} SELECT`)
+        let lookupDeadline: NodeJS.Timeout | undefined
         try {
             results.push(...(await worker.processInvocations([queuedFor(fn)])))
-            await lookupSent
+            await Promise.race([
+                lookupSent,
+                new Promise((_, reject) => {
+                    lookupDeadline = setTimeout(
+                        () => reject(new Error('the team query never reached Postgres')),
+                        10_000
+                    )
+                }),
+            ])
             for (const hogFunction of [fn, uncached]) {
                 results.push(...(await worker.processInvocations([queuedFor(hogFunction)])))
             }
             lockHeldAfterDelivery = await isAlive(lockHolder)
         } finally {
+            clearTimeout(lookupDeadline)
             await releaseLock(lockHolder)
             await worker.organizationAdmission.settled()
             await closeHub(onePoolHub)

@@ -5,6 +5,7 @@ export type PostgresProxy = {
     connections: () => number
     requestContaining: (fragment: string) => Promise<void>
     stall: () => Promise<void>
+    serverClosed: () => Promise<void>
     resume: () => void
     close: () => Promise<void>
 }
@@ -15,6 +16,7 @@ export const startPostgresProxy = async (databaseUrl: string): Promise<PostgresP
     const waiters: { fragment: string; resolve: () => void }[] = []
     let stalled = false
     let requestWhileStalled: (() => void) | undefined
+    const serverCloseWaiters: (() => void)[] = []
     let connections = 0
     const server = createServer((downstream) => {
         connections++
@@ -39,8 +41,18 @@ export const startPostgresProxy = async (databaseUrl: string): Promise<PostgresP
         })
         downstream.on('error', () => undefined)
         upstream.on('error', () => undefined)
-        downstream.on('close', () => upstream.destroy())
-        upstream.on('close', () => downstream.destroy())
+        downstream.on('close', () => {
+            if (!stalled) {
+                upstream.destroy()
+            }
+        })
+        upstream.on('close', () => {
+            if (stalled) {
+                serverCloseWaiters.splice(0).forEach((resolve) => resolve())
+            } else {
+                downstream.destroy()
+            }
+        })
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const url = new URL(databaseUrl)
@@ -56,6 +68,7 @@ export const startPostgresProxy = async (databaseUrl: string): Promise<PostgresP
                 requestWhileStalled = resolve
             })
         },
+        serverClosed: () => new Promise<void>((resolve) => serverCloseWaiters.push(resolve)),
         resume: () => {
             stalled = false
         },
