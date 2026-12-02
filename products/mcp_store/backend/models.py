@@ -227,6 +227,10 @@ class MCPServerInstallation(CreatedMetaFields, UpdatedMetaFields, UUIDModel):
     gateway_server = models.ForeignKey(
         "MCPGatewayServer", on_delete=models.SET_NULL, related_name="installations", null=True, blank=True
     )
+    # Set when a member connects by server ID to a server a teammate registered: the URL
+    # may carry the registrant's credential, and the link alone can't record this because
+    # it is set late and nulled when the server is removed.
+    url_hidden_from_owner = models.BooleanField(default=False, db_default=False)
     last_used_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:

@@ -5347,16 +5347,34 @@ class TestMCPInstallationScopeAccess(ClickhouseTestMixin, APIBaseTest, QueryMatc
 
         assert [listed[0]["url"], retrieved["url"]] == [expected_url, expected_url]
 
-    def test_installation_connected_by_server_id_keeps_a_teammates_url_hidden(self) -> None:
+    @ALLOW_URL
+    def test_installation_connected_by_server_id_keeps_a_teammates_url_hidden(self, _allow) -> None:
         registrar = User.objects.create_and_join(self.organization, "registrar@posthog.com", "pw")
         server = MCPGatewayServer.objects.for_team(self.team.id).create(
             team=self.team, name="Secret", url=SECRET_SERVER_URL, created_by=registrar
         )
-        installation = self._create_installation(url=server.url, gateway_server=server)
+        created = self.client.post(
+            self._api_url("install_custom/"),
+            data={"name": "x", "gateway_server_id": str(server.id), "auth_type": "api_key"},
+            format="json",
+        ).json()
+        # Removing the server unlinks the row, which must not reveal the URL either.
+        server.delete()
 
-        retrieved = self.client.get(self._api_url(f"{installation.id}/")).json()
+        retrieved = self.client.get(self._api_url(f"{created['id']}/")).json()
 
-        assert retrieved["url"] == "https://mcp.redact.example.com:8443"
+        assert [created["url"], retrieved["url"]] == ["https://mcp.redact.example.com:8443"] * 2
+
+    def test_teammates_catalog_installation_shows_its_public_url(self) -> None:
+        template = MCPServerTemplate.objects.create(
+            name="Catalog", url="https://mcp.catalog.example.com/mcp", auth_type="oauth", is_active=True
+        )
+        owner = User.objects.create_and_join(self.organization, "owner@posthog.com", "pw")
+        shared = self._create_installation(user=owner, scope="shared", url=template.url, template=template)
+
+        retrieved = self.client.get(self._api_url(f"{shared.id}/")).json()
+
+        assert retrieved["url"] == "https://mcp.catalog.example.com/mcp"
 
     def test_unnamed_registration_is_named_after_its_origin(self) -> None:
         installation = self._create_installation(url=SECRET_SERVER_URL, display_name="")

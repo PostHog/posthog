@@ -51,6 +51,7 @@ from products.mcp_store.backend.gateway import (
     agent_grant_proxy_path,
     installation_for_agent_access,
     link_installation_to_gateway,
+    mcp_url_origin,
     reachable_agent_grants,
     server_disabled_reason,
 )
@@ -226,7 +227,7 @@ def _resolve_name(installation: MCPServerInstallation) -> str:
         return installation.display_name
     if installation.template and installation.template.name:
         return installation.template.name
-    return installation.url
+    return mcp_url_origin(installation.url)
 
 
 def _resolve_description(installation: MCPServerInstallation) -> str:

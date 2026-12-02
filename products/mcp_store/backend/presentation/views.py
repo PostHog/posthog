@@ -373,13 +373,11 @@ class MCPServerInstallationSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(serializers.CharField())
     def get_url(self, obj: MCPServerInstallation) -> str:
-        # Connecting by server ID copies a URL the owner never supplied, so on a teammate's
-        # registration only the member who registered it sees it in full.
-        server = obj.gateway_server
-        supplied_by_owner = server is None or obj.template_id is not None or server.created_by_id == obj.user_id
         return mcp_url_for_viewer(
             obj.url,
-            may_see_full_url=bool(self.context.get("is_admin")) or (self.get_is_owner(obj) and supplied_by_owner),
+            may_see_full_url=obj.template_id is not None
+            or bool(self.context.get("is_admin"))
+            or (self.get_is_owner(obj) and not obj.url_hidden_from_owner),
         )
 
     def get_name(self, obj: MCPServerInstallation) -> str:
@@ -502,13 +500,19 @@ class InstallCustomSerializer(serializers.Serializer):
             raise serializers.ValidationError("Send either url or gateway_server_id.")
         if gateway_server_id is not None:
             team = self.context["team"]
-            server = MCPGatewayServer.objects.for_team(team.id).filter(id=gateway_server_id).only("url").first()
+            server = (
+                MCPGatewayServer.objects.for_team(team.id)
+                .filter(id=gateway_server_id)
+                .only("url", "created_by_id")
+                .first()
+            )
             if server is None:
                 raise serializers.ValidationError({"gateway_server_id": "No server with this ID in this project."})
             try:
                 attrs["url"] = self.validate_url(server.url)
             except serializers.ValidationError as error:
                 raise serializers.ValidationError({"gateway_server_id": error.detail})
+            attrs["gateway_server"] = server
         return attrs
 
 
@@ -1744,6 +1748,13 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
 
         install_source = data.get("install_source", "posthog")
         posthog_code_callback_url = data.get("posthog_code_callback_url", "")
+        # Linked from creation, so the row is never visible unlinked while OAuth discovery runs.
+        server = data.get("gateway_server")
+        connection_defaults = (
+            {"gateway_server": server, "url_hidden_from_owner": server.created_by_id != request.user.id}
+            if server is not None
+            else {}
+        )
 
         if auth_type == "oauth":
             return self._authorize_for_custom(
@@ -1757,6 +1768,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                 posthog_code_callback_url=posthog_code_callback_url,
                 scope=scope,
                 gateway_options=data,
+                connection_defaults=connection_defaults,
             )
         if auth_type == "api_key":
             self._require_server_enabled_for_team(url, allow_admin_posture_override=True)
@@ -1775,6 +1787,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                     "description": description,
                     "auth_type": "api_key",
                     "sensitive_configuration": sensitive_config,
+                    **connection_defaults,
                 },
             )
 
@@ -1824,6 +1837,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
         posthog_code_callback_url: str = "",
         scope: str = "personal",
         gateway_options: dict | None = None,
+        connection_defaults: dict[str, Any] | None = None,
     ) -> HttpResponse:
         """Kick off an OAuth flow for a user-added MCP server.
 
@@ -1848,6 +1862,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                 "display_name": name,
                 "description": description,
                 "auth_type": "oauth",
+                **(connection_defaults or {}),
             },
         )
         # A pre-existing shared row may belong to another member; block a non-owner

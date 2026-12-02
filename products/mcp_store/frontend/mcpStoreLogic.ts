@@ -105,10 +105,11 @@ export function installationForTemplate(
     installations: MCPServerInstallationApi[],
     template: MCPServerTemplateApi
 ): MCPServerInstallationApi | undefined {
-    // A custom installation of a catalog URL carries no template_id, so it falls back to the URL.
+    // A custom installation of a catalog URL carries no template_id, so it falls back to the URL. Only the
+    // caller's own installations qualify: a teammate's lists only its origin, which can equal a template's URL.
     return (
         installations.find((installation) => installation.template_id === template.id) ??
-        installations.find((installation) => installation.url === template.url)
+        installations.find((installation) => installation.is_owner && installation.url === template.url)
     )
 }
 

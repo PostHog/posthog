@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   installCustom: vi.fn(),
   getServers: vi.fn(),
+  getInstallations: vi.fn(),
   refreshTools: vi.fn(),
   getCallbackUrl: vi.fn(),
   openAndWait: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock("@posthog/ui/features/auth/authClient", () => ({
   useOptionalAuthenticatedClient: () => ({
     installCustomMcpServer: mocks.installCustom,
     getMcpGatewayServers: mocks.getServers,
+    getMcpServerInstallations: mocks.getInstallations,
     refreshMcpInstallationTools: mocks.refreshTools,
   }),
 }));
@@ -97,6 +99,14 @@ describe("useRegisterGatewayServer", () => {
     mocks.openAndWait.mockResolvedValue({ success: true });
     mocks.installCustom.mockResolvedValue({ redirect_url: "https://oauth" });
     mocks.refreshTools.mockResolvedValue([]);
+    mocks.getInstallations.mockResolvedValue([
+      {
+        id: "inst-1",
+        url: request.url,
+        is_owner: true,
+        gateway_server_id: "srv-1",
+      },
+    ]);
   });
 
   async function register(url = request.url) {
@@ -134,35 +144,24 @@ describe("useRegisterGatewayServer", () => {
     expect(queryClient.getQueryState(toolsKey)?.isInvalidated).toBe(true);
   });
 
-  it("finds a teammate's registration that lists only its origin", async () => {
-    mocks.getServers.mockResolvedValue([
-      gatewayServer({
-        id: "srv-other",
-        url: "https://mcp.linear.app",
-        your_connection: null,
-      }),
-      gatewayServer({ url: "https://mcp.linear.app" }),
-    ]);
+  // Teammates' registrations list only their origin, so equal URLs can't tell them apart.
+  it.each(["https://mcp.linear.app/sse", "https://mcp.linear.app"])(
+    "finds the new server among teammates' registrations on one origin when adding %s",
+    async (url) => {
+      mocks.getServers.mockResolvedValue([
+        gatewayServer({ id: "srv-other", url: "https://mcp.linear.app" }),
+        gatewayServer({ url: "https://mcp.linear.app" }),
+      ]);
+      mocks.getInstallations.mockResolvedValue([
+        { id: "inst-other", url: "https://mcp.linear.app", is_owner: false },
+        { id: "inst-1", url, is_owner: true, gateway_server_id: "srv-1" },
+      ]);
 
-    const outcome = await register();
+      const outcome = await register(url);
 
-    expect(outcome.created?.id).toBe("srv-1");
-  });
-
-  it("picks the caller's connection when the new URL is only an origin", async () => {
-    mocks.getServers.mockResolvedValue([
-      gatewayServer({
-        id: "srv-other",
-        url: "https://mcp.linear.app",
-        your_connection: null,
-      }),
-      gatewayServer({ url: "https://mcp.linear.app" }),
-    ]);
-
-    const outcome = await register("https://mcp.linear.app");
-
-    expect(outcome.created?.id).toBe("srv-1");
-  });
+      expect(outcome.created?.id).toBe("srv-1");
+    },
+  );
 
   it("still registers the server when the tool listing fails, and says so", async () => {
     mocks.getServers.mockResolvedValue([gatewayServer()]);

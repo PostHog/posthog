@@ -3,7 +3,7 @@ import { expectLogic } from '~/test/keaTestUtils'
 
 import * as generated from './generated/api'
 import type { MCPServerInstallationApi, MCPServerInstallationToolApi } from './generated/api.schemas'
-import { mcpStoreLogic } from './mcpStoreLogic'
+import { installationForTemplate, mcpStoreLogic } from './mcpStoreLogic'
 
 jest.mock('./generated/api')
 
@@ -110,4 +110,17 @@ describe('mcpStoreLogic', () => {
             ])
         }
     )
+})
+
+describe('installationForTemplate', () => {
+    const template = { id: 'tpl-box', url: 'https://mcp.box.com' } as Parameters<typeof installationForTemplate>[1]
+
+    it.each([
+        ['your own custom installation of the catalog URL', true, 'inst-1'],
+        ["a teammate's installation listed by the same origin", false, undefined],
+    ])('matches %s', (_case, isOwner, expectedId) => {
+        const listed = { ...installation('inst-1', 'https://mcp.box.com'), is_owner: isOwner }
+
+        expect(installationForTemplate([listed], template)?.id).toBe(expectedId)
+    })
 })
