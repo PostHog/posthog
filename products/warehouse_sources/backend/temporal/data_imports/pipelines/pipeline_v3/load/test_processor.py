@@ -30,6 +30,7 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import
     TOAST_OMITTED_COLUMN,
     HistoryNaming,
 )
+from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import pin_history_naming
 from products.warehouse_sources.backend.temporal.data_imports.incremental_history import stage_history_batch
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import PostLoadResult
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.consts import PARTITION_KEY
@@ -85,6 +86,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
     IDENTITY_PROJECTION,
     SCD2_PROJECTION,
+    SCD2_VALID_FROM_COLUMN_KEY,
     ExportSignalMessage,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.replace_scope import manifest_table
@@ -345,6 +347,10 @@ _PROCESSOR = "products.warehouse_sources.backend.temporal.data_imports.pipelines
 _REPLACE_ROWS = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.replace_rows"
 _REPLACE_SCOPE = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.replace_scope"
 _IDEMPOTENCY = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.idempotency"
+_DELIVERY = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.delivery"
+_HISTORY_PROJECTION = (
+    "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.history_projection"
+)
 _POST_LOAD_RESULT = PostLoadResult(queryable_folder="folder", table_size_written=True)
 
 
@@ -491,7 +497,7 @@ class TestProcessMessageProjections:
     ) -> None:
         # Writing the table alone would mark the batch done and lose its history rows for good.
         with pytest.raises(ValueError, match="projections"):
-            process_message(_message(projections=[IDENTITY_PROJECTION, SCD2_PROJECTION]))
+            process_message(_message(projections=[IDENTITY_PROJECTION, "every_version_twice"]))
 
         mock_writer_cls.return_value.write.assert_not_called()
 
@@ -1094,6 +1100,78 @@ class TestFileCountAfterWrite:
 
         # Both a current handle and one that a deltalite commit left behind were read.
         assert handle_lags == {0, 1}
+
+
+class TestHistoryProjection:
+    @parameterized.expand(
+        [
+            ("table_and_history", [IDENTITY_PROJECTION, SCD2_PROJECTION], 1),
+            ("history_only", [SCD2_PROJECTION], 0),
+        ]
+    )
+    @patch(f"{_PROCESSOR}.BatchQueue.get_unfinished_earlier_batches_sync", return_value=_COMPLETE_RUN)
+    @patch(f"{_PROCESSOR}.mark_batch_as_processed")
+    @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False)
+    @patch(f"{_DELIVERY}.deliver_batch_to_destinations")
+    @patch(f"{_PROCESSOR}._finalize_run")
+    @patch(f"{_PROCESSOR}._complete_run")
+    @patch(f"{_PROCESSOR}.DeltaWriter")
+    @patch(f"{_PROCESSOR}.posthoganalytics")
+    @patch(f"{_PROCESSOR}.ExternalDataJob")
+    @patch(f"{_PROCESSOR}.close_old_connections")
+    def test_the_final_batch_publishes_history_before_the_job_completes(
+        self,
+        _name: str,
+        projections: list[str],
+        table_writes: int,
+        _close: MagicMock,
+        mock_job_model: MagicMock,
+        _analytics: MagicMock,
+        mock_writer_cls: MagicMock,
+        mock_complete: MagicMock,
+        mock_finalize: MagicMock,
+        _deliver: MagicMock,
+        _already: MagicMock,
+        _mark: MagicMock,
+        _unfinished: MagicMock,
+    ) -> None:
+        batch = pa.table({"id": pa.array([1, 2], pa.int64()), "updated_at": pa.array(["2026-01-01", None])})
+        config: dict[str, Any] = {SCD2_VALID_FROM_COLUMN_KEY: "updated_at"}
+        pin_history_naming(config, HISTORY_NAMING)
+        job = mock_job_model.objects.prefetch_related.return_value.get.return_value
+        job.created_at = dt.datetime(2026, 2, 1, tzinfo=dt.UTC)
+        job.schema = MagicMock(sync_type_config=config)
+        job.schema.name = "orders"
+        history_rows_at_completion: list[int] = []
+
+        with tempfile.TemporaryDirectory() as root:
+
+            async def _local_uri(ref: DeltaTableRef) -> str:
+                return f"{root}/{ref.resource_name}"
+
+            def _history_rows(*_args: Any, **_kwargs: Any) -> None:
+                history_rows_at_completion.append(DeltaTable(f"{root}/orders_history").to_pyarrow_table().num_rows)
+
+            mock_complete.side_effect = _history_rows
+            mock_finalize.side_effect = _history_rows
+            mock_writer_cls.return_value.write = AsyncMock(return_value=MagicMock())
+            with (
+                patch.object(DeltaTableRef, "_get_delta_table_uri", autospec=True, side_effect=_local_uri),
+                patch.object(DeltaTableRef, "_get_credentials", return_value={}),
+                patch(f"{_PROCESSOR}.read_parquet", return_value=batch),
+                patch(f"{_HISTORY_PROJECTION}.read_parquet_first_values", return_value=batch),
+                patch(f"{_HISTORY_PROJECTION}.run_post_load_operations", new=AsyncMock(return_value=_POST_LOAD_RESULT)),
+                patch(f"{_PROCESSOR}._apply_partitioning", side_effect=lambda _s, table, *_a: table),
+                patch(f"{_PROCESSOR}._handle_partial_data_loading", new=AsyncMock()),
+            ):
+                process_message(
+                    _message(projections=projections, batch_index=0, is_final_batch=True, total_rows=2),
+                    verify_ownership=None,
+                )
+
+        # The table's completion completes the job, and it must find the history already published.
+        assert history_rows_at_completion == [2]
+        assert mock_writer_cls.return_value.write.await_count == table_writes
 
 
 class TestHistoryLaneFinalBatch:
@@ -1854,6 +1932,7 @@ class TestDuckLakeRegistrationTrigger:
         signal.cdc_write_mode = None
         signal.team_id = 1
         signal.job_id = "job-1"
+        signal.projections = [IDENTITY_PROJECTION]
         signal.schema_id = str(uuid.uuid4())
 
         with patch(
@@ -1990,6 +2069,7 @@ class TestPostImportTrigger:
         signal.cdc_write_mode = None
         signal.team_id = 1
         signal.job_id = "job-1"
+        signal.projections = [IDENTITY_PROJECTION]
         signal.schema_id = "schema-1"
         signal.source_id = "source-1"
 
@@ -2004,6 +2084,7 @@ class TestPostImportTrigger:
         signal.cdc_write_mode = None
         signal.team_id = 1
         signal.job_id = "job-1"
+        signal.projections = [IDENTITY_PROJECTION]
         signal.schema_id = "schema-1"
         signal.source_id = "source-1"
         return signal

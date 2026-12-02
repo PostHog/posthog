@@ -13,6 +13,9 @@ SyncTypeLiteral = Literal["full_refresh", "incremental", "append", "cdc"]
 
 IDENTITY_PROJECTION = "identity"
 SCD2_PROJECTION = "scd2"
+# The schema's `sync_type_config` keys the `scd2` projection reads. The extractor writes them.
+SCD2_VALID_FROM_COLUMN_KEY = "scd2_valid_from_column"
+ROW_ORDER_COLUMNS_KEY = "row_order_columns"
 
 
 @frozen

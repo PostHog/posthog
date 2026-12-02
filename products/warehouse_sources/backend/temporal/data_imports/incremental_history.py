@@ -200,7 +200,7 @@ def stages_history(cdc_write_mode: str | None, sync_type: str | None) -> bool:
     return cdc_write_mode == SCD2_APPEND_MODE and sync_type != "cdc"
 
 
-def _staging_ref(table: DeltaTableRef) -> DeltaTableRef:
+def history_staging_ref(table: DeltaTableRef) -> DeltaTableRef:
     # The staging table sits in the schema's folder and is never registered, so no query sees it.
     return DeltaTableRef(
         resource_name=f"{table.resource_name}{HISTORY_STAGING_SUFFIX}", job=table.job, logger=table.logger
@@ -208,9 +208,15 @@ def _staging_ref(table: DeltaTableRef) -> DeltaTableRef:
 
 
 async def stage_history_batch(
-    table: DeltaTableRef, data: pa.Table, *, primary_keys: Sequence[str], run_uuid: str, batch_index: int
+    table: DeltaTableRef,
+    data: pa.Table,
+    *,
+    primary_keys: Sequence[str],
+    run_uuid: str,
+    batch_index: int,
+    order_columns: Sequence[str] = (),
 ) -> deltalake.DeltaTable:
-    staging = _staging_ref(table)
+    staging = history_staging_ref(table)
     await history_upsert.stage(
         staging,
         data,
@@ -218,6 +224,7 @@ async def stage_history_batch(
         naming=HISTORY_NAMING,
         run_uuid=run_uuid,
         batch_index=batch_index,
+        order_columns=order_columns,
     )
     staged = await staging.get_delta_table()
     if staged is None:
@@ -226,13 +233,19 @@ async def stage_history_batch(
 
 
 async def finalize_history_lane(
-    table: DeltaTableRef, primary_keys: Sequence[str], *, run_uuid: str, batch_index: int
+    table: DeltaTableRef,
+    primary_keys: Sequence[str],
+    *,
+    run_uuid: str,
+    batch_index: int,
+    order_columns: Sequence[str] = (),
 ) -> HistoryFinalizeResult | None:
     """Write the run's staged rows as versions, at the run's final batch. None when the lane staged nothing."""
     return await history_upsert.finalize(
         table,
-        _staging_ref(table),
+        history_staging_ref(table),
         key_columns=primary_keys,
         naming=HISTORY_NAMING,
         commit_metadata={"run_uuid": run_uuid, "batch_index": str(batch_index)},
+        order_columns=order_columns,
     )

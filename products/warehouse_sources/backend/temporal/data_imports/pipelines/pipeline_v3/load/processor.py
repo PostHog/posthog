@@ -107,6 +107,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.batch_steps import (
     BatchStepTimer,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.history_projection import (
+    HistoryProjection,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.idempotency import (
     is_batch_already_processed,
     mark_batch_as_processed,
@@ -136,6 +139,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
     IDENTITY_PROJECTION,
+    SCD2_PROJECTION,
     ExportSignalMessage,
     SyncTypeLiteral,
 )
@@ -973,7 +977,11 @@ def _trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, 
     instead. The child starts only when this consumer's `*_load` deployment has Temporal
     client env vars configured; without them the trigger is skipped (load still succeeds).
     """
-    if export_signal.cdc_write_mode == "scd2_append" or export_signal.sync_type == "cdc":
+    if (
+        export_signal.cdc_write_mode == "scd2_append"
+        or export_signal.sync_type == "cdc"
+        or IDENTITY_PROJECTION not in export_signal.projections
+    ):
         # CDC finals land once per flush tick, so registering each one would copy a full
         # prepared generation into DuckLake continuously. An `incremental_merge` tick does
         # advance schema.table, so this leaves CDC schemas out of per-generation
@@ -1057,7 +1065,11 @@ def _trigger_post_import_workflow(export_signal: ExportSignalMessage, table_size
     start only happens when this `*_load` deployment has Temporal client env vars
     configured; any failure is logged and captured without failing the load.
     """
-    if export_signal.cdc_write_mode == "scd2_append" or export_signal.sync_type == "cdc":
+    if (
+        export_signal.cdc_write_mode == "scd2_append"
+        or export_signal.sync_type == "cdc"
+        or IDENTITY_PROJECTION not in export_signal.projections
+    ):
         # CDC finals land once per flush tick; running the post-import fan-out on every
         # tick would spam these steps continuously. This also mirrors the pre-existing
         # workflow behavior: CDC streaming schemas return early from `external-data-job`
@@ -1577,12 +1589,56 @@ def _compact_during_rebuild(
     DELTA_COMPACT_DURING_REBUILD_TOTAL.labels(outcome=outcome).inc()
 
 
+_KNOWN_PROJECTIONS = (IDENTITY_PROJECTION, SCD2_PROJECTION)
+
+
 def _refuse_unsupported_projections(export_signal: ExportSignalMessage) -> None:
-    if export_signal.projections != [IDENTITY_PROJECTION]:
+    if not export_signal.projections or set(export_signal.projections) - set(_KNOWN_PROJECTIONS):
         raise ValueError(
             f"Batch {export_signal.batch_index} of run {export_signal.run_uuid} asks for projections "
-            f"{export_signal.projections}, and this loader writes only {[IDENTITY_PROJECTION]}"
+            f"{export_signal.projections}, and this loader writes only {list(_KNOWN_PROJECTIONS)}"
         )
+
+
+def _write_history_projection(
+    export_signal: ExportSignalMessage,
+    job: ExternalDataJob,
+    schema: ExternalDataSchema,
+    verify_ownership: Callable[[], None] | None,
+    attempt: int,
+) -> PostLoadResult | None:
+    """Stage this batch in the history table, and at the run's final batch write and publish its versions.
+
+    Returns the history table's post-load result at the final batch, else None. It never completes the job.
+    """
+    history = HistoryProjection(schema, job)
+    already_staged = is_batch_already_processed(
+        export_signal.team_id,
+        export_signal.schema_id,
+        export_signal.run_uuid,
+        export_signal.batch_index,
+        delta_table_ref=history.staging,
+        is_first_attempt=attempt <= 1,
+        projection=SCD2_PROJECTION,
+    )
+    if not already_staged:
+        batch = history.stamp(read_parquet(export_signal.s3_path))
+        if verify_ownership is not None:
+            verify_ownership()
+        async_to_sync(history.stage)(batch, export_signal)
+        mark_batch_as_processed(
+            export_signal.team_id,
+            export_signal.schema_id,
+            export_signal.run_uuid,
+            export_signal.batch_index,
+            projection=SCD2_PROJECTION,
+        )
+    if not export_signal.is_final_batch:
+        return None
+    _refuse_incomplete_run(export_signal)
+    if verify_ownership is not None:
+        verify_ownership()
+    return async_to_sync(history.finalize_and_publish)(export_signal)
 
 
 def _process_message_reported(
@@ -1635,6 +1691,20 @@ def _process_message_reported(
             # Batch 0 of a first sync writes the table, so only that batch expects to find none.
             expect_missing=export_signal.is_first_ever_sync and export_signal.batch_index == 0,
         )
+
+        if SCD2_PROJECTION in export_signal.projections:
+            if constituents is not None:
+                raise CoalescingDeclined("a history batch loads one batch at a time")
+            if not warehouse_is_a_destination(export_signal):
+                raise ValueError(f"Run {export_signal.run_uuid} keeps history, which lives in the warehouse only")
+            # Before the table, so the table's completion, which completes the job, comes last.
+            history_post_load = _write_history_projection(export_signal, job, schema, verify_ownership, attempt)
+            if IDENTITY_PROJECTION not in export_signal.projections:
+                if history_post_load is not None:
+                    if verify_ownership is not None:
+                        verify_ownership()
+                    _complete_run(export_signal, history_post_load)
+                return
 
         if not warehouse_is_a_destination(export_signal):
             # The customer asked for their data elsewhere and not here, so there is no delta
