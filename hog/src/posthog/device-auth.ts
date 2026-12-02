@@ -173,7 +173,7 @@ function proxyRefused(network: LoginNetwork & { proxy: ProxyRoute }, status: num
         network,
         `${throughProxy(proxy)} refused the connection with HTTP ${status}.`,
         hint,
-        PROXY_REFUSALS.has(status) ? EXIT_NEEDS_PERSON : EXIT_FAILURE
+        EXIT_NEEDS_PERSON
     )
 }
 
@@ -204,7 +204,7 @@ function notStarted(network: LoginNetwork, response: HttpResponse, error: OAuthE
 function connectionFailed(network: LoginNetwork, error: NetworkError): HogError {
     const { host, proxy, retry } = network
     const code = ` (${error.reason})`
-    if (error.proxyStatus !== undefined && proxy) {
+    if (error.proxyStatus !== undefined && proxy && PROXY_REFUSALS.has(error.proxyStatus)) {
         return proxyRefused({ ...network, proxy }, error.proxyStatus)
     }
     // A timeout can pass, so it stays a `network_error` that callers may retry.

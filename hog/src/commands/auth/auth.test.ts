@@ -249,6 +249,13 @@ describe('hog auth login', () => {
             { code: 'host_unreachable', message: REFUSED_MESSAGE, hint: expect.stringContaining(ALLOW_THROUGH_PROXY) },
         ],
         [
+            'a 5xx that Bun throws for the tunnel stays a network error that can be retried',
+            PROXY,
+            failWith({ code: 'ERR_PROXY_TUNNEL', status: 502 }),
+            EXIT_FAILURE,
+            { code: 'network_error', message: `hog couldn't reach ${US} (ERR_PROXY_TUNNEL).` },
+        ],
+        [
             'a proxy that wants credentials says where to put them',
             PROXY,
             () => ({ ...REFUSED_BY_PROXY, status: 407 }),
