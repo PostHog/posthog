@@ -13,6 +13,8 @@ from products.signals.backend.slack_channel_scouts import (
     SlackChannelSelectionError as SlackChannelSelectionError,
     SlackChannelSource as SlackChannelSource,
     SlackScoutDefinition as SlackScoutDefinition,
+    SlackScoutFocusError as SlackScoutFocusError,
+    SlackScoutGoal as SlackScoutGoal,
     select_slack_channels as select_slack_channels,
 )
 
@@ -29,6 +31,7 @@ def plan_slack_channel_scout(
     source_id: str,
     channel_ids: list[str],
     steer: str,
+    goal: SlackScoutGoal = SlackScoutGoal.PROBLEMS,
     instructions: str = "",
     description: str = "",
 ) -> SlackScoutDefinition:
@@ -39,6 +42,7 @@ def plan_slack_channel_scout(
         source_id=source_id,
         channel_ids=channel_ids,
         steer=steer,
+        goal=goal,
         instructions=instructions,
         description=description,
     )

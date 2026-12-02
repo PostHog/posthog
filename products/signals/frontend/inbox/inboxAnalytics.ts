@@ -1144,9 +1144,14 @@ export function captureSlackChannelScoutFormOpened(params: { channelCount: numbe
     })
 }
 
-export function captureSlackChannelScoutCreateFailed(params: { channelCount: number; status: number | null }): void {
+export function captureSlackChannelScoutCreateFailed(params: {
+    channelCount: number
+    goal: string
+    status: number | null
+}): void {
     captureInboxEvent(INBOX_EVENTS.SLACK_CHANNEL_SCOUT_CREATE_FAILED, {
         channel_count: params.channelCount,
+        goal: params.goal,
         status: params.status,
     })
 }
