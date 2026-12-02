@@ -93,16 +93,18 @@ export function WizardRunProjectPicker({
                 ))}
             </RadioGroup>
             {rest.length > 0 && (
-                <Button
-                    variant="link"
-                    size="sm"
-                    onClick={() => setShowAll(!showAll)}
-                    data-attr="wizard-run-project-picker-show-all"
-                >
-                    {showAll
-                        ? 'Show fewer projects'
-                        : `Show ${hiddenCount} more ${hiddenCount === 1 ? 'project' : 'projects'}`}
-                </Button>
+                <div>
+                    <Button
+                        variant="link"
+                        size="sm"
+                        onClick={() => setShowAll(!showAll)}
+                        data-attr="wizard-run-project-picker-show-all"
+                    >
+                        {showAll
+                            ? 'Show fewer projects'
+                            : `Show ${hiddenCount} more ${hiddenCount === 1 ? 'project' : 'projects'}`}
+                    </Button>
+                </div>
             )}
             {error && (
                 <Item tone="destructive" variant="outline">
@@ -111,15 +113,17 @@ export function WizardRunProjectPicker({
                     </ItemContent>
                 </Item>
             )}
-            <Button
-                variant="primary"
-                onClick={onSubmit}
-                loading={submitting}
-                disabledReason={choice ? undefined : 'Pick a project first'}
-                data-attr="wizard-run-project-picker-submit"
-            >
-                {choice ? `Continue with ${wizardProjectPathLabel(choice)}` : 'Continue'}
-            </Button>
+            <div>
+                <Button
+                    variant="primary"
+                    onClick={onSubmit}
+                    loading={submitting}
+                    disabledReason={choice ? undefined : 'Pick a project first'}
+                    data-attr="wizard-run-project-picker-submit"
+                >
+                    {choice ? `Continue with ${wizardProjectPathLabel(choice)}` : 'Continue'}
+                </Button>
+            </div>
             {excluded.length > 0 && (
                 <Collapsible data-attr="wizard-run-project-picker-excluded">
                     <CollapsibleTrigger className="text-muted">
