@@ -13,6 +13,7 @@ from parameterized import parameterized
 from products.mcp_analytics.backend.agent_evals.comparison import (
     Comparison,
     GraderComparison,
+    Interval,
     MismatchedScenarios,
     compare_reports,
     format_comparison,
@@ -71,7 +72,7 @@ class TestCompareReports(SimpleTestCase):
         result = _only(compare_reports(_report(baseline), _report(candidate)))
 
         assert result.difference == difference
-        assert result.interval == (difference, difference)
+        assert result.interval == Interval(low=difference, high=difference)
         assert result.verdict == verdict
 
     def test_mixed_results_give_an_interval_that_straddles_zero(self) -> None:
@@ -80,8 +81,7 @@ class TestCompareReports(SimpleTestCase):
 
         result = _only(compare_reports(_report(baseline), _report(candidate)))
 
-        low, high = result.interval
-        assert low < 0 < high
+        assert result.interval.low < 0 < result.interval.high
         assert result.verdict == "no detectable difference"
         assert (result.improved, result.regressed) == (("a", "b", "c"), ("d", "e", "f"))
 
@@ -168,7 +168,7 @@ class TestCompareReports(SimpleTestCase):
         baseline = _report(dict.fromkeys("abcdefg", (False,)))
         candidate = _report({s: (s in "abc",) for s in "abcdefg"})
 
-        def interval(seed: int) -> tuple[float, float]:
+        def interval(seed: int) -> Interval:
             return _only(compare_reports(baseline, candidate, resamples=50, seed=seed)).interval
 
         assert interval(1) == interval(1)
@@ -181,11 +181,11 @@ class TestFormatComparison(SimpleTestCase):
             graders=(
                 GraderComparison(
                     grader="tool_errors", scenarios=40, ungraded_scenarios=2, baseline_rate=0.617, candidate_rate=0.742,
-                    difference=0.125, interval=(0.031, 0.219), verdict="better", improved=("a", "b"), regressed=(),
+                    difference=0.125, interval=Interval(low=0.031, high=0.219), verdict="better", improved=("a", "b"), regressed=(),
                 ),
                 GraderComparison(
                     grader="judge", scenarios=40, ungraded_scenarios=0, baseline_rate=0.5, candidate_rate=0.4,
-                    difference=-0.1, interval=(-0.25, 0.0), verdict="no detectable difference", improved=(), regressed=("x",),
+                    difference=-0.1, interval=Interval(low=-0.25, high=0.0), verdict="no detectable difference", improved=(), regressed=("x",),
                 ),
             ),
             notes=("agent model differs: baseline m1, candidate m2",),

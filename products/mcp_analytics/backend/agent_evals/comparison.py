@@ -21,6 +21,12 @@ class MismatchedScenarios(ValueError):
 
 
 @frozen
+class Interval:
+    low: float
+    high: float
+
+
+@frozen
 class GraderComparison:
     grader: str
     scenarios: int
@@ -28,7 +34,7 @@ class GraderComparison:
     baseline_rate: float
     candidate_rate: float
     difference: float
-    interval: tuple[float, float]
+    interval: Interval
     verdict: Direction
     improved: tuple[str, ...]
     regressed: tuple[str, ...]
@@ -102,7 +108,7 @@ def _compare_grader(
     seed: int,
 ) -> GraderComparison:
     differences = [after[scenario_id] - before[scenario_id] for scenario_id in compared]
-    low, high = _bootstrap_interval(differences, resamples, seed)
+    interval = _bootstrap_interval(differences, resamples, seed)
     return GraderComparison(
         grader=name,
         scenarios=len(compared),
@@ -110,33 +116,33 @@ def _compare_grader(
         baseline_rate=statistics.fmean(before[scenario_id] for scenario_id in compared),
         candidate_rate=statistics.fmean(after[scenario_id] for scenario_id in compared),
         difference=statistics.fmean(differences),
-        interval=(low, high),
-        verdict=_verdict(low, high, len(compared)),
+        interval=interval,
+        verdict=_verdict(interval, len(compared)),
         improved=tuple(s for s, d in zip(compared, differences, strict=True) if d > 0),
         regressed=tuple(s for s, d in zip(compared, differences, strict=True) if d < 0),
     )
 
 
-def _verdict(low: float, high: float, scenarios: int) -> Direction:
+def _verdict(interval: Interval, scenarios: int) -> Direction:
     if scenarios < MIN_SCENARIOS_FOR_VERDICT:
         return "too few scenarios"
-    return "better" if low > 0 else "worse" if high < 0 else "no detectable difference"
+    return "better" if interval.low > 0 else "worse" if interval.high < 0 else "no detectable difference"
 
 
-def _bootstrap_interval(differences: Sequence[float], resamples: int, seed: int) -> tuple[float, float]:
+def _bootstrap_interval(differences: Sequence[float], resamples: int, seed: int) -> Interval:
     rng = random.Random(seed)
     means = sorted(statistics.fmean(rng.choices(differences, k=len(differences))) for _ in range(resamples))
     last = len(means) - 1
-    return means[round(INTERVAL_TAIL * last)], means[round((1 - INTERVAL_TAIL) * last)]
+    return Interval(low=means[round(INTERVAL_TAIL * last)], high=means[round((1 - INTERVAL_TAIL) * last)])
 
 
 def format_comparison(comparison: Comparison) -> str:
     lines: list[str] = []
     for grader in comparison.graders:
-        low, high = grader.interval
         lines.append(
             f"{grader.grader}: {grader.baseline_rate:.1%} -> {grader.candidate_rate:.1%} "
-            f"({_points(grader.difference)} points, 95% interval {_points(low)} to {_points(high)}) "
+            f"({_points(grader.difference)} points, "
+            f"95% interval {_points(grader.interval.low)} to {_points(grader.interval.high)}) "
             f"over {grader.scenarios} scenarios: {grader.verdict}"
         )
         lines.append(f"  improved ({len(grader.improved)}): {', '.join(grader.improved) or 'none'}")
