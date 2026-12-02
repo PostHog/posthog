@@ -17,7 +17,6 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.user import User
 
-from products.authorization.backend.facade.contracts import Subject
 from products.cdp.backend.internal_events import INTERNAL_EVENT_READ_SCOPES
 from products.cdp.backend.models.hog_functions.utils import humanize_hog_function_type
 
@@ -250,11 +249,9 @@ def _cohort_pre_restore(context: RestoreContext, cohort: Any) -> None:
     from posthog.api.cohort import (
         validate_cohort_restorable,  # noqa: PLC0415 — keeps the cohort API off the import path
     )
+    from posthog.permissions import request_subject  # noqa: PLC0415
 
-    user = context.user
-    validate_cohort_restorable(
-        cohort, Subject(user_id=user.pk) if isinstance(user, User) and user.pk is not None else None
-    )
+    validate_cohort_restorable(cohort, request_subject(context.request) if context.request is not None else None)
 
 
 def _action_post_delete(context: DeletionContext, action: Any) -> None:

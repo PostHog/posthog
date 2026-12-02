@@ -1588,6 +1588,14 @@ def _completed_calculations_newest_first(cohort: Any) -> QuerySet[CohortCalculat
     )
 
 
+def _effective_filters(filters: dict | None, groups: list | None) -> dict | None:
+    # Mirrors Cohort.properties precedence: filters win over the legacy groups field, so clearing
+    # filters re-activates preserved groups.
+    if filters:
+        return filters
+    return legacy_groups_to_filters(groups) if groups else None
+
+
 def _referenced_cohort_ids(filters: dict) -> list[Any]:
     return [
         prop.value
@@ -1624,7 +1632,7 @@ def _validate_referenced_cohorts(
     cohorts_by_id = Cohort.objects.filter(team__project_id=team.project_id).in_bulk(
         {cohort_id for cohort_id in map(safe_int, referenced_ids) if cohort_id is not None}
     )
-    viewable_ids = _viewable_cohort_ids(list(cohorts_by_id.values()), subject)
+    viewable_ids = _viewable_cohort_ids(list(cohorts_by_id.values()), subject) if check_view else set()
     # A deleted cohort's page has no criteria editor. The restore messages therefore do not ask the user to remove the criterion.
     for value in referenced_ids:
         cohort = cohorts_by_id.get(safe_int(value))
@@ -1643,11 +1651,9 @@ def _validate_referenced_cohorts(
             )
             raise ValidationError(detail=detail, code="cohort_access_denied")
         if cohort.deleted:
-            label = (
-                f"'{cohort.name}' (ID {cohort.pk})"
-                if cohort.name and cohort.pk in viewable_ids
-                else f"with id {cohort.pk}"
-            )
+            # When check_view is set, the loop has already raised for a cohort the subject can't view.
+            named = cohort.name and (check_view or _viewable_cohort_ids([cohort], subject))
+            label = f"'{cohort.name}' (ID {cohort.pk})" if named else f"with id {cohort.pk}"
             detail = (
                 f"This cohort includes cohort {label}, which has been deleted. Restore that cohort first."
                 if restoring
@@ -1665,7 +1671,7 @@ def validate_cohort_restorable(cohort: Cohort, subject: Optional[Subject]) -> No
     # Static criteria run once, when the cohort is created, so a restore does not calculate them.
     if cohort.is_static:
         return
-    filters = cohort.filters or (legacy_groups_to_filters(cohort.groups) if cohort.groups else None)
+    filters = _effective_filters(cohort.filters, cohort.groups)
     if not filters:
         return
     _validate_referenced_cohorts(cohort.team, _referenced_cohort_ids(filters), subject, restoring=True, check_view=True)
@@ -2181,18 +2187,11 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         return instance is not None and instance.is_static and attrs.get("is_static") is False
 
     def _effective_filters_after_update(self, attrs: dict) -> dict | None:
-        # Derive the properties that survive the save, mirroring Cohort.properties precedence: filters
-        # win over the legacy groups field, so clearing filters re-activates preserved groups.
         instance = cast(Optional[Cohort], self.instance)
-        filters = attrs.get("filters", instance.filters if instance else None)
-        if filters:
-            return filters
-
-        groups = attrs.get("groups", instance.groups if instance else None)
-        if not groups:
-            return None
-
-        return legacy_groups_to_filters(groups)
+        return _effective_filters(
+            attrs.get("filters", instance.filters if instance else None),
+            attrs.get("groups", instance.groups if instance else None),
+        )
 
     def validate_filters(self, raw: dict):
         """
@@ -2312,8 +2311,8 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             return
         # A save that resends the stored criteria adds no reference, so it skips the view check.
         # Restoring a cohort or making a static cohort dynamic starts to calculate the stored
-        # criteria. A save of a static cohort skips this check, and stored criteria can predate it,
-        # so both get the full check.
+        # criteria. A save of a static cohort skips this check, and stored criteria can predate this
+        # check. Both cases therefore get the full check.
         criteria_unchanged = (
             instance is not None
             and not restoring
