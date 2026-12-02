@@ -712,6 +712,14 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
             "(CAST(CASE WHEN (1 = 1) THEN ('' IS NULL OR '' = '') ELSE ('a' IS NOT NULL AND 'a' <> '') END AS INTEGER) + 1)",
         ),
         (
+            "if(id > 0, 1, user_id = 'a')",
+            'CASE WHEN ("users"."id" > 0) THEN 1 ELSE CAST(("users"."user_id" = \'a\') AS INTEGER) END',
+        ),
+        (
+            "multiIf(id > 0, 1, id < 0, match(user_id, 'a'), 0)",
+            'THEN 1 WHEN ("users"."id" < 0) THEN CAST(regexp_like("users"."user_id", \'a\') AS INTEGER) ELSE 0 END',
+        ),
+        (
             "coalesce(empty(''), empty('a')) + 1",
             "(CAST(coalesce(('' IS NULL OR '' = ''), ('a' IS NULL OR 'a' = '')) AS INTEGER) + 1)",
         ),
