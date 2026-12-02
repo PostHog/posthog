@@ -109,6 +109,9 @@ function isGuidanceAudience(state: ResolvedState): boolean {
 function ruleApplies(rule: GuidanceRule, state: ResolvedState, preset: string): boolean {
     // The roster drops consent-gated tools without org consent, so it cannot decide these callers.
     const withheldForConsent = rule.requiresAiConsent === true && state.aiConsentGiven !== true
+    if ('experiment' in rule && state.toolFeatureFlags?.[rule.flag] === undefined) {
+        return false
+    }
     return (
         rule.trigger.presets.includes(preset as GuidanceRule['trigger']['presets'][number]) &&
         (withheldForConsent || rule.requiresTool.every((name) => state.allTools.some((tool) => tool.name === name)))

@@ -480,7 +480,6 @@ describe('GuidanceEngine', () => {
             ['the holdout', 'holdout-42', 'holdout', true],
             ['a baseline arm not named control', 'baseline', 'flag_off', true],
             ['a flag that is off', false, 'flag_off', false],
-            ['an unevaluated flag', undefined, 'flag_off', false],
         ])('stamps %s and reports the exposure only for a served variant', async (_label, value, outcome, exposed) => {
             const notice = await new GuidanceEngine(makeGuidanceRedis(), [experimentRule]).evaluate(
                 experimentState(value),
@@ -493,14 +492,26 @@ describe('GuidanceEngine', () => {
             expect(exposures).toEqual(exposed ? [areaFlag('mcp')] : [])
         })
 
-        it('writes the placement copy and a fresh attempt id into the treated notice and its analytics', async () => {
-            const notice = await new GuidanceEngine(makeGuidanceRedis(), [experimentRule]).evaluate(
-                experimentState('after_cohorts_create'),
-                otherQuery
-            )
+        it('keeps the allowance for a later call when the flag was not evaluated', async () => {
+            const engine = new GuidanceEngine(makeGuidanceRedis(), [experimentRule])
+
+            await expect(engine.evaluate(experimentState(undefined), otherQuery)).resolves.toBeUndefined()
+            expect(exposures).toEqual([])
+            await expect(engine.evaluate(experimentState('after_cohorts_create'), otherQuery)).resolves.toMatchObject({
+                outcome: 'shown',
+            })
+        })
+
+        it('writes the payload copy and a fresh attempt id into the treated notice and its analytics', async () => {
+            const state = experimentState('after_cohorts_create', {
+                guidanceFlagPayloads: { [areaFlag('mcp')]: { label: 'Send these people an email' } },
+            })
+            const notice = await new GuidanceEngine(makeGuidanceRedis(), [experimentRule]).evaluate(state, otherQuery)
+            const next = await new GuidanceEngine(makeGuidanceRedis(), [experimentRule]).evaluate(state, otherQuery)
 
             expect(notice?.attemptId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
-            expect(notice?.text).toBe(`Email the people in this cohort (${notice?.attemptId})`)
+            expect(next?.attemptId).not.toBe(notice?.attemptId)
+            expect(notice?.text).toBe(`Send these people an email (${notice?.attemptId})`)
             expect(guidanceAnalyticsProperties(notice)).toEqual({
                 mcp_guidance_rule: 'placement-experiment',
                 mcp_guidance_outcome: 'shown',
