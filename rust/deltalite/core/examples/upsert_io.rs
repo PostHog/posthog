@@ -96,6 +96,59 @@ mod counted {
     pub static PUT_BYTES: AtomicU64 = AtomicU64::new(0);
     pub static LATENCY_MS: AtomicU64 = AtomicU64::new(0);
     pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Summed time of GET and PUT requests (injected latency included), and the time at
+    /// least one request was in flight. Wall time minus busy time is work with no request
+    /// in flight: CPU and local disk on the critical path.
+    pub static GET_NS: AtomicU64 = AtomicU64::new(0);
+    pub static PUT_NS: AtomicU64 = AtomicU64::new(0);
+    pub static BUSY_NS: AtomicU64 = AtomicU64::new(0);
+    pub static PEAK_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+    static IN_FLIGHT: std::sync::Mutex<(usize, Option<std::time::Instant>)> =
+        std::sync::Mutex::new((0, None));
+
+    /// Times one request from creation to drop.
+    pub struct Timed {
+        total: &'static AtomicU64,
+        start: std::time::Instant,
+    }
+
+    pub fn timed(total: &'static AtomicU64) -> Timed {
+        let mut g = IN_FLIGHT.lock().unwrap();
+        g.0 += 1;
+        if g.0 == 1 {
+            g.1 = Some(std::time::Instant::now());
+        }
+        PEAK_IN_FLIGHT.fetch_max(g.0, Ordering::Relaxed);
+        Timed {
+            total,
+            start: std::time::Instant::now(),
+        }
+    }
+
+    impl Drop for Timed {
+        fn drop(&mut self) {
+            self.total
+                .fetch_add(self.start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            let mut g = IN_FLIGHT.lock().unwrap();
+            g.0 -= 1;
+            if g.0 == 0 {
+                if let Some(t) = g.1.take() {
+                    BUSY_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// CPU time of the whole process (every thread), user plus system, in ms.
+    pub fn cpu_ms() -> u64 {
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+        // Fields after the parenthesised command name; utime and stime are the 12th and
+        // 13th of them, in clock ticks of 10 ms.
+        let rest = stat.rsplit_once(')').map(|(_, r)| r).unwrap_or("");
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        let ticks = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        (ticks(11) + ticks(12)) * 10
+    }
 
     fn trace(op: &str, what: impl std::fmt::Display) {
         if TRACE.load(Ordering::Relaxed) {
@@ -119,6 +172,9 @@ mod counted {
         pub lists: usize,
         pub writes: usize,
         pub put_bytes: u64,
+        pub get_ns: u64,
+        pub put_ns: u64,
+        pub busy_ns: u64,
     }
 
     pub fn snapshot() -> Snap {
@@ -129,6 +185,9 @@ mod counted {
             lists: LISTS.load(Ordering::Relaxed),
             writes: WRITES.load(Ordering::Relaxed),
             put_bytes: PUT_BYTES.load(Ordering::Relaxed),
+            get_ns: GET_NS.load(Ordering::Relaxed),
+            put_ns: PUT_NS.load(Ordering::Relaxed),
+            busy_ns: BUSY_NS.load(Ordering::Relaxed),
         }
     }
 
@@ -141,6 +200,9 @@ mod counted {
                 lists: self.lists - since.lists,
                 writes: self.writes - since.writes,
                 put_bytes: self.put_bytes - since.put_bytes,
+                get_ns: self.get_ns - since.get_ns,
+                put_ns: self.put_ns - since.put_ns,
+                busy_ns: self.busy_ns - since.busy_ns,
             }
         }
     }
@@ -179,6 +241,7 @@ mod counted {
         }
         async fn complete(&mut self) -> object_store::Result<PutResult> {
             WRITES.fetch_add(1, Ordering::Relaxed);
+            let _t = timed(&PUT_NS);
             delay().await;
             self.0.complete().await
         }
@@ -209,6 +272,7 @@ mod counted {
             WRITES.fetch_add(1, Ordering::Relaxed);
             PUT_BYTES.fetch_add(payload.content_length() as u64, Ordering::Relaxed);
             trace("PUT", format!("{} {:?}", tail(location), opts.mode));
+            let _t = timed(&PUT_NS);
             delay().await;
             self.inner.put_opts(location, payload, opts).await
         }
@@ -219,6 +283,7 @@ mod counted {
             opts: PutMultipartOptions,
         ) -> object_store::Result<Box<dyn MultipartUpload>> {
             WRITES.fetch_add(1, Ordering::Relaxed);
+            let _t = timed(&PUT_NS);
             delay().await;
             let inner = self.inner.put_multipart_opts(location, opts).await?;
             Ok(Box::new(CountingUpload(inner)))
@@ -238,6 +303,7 @@ mod counted {
                 if options.head { "HEAD" } else { "GET" },
                 format!("{} {:?}", tail(location), options.range),
             );
+            let _t = timed(&GET_NS);
             delay().await;
             let head = options.head;
             let r = self.inner.get_opts(location, options).await?;
@@ -1270,6 +1336,8 @@ mod md5 {
                 1000 + i as u64,
             );
             let c = counted::snapshot();
+            let cpu0 = counted::cpu_ms();
+            counted::PEAK_IN_FLIGHT.store(0, std::sync::atomic::Ordering::Relaxed);
             let t = Instant::now();
             // The open of a fresh process counts toward its first upsert.
             if args.cold || handle.is_none() {
@@ -1294,7 +1362,9 @@ mod md5 {
                 .await
                 .expect("upsert");
             let wall_ms = ms(t);
+            let cpu_ms = counted::cpu_ms() - cpu0;
             let io = counted::snapshot().delta(&c);
+            let peak_in_flight = counted::PEAK_IN_FLIGHT.load(std::sync::atomic::Ordering::Relaxed);
             if stats.rows_updated != updates || stats.rows_inserted != a.batch_rows - updates {
                 failed = true;
                 eprintln!(
@@ -1360,6 +1430,11 @@ mod md5 {
                 "rows_copied": stats.rows_copied,
                 "plan_ms": stats.plan_ms,
                 "rewrite_ms": stats.rewrite_ms,
+                "cpu_ms": cpu_ms,
+                "get_wait_ms": io.get_ns / 1_000_000,
+                "put_wait_ms": io.put_ns / 1_000_000,
+                "io_busy_ms": io.busy_ns / 1_000_000,
+                "peak_in_flight": peak_in_flight,
                 "commit_ms": stats.commit_ms,
                 "pk_index_segments_read": stats.pk_index_segments_read,
                 "pk_index_requests": stats.pk_index_requests,
