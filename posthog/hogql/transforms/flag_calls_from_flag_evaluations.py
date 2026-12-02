@@ -28,6 +28,7 @@ from posthog.hogql.base import _T_AST
 from posthog.hogql.constants import FLAG_CALLED_EVENT
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.models import DatabaseField, Table
+from posthog.hogql.database.s3_table import S3Table
 from posthog.hogql.database.schema.events import EventsTable
 from posthog.hogql.database.schema.events_with_flag_calls import EVENT_ROW_TABLES
 from posthog.hogql.database.schema.flag_evaluations import (
@@ -242,9 +243,7 @@ def swap_flag_calls(
     The resolver runs this on the body of each saved view that it inlines, with `scope` naming that view for the
     error. The check of resolved filters skips the joins of a view's body in the enclosing query, because the swap of
     that body already checked them. A top-level query raises when it reads a view whose resolved body still reads
-    only flag calls from `events`, such as a body that reads `posthog.events` under an enclosing CTE named `events`. It
-    also raises when it reads an expression field whose expansion names `$feature_flag_called` and reads the `event` of
-    an `events` scan.
+    only flag calls from `events`, such as a body that reads `posthog.events` under an enclosing CTE named `events`.
 
     Before any rule reads the query, each `matchesAction` call on an `events` scan becomes the condition of its
     action, as the resolver would expand it. The rules then see the events that the action names. `enclosing_ctes`
@@ -276,15 +275,6 @@ def swap_flag_calls(
         if unswapped_view is not None:
             raise flag_calls_only_in_flag_evaluations_error(
                 f"it reads the saved view {unswapped_view}, which reads them from events"
-            )
-        expression_field = (
-            expression_field_reading_flag_calls_from_events(swap.resolved)
-            if database.has_saved_expression_fields()
-            else None
-        )
-        if expression_field is not None:
-            raise flag_calls_only_in_flag_evaluations_error(
-                f"it reads the field {expression_field}, which reads them from events"
             )
     return swap
 
@@ -1743,23 +1733,31 @@ class _FlagCallViewFinder(SyntaxVisitor):
         self.view = outer
 
 
-def expression_field_reading_flag_calls_from_events(resolved: ast.AST) -> str | None:
-    """The name of an expression field whose expansion in `resolved` names `$feature_flag_called` and reads the
+def expression_field_reading_flag_calls_from_events(compiled: ast.AST) -> str | None:
+    """The name of an expression field whose expansion in `compiled` names `$feature_flag_called` and reads the
     `event` of an `events` scan, or None.
 
-    The resolver expands an expression field, such as a saved `DataWarehouseExpression`, after the swap and the union
-    read the query text, so neither of them moves the scan that the expansion reads. A scan that they did move reads
-    another table and does not count. The check does not read how the expansion uses the constant: a query can negate a
-    field that excludes flag calls, and the result then selects them.
+    `compiled` is a query after lazy-table resolution, so its lazy joins, saved views and nested expression fields are
+    subqueries in the tree. The resolver expands an expression field, such as a saved `DataWarehouseExpression`, after
+    the swap and the union read the query text, so neither of them moves the scan that the expansion reads. A scan that
+    they did move reads another table and does not count.
+
+    The expansion reads `event` when one of its fields reads that column of an `events` scan, or reads any column of a
+    subquery, view, CTE or join whose body or ON clause reads it. The check does not trace which column of that body a
+    field names, so a view that renames `event` counts. It refuses a field whose source it cannot find in `compiled`,
+    and a field of a materialized view, whose stored rows hide the table its definition read. The check does not read
+    how the expansion uses the constant: a query can negate a field that excludes flag calls, and the result then
+    selects them.
     """
-    finder = _ExpressionFieldFlagCallFinder()
-    finder.visit(resolved)
+    finder = _ExpressionFieldFlagCallFinder(_sources(compiled))
+    finder.visit(compiled)
     return finder.found
 
 
 class _ExpressionFieldFlagCallFinder(SyntaxVisitor):
-    def __init__(self) -> None:
+    def __init__(self, sources: "_Sources") -> None:
         super().__init__()
+        self.sources = sources
         self.found: str | None = None
 
     def visit(self, node: ast.AST | None) -> None:
@@ -1772,34 +1770,111 @@ class _ExpressionFieldFlagCallFinder(SyntaxVisitor):
         if not node.hidden:
             super().visit_alias(node)
             return
-        reads = _ExpansionReads()
+        if not _has_constant(node.expr, _names_flag_called_to_swap):
+            super().visit_alias(node)
+            return
+        reads = _EventsEventReads(self.sources)
         reads.visit(node.expr)
-        if reads.names_flag_calls and reads.reads_events_event:
+        if reads.found:
             self.found = node.alias
 
 
-class _ExpansionReads(SyntaxVisitor):
-    """Whether an expansion names `$feature_flag_called` and reads the `event` of an `events` scan. A saved view's body
-    counts like any other subquery. When the resolver swapped that body, its scan reads another table and does not
-    count."""
+@frozen
+class _Sources:
+    # Each SELECT in the compiled query, keyed by the identity of its type.
+    bodies: dict[int, ast.SelectQuery | ast.SelectSetQuery]
+    # The ON clause of each join, keyed by the identity of the joined table's type.
+    constraints: dict[int, ast.JoinConstraint]
 
+
+def _sources(compiled: ast.AST) -> _Sources:
+    collector = _SourceCollector()
+    collector.visit(compiled)
+    return _Sources(bodies=collector.bodies, constraints=collector.constraints)
+
+
+class _SourceCollector(SyntaxVisitor):
     def __init__(self) -> None:
         super().__init__()
-        self.names_flag_calls = False
-        self.reads_events_event = False
+        self.bodies: dict[int, ast.SelectQuery | ast.SelectSetQuery] = {}
+        self.constraints: dict[int, ast.JoinConstraint] = {}
+
+    def visit_select_query(self, node: ast.SelectQuery) -> None:
+        if node.type is not None:
+            self.bodies[id(node.type)] = node
+        super().visit_select_query(node)
+
+    def visit_select_set_query(self, node: ast.SelectSetQuery) -> None:
+        if node.type is not None:
+            self.bodies[id(node.type)] = node
+        super().visit_select_set_query(node)
+
+    def visit_join_expr(self, node: ast.JoinExpr) -> None:
+        if node.type is not None and node.constraint is not None:
+            self.constraints[id(node.type)] = node.constraint
+        super().visit_join_expr(node)
+
+
+class _EventsEventReads(SyntaxVisitor):
+    """Whether the walked nodes read the `event` of an `events` scan, following each field into the body and the ON
+    clause of the subquery, view, CTE or join it reads. Each body and each ON clause is walked once."""
+
+    def __init__(self, sources: _Sources) -> None:
+        super().__init__()
+        self.sources = sources
+        self.walked: set[int] = set()
+        self.found = False
 
     def visit(self, node: ast.AST | None) -> None:
-        if not (self.names_flag_calls and self.reads_events_event):
+        if not self.found:
             super().visit(node)
 
-    def visit_constant(self, node: ast.Constant) -> None:
-        self.names_flag_calls = self.names_flag_calls or _names_flag_called_to_swap(node.value)
-
     def visit_field(self, node: ast.Field) -> None:
-        field_type = event_field_type(node)
-        self.reads_events_event = self.reads_events_event or (
-            field_type is not None and _is_events_table_type(field_type.table_type)
-        )
+        field_type = node.type
+        while isinstance(field_type, ast.FieldAliasType):
+            field_type = field_type.type
+        if isinstance(field_type, ast.PropertyType):
+            field_type = field_type.field_type
+        if isinstance(field_type, ast.FieldType):
+            self._read(field_type.name, field_type.table_type)
+
+    def _read(self, name: str, table_type: ast.Type) -> None:
+        # A join's ON clause decides which of its rows a field reads, so the clause counts like the body.
+        constraint = self.sources.constraints.get(id(table_type))
+        if constraint is not None and id(constraint) not in self.walked:
+            self.walked.add(id(constraint))
+            self.visit(constraint)
+            if self.found:
+                return
+        if isinstance(table_type, ast.TableAliasType):
+            table_type = table_type.table_type
+        if isinstance(table_type, ast.ColumnAliasedTableType):
+            name = table_type.alias_to_original.get(name, name)
+            table_type = table_type.table_type
+        if isinstance(table_type, ast.CTETableAliasType):
+            table_type = table_type.cte_table_type
+        if isinstance(table_type, (ast.TableType, ast.LazyTableType)):
+            table = table_type.table
+            # A materialized view reads stored rows, so the check cannot see which table its definition read.
+            materialized_view = isinstance(table, S3Table) and table.saved_query_id is not None
+            self.found = materialized_view or (name == "event" and isinstance(table, EventsTable))
+            return
+        if isinstance(table_type, ast.LazyJoinType):
+            # Lazy-table resolution turns each lazy join into a subquery, so its body should be in the tree.
+            self.found = True
+            return
+        if isinstance(table_type, (ast.SelectQueryAliasType, ast.SelectViewType, ast.CTETableType)):
+            table_type = table_type.select_query_type
+        if not isinstance(table_type, (ast.SelectQueryType, ast.SelectSetQueryType)):
+            return
+        if id(table_type) in self.walked:
+            return
+        self.walked.add(id(table_type))
+        body = self.sources.bodies.get(id(table_type))
+        if body is None:
+            self.found = True
+            return
+        self.visit(body)
 
 
 def _reads_only_flag_calls_from_events(node: ast.SelectQuery) -> bool:
@@ -1814,14 +1889,5 @@ def _reads_only_flag_calls_from_events(node: ast.SelectQuery) -> bool:
 
 def _reads_events_table(join: ast.JoinExpr) -> bool:
     """Whether a resolved FROM reads the events table, rather than a CTE named `events`."""
-    return _is_events_table_type(join.type)
-
-
-def _is_events_table_type(table_type: ast.Type | None) -> bool:
-    table_type = unwrap_table_alias_type(table_type)
-    if isinstance(table_type, ast.LazyJoinType):
-        join_table = table_type.lazy_join.join_table
-        if isinstance(join_table, str):
-            return join_table in EVENTS_NAMES
-        return isinstance(join_table, EventsTable)
+    table_type = unwrap_table_alias_type(join.type)
     return isinstance(table_type, ast.TableType) and isinstance(table_type.table, EventsTable)

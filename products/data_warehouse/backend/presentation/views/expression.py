@@ -14,8 +14,7 @@ from posthog.hogql.direct_connection import resolve_database_for_connection
 from posthog.hogql.direct_sql import get_adapter_for_source
 from posthog.hogql.errors import BaseHogQLError, ExposedHogQLError
 from posthog.hogql.parser import parse_expr
-from posthog.hogql.printer import prepare_and_print_ast
-from posthog.hogql.resolver import resolve_types, swapping_flag_calls_in_views
+from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing
 from posthog.hogql.transforms.flag_calls_from_flag_evaluations import expression_field_reading_flag_calls_from_events
 from posthog.hogql.visitor import clone_expr
 
@@ -240,16 +239,14 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
     ) -> None:
         """Raise when a ClickHouse probe reads `$feature_flag_called` from events through the new field.
 
-        Saved views resolve as the printer resolves them, so a view body that the flag-call swap moves no longer reads
+        The probe compiles as the printer compiles it, so a view body that the flag-call swap moves no longer reads
         events. The swap runs only for an organization that reads flag calls from posthog.flag_evaluations. Elsewhere
         every view body reads events, and an expression that reads flag calls through a view is refused.
         """
         if dialect != "clickhouse":
             return
-        resolved = resolve_types(
-            clone_expr(probe_query), context, "clickhouse", resolver_factory=swapping_flag_calls_in_views(None)
-        )
-        if expression_field_reading_flag_calls_from_events(resolved):
+        compiled = prepare_ast_for_printing(clone_expr(probe_query), context, "clickhouse")
+        if compiled is not None and expression_field_reading_flag_calls_from_events(compiled):
             raise serializers.ValidationError(
                 {
                     "expression": [

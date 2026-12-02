@@ -94,13 +94,29 @@ class TestExpressionApi(APIBaseTest):
                 "(SELECT count() FROM labeled_event_names WHERE event = '$feature_flag_called')",
             ),
             ("through_another_field", "event_name = '$feature_flag_called'"),
+            ("through_a_join_to_an_unfiltered_view", "related.event = '$feature_flag_called'"),
+            ("through_a_join_to_a_view_that_renames_event", "renamed.name = '$feature_flag_called'"),
+            ("through_a_second_join", "renamed.kind.category = 'flag call' AND '$feature_flag_called' != ''"),
+            (
+                "through_a_column_alias",
+                "(SELECT count() FROM events AS e(u, name) WHERE e.name = '$feature_flag_called')",
+            ),
             ("action", None),
         ]
     )
     def test_expression_selecting_flag_calls_rejected(self, _name: str, expression: str | None) -> None:
         self._read_flag_calls_only_from_flag_evaluations()
         self.assertEqual(self._create(field_name="event_name", expression="event").status_code, 201)
-        self._saved_view("event_names", "SELECT event FROM events", ["event"])
+        self._saved_view("event_names", "SELECT distinct_id, event FROM events", ["distinct_id", "event"])
+        self._saved_view(
+            "renamed_event_names", "SELECT distinct_id, event AS name FROM events", ["distinct_id", "name"]
+        )
+        self._join_events_to("event_names", "related")
+        self._join_events_to("renamed_event_names", "renamed")
+        self._saved_view(
+            "kinds", "SELECT '$feature_flag_called' AS name, 'flag call' AS category", ["name", "category"]
+        )
+        self._join_events_to("kinds", "kind", source_table="renamed_event_names", key="name")
         self._saved_view(
             "labeled_event_names",
             "SELECT event, '$feature_flag_called' AS flag_name FROM events",
@@ -140,11 +156,18 @@ class TestExpressionApi(APIBaseTest):
         [
             ("through_a_saved_view", "(SELECT n FROM calls)"),
             ("without_reading_event", "properties.$feature_flag = '$feature_flag_called'"),
+            ("through_a_join_to_a_view_of_flag_calls", "flag_calls.event = '$feature_flag_called'"),
         ]
     )
     def test_expression_naming_flag_calls_allowed(self, _name: str, expression: str) -> None:
         self._read_flag_calls_only_from_flag_evaluations()
         self._saved_view("calls", "SELECT count() AS n FROM events WHERE event = '$feature_flag_called'", ["n"])
+        self._saved_view(
+            "flag_call_names",
+            "SELECT distinct_id, event FROM events WHERE event = '$feature_flag_called'",
+            ["distinct_id", "event"],
+        )
+        self._join_events_to("flag_call_names", "flag_calls")
 
         response = self._create(field_name="flag_call_value", expression=expression)
 
@@ -164,6 +187,18 @@ class TestExpressionApi(APIBaseTest):
         )
         self.enterContext(
             patch("products.feature_flags.backend.facade.flags.is_flag_evaluations_table_enabled", return_value=True)
+        )
+
+    def _join_events_to(
+        self, view: str, field_name: str, source_table: str = "events", key: str = "distinct_id"
+    ) -> None:
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name=source_table,
+            source_table_key=key,
+            joining_table_name=view,
+            joining_table_key=key,
+            field_name=field_name,
         )
 
     def _saved_view(self, name: str, query: str, columns: list[str]) -> None:
