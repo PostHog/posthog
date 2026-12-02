@@ -16,6 +16,7 @@ from products.data_modeling.backend.temporal.activities import (
     ManagedWarehouseShadowResult,
     MaterializeViewResult,
     PrepareQueryableTableResult,
+    SkipUnchangedBuildResult,
     StageQueryableFilesResult,
     SucceedMaterializationResult,
     fail_materialization_activity,
@@ -39,6 +40,18 @@ pytestmark = pytest.mark.asyncio
 
 WORKFLOW_MODULE = "products.data_modeling.backend.temporal.workflows.materialize_view"
 WORKFLOW_FINISHED_AT = dt.datetime(2026, 8, 1, tzinfo=dt.UTC)
+
+
+def _failed_activity(message: str) -> temporalio.exceptions.ActivityError:
+    return temporalio.exceptions.ActivityError(
+        message,
+        scheduled_event_id=1,
+        started_event_id=2,
+        identity="worker",
+        activity_type="activity",
+        activity_id="1",
+        retry_state=None,
+    )
 
 
 def _inputs() -> MaterializeViewWorkflowInputs:
@@ -288,6 +301,48 @@ class TestQualityGateBranching:
             call for call in execute_activity.await_args_list if call.args[0].__name__ == "materialize_view_activity"
         )
         assert "ClickHouseUserQueryError" in materialize_call.kwargs["retry_policy"].non_retryable_error_types
+
+    async def test_a_scheduled_run_over_unchanged_inputs_ends_without_a_build(self):
+        inputs = dataclasses.replace(_inputs(), skip_if_unchanged=True)
+
+        with patch.object(temporalio.workflow, "patched", return_value=True):
+            result, execute_activity = await self._run(
+                [SkipUnchangedBuildResult(unchanged_job_id="job-unchanged")], {}, inputs=inputs
+            )
+
+        assert (result.job_id, result.rows_materialized) == ("job-unchanged", 0)
+        assert [call.args[0].__name__ for call in execute_activity.await_args_list] == ["skip_unchanged_build_activity"]
+        assert [labels["status"] for labels in self._request_to_finish_labels()] == ["completed"]
+
+    @pytest.mark.parametrize(
+        "skip_if_unchanged,patched,check,expected_snapshot",
+        [
+            (True, True, SkipUnchangedBuildResult(input_snapshot='{"version": 1}'), '{"version": 1}'),
+            (True, True, _failed_activity("check timed out"), None),
+            (True, False, None, None),
+            (False, True, None, None),
+        ],
+    )
+    async def test_a_run_that_builds_records_the_inputs_its_check_saw(
+        self, skip_if_unchanged: bool, patched: bool, check, expected_snapshot: str | None
+    ) -> None:
+        checked = skip_if_unchanged and patched
+        activity_results = [
+            *([check] if checked else []),
+            "job-1",
+            _materialize_result("skip"),
+            PrepareQueryableTableResult(storage_delta_mib=None, total_storage_mib=None),
+            None,
+        ]
+        inputs = dataclasses.replace(_inputs(), skip_if_unchanged=skip_if_unchanged)
+
+        with patch.object(temporalio.workflow, "patched", return_value=patched):
+            result, execute_activity = await self._run(activity_results, {}, inputs=inputs)
+
+        started = {call.args[0].__name__: call.args[1] for call in execute_activity.await_args_list}
+        assert result.job_id == "job-1"
+        assert ("skip_unchanged_build_activity" in started) is checked
+        assert started["succeed_materialization_activity"].input_snapshot == expected_snapshot
 
     async def test_an_audit_that_reached_no_verdict_leaves_the_node_to_the_sweep(self):
         # Returning zero here would publish and also claim the node was audited, so the DAG's

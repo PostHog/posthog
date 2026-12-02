@@ -62,6 +62,26 @@ Managed views keep the cadence their provider declares.
 When an endpoint's query changes while its cadence is still faster than the minimum, the new version is created but not materialized.
 Picking a cadence at or above the minimum materializes it.
 
+## Model runs that skip unchanged sources
+
+A scheduled run of a materialized model can end without a build when nothing the model reads has changed since its last build.
+The `data-modeling-skip-unchanged-builds` flag rolls this out, and every run builds while the flag is off.
+
+A build records what it read before it reads it: a hash of the compiled ClickHouse query, and one version for each table the query reads.
+The next scheduled run compares the same values and skips the build when they match.
+A synced import changes version when a sync publishes data, and another materialized model changes version when one of its runs ends.
+
+A model only skips when every table in its compiled query is a synced import or another materialized model.
+A model that reads events, persons, or any other PostHog table always builds, including through a view or a warehouse join.
+So does a model that reads a self-managed table, calls a function such as `now()`, `today()`, or `rand()`, or does not compile.
+An incremental model that is due a full rebuild always builds.
+Endpoints always build.
+
+A skipped run is stored as a `Completed` job with `run_mode` `unchanged` and no rows, so freshness checks treat the table as current.
+Only runs started by a cadence schedule skip. A run that a person or a product starts always builds.
+A model builds at least once every seven days, even when nothing it reads has changed.
+A node with `properties.system.always_rebuild` set never skips.
+
 ## Model materialization usage
 
 The Models **Usage** tab shows bytes read, CPU time, and run counts for materializations over a preset or custom range of complete UTC days.

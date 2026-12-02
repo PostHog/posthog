@@ -38533,6 +38533,7 @@ export namespace Schemas {
     /**
      * * `full_refresh` - Full refresh
      * * `incremental` - Incremental
+     * * `unchanged` - Unchanged
      */
     export type DataModelingJobRunModeEnum = typeof DataModelingJobRunModeEnum[keyof typeof DataModelingJobRunModeEnum];
 
@@ -38540,6 +38541,7 @@ export namespace Schemas {
     export const DataModelingJobRunModeEnum = {
       FullRefresh: 'full_refresh',
       Incremental: 'incremental',
+      Unchanged: 'unchanged',
     } as const;
 
     export type MaterializationRunTriggerEnum = typeof MaterializationRunTriggerEnum[keyof typeof MaterializationRunTriggerEnum];
@@ -38570,10 +38572,11 @@ export namespace Schemas {
       readonly status: DataModelingJobStatusEnum;
       /** The engine that ran this materialization job. */
       readonly engine: string;
-      /** What this run wrote: full_refresh rebuilt the whole table, so rows_materialized is the table's size; incremental wrote only its window, so rows_materialized counts just the rows synced. Null for runs from before modes were recorded, or that failed before the plan resolved.
+      /** What this run wrote: full_refresh rebuilt the whole table, so rows_materialized is the table's size; incremental wrote only its window, so rows_materialized counts just the rows synced; unchanged wrote nothing, because nothing the model reads had changed since its last build, so rows_materialized is 0 and the table is still current. Null for runs from before modes were recorded, or that failed before the plan resolved.
        *
        * * `full_refresh` - Full refresh
-       * * `incremental` - Incremental */
+       * * `incremental` - Incremental
+       * * `unchanged` - Unchanged */
       readonly run_mode: DataModelingJobRunModeEnum | null;
       /**
          * Why this run rebuilt the whole table instead of updating only new rows, for example first run, definition changed, or table missing. Null when the run was incremental.

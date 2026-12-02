@@ -2,6 +2,8 @@ import dataclasses
 
 from temporalio import activity
 
+from posthog.exceptions_capture import capture_exception
+from posthog.models import Team
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.logger import get_logger
 
@@ -13,6 +15,7 @@ from products.data_modeling.backend.facade.models import (
     Node,
     NodeType,
 )
+from products.data_modeling.backend.logic.unchanged_inputs import skip_candidate_node_ids
 
 from .utils import is_node_suspended
 
@@ -29,7 +32,7 @@ class GetDAGStructureInputs:
 
 # TODO(andrew): make this a property / function on the actual DAG record
 # maybe DAG().orchestration_plan() or similar
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=False)
 class DAG:
     """Structure of a DAG for orchestration.
 
@@ -45,6 +48,17 @@ class DAG:
     edges: list[tuple[str, str]]
     ephemeral_nodes: list[str] = dataclasses.field(default_factory=list)
     suspended_nodes: dict[str, list[str]] = dataclasses.field(default_factory=dict)
+    # Nodes whose scheduled build first checks whether anything they read has changed.
+    unchanged_skip_candidates: list[str] = dataclasses.field(default_factory=list)
+
+
+def _unchanged_skip_candidates(team_id: int, dag_id: str) -> list[str]:
+    try:
+        return skip_candidate_node_ids(Team.objects.get(id=team_id), dag_id)
+    except Exception as error:
+        # Without candidates every node builds, which is always correct.
+        capture_exception(error)
+        return []
 
 
 @database_sync_to_async_pool
@@ -72,6 +86,7 @@ def _get_dag_structure_async(team_id: int, dag_id: str) -> DAG:
         ephemeral_nodes=[str(n.id) for n in ephemeral_nodes],
         edges=[(str(e.source.id), str(e.target.id)) for e in edges],
         suspended_nodes=suspended_nodes,
+        unchanged_skip_candidates=_unchanged_skip_candidates(team_id, dag_id),
     )
 
 
