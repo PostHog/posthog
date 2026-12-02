@@ -4,7 +4,7 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from products.cdp.backend.secret_reentry import filled_secret_keys, guarded_content, stored_secrets
+from products.cdp.backend.secret_reentry import filled_secret_keys, guarded_content, in_worker_order, stored_secrets
 
 HOG = "fetch(inputs.url, {'headers': inputs.headers})"
 URL = {"key": "url", "type": "string", "label": "URL"}
@@ -142,3 +142,20 @@ class TestFilledSecretKeys(SimpleTestCase):
 
     def test_malformed_stored_inputs_hold_no_secret(self) -> None:
         assert stored_secrets(["token"], [{"key": "token", "secret": True}], None) == {}  # type: ignore[arg-type]
+
+
+class TestInWorkerOrder(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("reordered_entries", {"a": "x", "b": "y"}, {"b": "y", "a": "x"}, False),
+            ("reordered_nested_entries", {"a": {"c": 1, "d": 2}}, {"a": {"d": 2, "c": 1}}, False),
+            ("dictionary_and_list_of_pairs", {"a": 1}, [["a", 1]], False),
+            # The browser and the worker list array-index keys first, whatever order they were written in.
+            ("array_index_keys_written_late", {"b": "x", "1": "y", "0": "z"}, {"0": "z", "1": "y", "b": "x"}, True),
+            ("key_too_long_for_an_index", {"b": "x", "9" * 5000: "y"}, {"b": "x", "9" * 5000: "y"}, True),
+        ]
+    )
+    def test_values_compare_alike_only_when_the_worker_reads_them_alike(
+        self, _name: str, first: Any, second: Any, alike: bool
+    ) -> None:
+        assert (in_worker_order(first) == in_worker_order(second)) is alike
