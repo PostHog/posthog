@@ -209,19 +209,22 @@ export const todayHomeLogic = kea<todayHomeLogicType>([
         toggleSection: (section: TodayHomeSection) => ({ section }),
         showMoreRecents: true,
     }),
-    loaders(({ values }) => ({
+    loaders(({ values, cache }) => ({
         recentsPage: [
             { entries: [], hasNext: false } as HomeRecentsPage,
             {
                 loadRecents: async () => {
-                    // Read values before the await: the logic can unmount while the request is in flight.
-                    const previousPage = values.recentsPage
+                    // An unmounted logic throws on any `values` read, so a failure that lands after unmount
+                    // falls back to this snapshot.
+                    const pageAtStart = values.recentsPage
+                    const disposables = cache.disposables
                     // Pinned records drop out of Recents, so ask for enough to still fill the shown count.
                     const limit = values.shownRecentsCount + values.pinnedRows.length
                     try {
                         return await loadRecentsPage(limit)
                     } catch {
-                        return previousPage
+                        // While mounted, keep the current page: an overlapping load may have refreshed it.
+                        return disposables.isDisposed ? pageAtStart : values.recentsPage
                     }
                 },
             },
