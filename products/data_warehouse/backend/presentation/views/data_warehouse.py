@@ -43,9 +43,9 @@ from products.data_warehouse.backend.facade.api import (
     get_managed_warehouse_data_status,
     get_managed_warehouse_landing_history,
     get_source_schema_statuses,
+    is_schema_stopped_by_user,
 )
 from products.data_warehouse.backend.facade.models import TeamDataWarehouseConfig
-from products.data_warehouse.backend.logic.external_data_source.notifications import SCHEMA_STOPPED_BY_USER
 from products.data_warehouse.backend.presentation.managed_warehouse_data_status import (
     ManagedWarehouseDataStatusResponseSerializer,
     ManagedWarehouseLandingHistoryQuerySerializer,
@@ -1080,9 +1080,13 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
             # Get failed syncs from ExternalDataSchema
             readable_sources = self._readable_sources()
-            problem_syncs = list(
-                self._team_schemas().exclude(SCHEMA_STOPPED_BY_USER).filter(status__in=FAILING_SCHEMA_STATUSES)
-            )
+            problem_syncs = [
+                schema
+                for schema in self._team_schemas().filter(status__in=FAILING_SCHEMA_STATUSES)
+                if not is_schema_stopped_by_user(
+                    should_sync=schema.should_sync, auto_disabled_at=schema.auto_disabled_at
+                )
+            ]
             visible_schema_ids = self._readable_schema_ids(problem_syncs)
 
             for schema in problem_syncs:
