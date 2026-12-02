@@ -3054,7 +3054,7 @@ Note: Full OpenAPI 3 spec (2 MB, 541 paths) is served unauthenticated at api.cha
 
 ## ChartMogul — gaps
 
-Today (11): `activities`, `customer_subscriptions`, `customers`, `data_sources`, `invoices`, `metrics`, `metrics_mrr`, `opportunities`, `plan_groups`, `plans`, `subscription_events`
+Today (14): `activities`, `contacts`, `customer_subscriptions`, `customers`, `data_sources`, `invoices`, `metrics`, `metrics_mrr`, `opportunities`, `plan_group_plans`, `plan_groups`, `plans`, `subscription_events`, `tasks`
 
 Diffed against: <https://dev.chartmogul.com/sitemap.xml>
 
@@ -3062,13 +3062,13 @@ Diffed against: <https://dev.chartmogul.com/sitemap.xml>
 - [x] `/v1/subscription_events` — subscription state transition stream (started, updated, cancelled) - the movement history behind churn analysis (high)
 - [x] `/v1/metrics/all (plus /metrics/mrr)` — ChartMogul's headline metrics; today none of the product's actual output is syncable (high). `/arr`, `/arpa`, `/asp`, `/ltv`, `/customer-count`, `/churn-rate` and `/mrr-churn-rate` are intentionally not synced: each returns one metric `/v1/metrics/all` already carries as a column.
 - [x] `/v1/opportunities` — CRM pipeline deals with value and stage - the main revenue-forecasting object (high)
-- [ ] `/v1/contacts` — person-level contacts under each customer, needed to join CRM activity to accounts (medium)
-- [ ] `/v1/plan_groups/{plan_group_uuid}/plans` — lookup mapping the already-synced plans to the already-synced plan_groups (medium)
-- [ ] `/v1/customers/{customer_uuid}/attributes (custom attributes and tags)` — the segmentation dimensions customers are actually sliced by (medium)
-- [ ] `/v1/tasks` — CRM tasks per customer for CS workload and follow-up analysis (medium)
+- [x] `/v1/contacts` — person-level contacts under each customer, needed to join CRM activity to accounts (medium)
+- [x] `/v1/plan_groups/{plan_group_uuid}/plans` — lookup mapping the already-synced plans to the already-synced plan_groups (medium)
+- ~~`/v1/customers/{customer_uuid}/attributes (custom attributes and tags)` — the segmentation dimensions customers are actually sliced by (medium)~~ — skipped: every `/v1/customers` list entry already carries the same `tags`, `stripe` and `custom` objects under `attributes`, so the `customers` table holds them without one request per customer
+- [x] `/v1/tasks` — CRM tasks per customer for CS workload and follow-up analysis (medium)
 - [ ] `/v1/customer_notes (notes and call logs)` — logged calls and notes per customer, joinable to churn outcomes (low)
 
-Note: No machine-readable spec is published; I enumerated the full /reference/\* resource tree from the sitemap (182 URLs) and then fetched the individual reference pages to confirm the concrete api.chartmogul.com paths (e.g. /v1/subscription_events, /v1/opportunities, /v1/customers/{uuid}/subscriptions, /v1/plan_groups/{uuid}/plans). The entire ChartMogul CRM surface and every metrics endpoint were absent at audit time; opportunities, subscription events, customer subscriptions and the metrics timeseries are now synced, and contacts, tasks and notes remain.
+Note: No machine-readable spec is published; I enumerated the full /reference/\* resource tree from the sitemap (182 URLs) and then fetched the individual reference pages to confirm the concrete api.chartmogul.com paths (e.g. /v1/subscription_events, /v1/opportunities, /v1/customers/{uuid}/subscriptions, /v1/plan_groups/{uuid}/plans). The entire ChartMogul CRM surface and every metrics endpoint were absent at audit time; opportunities, subscription events, customer subscriptions, the metrics timeseries, contacts, tasks and plan group plans are now synced, and notes remain.
 
 ## Chatwoot — gaps
 
@@ -9998,12 +9998,12 @@ Today (11): `agents`, `batch_jobs`, `conversation_entries`, `conversations`, `fi
 Diffed against: <https://docs.mistral.ai/openapi.yaml>
 
 - [x] `conversation messages / history (GET /v1/conversations/{conversation_id}/messages, /history)` — the actual turns inside the conversations we already sync — without them the conversations table has no content (high)
-- [ ] `organization usage (GET /v1/admin/usage)` — token spend and consumption, the headline metric for an LLM vendor (high)
+- [ ] `organization usage (GET /v1/admin/usage)` — token spend and consumption, the headline metric for an LLM vendor (high). Skipped: the admin API needs an admin-scoped key and rejects the workspace API key this source collects.
 - [x] `observability traces and spans (POST /v1/observability/traces/search, /spans/search, GET /v1/observability/traces/{trace_id}/spans)` — per-request latency/cost/error telemetry for agent and workflow runs (high)
 - [x] `library documents (GET /v1/libraries/{library_id}/documents)` — the contents of the libraries we already sync, including processing status (high)
-- [ ] `admin users and workspaces (GET /v1/admin/users, /v1/admin/workspaces, /v1/admin/workspaces/{uuid}/users)` — lookup and membership tables resolving the user/workspace IDs stamped on jobs and conversations (high)
-- [ ] `observability chat completion events (POST /v1/observability/chat-completion-events/search)` — per-completion event log for quality and cost analysis (medium)
-- [ ] `agent versions (GET /v1/agents/{agent_id}/versions)` — version history for the agents we sync, needed to attribute runs to a config (medium)
+- [ ] `admin users and workspaces (GET /v1/admin/users, /v1/admin/workspaces, /v1/admin/workspaces/{uuid}/users)` — lookup and membership tables resolving the user/workspace IDs stamped on jobs and conversations (high). Skipped: the admin API needs an admin-scoped key and rejects the workspace API key this source collects.
+- [ ] `observability chat completion events (POST /v1/observability/chat-completion-events/search)` — per-completion event log for quality and cost analysis (medium). Skipped: the current OpenAPI spec has no chat-completion-events path; traces and spans already cover the observability feed.
+- [x] `agent versions (GET /v1/agents/{agent_id}/versions)` — version history for the agents we sync, needed to attribute runs to a config (medium). Added as `agent_versions` (fan-out over `agents`, keyed on `agent_id` + `version`).
 - [ ] `workflow runs and executions (GET /v1/workflows/runs, /v1/workflows/executions/{execution_id}/history)` — run-level state and transition history for workflows (medium)
 - [ ] `observability datasets and dataset records (GET /v1/observability/datasets, /v1/observability/datasets/{id}/records)` — eval datasets and their records (medium)
 - [ ] `admin audit logs (GET /v1/admin/audit-logs)` — org-level change and access history (medium)
