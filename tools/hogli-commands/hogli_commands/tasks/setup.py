@@ -38,6 +38,7 @@ from hogli_commands.tasks._shared import (
     print_write,
     product_entries,
     read_env,
+    routes_product,
     token_refresh_reason,
     token_step,
     write_env,
@@ -382,7 +383,10 @@ def _products_desired(current: str | None, products: str | None) -> Desired:
         return Desired(ALL_PRODUCTS, ALL_PRODUCTS_REASON, overwrite_ok=True)
     if entries == [GATEWAY_PRODUCT]:
         return Desired(ALL_PRODUCTS, f"{ALL_PRODUCTS_REASON}, not only {GATEWAY_PRODUCT}", overwrite_ok=True)
-    return Desired(current, "your explicit list, left alone (--products changes it)", notable=True)
+    if routes_product(current, GATEWAY_PRODUCT):
+        return Desired(current, "your explicit list, left alone (--products changes it)", notable=True)
+    reason = f"your explicit list, left alone, but it lacks {GATEWAY_PRODUCT} (--products '*' routes it)"
+    return Desired(current, reason, notable=True)
 
 
 def _token_desired(
