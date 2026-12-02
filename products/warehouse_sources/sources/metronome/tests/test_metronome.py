@@ -32,7 +32,14 @@ from products.warehouse_sources.sources.metronome.settings import (
 )
 from products.warehouse_sources.sources.metronome.source import MetronomeSource
 from products.warehouse_sources.sources.sdk import WorkerShuttingDownError
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    ScriptedResponse,
+    SourceDriver,
+    activate_safe_point,
+    always,
+    scripted_network,
+    source_inputs,
+)
 
 TRANSPORT = "products.warehouse_sources.sources.metronome.metronome"
 
@@ -839,6 +846,63 @@ class TestMetronomeNewFanoutTables:
         assert breakdown_query["ending_before"] == (ending_before,)
         assert breakdown_query["window_size"] == ("DAY",)
         assert [row["id"] for row in result.rows] == ["inv_1"]
+
+    def test_contract_edits_ask_once_per_contract_and_keep_the_contract(self) -> None:
+        result = _driver().run(
+            "contract_edits",
+            [
+                ScriptedResponse(json={"data": [{"id": "cust_1"}], "next_page": None}),
+                ScriptedResponse(
+                    json={
+                        "data": [
+                            {"id": "contract_1", "customer_id": "cust_1"},
+                            # Archived contracts keep their edit history.
+                            {"id": "contract_2", "customer_id": "cust_1", "archived_at": "2026-01-01T00:00:00Z"},
+                        ]
+                    }
+                ),
+                ScriptedResponse(json={"data": [{"id": "edit_1", "timestamp": "2026-01-02T00:00:00Z"}]}),
+                ScriptedResponse(json={"data": [{"id": "edit_2", "timestamp": "2026-01-03T00:00:00Z"}]}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths[2:] == ["/v2/contracts/getEditHistory"] * 2
+        # The whole history comes back in one response, so no page size or cursor is sent.
+        assert [request.json() for request in result.requests[2:]] == [
+            {"customer_id": "cust_1", "contract_id": "contract_1"},
+            {"customer_id": "cust_1", "contract_id": "contract_2"},
+        ]
+        assert result.params("limit")[2:] == [None, None]
+        assert [(row["contract_id"], row["id"]) for row in result.rows] == [
+            ("contract_1", "edit_1"),
+            ("contract_2", "edit_2"),
+        ]
+
+    def test_empty_subscription_histories_still_reach_a_safe_point(self) -> None:
+        # Each empty child request yields nothing, so without a safe point a shutting-down worker
+        # would wait for the whole sweep.
+        subscriptions = [{"id": f"sub_{index}", "quantity_management_mode": "SEAT_BASED"} for index in range(6)]
+        script = [
+            ScriptedResponse(json={"data": [{"id": "cust_1"}], "next_page": None}),
+            ScriptedResponse(
+                json={"data": [{"id": "contract_1", "customer_id": "cust_1", "subscriptions": subscriptions}]}
+            ),
+            *[ScriptedResponse(json={"data": [], "next_page": None})] * len(subscriptions),
+        ]
+        source = MetronomeSource()
+        inputs = source_inputs("subscription_seats_history")
+        with (
+            scripted_network(script) as network,
+            activate_safe_point(network.note_progress, covers_framework_checkpoints=False),
+        ):
+            response = source.source_for_pipeline(
+                source.parse_config({"api_key": "tok"}), source.get_resumable_source_manager(inputs), inputs
+            )
+            assert list(cast(Any, response.items())) == []
+
+        assert len(network.requests_log) == 2 + len(subscriptions)
+        assert network.longest_run_without_progress <= 3
 
     def test_seats_history_walks_seat_based_subscriptions_with_the_cursor_in_the_body(self) -> None:
         result = _driver().run(

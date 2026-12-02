@@ -40,6 +40,7 @@ from products.warehouse_sources.sources.sdk import (
     frozen,
     make_tracked_session,
     parse_datetime_value,
+    reach_safe_point,
     rest_api_resource,
     submit_with_context,
     validate_via_probe,
@@ -789,32 +790,43 @@ def _body_fanout_pages(client: RESTClient, config: MetronomeEndpointConfig) -> I
             parent_values = {param: parent_row.get(field) for param, field in fanout.body_params.items()}
             if not all(parent_values.values()):
                 continue
-            for body_values, copied in _child_walks(fanout, parent_row, parent_values):
-                row_values = {**body_values, **copied}
+            for walk in _child_walks(fanout, parent_row, parent_values):
+                row_values = {**walk.body, **walk.copied}
                 for page in client.paginate(
                     config.path,
                     method=config.method,
                     params=_list_params(config),
-                    json={**_list_body(config), **body_values},
+                    json={**_list_body(config), **walk.body},
                     data_selector=config.data_selector,
                     data_selector_required=config.data_selector_required,
                     paginator=_paginator_for(config),
                 ):
                     if page:
                         yield [_shape_fanout_row(config, row, row_values) for row in page]
+                # Many children return no rows, and each page above is yielded as it arrives, so
+                # nothing is held here. This lets a shutting-down worker hand the walk off.
+                reach_safe_point()
+
+
+@frozen
+class _ChildWalk:
+    # The params bound into the child's request body, also copied onto its rows.
+    body: dict[str, Any]
+    # Parent item fields copied onto the child's rows only.
+    copied: dict[str, Any]
 
 
 def _child_walks(
     fanout: BodyFanoutConfig, parent_row: dict[str, Any], parent_values: dict[str, Any]
-) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
-    """The body params of each child walk under one parent row, and the fields copied onto its rows.
+) -> Iterator[_ChildWalk]:
+    """Each child walk under one parent row.
 
     Without `parent_items` there is one walk per parent row. With it there is one walk per item of
     the parent's list that passes the filter and carries every body param.
     """
     items_config = fanout.parent_items
     if items_config is None:
-        yield parent_values, {}
+        yield _ChildWalk(body=parent_values, copied={})
         return
     for item in parent_row.get(items_config.field) or ():
         if not isinstance(item, dict):
@@ -827,7 +839,7 @@ def _child_walks(
         if not all(item_values.values()):
             continue
         copied = {name: item[name] for name in items_config.copy_fields if item.get(name) is not None}
-        yield {**parent_values, **item_values}, copied
+        yield _ChildWalk(body={**parent_values, **item_values}, copied=copied)
 
 
 def _make_source_response(
