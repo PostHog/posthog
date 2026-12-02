@@ -5,6 +5,7 @@ import path from 'node:path'
 import { KAFKA_PERSON, KAFKA_PERSON_DISTINCT_ID, KAFKA_PERSON_MERGE_EVENTS } from '~/common/config/kafka-topics'
 import { parseJSON } from '~/common/utils/json-parse'
 
+import { assertTestDatabaseName } from './database-guard'
 import { ensureKafkaTopics } from './kafka'
 import { ServiceProcess } from './service-process'
 
@@ -36,6 +37,8 @@ export async function startPersonhogTestStack(options: {
     personsDatabaseUrl: string
     kafkaHosts: string
 }): Promise<PersonhogTestStack> {
+    // The publisher takes every team's pending rows from this database and deletes them once sent.
+    assertTestDatabaseName(new URL(options.personsDatabaseUrl).pathname.slice(1), 'personhog test stack')
     if (!existsSync(HARNESS_BINARY)) {
         throw new Error(`${HARNESS_BINARY} is missing; build the personhog services and personhog-test-harness first`)
     }
