@@ -810,9 +810,7 @@ def _body_fanout_pages(client: RESTClient, config: MetronomeEndpointConfig) -> I
 
 @frozen
 class _ChildWalk:
-    # The params bound into the child's request body, also copied onto its rows.
     body: dict[str, Any]
-    # Parent item fields copied onto the child's rows only.
     copied: dict[str, Any]
 
 

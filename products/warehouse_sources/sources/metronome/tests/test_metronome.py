@@ -868,7 +868,6 @@ class TestMetronomeNewFanoutTables:
 
         assert result.raised is None
         assert result.paths[2:] == ["/v2/contracts/getEditHistory"] * 2
-        # The whole history comes back in one response, so no page size or cursor is sent.
         assert [request.json() for request in result.requests[2:]] == [
             {"customer_id": "cust_1", "contract_id": "contract_1"},
             {"customer_id": "cust_1", "contract_id": "contract_2"},
@@ -880,8 +879,6 @@ class TestMetronomeNewFanoutTables:
         ]
 
     def test_empty_subscription_histories_still_reach_a_safe_point(self) -> None:
-        # Each empty child request yields nothing, so without a safe point a shutting-down worker
-        # would wait for the whole sweep.
         subscriptions = [{"id": f"sub_{index}", "quantity_management_mode": "SEAT_BASED"} for index in range(6)]
         script = [
             ScriptedResponse(json={"data": [{"id": "cust_1"}], "next_page": None}),
