@@ -39,7 +39,6 @@ from products.messaging.backend.facade.contracts import EmailStatsInterval
 from products.messaging.backend.models.email_status_sql import EMAIL_STATUS_DATA_TABLE, EMAIL_STATUS_EVENTS_DATA_TABLE
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
-from products.messaging.backend.services.message_templates import TRANSACTIONAL_EMAIL_API_FLAG
 from products.messaging.backend.services.transactional_email_log import MAX_RESULTS_RECIPIENTS, _bucket_starts
 from products.workflows.backend.facade.team_extension import TeamWorkflowsConfig
 from products.workflows.backend.facade.testing import create_workflow_for_test
@@ -507,30 +506,20 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
 
     @parameterized.expand(
         [
-            ("a_token_without_workflow_access", ["person:read"], True, None, None),
-            ("a_token_with_it", ["person:read", "hog_flow:read"], True, None, True),
-            ("a_project_without_the_log", ["person:read", "hog_flow:read"], False, None, None),
-            ("a_member_denied_workflows_who_made_this_one", ["person:read", "hog_flow:read"], True, "none", None),
-            ("a_member_denied_workflows_but_granted_this_one", ["person:read", "hog_flow:read"], True, "viewer", True),
-            (
-                "a_self_hosted_project_with_only_the_flag_persisted",
-                ["person:read", "hog_flow:read"],
-                False,
-                None,
-                None,
-                True,
-            ),
+            ("a_token_without_workflow_access", ["person:read"], None, None),
+            ("a_token_with_it", ["person:read", "hog_flow:read"], None, True),
+            ("a_member_denied_workflows_who_made_this_one", ["person:read", "hog_flow:read"], "none", None),
+            ("a_member_denied_workflows_but_granted_this_one", ["person:read", "hog_flow:read"], "viewer", True),
         ]
     )
     def test_a_persons_emails_say_what_the_log_keeps_only_to_a_reader_of_the_log(
-        self, _flag, _name, scopes, log_enabled, access_to_this_workflow, expected, persisted=False
+        self, _flag, _name, scopes, access_to_this_workflow, expected
     ):
         own_workflow = create_workflow_for_test(team_id=self.team.id, name="Mine", created_by_id=self.user.id).id
         message_id = self._send(10, "jane@example.com", [("sent", 1, "")], workflow_id=own_workflow)
         url = self._record_person_emails({"a send": (10, message_id, own_workflow)})
         key = generate_random_token_personal()
         PersonalAPIKey.objects.create(label="scoped", user=self.user, secure_value=hash_key_value(key), scopes=scopes)
-        _flag.return_value = log_enabled
         if access_to_this_workflow is not None:
             self._deny_member("hog_flow")
         if access_to_this_workflow == "viewer":
@@ -542,9 +531,8 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
                 organization_member_id=self.organization_membership.id,
             )
 
-        with override_settings(PERSISTED_FEATURE_FLAGS=[TRANSACTIONAL_EMAIL_API_FLAG] if persisted else []):
-            response = self.client.get(url, headers={"authorization": f"Bearer {key}"})
-            detail = self.client.get(self._url(f"{message_id}/"), headers={"authorization": f"Bearer {key}"})
+        response = self.client.get(url, headers={"authorization": f"Bearer {key}"})
+        detail = self.client.get(self._url(f"{message_id}/"), headers={"authorization": f"Bearer {key}"})
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert [row["in_transactional_email_log"] for row in response.json()] == [expected]

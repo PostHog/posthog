@@ -13,8 +13,6 @@ from typing import Any, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-import posthoganalytics
-
 from posthog.schema import HogQLQueryModifiers
 
 from posthog.hogql import ast
@@ -61,7 +59,6 @@ from products.messaging.backend.models.email_status_sql import (
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
 from products.messaging.backend.services.code_emails import code_emails_by_workflow
-from products.messaging.backend.services.message_templates import TRANSACTIONAL_EMAIL_API_FLAG
 from products.messaging.backend.services.transactional_email_status import message_created_at, messages_created_at
 from products.workflows.backend.facade.api import is_email_workflow_run_link_tag_enabled
 from products.workflows.backend.facade.contracts import WorkflowViewAccess
@@ -400,21 +397,6 @@ def get_transactional_email(
             opens=not any(opens_off for *_, opens_off, _ in events),
             clicks=not any(clicks_off for *_, clicks_off in events),
         ),
-    )
-
-
-def transactional_email_log_enabled(team: Team) -> bool:
-    """Whether the project's log pages open, which they do only behind the transactional email API flag."""
-    # The log's endpoints ignore PERSISTED_FEATURE_FLAGS, so this check must too, or a self-hosted list offers a page
-    # that answers 404.
-    return bool(
-        posthoganalytics.feature_enabled(
-            TRANSACTIONAL_EMAIL_API_FLAG,
-            str(team.uuid),
-            groups={"organization": str(team.organization_id)},
-            group_properties={"organization": {"id": str(team.organization_id)}},
-            send_feature_flag_events=False,
-        )
     )
 
 
