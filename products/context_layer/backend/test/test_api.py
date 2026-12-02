@@ -1415,3 +1415,25 @@ class TestSelectionThrottleAPI(NonAtomicAPIBaseTest):
                 assert limited.json()["reason"] == "rate_limited"
             assert model.call_count == 1
             source.assert_not_called()
+
+
+@parameterized.expand(
+    [
+        ("free_slug", set(), "projects/7/spaces/growth.md", "growth"),
+        ("taken_slug", {"projects/7/spaces/growth.md"}, "projects/7/spaces/growth-abcd1234.md", "growth"),
+        (
+            "taken_slug_and_fallback",
+            {"projects/7/spaces/growth.md", "projects/7/spaces/growth-abcd1234.md"},
+            "projects/7/spaces/abcd1234-0000-0000-0000-000000000000.md",
+            "growth",
+        ),
+        (
+            "instruction_name_with_taken_fallback",
+            {"projects/7/spaces/claude-abcd1234.md"},
+            "projects/7/spaces/abcd1234-0000-0000-0000-000000000000.md",
+            "claude",
+        ),
+    ]
+)
+def test_unique_channel_path_never_reuses_a_taken_path(_name: str, taken: set[str], expected: str, name: str) -> None:
+    assert enablement._unique_channel_path(7, name, "abcd1234-0000-0000-0000-000000000000", taken) == expected

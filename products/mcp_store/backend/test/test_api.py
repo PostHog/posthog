@@ -1252,6 +1252,8 @@ class TestMCPGatewayWriteScopeAPI(APIBaseTest):
         [
             ("read_token_logging_change", "project:read", "logging/setLevel", False),
             ("read_token_resource_read", "project:read", "resources/read", True),
+            ("read_token_initialized_notification", "project:read", "notifications/initialized", True),
+            ("read_token_custom_notification", "project:read", "notifications/custom/write", False),
             ("write_token_logging_change", "project:read project:write", "logging/setLevel", True),
         ]
     )

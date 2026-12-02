@@ -203,12 +203,7 @@ def proposed_channel_page_path(organization_id: uuid.UUID | str, channel_id: uui
         raise PageNotFoundError(f"no channel {channel_id} in this organization")
     team_id, name = details
     taken = set(get_tree(organization_id).paths)
-    path = _unique_channel_path(team_id, name, str(channel_id), taken)
-    if path in taken:
-        # Both the slug and its short-suffixed form belong to other channels'
-        # pages; the full channel id is unique by construction.
-        path = f"projects/{team_id}/spaces/{channel_id}.md"
-    return path
+    return _unique_channel_path(team_id, name, str(channel_id), taken)
 
 
 def slack_channel_page_path(team_id: int, slack_channel_id: str) -> str:

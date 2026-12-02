@@ -275,7 +275,17 @@ _CONTENT_READ_METHODS = frozenset(
         "resources/templates/list",
     }
 )
-_BORROWER_METHODS = frozenset({"initialize", "ping", "tools/list"})
+_BORROWER_METHODS = frozenset(
+    {
+        "initialize",
+        "ping",
+        "tools/list",
+        "notifications/initialized",
+        "notifications/cancelled",
+        "notifications/progress",
+        "notifications/roots/list_changed",
+    }
+)
 
 
 def _method(item: Any) -> str:
@@ -309,7 +319,7 @@ def _audit_safe_uri(uri: Any) -> Any:
 
 def _borrower_may_send(item: Any) -> bool:
     method = _method(item)
-    if method in _BORROWER_METHODS or method.startswith("notifications/"):
+    if method in _BORROWER_METHODS:
         return True
     # MCP Apps render their views from ui:// resources, which hold no data of the owner's.
     uri = _content_read_params(item).get("uri")
@@ -318,7 +328,7 @@ def _borrower_may_send(item: Any) -> bool:
 
 def _read_only_may_send(item: Any) -> bool:
     method = _method(item)
-    return method in _BORROWER_METHODS or method in _CONTENT_READ_METHODS or method.startswith("notifications/")
+    return method in _BORROWER_METHODS or method in _CONTENT_READ_METHODS
 
 
 def _non_tool_verdicts(

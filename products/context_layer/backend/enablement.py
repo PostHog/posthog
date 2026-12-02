@@ -192,6 +192,8 @@ def _unique_channel_path(team_id: int, name: str, channel_id: str, taken: set[st
     path = f"projects/{team_id}/spaces/{slug}.md"
     if path in taken or store.is_instruction_file_path(path):
         path = f"projects/{team_id}/spaces/{slug}-{channel_id[:8]}.md"
+    if path in taken:
+        path = f"projects/{team_id}/spaces/{channel_id}.md"
     return path
 
 

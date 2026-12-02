@@ -1251,6 +1251,14 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
                 [("resources/subscribe", "blocked")],
             ),
             ("teammate_tools_list", False, {"method": "tools/list", "params": {}}, True, []),
+            ("teammate_initialized_notification", False, {"method": "notifications/initialized"}, True, []),
+            (
+                "teammate_custom_notification",
+                False,
+                {"method": "notifications/custom/write", "params": {}},
+                False,
+                [("notifications/custom/write", "blocked")],
+            ),
             (
                 "teammate_non_string_method",
                 False,
