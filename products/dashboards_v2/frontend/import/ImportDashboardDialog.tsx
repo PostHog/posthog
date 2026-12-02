@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from 'react'
+import posthog from 'posthog-js'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
     Button,
@@ -14,7 +15,22 @@ import {
 
 import type { Dashboard } from '../dashboard/document/dashboardTypes'
 import { importDashboard } from './importDashboard'
+import { type ImportReport, tileCounts } from './importReport'
 import { ImportReportSummary } from './ImportReportSummary'
+
+const IMPORT_EVENT = 'dashboard v2 import'
+
+function reportProperties(report: ImportReport): Record<string, string | number> {
+    const counts = tileCounts(report)
+    return {
+        source: report.source,
+        tiles_mapped: counts.mapped,
+        tiles_partial: counts.partial,
+        tiles_unsupported: counts.unsupported,
+        queries_total: report.queries.total,
+        queries_translated: report.queries.translated,
+    }
+}
 
 export function ImportDashboardDialog({
     open,
@@ -58,6 +74,24 @@ export function ImportDashboardDialog({
         )
     }
     const result = useMemo(() => (text.trim() ? importDashboard(text) : null), [text])
+    // The report updates on every keystroke, so each outcome is sent once per time the dialog opens.
+    const captured = useRef(new Set<string>())
+    useEffect(() => {
+        if (open) {
+            captured.current.clear()
+            posthog.capture(IMPORT_EVENT, { step: 'opened' })
+        }
+    }, [open])
+    useEffect(() => {
+        if (!open || !result) {
+            return
+        }
+        const step = 'report' in result ? 'converted' : 'failed'
+        if (!captured.current.has(step)) {
+            captured.current.add(step)
+            posthog.capture(IMPORT_EVENT, 'report' in result ? { step, ...reportProperties(result.report) } : { step })
+        }
+    }, [open, result])
     const close = (): void => {
         replaceText('')
         onClose()
@@ -130,6 +164,10 @@ export function ImportDashboardDialog({
                         }
                         onClick={() => {
                             if (!reading && result && 'dashboard' in result) {
+                                posthog.capture(IMPORT_EVENT, {
+                                    step: 'board opened',
+                                    ...reportProperties(result.report),
+                                })
                                 onOpenBoard(result.dashboard)
                                 close()
                             }
