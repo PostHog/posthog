@@ -1,5 +1,5 @@
 import { useActions, useValues } from 'kea'
-import { memo, useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 
 import {
     IconArrowUpRight,
@@ -31,7 +31,7 @@ import { urls } from 'scenes/urls'
 import type { CISignalsSyncStatusEnumApi } from 'products/engineering_analytics/frontend/generated/api.schemas'
 
 import { issueFilterCount } from '../../errorTrackingIssueFilters'
-import { isExternalSignalSource } from '../../externalSignalSources'
+import { ExternalSignalSource, isExternalSignalSource } from '../../externalSignalSources'
 import { signalTeamConfigLogic } from '../../logics/signalTeamConfigLogic'
 import { SourceFilterCatalogState, sourceFilterCatalogLogic } from '../../logics/sourceFilterCatalogLogic'
 import { sourceSteeringIsSet } from '../../logics/sourceSteeringModalLogic'
@@ -904,10 +904,12 @@ export function AgentsRoster(): JSX.Element {
     const { catalogStateFor } = useValues(sourceFilterCatalogLogic)
     const { loadFilterCatalogs } = useActions(sourceFilterCatalogLogic)
     const [expressionFilterTarget, setExpressionFilterTarget] = useState<{
-        config: SignalSourceConfig
+        source: ExternalSignalSource
         label: string
+        /** Null while the open waits for the filter fields or a config save or reload. */
+        config: SignalSourceConfig | null
     } | null>(null)
-    const expressionFilterCatalogState = expressionFilterTarget
+    const expressionFilterCatalogState = expressionFilterTarget?.config
         ? catalogStateFor(expressionFilterTarget.config.source_product, expressionFilterTarget.config.source_type)
         : null
 
@@ -1050,6 +1052,29 @@ export function AgentsRoster(): JSX.Element {
         ]
     )
 
+    // The editor diffs its teams and filter against the row it opens with, so it waits for any
+    // save or reload in flight that can replace that row. Otherwise an unchanged-looking team
+    // selection is left out of the save and the newer teams stay active.
+    const openableFilterConfig = useCallback(
+        (source: ExternalSignalSource): SignalSourceConfig | null => {
+            const { config, loading } = externalSourceStates[source]
+            if (!config || config.id.startsWith('new_') || loading || sourceConfigsLoading) {
+                return null
+            }
+            return catalogStateFor(config.source_product, config.source_type).status === 'ready' ? config : null
+        },
+        [externalSourceStates, sourceConfigsLoading, catalogStateFor]
+    )
+
+    useEffect(() => {
+        if (expressionFilterTarget && !expressionFilterTarget.config) {
+            const config = openableFilterConfig(expressionFilterTarget.source)
+            if (config) {
+                setExpressionFilterTarget({ ...expressionFilterTarget, config })
+            }
+        }
+    }, [expressionFilterTarget, openableFilterConfig])
+
     // Without the source list every switch reads off and every data-import source reads as never
     // connected, so a click would try to create a row that may already exist. Hold the switches
     // until the list is in.
@@ -1173,7 +1198,8 @@ export function AgentsRoster(): JSX.Element {
             const steeringConfigs = agent.steerable ? persistedConfigs(state.steeringConfigs) : null
             const errorTrackingConfigs =
                 agent.source === 'error_tracking' ? persistedConfigs(state.steeringConfigs) : null
-            const filterConfig = isExternalSignalSource(agent.source) ? externalSourceStates[agent.source].config : null
+            const externalSource = isExternalSignalSource(agent.source) ? agent.source : null
+            const filterConfig = externalSource ? externalSourceStates[externalSource].config : null
             // Optimistic `new_` rows have nothing to save a filter on until the reload lands.
             const catalogState =
                 filterConfig && !filterConfig.id.startsWith('new_')
@@ -1182,17 +1208,20 @@ export function AgentsRoster(): JSX.Element {
             // The filter editor holds the Linear teams once its fields load, so the teams get no button of their own.
             const teamsInEditor = agent.source === 'linear' && catalogState?.status === 'ready'
             const expressionFilter: SourceExpressionFilter | undefined =
-                filterConfig && catalogState && catalogState.status !== 'unavailable'
+                externalSource && filterConfig && catalogState && catalogState.status !== 'unavailable'
                     ? {
                           catalogState: catalogState.status,
                           isSet:
                               sourceFilterIsSet(filterConfig.config) ||
                               (teamsInEditor && linearTeamIdsFromConfig(filterConfig.config).length > 0),
                           summary: teamsInEditor ? linearTeamsSummary(filterConfig) : undefined,
-                          opening:
-                              catalogState.status === 'loading' &&
-                              expressionFilterTarget?.config.id === filterConfig.id,
-                          onOpen: () => setExpressionFilterTarget({ config: filterConfig, label: agent.label }),
+                          opening: expressionFilterTarget?.source === externalSource && !expressionFilterTarget.config,
+                          onOpen: () =>
+                              setExpressionFilterTarget({
+                                  source: externalSource,
+                                  label: agent.label,
+                                  config: openableFilterConfig(externalSource),
+                              }),
                           onRetry: () => {
                               // Otherwise a click queued before the failure pops the editor open once the retry lands.
                               setExpressionFilterTarget(null)
@@ -1268,6 +1297,7 @@ export function AgentsRoster(): JSX.Element {
             catalogStateFor,
             loadFilterCatalogs,
             expressionFilterTarget,
+            openableFilterConfig,
         ]
     )
 
@@ -1335,7 +1365,7 @@ export function AgentsRoster(): JSX.Element {
                     onClose={() => setIssueFiltersConfigs(null)}
                 />
             )}
-            {expressionFilterTarget && expressionFilterCatalogState?.status === 'ready' && (
+            {expressionFilterTarget?.config && expressionFilterCatalogState?.status === 'ready' && (
                 <SourceFilterModal
                     key={expressionFilterTarget.config.id}
                     sourceConfig={expressionFilterTarget.config}
