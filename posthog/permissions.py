@@ -934,12 +934,14 @@ def credential_admits_team(request: Request | None, team_id: int, organization_i
     return not scoped_teams or team_id in scoped_teams
 
 
-def organization_refuses_personal_api_key(request: Request, organization: Organization) -> bool:
+def organization_refuses_human_member_api_key(request: Request, organization: Organization) -> bool:
     """Whether `organization` bars the request's personal API key: it turned off personal API keys for
-    members and the user is not an admin. Credentials other than personal API keys are never barred."""
+    human members and the user is not an admin. Service accounts and other credential types are exempt."""
     if not isinstance(
         get_authenticator_user_credential(getattr(request, "successful_authenticator", None)), PersonalAPIKey
     ):
+        return False
+    if cast(User, request.user).is_service_account:
         return False
     if not organization.is_feature_available(AvailableFeature.ORGANIZATION_SECURITY_SETTINGS):
         return False
@@ -1237,7 +1239,7 @@ class APIScopePermission(ScopeBasePermission):
                 # Indicates this is not an organization scoped view
                 pass
 
-    def _check_organization_personal_api_key_restrictions(self, request, view) -> None:
+    def _check_organization_personal_api_key_restrictions(self, request: Request, view: APIView) -> None:
         """
         Check if the organization being accessed allows personal API keys.
         Admins can always use personal API keys regardless of the organization setting.
@@ -1253,7 +1255,7 @@ class APIScopePermission(ScopeBasePermission):
             # Indicates this is not an organization scoped view
             return
 
-        if organization_refuses_personal_api_key(request, org):
+        if organization_refuses_human_member_api_key(request, org):
             raise PermissionDenied(
                 f"Organization '{org.name}' does not allow using personal API keys. "
                 f"Contact an admin to enable personal API keys for this organization."
