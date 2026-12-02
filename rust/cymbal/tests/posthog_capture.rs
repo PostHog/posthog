@@ -79,10 +79,7 @@ async fn pipeline_failure_is_captured_as_posthog_exception(db: PgPool) {
         )
         .await
         .unwrap();
-    assert_eq!(
-        response.status(),
-        reqwest::StatusCode::INTERNAL_SERVER_ERROR
-    );
+    assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
 
     // The capture is fire-and-forget, and the SDK only buffers it: one event
     // never reaches `flush_at`, so delivery would otherwise wait on the 5s

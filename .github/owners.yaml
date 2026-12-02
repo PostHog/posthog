@@ -28,6 +28,8 @@ rules:
       owners: team-devex
     - match: ['/scripts/hoglint_shadow.py', '/scripts/test_hoglint_shadow.py', '/scripts/fixtures/hoglint-shadow/']
       owners: team-devex
+    - match: ['/scripts/hoglint_fact_cache.py', '/scripts/test_hoglint_fact_cache.py']
+      owners: team-devex
     - match: ['/scripts/verify-storybook-new-stories.sh', '/scripts/verify-storybook-new-stories.test.mjs']
       owners: team-devex
     - match: '/scripts/storybook-sequencer.test.js'
@@ -66,6 +68,13 @@ rules:
           - team-error-tracking
           - team-self-driving
           - team-surfaces
+          - team-replay
+          - team-billing
+          - team-experiments
+          - team-analytics-platform
+          - team-data-modeling
+          - team-managed-warehouse
+          - team-agent-infrastructure
     - match: '/workflows/cd-llm-analytics-image.yml'
       owners: [team-devex, team-ai-observability]
     - match:

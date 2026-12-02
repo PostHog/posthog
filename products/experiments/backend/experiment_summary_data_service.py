@@ -132,11 +132,13 @@ class ExperimentSummaryDataService:
 
         # First, fetch the experiment (required to build queries)
         @database_sync_to_async(thread_sensitive=settings.TEST)
-        def fetch_experiment():
+        def fetch_experiment() -> Experiment:
             return (
-                Experiment.objects.select_related("feature_flag", "holdout", "team")
+                Experiment.objects.for_team(team_id)
+                .not_deleted()
+                .select_related("feature_flag", "holdout", "team")
                 .prefetch_related("experimenttosavedmetric_set__saved_metric")
-                .get(id=experiment_id, team_id=team_id, deleted=False)
+                .get(id=experiment_id)
             )
 
         try:

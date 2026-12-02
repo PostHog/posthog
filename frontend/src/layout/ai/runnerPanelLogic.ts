@@ -10,6 +10,7 @@ export interface ActiveCreation {
     taskId?: string
     runId?: string
     draft?: string
+    handoffRequestId?: string
 }
 
 // `panelId` is set only by an embedded instance (e.g. Max's side panel runner), which mounts this logic

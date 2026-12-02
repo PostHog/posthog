@@ -129,23 +129,27 @@ class AwsConfigSource(ResumableSource[AwsConfigSourceConfig, AwsConfigResumeConf
             name=ExternalDataSourceType.AWSCONFIG,
             category=DataWarehouseSourceCategory.ENGINEERING___MONITORING,
             label="AWS Config",
-            caption="""Sync resource configurations and their history, rules, compliance status and evaluation results, conformance packs, remediation executions, proactive evaluations, and aggregated resources from one AWS region.
+            caption="""Sync resource configurations and their history, rules and their evaluation status, rule and resource compliance, evaluation results, conformance packs, remediation configurations and executions, proactive evaluations, and aggregated resources and compliance from one AWS region.
 
 Grant these IAM permissions for the tables you want to sync:
 - `config:SelectResourceConfig`
 - `config:DescribeConfigRules`
 - `config:DescribeComplianceByConfigRule`
+- `config:DescribeComplianceByResource`
+- `config:DescribeConfigRuleEvaluationStatus`
 - `config:GetComplianceDetailsByConfigRule`
 - `config:DescribeConformancePacks`
 - `config:ListConformancePackComplianceScores`
 - `config:DescribeConfigurationAggregators` and `config:SelectAggregateResourceConfig`
+- `config:DescribeConfigurationAggregators` and `config:DescribeAggregateComplianceByConfigRules`
 - `config:SelectResourceConfig` and `config:GetResourceConfigHistory`
 - `config:DescribeConformancePacks` and `config:GetConformancePackComplianceDetails`
 - `config:DescribeConfigRules` and `config:DescribeRemediationExecutionStatus`
+- `config:DescribeConfigRules` and `config:DescribeRemediationConfigurations`
 - `config:ListResourceEvaluations`
 
 Enable an AWS Config recorder for resource inventory. The resources table contains current configurations and excludes deleted resources.
-The aggregated resources table reads every configuration aggregator in the selected region.
+The aggregated resources and aggregate rule compliance tables read every configuration aggregator in the selected region.
 The resource configuration history table reads the history of each current resource. A full refresh or a first incremental sync reads the last 90 days.
 Connect with an IAM role, or with access keys. Add a session token if you use temporary credentials, and replace them when they expire.""",
             iconPath="/static/services/aws_config.png",

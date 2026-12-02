@@ -5,6 +5,7 @@ from products.warehouse_sources.sources.aws_cost_and_usage_report.aws_cost_and_u
     DELIVERY_IN_PROGRESS,
     ERROR_PREFIX,
     MANIFEST_UNREADABLE,
+    NO_EXPORT_NAME,
     VALIDATION_ERROR_MESSAGES,
     WRONG_REGION_CODES,
     WRONG_REGION_MESSAGE,
@@ -14,9 +15,13 @@ from products.warehouse_sources.sources.aws_cost_and_usage_report.aws_cost_and_u
 )
 from products.warehouse_sources.sources.aws_cost_and_usage_report.settings import (
     AWS_SESSION_ACTIONS,
+    CARBON_EMISSIONS,
+    COST_AND_USAGE,
+    COST_OPTIMIZATION_RECOMMENDATIONS,
     ENDPOINT_DESCRIPTIONS,
     ENDPOINTS,
     INCREMENTAL_FIELDS,
+    SHOULD_SYNC_DEFAULT,
 )
 from products.warehouse_sources.sources.sdk import (
     AWS_AUTH_NON_RETRYABLE_ERRORS,
@@ -41,6 +46,22 @@ from products.warehouse_sources.sources.sdk import (
     detect,
     resolve_aws_credentials,
 )
+
+MISSING_EXPORT_NAME_MESSAGES = {
+    CARBON_EMISSIONS: "Enter the carbon emissions export name on the source to sync this table.",
+    COST_OPTIMIZATION_RECOMMENDATIONS: "Enter the cost optimization recommendations export name on the source to sync this table.",
+}
+
+
+def export_name_for(config: AwsCostAndUsageReportSourceConfig, endpoint: str) -> str | None:
+    """Each table reads its own Data Exports export, in the same bucket and under the same prefix."""
+    names = {
+        COST_AND_USAGE: config.export_name,
+        CARBON_EMISSIONS: config.carbon_emissions_export_name,
+        COST_OPTIMIZATION_RECOMMENDATIONS: config.cost_optimization_recommendations_export_name,
+    }
+    name = names[endpoint]
+    return name if name and name.strip("/ ") else None
 
 
 @SourceRegistry.register
@@ -78,6 +99,9 @@ class AwsCostAndUsageReportSource(ResumableSource[AwsCostAndUsageReportSourceCon
             **{f"{ERROR_PREFIX}: {code}": message for code, message in VALIDATION_ERROR_MESSAGES.items()},
         }
         errors.update({f"{ERROR_PREFIX}: {code}": WRONG_REGION_MESSAGE for code in WRONG_REGION_CODES})
+        errors[f"{ERROR_PREFIX}: {NO_EXPORT_NAME}"] = (
+            "A table is selected without its export name. Enter the export name on the source, or turn the table off."
+        )
         errors["Enter the first billing period as YYYY-MM"] = (
             "The first billing period on the source is not in YYYY-MM form. Fix it and retry the sync."
         )
@@ -112,7 +136,27 @@ class AwsCostAndUsageReportSource(ResumableSource[AwsCostAndUsageReportSourceCon
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names, descriptions=ENDPOINT_DESCRIPTIONS)
+        return build_endpoint_schemas(
+            ENDPOINTS,
+            INCREMENTAL_FIELDS,
+            names,
+            descriptions=ENDPOINT_DESCRIPTIONS,
+            should_sync_default=SHOULD_SYNC_DEFAULT,
+        )
+
+    def get_endpoint_permissions(
+        self,
+        config: AwsCostAndUsageReportSourceConfig,
+        team_id: int,
+        endpoints: list[str],
+        api_version: str | None = None,
+    ) -> dict[str, str | None]:
+        return {
+            endpoint: None
+            if endpoint not in MISSING_EXPORT_NAME_MESSAGES or export_name_for(config, endpoint)
+            else MISSING_EXPORT_NAME_MESSAGES[endpoint]
+            for endpoint in endpoints
+        }
 
     def validate_credentials(
         self,
@@ -121,6 +165,11 @@ class AwsCostAndUsageReportSource(ResumableSource[AwsCostAndUsageReportSourceCon
         schema_name: Optional[str] = None,
         api_version: str | None = None,
     ) -> tuple[bool, str | None]:
+        export_name = config.export_name
+        if schema_name in MISSING_EXPORT_NAME_MESSAGES:
+            export_name = export_name_for(config, schema_name) or ""
+            if not export_name:
+                return False, MISSING_EXPORT_NAME_MESSAGES[schema_name]
         try:
             credentials = resolve_aws_credentials(config.aws_auth, team_id, AWS_SESSION_ACTIONS)
         except AwsAuthError as error:
@@ -130,8 +179,9 @@ class AwsCostAndUsageReportSource(ResumableSource[AwsCostAndUsageReportSourceCon
             config.aws_region,
             config.bucket,
             config.prefix,
-            config.export_name,
+            export_name,
             config.first_billing_period,
+            endpoint=schema_name if schema_name in MISSING_EXPORT_NAME_MESSAGES else COST_AND_USAGE,
         )
 
     def source_for_pipeline(
@@ -142,6 +192,9 @@ class AwsCostAndUsageReportSource(ResumableSource[AwsCostAndUsageReportSourceCon
     ) -> SourceResponse:
         if inputs.schema_name not in ENDPOINTS:
             raise ValueError(f"Unknown AWS Cost and Usage Report table: {inputs.schema_name}")
+        export_name = export_name_for(config, inputs.schema_name)
+        if export_name is None:
+            raise ValueError(f"{ERROR_PREFIX}: {NO_EXPORT_NAME} - no export name is set for {inputs.schema_name}")
         # A reset's first attempt reads from the start. Later attempts of the run keep its progress.
         if inputs.reset_pipeline and inputs.activity_attempt == 1:
             resumable_source_manager.clear_state()
@@ -150,10 +203,11 @@ class AwsCostAndUsageReportSource(ResumableSource[AwsCostAndUsageReportSourceCon
             aws_region=config.aws_region,
             bucket=config.bucket,
             prefix=config.prefix,
-            export_name=config.export_name,
+            export_name=export_name,
             first_billing_period=config.first_billing_period,
             logger=inputs.logger,
             resumable_source_manager=resumable_source_manager,
+            endpoint=inputs.schema_name,
         )
 
     @property
@@ -166,7 +220,9 @@ class AwsCostAndUsageReportSource(ResumableSource[AwsCostAndUsageReportSourceCon
 
 Create the export in the AWS Billing console under **Data Exports**, delivered to S3 as Parquet or gzip CSV. Parquet keeps the column types of the export; gzip CSV takes them from the export's manifest. Then create an IAM user or role with `s3:ListBucket` on the bucket and `s3:GetObject` on the export's prefix. Connect with the IAM role, or paste an access key ID and secret access key.
 
-AWS rewrites a whole billing period on each delivery and restates the previous month for up to two weeks after it ends, so every sync rebuilds the table from the latest delivery of each billing period. Each sync reads every month from the first billing period on, and each read counts as synced rows, so start at the earliest month you need.""",
+AWS rewrites a whole billing period on each delivery and restates the previous month for up to two weeks after it ends, so every sync rebuilds the table from the latest delivery of each billing period. Each sync reads every month from the first billing period on, and each read counts as synced rows, so start at the earliest month you need.
+
+To also sync carbon emissions or Cost Optimization Hub recommendations, create a separate export of that table in **Data Exports**, delivered to the same bucket and S3 path prefix, and enter its name below. The carbon emissions table holds every month of the export. The recommendations table holds the latest daily snapshot.""",
             iconPath="/static/services/aws_cost_and_usage_report.png",
             docsUrl="https://posthog.com/docs/cdp/sources/aws-cost-and-usage-report",
             releaseStatus=ReleaseStatus.GA,
@@ -216,6 +272,24 @@ AWS rewrites a whole billing period on each delivery and restates the previous m
                         type=SourceFieldInputConfigType.TEXT,
                         required=True,
                         placeholder="2024-01",
+                        secret=False,
+                    ),
+                    SourceFieldInputConfig(
+                        name="carbon_emissions_export_name",
+                        sync_setting=True,
+                        label="Carbon emissions export name (optional)",
+                        type=SourceFieldInputConfigType.TEXT,
+                        required=False,
+                        placeholder="my-carbon-export",
+                        secret=False,
+                    ),
+                    SourceFieldInputConfig(
+                        name="cost_optimization_recommendations_export_name",
+                        sync_setting=True,
+                        label="Cost optimization recommendations export name (optional)",
+                        type=SourceFieldInputConfigType.TEXT,
+                        required=False,
+                        placeholder="my-recommendations-export",
                         secret=False,
                     ),
                 ],

@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Runs PostHog from /src with the settings of the hobby deploy (.env.services and docker-compose.hobby.yml).
+# The web server listens on http://localhost:8000. Logs are in /var/log/posthog.
+# The first start applies every database migration, which takes about 30 minutes.
+set -uo pipefail
+cd /src
+mkdir -p /var/log/posthog /var/run/posthog
+SERVICES="kafka personhog flags capture plugins ingestion worker web"
+
+load_env() {
+  unset DEBUG TEST
+  set -a
+  # .env.services names each service by its docker compose host name.
+  source <(sed -E "s#(@|//|=)(db|redis7|clickhouse|kafka|objectstorage)\b#\1localhost#g" /src/.env.services)
+  source /etc/posthog-app.env
+  set +a
+  export DEPLOYMENT=hobby SITE_URL=http://localhost:8000 OTEL_SDK_DISABLED=true OPT_OUT_CAPTURE=true
+  export MMDB_FILE_LOCATION=/src/share/GeoLite2-City.mmdb
+  export TEMPORAL_SECRET_KEY="$SECRET_KEY"
+  export PERSONS_DB_WRITER_URL="$DATABASE_URL" PERSONS_DB_READER_URL="$DATABASE_URL"
+  export PERSONS_DATABASE_URL="$DATABASE_URL" BEHAVIORAL_COHORTS_DATABASE_URL="$DATABASE_URL"
+  export CLICKHOUSE_LOGS_CLUSTER_HOST=localhost CLICKHOUSE_LOGS_CLUSTER_SECURE=false
+  export GRANIAN_WORKERS="${GRANIAN_WORKERS:-1}" POSTHOG_GRANIAN_PRELOAD=true WEB_CONCURRENCY="${WEB_CONCURRENCY:-1}"
+  export FEATURE_FLAGS_SERVICE_URL=http://localhost:3001 CDP_API_URL=http://localhost:6738
+  export PERSONHOG_ENABLED=true PERSONHOG_ADDR=localhost:50052
+  export CYCLOTRON_NODE_DATABASE_URL=postgres://posthog:posthog@localhost:5432/cyclotron_node
+  # The Node services. Redis takes the place of Valkey.
+  export CDP_REDIS_HOST=localhost CDP_VALKEY_HOST=localhost CDP_VALKEY_PORT=6379
+  export LOGS_REDIS_HOST=localhost LOGS_REDIS_TLS=false TRACES_REDIS_HOST=localhost TRACES_REDIS_TLS=false
+  export COOKIELESS_REDIS_HOST=localhost COOKIELESS_REDIS_PORT=6379 KAFKA_CONSUMER_FETCH_WAIT_MAX_MS=1000
+  # The Node services default each Kafka client to the compose host name kafka:9092.
+  local slot
+  for slot in KAFKA_CONSUMER CDP_INTERNAL_EVENTS_CONSUMER KAFKA_INGESTION_UPSTREAM_PRODUCER \
+      KAFKA_INGESTION_DOWNSTREAM_PRODUCER KAFKA_INGESTION_SESSIONREPLAY_PRODUCER KAFKA_MSK_CDP_INTAKE_PRODUCER \
+      KAFKA_WAREHOUSE_PRODUCER KAFKA_WARPSTREAM_CYCLOTRON_PRODUCER KAFKA_WARPSTREAM_INGESTION_PRODUCER \
+      KAFKA_WARPSTREAM_LOGS_PRODUCER KAFKA_WARPSTREAM_METRICS_PRODUCER KAFKA_PRODUCER; do
+    export "${slot}_METADATA_BROKER_LIST=localhost:9092"
+  done
+  grep -q " kafka$" /etc/hosts 2>/dev/null || echo "127.0.0.1 kafka" >> /etc/hosts 2>/dev/null || true
+}
+running() { [ -s "/var/run/posthog/$1.pid" ] && kill -0 "$(cat "/var/run/posthog/$1.pid")" 2>/dev/null; }
+answers() { curl -fs -o /dev/null --max-time 5 "$1"; }
+wait_for() {
+  local name=$1 url=$2
+  for _ in $(seq 1 "${3:-90}"); do
+    answers "$url" && return 0
+    running "$name" || break
+    sleep 2
+  done
+  echo "$name did not start. See /var/log/posthog/$name.log" >&2
+  tail -n 20 "/var/log/posthog/$name.log" >&2
+  return 1
+}
+launch() {
+  local name=$1; shift
+  running "$name" && return 0
+  setsid "$@" >> "/var/log/posthog/$name.log" 2>&1 < /dev/null &
+  echo $! > "/var/run/posthog/$name.pid"
+}
+
+start_kafka() {
+  mkdir -p /var/lib/redpanda/data /etc/redpanda
+  launch kafka /opt/redpanda/bin/rpk redpanda start --mode dev-container --smp 1 --memory 1G --reserve-memory 0M \
+      --overprovisioned --kafka-addr 127.0.0.1:9092 --advertise-kafka-addr 127.0.0.1:9092 \
+      --rpc-addr 127.0.0.1:33145 --advertise-rpc-addr 127.0.0.1:33145 --set redpanda.auto_create_topics_enabled=true
+  wait_for kafka http://127.0.0.1:9644/v1/status/ready || return 1
+  # The Node services verify their topics at start, as kafka-init does in the hobby deploy.
+  grep -vE "^[[:space:]]*(#|$)" docker/kafka/topics.txt \
+      | xargs /opt/redpanda/bin/rpk topic create --brokers 127.0.0.1:9092 -p 1 -r 1 >> /var/log/posthog/kafka.log 2>&1
+  return 0
+}
+start_personhog() {
+  launch personhog-replica env GRPC_ADDRESS=0.0.0.0:50051 PRIMARY_DATABASE_URL="$DATABASE_URL" METRICS_PORT=9100 \
+      RUST_LOG=info rust/target/debug/personhog-replica
+  launch personhog env GRPC_ADDRESS=0.0.0.0:50052 REPLICA_URL=http://localhost:50051 BACKEND_TIMEOUT_MS=5000 \
+      METRICS_PORT=9101 RUST_LOG=info rust/target/debug/personhog-router
+  wait_for personhog http://localhost:9101/_readiness
+}
+start_flags() {
+  launch flags env ADDRESS=0.0.0.0:3001 RUST_LOG=info MAXMIND_DB_PATH=/src/share/GeoLite2-City.mmdb \
+      WRITE_DATABASE_URL="$DATABASE_URL" READ_DATABASE_URL="$DATABASE_URL" \
+      PERSONS_WRITE_DATABASE_URL="$DATABASE_URL" PERSONS_READ_DATABASE_URL="$DATABASE_URL" \
+      rust/target/debug/feature-flags
+  wait_for flags http://localhost:3001/_readiness
+}
+start_capture() {
+  launch capture env ADDRESS=0.0.0.0:3000 CAPTURE_MODE=events RUST_LOG=info,rdkafka=warn \
+      KAFKA_TOPIC=events_plugin_ingestion CAPTURE_OUTPUT_ANALYTICS_MAIN_TOPIC=events_plugin_ingestion \
+      KAFKA_ERROR_TRACKING_TOPIC=ingestion-errortracking-main \
+      CAPTURE_OUTPUT_ERROR_TRACKING_TOPIC=ingestion-errortracking-main \
+      KAFKA_INGESTION_PRODUCER_METADATA_BROKER_LIST=localhost:9092 \
+      rust/target/debug/capture
+  wait_for capture http://localhost:3000/_readiness
+}
+start_plugins() {
+  # bin/migrate skips this database in a hobby deploy, and the CDP job queue needs it.
+  ./rust/bin/migrate-cyclotron-node >> /var/log/posthog/plugins.log 2>&1 || return 1
+  launch plugins node nodejs/dist/index.js
+  wait_for plugins http://localhost:6738/_health
+}
+start_ingestion() {
+  launch ingestion env PLUGIN_SERVER_MODE=ingestion-v2-combined HTTP_SERVER_PORT=6739 node nodejs/dist/index.js
+  wait_for ingestion http://localhost:6739/_health
+}
+start_worker() {
+  launch worker ./bin/docker-worker-celery --with-embedded-scheduler
+  # Celery has no health port. A worker that fails on an import exits in its first seconds.
+  for _ in $(seq 1 15); do
+    if ! running worker; then
+      echo "worker did not start. See /var/log/posthog/worker.log" >&2
+      tail -n 20 /var/log/posthog/worker.log >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+start_web() {
+  launch web ./bin/docker-server
+  wait_for web http://localhost:8000/_health 180 && echo "PostHog is ready at http://localhost:8000"
+}
+
+migrate() { posthog-test-services start && load_env && ./bin/migrate; }
+start() {
+  local wanted=" personhog web $* "
+  [ "${1:-}" = "--all" ] && wanted=" $SERVICES "
+  case "$wanted" in *" capture "*|*" plugins "*|*" ingestion "*) wanted="$wanted kafka " ;; esac
+  for name in $wanted; do
+    case " $SERVICES " in *" $name "*) ;; *) echo "unknown service: $name (services: $SERVICES)" >&2; return 2 ;; esac
+  done
+  posthog-test-services start || return 1
+  load_env
+  if ! ./bin/migrate-check > /dev/null 2>&1; then
+    echo "Applying the database migrations. Log: /var/log/posthog/migrate.log"
+    ./bin/migrate > /var/log/posthog/migrate.log 2>&1 || { tail -n 20 /var/log/posthog/migrate.log >&2; return 1; }
+  fi
+  local failed=0
+  for name in $SERVICES; do
+    case "$wanted" in *" $name "*) "start_$name" || failed=1 ;; esac
+  done
+  return "$failed"
+}
+stop() {
+  local names="web worker ingestion plugins capture flags personhog personhog-replica kafka" name pid
+  for name in $names; do
+    running "$name" && kill -TERM -- "-$(cat "/var/run/posthog/$name.pid")" 2>/dev/null
+  done
+  # A PID file that goes away before its process group exits lets the next start launch a second copy.
+  for name in $names; do
+    [ -s "/var/run/posthog/$name.pid" ] || continue
+    pid=$(cat "/var/run/posthog/$name.pid")
+    for _ in $(seq 1 30); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 1; done
+    kill -KILL -- "-$pid" 2>/dev/null
+    rm -f "/var/run/posthog/$name.pid"
+  done
+  return 0
+}
+status() {
+  for name in $SERVICES; do
+    if running "$name"; then echo "$name: up"; else echo "$name: down"; fi
+  done
+}
+# Creates a user, an organization, a project and a personal API key with bin/hobby-ci-setup-user.py.
+user() { load_env && PYTHONPATH=/src python bin/hobby-ci-setup-user.py; }
+# Runs any command with the settings of the app, for example: posthog-app run python manage.py shell
+run() { load_env && "$@"; }
+
+command=${1:-start}
+case "$command" in
+  start|stop|status|migrate|user|run) shift || true; "$command" "$@" ;;
+  *) echo "usage: posthog-app [start [--all|service...]|stop|status|migrate|user|run <command>]" >&2; exit 2 ;;
+esac

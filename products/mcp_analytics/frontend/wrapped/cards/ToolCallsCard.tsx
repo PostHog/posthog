@@ -13,12 +13,12 @@ export function ToolCallsCard({ card }: { card: MCPWrappedToolCallsCardApi }): J
         <WrappedCard cardKey="tool_calls" kicker="Agents called your tools">
             <div className="MCPWrapped__pop flex flex-wrap items-baseline gap-x-2">
                 <span
-                    className="text-6xl font-bold leading-none tabular-nums"
+                    className="text-6xl font-semibold leading-none tabular-nums"
                     title={`${card.total_calls.toLocaleString('en-US')} calls`}
                 >
                     {formatCallCount(card.total_calls)}
                 </span>
-                <span className="text-2xl font-bold">times</span>
+                <span className="text-2xl font-semibold">times</span>
             </div>
             {busiestMonth && (
                 <p className="MCPWrapped__rise m-0 text-base">

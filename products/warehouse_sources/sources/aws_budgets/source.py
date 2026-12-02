@@ -71,7 +71,7 @@ class AwsBudgetsSource(ResumableSource[AwsBudgetsSourceConfig, AwsBudgetsResumeC
             "AWS Budgets request failed: UnrecognizedClientException": "AWS rejected the access key. Please check the access key ID and secret access key, and that the key is still active.",
             "AWS Budgets request failed: SignatureDoesNotMatch": "AWS rejected the request signature. Please re-enter the secret access key.",
             "AWS Budgets request failed: ExpiredTokenException": "The AWS session token has expired. Please reconnect with fresh credentials.",
-            "AWS Budgets request failed: AccessDeniedException": "These AWS credentials are missing AWS Budgets read permissions. Grant budgets:DescribeBudgets, budgets:DescribeBudgetPerformanceHistory and budgets:DescribeNotificationsForBudget to the IAM user or role.",
+            "AWS Budgets request failed: AccessDeniedException": "These AWS credentials are missing AWS Budgets read permissions. Grant budgets:DescribeBudgets, budgets:DescribeBudgetPerformanceHistory and budgets:DescribeNotificationsForBudget to the IAM user or role. To sync budget action histories, also grant budgets:DescribeBudgetActionsForAccount and budgets:DescribeBudgetActionHistories.",
         }
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
@@ -140,7 +140,7 @@ class AwsBudgetsSource(ResumableSource[AwsBudgetsSourceConfig, AwsBudgetsResumeC
             label="AWS Budgets",
             caption="""Sync your AWS budgets, their spend history, and their alert thresholds into the PostHog Data warehouse.
 
-Create an IAM user or role with the `budgets:DescribeBudgets`, `budgets:DescribeBudgetPerformanceHistory` and `budgets:DescribeNotificationsForBudget` permissions. Connect with the IAM role, or paste an access key ID and secret access key. Add a session token too if you are using temporary credentials.
+Create an IAM user or role with the `budgets:DescribeBudgets`, `budgets:DescribeBudgetPerformanceHistory` and `budgets:DescribeNotificationsForBudget` permissions. To sync budget action histories, also grant `budgets:DescribeBudgetActionsForAccount` and `budgets:DescribeBudgetActionHistories`. Connect with the IAM role, or paste an access key ID and secret access key. Add a session token too if you are using temporary credentials.
 
 AWS Budgets is a global service, so there is no region to pick. PostHog looks up which account the credentials belong to and reads that account's budgets.""",
             iconPath="/static/services/aws_budgets.png",

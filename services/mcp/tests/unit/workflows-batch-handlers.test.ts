@@ -1,12 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { isFeatureFlagEnabled } from '@/lib/posthog/flags'
 import type { Context } from '@/tools/types'
 import { workflowsBlastRadius, workflowsRunBatch, workflowsScheduleCreate } from '@/tools/workflows/batch'
-
-vi.mock('@/lib/posthog/flags', () => ({
-    isFeatureFlagEnabled: vi.fn().mockResolvedValue(false),
-}))
 
 // Default per-team audience cap the mocked blast-radius endpoint returns unless a test overrides it.
 const DEFAULT_LIMIT = 50_000
@@ -17,6 +12,7 @@ interface RequestArgs {
     body?: Record<string, unknown>
 }
 
+const WORKFLOW_UUID = '01a23285-1d74-0000-17e9-9e6ba19527b9'
 const BATCH_FILTERS = { properties: [{ key: 'email', value: 'is_set', type: 'person' }] }
 
 /**
@@ -70,7 +66,6 @@ const scheduleCreateTool = workflowsScheduleCreate()
 describe('workflows batch handlers', () => {
     beforeEach(() => {
         vi.clearAllMocks()
-        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(false)
     })
 
     describe('workflows-blast-radius', () => {
@@ -92,7 +87,7 @@ describe('workflows batch handlers', () => {
             expect(c[1]).toMatchObject({
                 method: 'POST',
                 path: '/api/projects/1/hog_flows/user_blast_radius/',
-                body: { filters: BATCH_FILTERS, sends_email: sendsEmail, refresh: true },
+                body: { filters: BATCH_FILTERS, sends_email: sendsEmail, refresh: false },
             })
             // confirm_token must surface to the agent: it is a required workflows-run-batch input.
             expect(result).toEqual({ affected: 42, total: 100, limit: DEFAULT_LIMIT, confirm_token: 'tok-preview' })
@@ -113,6 +108,8 @@ describe('workflows batch handlers', () => {
                 variables: { plan: 'pro' },
             })
 
+            const sizeCall = calls(request).find((c) => c.path.endsWith('/user_blast_radius/'))
+            expect(sizeCall).toMatchObject({ body: { refresh: true } })
             const batchCall = calls(request).find((c) => c.path.endsWith('/batch_jobs/'))
             expect(batchCall).toMatchObject({
                 method: 'POST',
@@ -155,41 +152,26 @@ describe('workflows batch handlers', () => {
         })
 
         it.each([
-            {
-                name: 'an email workflow with the flag on for its project',
-                actions: [{ type: 'function_email' }],
-                flagOn: true,
-                pointsAtTier: true,
-            },
-            {
-                name: 'an email workflow with the flag off',
-                actions: [{ type: 'function_email' }],
-                flagOn: false,
-                pointsAtTier: false,
-            },
-            { name: 'a non-email workflow', actions: [], flagOn: true, pointsAtTier: false },
+            { name: 'an email workflow', actions: [{ type: 'function_email' }], pointsAtTier: true },
+            { name: 'a non-email workflow', actions: [], pointsAtTier: false },
         ])(
             'rejects and does not fire when the audience exceeds the per-team cap for $name',
-            async ({ actions, flagOn, pointsAtTier }) => {
-                // The flag targets the workspace, so it reads as on only when the project group is passed.
-                vi.mocked(isFeatureFlagEnabled).mockImplementation(
-                    async (_key, _distinctId, groups) => flagOn && groups?.project === 'project-uuid-1'
-                )
+            async ({ actions, pointsAtTier }) => {
                 const { context, request } = createMockContext({
                     trigger: { type: 'batch', filters: BATCH_FILTERS },
                     blastRadius: { affected: 5001, total: 1_000_000, limit: 5000 },
                     actions,
                 })
 
-                const error = await runBatchTool
-                    .handler(context, {
-                        workflow_id: 'wf-1',
-                        acknowledged_affected_count: 5001,
-                        confirm_token: 'tok-123',
-                    })
-                    .catch((e: Error) => e)
-                expect(String(error)).toMatch(/5000/)
-                expect(String(error).includes('workflows-reputation-get')).toBe(pointsAtTier)
+                const refusal = runBatchTool.handler(context, {
+                    workflow_id: WORKFLOW_UUID,
+                    acknowledged_affected_count: 5001,
+                    confirm_token: 'tok-123',
+                })
+
+                await expect(refusal).rejects.toThrow(/5000-user cap/)
+                const message = String(await refusal.catch((e: Error) => e.message))
+                expect(message.includes('Request a higher allowance')).toBe(pointsAtTier)
                 expect(calls(request).some((c) => c.path.endsWith('/batch_jobs/'))).toBe(false)
             }
         )
@@ -274,6 +256,26 @@ describe('workflows batch handlers', () => {
                 },
             })
             expect(result).toMatchObject({ id: 'sched-1' })
+        })
+
+        it('points an over-cap email schedule at the higher allowance request, without creating it', async () => {
+            const { context, request } = createMockContext({
+                trigger: { type: 'batch', filters: BATCH_FILTERS },
+                blastRadius: { affected: 5001, total: 1_000_000, limit: 5000 },
+                actions: [{ type: 'function_email' }],
+            })
+
+            const refusal = scheduleCreateTool.handler(context, {
+                workflow_id: WORKFLOW_UUID,
+                rrule: 'FREQ=DAILY;INTERVAL=1',
+                starts_at: '2026-06-01T00:00:00Z',
+                timezone: 'UTC',
+                acknowledged_affected_count: 5001,
+                confirm_token: 'tok-preview',
+            })
+
+            await expect(refusal).rejects.toThrow(/Request a higher allowance/)
+            expect(calls(request).some((c) => c.path.endsWith('/schedules/'))).toBe(false)
         })
 
         it('rejects a stale acknowledged count on a batch trigger without creating the schedule', async () => {

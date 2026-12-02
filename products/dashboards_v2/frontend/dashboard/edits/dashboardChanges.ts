@@ -91,11 +91,8 @@ export function describeChanges(before: Dashboard, after: Dashboard): string[] {
         }
     }
 
-    if (!objectsEqual(before.filters, after.filters) || before.allowFilters !== after.allowFilters) {
+    if (!objectsEqual(before.filters, after.filters) || before.showFilterBar !== after.showFilterBar) {
         changes.push('Changed the filters')
-    }
-    if (!objectsEqual(before.time, after.time)) {
-        changes.push('Changed the default time range')
     }
     return changes
 }
