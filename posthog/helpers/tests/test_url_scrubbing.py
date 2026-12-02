@@ -1,7 +1,7 @@
 import json
 import time
 import uuid
-from collections import ChainMap
+from collections import ChainMap, UserDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple, NoReturn
@@ -57,6 +57,11 @@ class _WithStructlogHook:
 
     def __structlog__(self) -> dict[str, str]:
         return {"url": "https://user:pw@example.com/a"}
+
+
+class _MappingWithStructlogHook(UserDict):
+    def __structlog__(self) -> dict[str, str]:
+        return {"note": "https://user:pw@example.com/a"}
 
 
 class _FailingType:
@@ -121,6 +126,7 @@ class TestScrubLogEvent(SimpleTestCase):
                 {"proxy-authorization": REDACTED, "accept": "text/plain"},
             ),
             ("credential_with_a_failing_type", {"token": _FailingType()}, {"token": REDACTED}),
+            ("url_key", {urlsplit("https://user:pw@example.com/a"): 1}, {"https://example.com/a": 1}),
             ("bytes_key", {b"Authorization": b"Basic ZmFrZTpmYWtl"}, {"b'Authorization'": REDACTED}),
             (
                 "values_that_hold_no_credential",
@@ -180,12 +186,18 @@ class TestScrubLogEvent(SimpleTestCase):
 
         assert (json.loads(line), value.renders) == ({"field": "<rows from https://example.com/a>"}, 1)
 
-    def test_renders_an_object_through_its_structlog_hook(self) -> None:
-        event = scrub_log_event(None, "info", {"field": _WithStructlogHook()})
+    @parameterized.expand(
+        [
+            ("object", _WithStructlogHook(), {"url": "https://example.com/a"}),
+            ("mapping", _MappingWithStructlogHook(note="fake-private-note"), {"note": "https://example.com/a"}),
+        ]
+    )
+    def test_renders_a_value_through_its_structlog_hook(self, _name: str, value: object, expected: object) -> None:
+        event = scrub_log_event(None, "info", {"field": value})
 
         line = structlog.processors.JSONRenderer()(None, "info", event)
 
-        assert json.loads(line) == {"field": {"url": "https://example.com/a"}}
+        assert json.loads(line) == {"field": expected}
 
     def test_keeps_routing_keys_and_exc_info_as_given(self) -> None:
         error = ValueError("https://user:pw@example.com/a")

@@ -147,6 +147,8 @@ def _walk_value(value: object, depth: int) -> object:
         return value
     if isinstance(value, SplitResult | ParseResult):
         return scrub_log_text(value.geturl())
+    if not isinstance(value, dict | list | tuple) and hasattr(type(value), "__structlog__"):
+        return _ScrubbedObject(value)
     if isinstance(value, Mapping):
         return {_scrub_key(key): _walk(key, item, depth + 1) for key, item in value.items()}
     if isinstance(value, list | tuple):
@@ -189,4 +191,6 @@ def _render(render: Callable[[object], str], value: object) -> str:
 def _scrub_key(key: object) -> object:
     if key is None or isinstance(key, (bool, int, float)):
         return key
+    if isinstance(key, SplitResult | ParseResult):
+        return scrub_log_text(key.geturl())
     return scrub_log_text(key if isinstance(key, str) else repr(key))
