@@ -364,23 +364,22 @@ function experimentNotice(rule: ExperimentGuidanceRule, state: ResolvedState): G
         value: (flag) => state.toolFeatureFlags?.[flag],
         payload: (flag) => state.guidanceFlagPayloads?.[flag],
     })
-    reportExposureOfServedVariant(rule.flag, state)
     if (!placement.active) {
+        if (typeof state.toolFeatureFlags?.[rule.flag] === 'string') {
+            reportExposure(rule.flag, state)
+        }
         return { ruleId: rule.id, outcome: placement.reason === 'holdout' ? 'holdout' : 'flag_off' }
     }
+    reportExposure(rule.flag, state)
     const attemptId = randomUUID()
-    return {
-        ruleId: rule.id,
-        outcome: 'shown',
-        text: rule.experiment.text({ copy: placement.copy, attemptId }),
-        attemptId,
+    const text = rule.experiment.text({ copy: placement.copy, attemptId })
+    if (!text.trim()) {
+        return { ruleId: rule.id, outcome: 'flag_off' }
     }
+    return { ruleId: rule.id, outcome: 'shown', text, attemptId }
 }
 
-function reportExposureOfServedVariant(flag: string, state: ResolvedState): void {
-    if (typeof state.toolFeatureFlags?.[flag] !== 'string') {
-        return
-    }
+function reportExposure(flag: string, state: ResolvedState): void {
     try {
         state.reportFlagExposure?.(flag)
     } catch (error) {
