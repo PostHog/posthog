@@ -55,7 +55,7 @@ class System:
     stdin: list[str] = field(default_factory=list)
     spawned: list[list[str]] = field(default_factory=list)
     killed: list[int] = field(default_factory=list)
-    responses: dict[tuple[str, bool], int] = field(default_factory=dict)
+    responses: dict[tuple[str, bool], int] = field(default_factory=lambda: {("/api/users/@me/", True): 401})
     remote: subprocess.CompletedProcess[str] = field(
         default_factory=lambda: subprocess.CompletedProcess([], 0, _REMOTE_OK, "")
     )
@@ -405,14 +405,24 @@ def test_interrupted_forward_startup_stops_the_forward(
     assert system.state() is None
 
 
-def test_up_asks_to_restart_the_stack_when_the_gate_does_not_answer(system: System) -> None:
+@pytest.mark.parametrize(
+    "responses",
+    [
+        {("/login", False): 502, ("/api/users/@me/", True): 401},
+        {("/login", False): 200, ("/api/users/@me/", True): 200},
+        {},
+        {("/api/users/@me/", True): 401, ("/mcp", False): 401},
+    ],
+)
+def test_up_publishes_nothing_until_both_gates_answer(system: System, responses: dict[tuple[str, bool], int]) -> None:
     (system.root / ".env").write_text(_LAPTOP_ENV)
-    system.responses = {("/login", False): 502}
+    system.responses = responses
 
     result = system.run("up")
 
     assert result.exit_code == 1
     assert funnel.GATE_STEP in " ".join(result.stdout.split())
+    assert system.serve == {}
 
 
 @pytest.mark.parametrize("content", ["{not json", '{"funnels": {"80": "http://127.0.0.1:1"}}', "[]"])
@@ -495,7 +505,14 @@ def _caddyfile() -> str:
 def test_gates_only_proxy_requests_that_carry_a_sandbox_token() -> None:
     gates = _caddyfile().split("http://:8011 {", 1)[1]
     lines = [line.strip() for line in gates.splitlines() if line.strip()]
-    proxy = ["header_up -Cookie", "header_up -X-Internal-Api-Secret", "flush_interval -1", "}", "}"]
+    proxy = [
+        "header_up -Cookie",
+        "header_up -X-Internal-Api-Secret",
+        "header_up -X_Internal_Api_Secret",
+        "flush_interval -1",
+        "}",
+        "}",
+    ]
 
     assert lines == [
         "@tasks-gate {",

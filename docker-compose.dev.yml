@@ -171,6 +171,7 @@ services:
                         reverse_proxy web:8000 {
                             header_up -Cookie
                             header_up -X-Internal-Api-Secret
+                            header_up -X_Internal_Api_Secret
                             flush_interval -1
                         }
                     }
@@ -179,6 +180,7 @@ services:
                         reverse_proxy web:8000 {
                             header_up -Cookie
                             header_up -X-Internal-Api-Secret
+                            header_up -X_Internal_Api_Secret
                             flush_interval -1
                         }
                     }
