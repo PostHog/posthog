@@ -10,7 +10,11 @@ import { HogFunctionType, IntegrationType } from '~/types'
 
 import type { AlertNotificationUrlInput } from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
 
-import { visionAlertsDestinationsCreate, visionAlertsDestinationsDeleteCreate } from '../generated/api'
+import {
+    visionAlertsDestinationsCreate,
+    visionAlertsDestinationsDeleteCreate,
+    visionAlertsRetrieve,
+} from '../generated/api'
 import {
     PendingVisionAlertNotification,
     VISION_ALERT_NOTIFICATION_TYPE_SLACK,
@@ -38,6 +42,7 @@ export interface scannerAlertNotificationLogicValues {
     addDisabledReason: string | undefined
     autoSavesDestinations: boolean
     destinationGroups: VisionAlertDestinationGroup[]
+    destinationIds: string[][]
     existingHogFunctions: HogFunctionType[]
     existingHogFunctionsLoading: boolean
     integrationsFailed: boolean
@@ -100,6 +105,9 @@ export interface scannerAlertNotificationLogicActions {
     removePendingNotification: (index: number) => {
         index: number
     }
+    setDestinationIds: (destinationIds: string[][]) => {
+        destinationIds: string[][]
+    }
     setPendingNotifications: (notifications: PendingVisionAlertNotification[]) => {
         notifications: PendingVisionAlertNotification[]
     }
@@ -135,7 +143,8 @@ export interface scannerAlertNotificationLogicMeta {
         ) => string | undefined
         destinationGroups: (
             existingHogFunctions: HogFunctionType[],
-            slackIntegrations: IntegrationType[] | undefined
+            slackIntegrations: IntegrationType[] | undefined,
+            destinationIds: string[][]
         ) => VisionAlertDestinationGroup[]
     }
 }
@@ -163,6 +172,7 @@ export const scannerAlertNotificationLogic = kea<scannerAlertNotificationLogicTy
         removePendingNotification: (index: number) => ({ index }),
         clearPendingNotifications: true,
         setPendingNotifications: (notifications: PendingVisionAlertNotification[]) => ({ notifications }),
+        setDestinationIds: (destinationIds: string[][]) => ({ destinationIds }),
         deleteExistingDestination: (group: VisionAlertDestinationGroup) => ({ group }),
         createPendingHogFunctions: (alertId: string) => ({ alertId }),
         setSelectedType: (selectedType: VisionAlertNotificationType) => ({ selectedType }),
@@ -181,6 +191,12 @@ export const scannerAlertNotificationLogic = kea<scannerAlertNotificationLogicTy
                 removePendingNotification: (state, { index }) => state.filter((_, i) => i !== index),
                 clearPendingNotifications: () => [],
                 setPendingNotifications: (_, { notifications }) => notifications,
+            },
+        ],
+        destinationIds: [
+            [] as string[][],
+            {
+                setDestinationIds: (_, { destinationIds }) => destinationIds,
             },
         ],
         integrationsFailed: [
@@ -218,7 +234,7 @@ export const scannerAlertNotificationLogic = kea<scannerAlertNotificationLogicTy
         ],
     }),
 
-    loaders(({ props }) => ({
+    loaders(({ props, values, actions }) => ({
         existingHogFunctions: [
             [] as HogFunctionType[],
             {
@@ -227,11 +243,18 @@ export const scannerAlertNotificationLogic = kea<scannerAlertNotificationLogicTy
                     if (!id) {
                         return []
                     }
-                    const response = await api.hogFunctions.list({
-                        types: ['internal_destination'],
-                        filter_groups: [buildVisionAlertFilterConfig(id)],
-                        full: true,
-                    })
+                    const [response, alert] = await Promise.all([
+                        api.hogFunctions.list({
+                            types: ['internal_destination'],
+                            filter_groups: [buildVisionAlertFilterConfig(id)],
+                            full: true,
+                        }),
+                        // Without the alert's list, destinations still group by URL, so its failure must not hide them.
+                        visionAlertsRetrieve(String(values.currentTeamId), id).catch(() => null),
+                    ])
+                    actions.setDestinationIds(
+                        alert?.destinations.map((destination) => destination.hog_function_ids) ?? []
+                    )
                     return response.results
                 },
             },
@@ -277,11 +300,13 @@ export const scannerAlertNotificationLogic = kea<scannerAlertNotificationLogicTy
             },
         ],
         destinationGroups: [
-            (s) => [s.existingHogFunctions, s.slackIntegrations],
+            (s) => [s.existingHogFunctions, s.slackIntegrations, s.destinationIds],
             (
                 hogFunctions: HogFunctionType[],
-                slackIntegrations: IntegrationType[] | undefined
-            ): VisionAlertDestinationGroup[] => groupVisionAlertDestinations(hogFunctions, slackIntegrations),
+                slackIntegrations: IntegrationType[] | undefined,
+                destinationIds: string[][]
+            ): VisionAlertDestinationGroup[] =>
+                groupVisionAlertDestinations(hogFunctions, slackIntegrations, destinationIds),
         ],
     }),
 

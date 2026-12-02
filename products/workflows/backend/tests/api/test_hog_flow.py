@@ -1250,6 +1250,8 @@ class TestHogFlowAPI(APIBaseTest):
         hog_flow, action = self._create_hog_flow_with_action({"template_id": "template-email", "inputs": inputs})
         action["type"] = step_type
         action["name"] = "Welcome email"
+        if step_type == "delay":
+            action["config"]["delay_duration"] = "1h"
         return hog_flow
 
     @parameterized.expand(
@@ -1260,6 +1262,7 @@ class TestHogFlowAPI(APIBaseTest):
             ("malformed_sender_id", "malformed", "function_email", "can't be found"),
             ("verified_sender_id_stored_as_text", "text_id", "function_email", "can't be found"),
             ("generic_step_running_the_email_template", "unverified", "function", "isn't verified yet"),
+            ("delay_step_with_a_leftover_email_template", "deleted", "delay", "can't be found"),
         ]
     )
     def test_going_live_refuses_an_email_sender_that_cannot_send(self, _name, case, step_type, fragment):
@@ -1291,14 +1294,18 @@ class TestHogFlowAPI(APIBaseTest):
         [
             ("rotation_replaces_an_unverified_single_sender", "rotation"),
             ("verified_sender_id_as_integral_float", "integral_float"),
+            ("no_sender_with_the_run_link_tag_on", "no_sender"),
+            ("null_rotation_next_to_a_verified_sender", "null_rotation"),
         ]
     )
-    def test_going_live_accepts_a_sender_that_can_send(self, _name, case):
+    def test_going_live_accepts_an_email_step_the_sender_check_allows(self, _name, case):
         verified = self._email_sender(verified=True)
         unverified = self._email_sender(verified=False)
         senders: dict[str, dict[str, Any]] = {
             "rotation": {"integrationId": unverified.id, "integrationIds": [verified.id]},
             "integral_float": {"integrationId": float(verified.id)},
+            "no_sender": {"integrationId": None},
+            "null_rotation": {"integrationId": verified.id, "integrationIds": None},
         }
         hog_flow = self._email_flow(senders[case])
 
@@ -3713,6 +3720,54 @@ class TestHogFlowAPI(APIBaseTest):
 
         filters = response.json()["conversion"]["events"][0]["filters"]
         assert "bytecode" not in filters, filters
+
+    def test_hog_flow_draft_with_invalid_filters_strips_client_supplied_bytecode(self):
+        def invalid_filters() -> dict:
+            return {
+                "events": [{"id": "$pageview", "name": "$pageview", "type": "events", "order": 0}],
+                "source": "not-a-valid-source",
+                "bytecode": ["_H", 1, 32, "injected"],
+            }
+
+        hog_flow = {
+            "name": "Draft with invalid filters",
+            "actions": [
+                {
+                    "id": "trigger_node",
+                    "name": "trigger_1",
+                    "type": "trigger",
+                    "config": {"type": "event", "filters": invalid_filters()},
+                },
+                {
+                    "id": "branch_node",
+                    "name": "branch",
+                    "type": "conditional_branch",
+                    "config": {"conditions": [{"filters": invalid_filters()}]},
+                },
+                {
+                    "id": "wait_node",
+                    "name": "wait",
+                    "type": "wait_until_condition",
+                    "config": {
+                        "condition": {"filters": invalid_filters()},
+                        "events": [{"filters": invalid_filters()}],
+                        "max_wait_duration": "1h",
+                    },
+                },
+            ],
+        }
+
+        response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
+        assert response.status_code == 201, response.json()
+
+        actions = {action["id"]: action for action in response.json()["actions"]}
+        stored_filters = {
+            "trigger": actions["trigger_node"]["config"]["filters"],
+            "branch": actions["branch_node"]["config"]["conditions"][0]["filters"],
+            "wait_condition": actions["wait_node"]["config"]["condition"]["filters"],
+            "wait_event": actions["wait_node"]["config"]["events"][0]["filters"],
+        }
+        assert {key: f.get("bytecode") for key, f in stored_filters.items()} == dict.fromkeys(stored_filters)
 
     def test_hog_flow_enable_disable(self):
         hog_flow, _ = self._create_hog_flow_with_action(

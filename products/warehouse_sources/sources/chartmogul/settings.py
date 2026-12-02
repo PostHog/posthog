@@ -88,6 +88,36 @@ CHARTMOGUL_ENDPOINTS: dict[str, ChartMogulEndpointConfig] = {
         path="/v1/plan_groups",
         data_key="plan_groups",
     ),
+    "plan_group_plans": ChartMogulEndpointConfig(
+        name="plan_group_plans",
+        path="/v1/plan_groups/{plan_group_uuid}/plans",
+        data_key="plans",
+        # A plan can belong to more than one plan group, so the group is part of the key.
+        primary_keys=["plan_group_uuid", "uuid"],
+        fanout=DependentEndpointConfig(
+            parent_name="plan_groups",
+            resolve_param="plan_group_uuid",
+            resolve_field="uuid",
+            include_from_parent=["uuid"],
+            parent_field_renames={"uuid": "plan_group_uuid"},
+        ),
+    ),
+    "contacts": ChartMogulEndpointConfig(
+        name="contacts",
+        path="/v1/contacts",
+        data_key="entries",
+        # Contacts carry no creation or update timestamp, and the list filters only by
+        # customer, email or source, so there is no cursor and no stable partition key.
+    ),
+    "tasks": ChartMogulEndpointConfig(
+        name="tasks",
+        path="/v1/tasks",
+        data_key="entries",
+        primary_keys=["task_uuid"],
+        partition_key="created_at",
+        # The only date filters are on `due_date`, which a user can move in either direction,
+        # so it cannot serve as an incremental cursor.
+    ),
     "invoices": ChartMogulEndpointConfig(
         name="invoices",
         path="/v1/invoices",
