@@ -8576,6 +8576,11 @@ export interface PersonalRankingApi {
     folded: PersonalRankingFoldApi[]
 }
 
+export interface SignalReportForYouCountApi {
+    /** Reports in the requesting person's own inbox: the total a list request with `view=for_you` returns. Cached for a few minutes, so it can trail the list. */
+    count: number
+}
+
 /**
  * * `passing` - Passing
  * * `failing` - Failing
@@ -9191,6 +9196,17 @@ export interface ScoutDeprecationApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -9228,6 +9244,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -13439,6 +13460,21 @@ export interface ScoutSuggestionRefreshApi {
     workflow_id: string
 }
 
+/**
+ * * `problems` - Problems and requests
+ * * `highlights` - Highlights and announcements
+ * * `unanswered_questions` - Unanswered questions
+ * * `custom` - Custom
+ */
+export type SlackScoutGoalEnumApi = (typeof SlackScoutGoalEnumApi)[keyof typeof SlackScoutGoalEnumApi]
+
+export const SlackScoutGoalEnumApi = {
+    Problems: 'problems',
+    Highlights: 'highlights',
+    UnansweredQuestions: 'unanswered_questions',
+    Custom: 'custom',
+} as const
+
 export interface SlackChannelScoutCreateApi {
     /**
      * Name shown wherever people identify this scout. The scout's skill name is generated from it.
@@ -13454,8 +13490,15 @@ export interface SlackChannelScoutCreateApi {
      * @items.maxLength 64
      */
     channel_ids: string[]
+    /** What the scout reports. 'problems': bug reports, repeated requests, and complaints. 'highlights': announcements, decisions, and changes people should know about, where one message can be a report. 'unanswered_questions': questions with no reply after 24 hours, grouped by topic. 'custom': only what `steer` describes, so `steer` is required.
+     *
+     * * `problems` - Problems and requests
+     * * `highlights` - Highlights and announcements
+     * * `unanswered_questions` - Unanswered questions
+     * * `custom` - Custom */
+    goal?: SlackScoutGoalEnumApi
     /**
-     * What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints. Ignored when `instructions` is set.
+     * What the scout looks for in the messages, in plain words. With a preset goal it narrows the goal, and blank uses the goal's default focus. Required when `goal` is 'custom' and `instructions` is blank. Ignored when `instructions` is set.
      * @maxLength 4000
      */
     steer?: string
