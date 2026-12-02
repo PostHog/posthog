@@ -61,7 +61,10 @@ export type OAuthAuthorizationFormValues = {
 }
 
 // pinned: values of the `exit` property on `oauth_setup_step_redirected`
-export type OAuthSetupStepExit = 'hog_setup' | 'github' | 'no_codebase' | 'skip'
+export type OAuthSetupStepExit = 'hog_setup' | 'github' | 'no_codebase' | 'skip' | 'timeout'
+
+// The application's own authorization request can expire while the person stays on the step.
+export const SETUP_STEP_TIMEOUT_MS = 5 * 60 * 1000
 
 // pinned: the same client properties the auth screens put on their events
 export type OAuthClientEventProperties = { oauth_client_name: string | null; oauth_client_id: string | null }
@@ -541,11 +544,23 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
             },
         ],
     }),
-    listeners(({ values, actions }) => ({
+    listeners(({ values, actions, cache }) => ({
         loadOAuthApplicationSuccess: () => {
             actions.setReauthenticationPrompt(oauthReauthenticationPrompt(values.appName))
         },
+        showSetupStep: () => {
+            cache.disposables.add(
+                () => {
+                    const timer = window.setTimeout(() => actions.leaveSetupStep('timeout'), SETUP_STEP_TIMEOUT_MS)
+                    return () => window.clearTimeout(timer)
+                },
+                'setupStepTimeout',
+                // A long GitHub install happens in another tab, so the timer has to run while this one is hidden.
+                { pauseOnPageHidden: false }
+            )
+        },
         leaveSetupStep: () => {
+            cache.disposables.dispose('setupStepTimeout')
             actions.submitOauthAuthorization()
         },
         setRedirecting: () => {

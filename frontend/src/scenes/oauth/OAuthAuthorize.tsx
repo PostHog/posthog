@@ -7,6 +7,7 @@ import { PostHogErrorBoundary } from '@posthog/react'
 
 import { OAuthScopeList } from 'lib/components/ScopeAccessRow/OAuthScopeList'
 import { upgradeModalLogic } from 'lib/components/UpgradeModal/upgradeModalLogic'
+import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonLabel } from 'lib/lemon-ui/LemonLabel/LemonLabel'
@@ -85,6 +86,22 @@ export const OAuthAuthorizeRedirecting = ({
     )
 }
 
+function SetupStepLoadFailed({ appName }: { appName: string }): JSX.Element {
+    const { leaveSetupStep } = useActions(oauthAuthorizeLogic)
+
+    useOnMountEffect(() => {
+        leaveSetupStep('skip')
+    })
+
+    return (
+        <OAuthAuthorizeError
+            title="The setup options didn't load"
+            description={`Continuing to ${appName}.`}
+            action={<Spinner />}
+        />
+    )
+}
+
 export const OAuthAuthorize = (): JSX.Element => {
     const {
         scopeGroups,
@@ -124,7 +141,6 @@ export const OAuthAuthorize = (): JSX.Element => {
         setOauthAuthorizationValue,
         setScopeAccess,
         setScopeGroupAccess,
-        leaveSetupStep,
     } = useActions(oauthAuthorizeLogic)
 
     const { isReadOnly: isImpersonationReadOnly, isImpersonated } = useValues(impersonationNoticeLogic)
@@ -232,24 +248,7 @@ export const OAuthAuthorize = (): JSX.Element => {
             <OAuthAuthorizeLayout>
                 {/* Not ChunkLoadErrorBoundary: its page reload would drop the person back on the consent form,
                     and a chunk that keeps failing would then never let them finish connecting. */}
-                <PostHogErrorBoundary
-                    fallback={
-                        <OAuthAuthorizeError
-                            title="The setup options didn't load"
-                            description={`You can still finish connecting ${appName}.`}
-                            action={
-                                <LemonButton
-                                    type="primary"
-                                    loading={isOauthAuthorizationSubmitting}
-                                    onClick={() => leaveSetupStep('skip')}
-                                    data-attr="oauth-setup-step-fallback-continue"
-                                >
-                                    {`Continue to ${appName}`}
-                                </LemonButton>
-                            }
-                        />
-                    }
-                >
+                <PostHogErrorBoundary fallback={<SetupStepLoadFailed appName={appName} />}>
                     <Suspense
                         fallback={
                             <div className="flex items-center justify-center py-12">

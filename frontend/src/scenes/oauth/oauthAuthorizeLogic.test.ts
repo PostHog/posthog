@@ -16,7 +16,7 @@ import type { MockSignature } from '~/mocks/utils'
 import { initKeaTests } from '~/test/init'
 import { AppContext } from '~/types'
 
-import { describeOAuthError, oauthAuthorizeLogic } from './oauthAuthorizeLogic'
+import { SETUP_STEP_TIMEOUT_MS, describeOAuthError, oauthAuthorizeLogic } from './oauthAuthorizeLogic'
 
 describe('oauthAuthorizeLogic', () => {
     let logic: ReturnType<typeof oauthAuthorizeLogic.build>
@@ -692,6 +692,7 @@ describe('oauthAuthorizeLogic', () => {
         })
 
         afterEach(() => {
+            jest.useRealTimers()
             jest.restoreAllMocks()
         })
 
@@ -716,6 +717,30 @@ describe('oauthAuthorizeLogic', () => {
 
             expect(grantRequests).toEqual([expect.objectContaining({ allow: true })])
         })
+
+        it.each([
+            { leftWith: null, exit: 'timeout' },
+            { leftWith: 'github' as const, exit: 'github' },
+        ])(
+            'with the step open for five minutes after leaving with $leftWith, grants access once with exit $exit',
+            async ({ leftWith, exit }) => {
+                jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
+                mountWithSetupStep(true)
+                logic.actions.submitOauthAuthorization()
+                await jest.advanceTimersByTimeAsync(0)
+                expect(logic.values.setupStepVisible).toBe(true)
+                if (leftWith) {
+                    logic.actions.leaveSetupStep(leftWith)
+                }
+
+                await jest.advanceTimersByTimeAsync(SETUP_STEP_TIMEOUT_MS)
+                jest.useRealTimers()
+                await expectLogic(logic).toFinishAllListeners()
+
+                expect(logic.values.setupStepExit).toBe(exit)
+                expect(grantRequests).toHaveLength(1)
+            }
+        )
 
         it.each([
             { name: 'after the step', enabled: true, exit: 'github' as const, reported: true },
