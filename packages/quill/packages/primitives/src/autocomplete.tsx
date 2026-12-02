@@ -80,14 +80,27 @@ const AutocompleteInput = React.forwardRef<
         showSearchIcon?: boolean
         /** Render the trailing clear button (default false). */
         showClear?: boolean
+        /**
+         * Inside a dialog the input reads as the dialog's search header by default. Pass `field` for a form
+         * field whose list opens in its own popup, so it keeps the look of the dialog's other inputs.
+         */
+        surface?: 'header' | 'field'
     }
 >(function AutocompleteInput(
-    { className, children, disabled = false, showSearchIcon = true, showClear = false, ...props },
+    {
+        className,
+        children,
+        disabled = false,
+        showSearchIcon = true,
+        showClear = false,
+        surface = 'header',
+        ...props
+    },
     ref
 ) {
     const anchorRef = React.useContext(AutocompleteAnchorContext)
     return (
-        <div data-slot="autocomplete-input-group-wrapper">
+        <div data-slot="autocomplete-input-group-wrapper" data-surface={surface}>
             <InputGroup ref={anchorRef} className={cn('w-auto', className)}>
                 {showSearchIcon && (
                     <InputGroupAddon align="inline-start">
