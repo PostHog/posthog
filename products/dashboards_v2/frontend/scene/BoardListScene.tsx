@@ -62,7 +62,7 @@ function BoardList(): JSX.Element {
                 <SceneMenuBarMenu label="File" dataAttr="dashboards-v2-menubar-file">
                     <SceneMenuBarItem
                         data-attr="dashboards-v2-menubar-new-dashboard"
-                        disabledReason={editDisabledReason ?? undefined}
+                        disabledReason={editDisabledReason ?? (creatingBoard ? 'Creating a dashboard…' : undefined)}
                         onClick={createBoard}
                     >
                         <IconPlusSmall />

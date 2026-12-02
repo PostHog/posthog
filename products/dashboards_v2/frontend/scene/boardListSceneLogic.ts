@@ -135,8 +135,19 @@ export const boardListSceneLogic = kea<boardListSceneLogicType>([
                 }, UNDO_WINDOW_MS)
             )
             lemonToast.success(`Deleted "${board.title}"`, {
+                toastId: `dashboards-v2-delete-${board.uid}`,
                 autoClose: UNDO_WINDOW_MS,
-                button: { label: 'Undo', action: () => actions.undoDeleteBoard(board) },
+                // The toast closes when the delete is sent, so Undo is never offered after it is too late.
+                pauseOnHover: false,
+                pauseOnFocusLoss: false,
+                button: {
+                    label: 'Undo',
+                    action: () => {
+                        if (cache.pendingDeletes?.has(board.uid)) {
+                            actions.undoDeleteBoard(board)
+                        }
+                    },
+                },
             })
         },
         undoDeleteBoard: ({ board }) => {
@@ -147,7 +158,7 @@ export const boardListSceneLogic = kea<boardListSceneLogicType>([
             try {
                 await dashboardV2BoardsDestroy(projectId(), board.uid)
             } catch {
-                lemonToast.error(`Could not delete "${board.title}"`)
+                lemonToast.error(`Could not delete "${board.title}"`, { capturedMessage: 'Could not delete dashboard' })
                 actions.loadBoards()
             }
         },
@@ -157,7 +168,9 @@ export const boardListSceneLogic = kea<boardListSceneLogicType>([
     beforeUnmount(({ cache }) => {
         for (const [uid, timeout] of cache.pendingDeletes ?? []) {
             clearTimeout(timeout)
-            void dashboardV2BoardsDestroy(projectId(), uid)
+            dashboardV2BoardsDestroy(projectId(), uid).catch(() =>
+                lemonToast.error('Could not delete a dashboard', { capturedMessage: 'Could not delete dashboard' })
+            )
         }
     }),
 ])
