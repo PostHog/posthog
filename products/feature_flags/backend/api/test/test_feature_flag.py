@@ -5412,9 +5412,21 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 200,
             ),
             ("resend_without_display_keys", "resend_without_display_keys", True, 200),
-            ("resend_legacy_repairing_other_group", "resend_legacy_repairing_other_group", True, 200),
+            ("resend_legacy_repairing_other_group", "resend_legacy_repairing_other_group", True, 400),
             ("restore_archived", "restore_archived", True, 400),
-            ("edit_other_group", "edit_other_group", True, 200),
+            ("edit_other_group", "edit_other_group", True, 400),
+            ("remove_other_group", "remove_other_group", True, 400),
+            ("reorder_groups", "reorder_groups", True, 400),
+            ("add_variants", "add_variants", True, 400),
+            ("enable", "enable", True, 400),
+            ("enable_resending_filters", "enable_resending_filters", True, 400),
+            ("enable_uppercase_true_resending_filters", "enable_uppercase_true_resending_filters", True, 400),
+            ("change_bucketing", "change_bucketing", True, 400),
+            ("change_bucketing_resending_filters", "change_bucketing_resending_filters", True, 400),
+            ("edit_payloads", "edit_payloads", True, 200),
+            ("disable_resending_filters", "disable_resending_filters", True, 200),
+            ("viewable_edit_other_group", "edit_other_group", False, 200),
+            ("viewable_enable", "enable", False, 200),
             ("viewable_create", "create", False, 201),
             ("viewable_edit_cohort_group", "edit_cohort_group", False, 200),
             ("viewable_restore", "restore", False, 200),
@@ -5456,7 +5468,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             is_remote_configuration=encrypted,
             deleted=save.startswith("restore"),
             archived=save == "restore_archived",
-            active=save != "restore_archived",
+            active=save != "restore_archived" and not save.startswith("enable"),
         )
         flag_url = f"{url}{flag.id}/"
 
@@ -5480,6 +5492,41 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             response = self.client.patch(flag_url, {"deleted": deleted, "filters": flag.filters}, format="json")
         elif save == "rename":
             response = self.client.patch(flag_url, {"name": "Renamed"}, format="json")
+        elif save == "remove_other_group":
+            response = self.client.patch(flag_url, {"filters": {"groups": [cohort_group]}}, format="json")
+        elif save == "reorder_groups":
+            filters = {"groups": [other_group, cohort_group]}
+            response = self.client.patch(flag_url, {"filters": filters}, format="json")
+        elif save == "add_variants":
+            filters = {
+                "groups": [cohort_group, other_group],
+                "multivariate": {"variants": [{"key": "test", "rollout_percentage": 100}]},
+            }
+            response = self.client.patch(flag_url, {"filters": filters}, format="json")
+        elif save == "enable":
+            response = self.client.patch(flag_url, {"active": True}, format="json")
+        elif save == "change_bucketing":
+            response = self.client.patch(flag_url, {"bucketing_identifier": "device_id"}, format="json")
+        elif save in (
+            "enable_resending_filters",
+            "enable_uppercase_true_resending_filters",
+            "change_bucketing_resending_filters",
+            "edit_payloads",
+            "disable_resending_filters",
+        ):
+            filters = self.client.get(flag_url).json()["filters"]
+            data: dict[str, Any] = {"filters": filters}
+            if save == "enable_resending_filters":
+                data["active"] = True
+            elif save == "enable_uppercase_true_resending_filters":
+                data["active"] = "TRUE"
+            elif save == "change_bucketing_resending_filters":
+                data["bucketing_identifier"] = "device_id"
+            elif save == "edit_payloads":
+                filters["payloads"] = {"true": '{"a": 1}'}
+            else:
+                data["active"] = False
+            response = self.client.patch(flag_url, data, format="json")
         elif save.startswith("resend"):
             filters = self.client.get(flag_url).json()["filters"]
             if save == "resend_without_display_keys":

@@ -34,6 +34,7 @@ from drf_spectacular.utils import (
 from prometheus_client import Counter
 from rest_framework import exceptions, request, serializers, status, viewsets
 from rest_framework.exceptions import ErrorDetail
+from rest_framework.fields import empty
 from rest_framework.generics import get_object_or_404
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
@@ -1369,6 +1370,40 @@ def _condition_group_key(group: Any, flag_aggregation: Any) -> str:
     return json.dumps(group, sort_keys=True, default=str)
 
 
+_BUCKETING_FIELDS = ("bucketing_identifier", "ensure_experience_continuity")
+
+_NON_MATCHING_FILTER_KEYS = frozenset({"groups", "payloads"})
+
+
+def _filters_matching_key(filters: Mapping[str, Any]) -> str:
+    """Return a key that is equal for two filters whose top-level keys, other than groups and payloads, match.
+
+    A null value counts as absent, because the evaluator reads an absent top-level key as null.
+    """
+    matching = {
+        key: value for key, value in filters.items() if key not in _NON_MATCHING_FILTER_KEYS and value is not None
+    }
+    return json.dumps(matching, sort_keys=True, default=str)
+
+
+def _distribute_condition_aggregation(filters: dict[str, Any]) -> None:
+    """Give each condition group an explicit aggregation, then derive the flag-level aggregation from the groups.
+
+    A group without `aggregation_group_type_index` takes the flag-level value, and None means person
+    aggregation. The flag-level value becomes the aggregation that every group shares, or None when the
+    groups differ, because the evaluator reads each group's own aggregation.
+    """
+    well_formed_groups = [group for group in filters.get("groups") or [] if isinstance(group, dict)]
+    flag_level_aggregation = filters.get("aggregation_group_type_index")
+    for group in well_formed_groups:
+        if "aggregation_group_type_index" not in group:
+            group["aggregation_group_type_index"] = flag_level_aggregation
+    group_aggregations = [group["aggregation_group_type_index"] for group in well_formed_groups]
+    if group_aggregations:
+        shared = all(aggregation == group_aggregations[0] for aggregation in group_aggregations)
+        filters["aggregation_group_type_index"] = group_aggregations[0] if shared else None
+
+
 def _load_condition_cohort_objects(values: Iterable[Any], project_id: int) -> dict[int, Cohort]:
     """Return the project's cohorts that the condition values name, deleted cohorts included."""
     ids = {cohort_id for cohort_id in map(_condition_cohort_id, values) if cohort_id is not None}
@@ -1867,12 +1902,13 @@ class FeatureFlagSerializer(
         # Fallback to database query if annotation is not available
         return teams_gating_replay_on_flag(feature_flag, key=feature_flag.key).exists()
 
-    def _validate_reactivated_references(self, attrs: Mapping[str, JsonValue]) -> None:
-        """Check stored references when a write turns the flag on or brings it back.
+    def _validate_stored_references(self, attrs: Mapping[str, JsonValue]) -> None:
+        """Check stored references when a write that omits filters turns the flag on, brings it back, or rebuckets it.
 
         Turning the flag on, including restoring a flag that comes back active, checks its flag
         dependencies and cohorts. Restoring a disabled flag or unarchiving a flag checks its cohorts.
-        Restoring a deleted flag also requires that the user can view each cohort it targets.
+        Turning the flag on, restoring a deleted flag, or changing its bucketing also requires that the
+        user can view each cohort it targets.
         Empty filters retain stored targeting and bypass the reference checks in _validate_filters_inner,
         so treat them as omitted.
         """
@@ -1888,16 +1924,19 @@ class FeatureFlagSerializer(
             attrs.get("deleted", self.instance.deleted) or attrs.get("archived", self.instance.archived)
         )
         restoring = self.instance.deleted and attrs.get("deleted") is False
-        if not (enabling or returning or restoring):
+        rebucketing = any(
+            field in attrs and attrs[field] != getattr(self.instance, field) for field in _BUCKETING_FIELDS
+        )
+        if not (enabling or returning or restoring or rebucketing):
             return
 
         try:
-            if attrs.get("active", self.instance.active):
+            if (enabling or returning or restoring) and attrs.get("active", self.instance.active):
                 self._validate_dependency_formats(self.instance.filters or {}, traverse=True)
             validate_stored_cohort_references(
                 self.instance,
                 self.context.get("request"),
-                require_view=restoring,
+                require_view=enabling or restoring or rebucketing,
                 allow_deleted=not (enabling or returning),
             )
         except serializers.ValidationError as exc:
@@ -1929,7 +1968,7 @@ class FeatureFlagSerializer(
         self._validate_device_bucketing_with_persist_auth(attrs)
         self._validate_encrypted_payloads_require_remote_config(attrs)
         self._validate_archived_flags_are_disabled(attrs)
-        self._validate_reactivated_references(attrs)
+        self._validate_stored_references(attrs)
         self._validate_flag_limits()
 
         # Materialize the remote-config 100% rollout default here, before the approval gate runs in
@@ -2609,24 +2648,7 @@ class FeatureFlagSerializer(
         # or persist an unnormalized aggregation index. The dict filter keeps them tolerant of
         # the malformed groups the serde guard lets through.
         well_formed_groups = [condition for condition in merged["groups"] if isinstance(condition, dict)]
-
-        # Normalize: distribute the flag-level aggregation_group_type_index to each
-        # condition set that doesn't already have one, so every condition set
-        # explicitly carries its aggregation mode (including None for person-aggregated).
-        flag_level_aggregation = merged.get("aggregation_group_type_index")
-        for condition in well_formed_groups:
-            if "aggregation_group_type_index" not in condition:
-                condition["aggregation_group_type_index"] = flag_level_aggregation
-
-        # Derive the flag-level field from condition sets for backward compatibility.
-        # If all condition sets share the same aggregation, use that; when mixed,
-        # set to None since the evaluation engine reads per-condition aggregation.
-        condition_aggregations = [c.get("aggregation_group_type_index") for c in well_formed_groups]
-        if condition_aggregations:
-            if all(a == condition_aggregations[0] for a in condition_aggregations):
-                merged["aggregation_group_type_index"] = condition_aggregations[0]
-            else:
-                merged["aggregation_group_type_index"] = None
+        _distribute_condition_aggregation(merged)
 
         # Check Early Access Feature constraint: no condition set can use group
         # aggregation if the flag is linked to an Early Access Feature.
@@ -2742,31 +2764,80 @@ class FeatureFlagSerializer(
 
         return merged
 
-    def _restores_deleted_flag(self) -> bool:
-        if self.instance is None or not self.instance.deleted or not isinstance(self.initial_data, Mapping):
-            return False
-        try:
-            return self.fields["deleted"].to_internal_value(self.initial_data.get("deleted")) is False
-        except serializers.ValidationError:
-            # The `deleted` field reports the invalid value itself.
-            return False
+    def _requested(self, field_name: str) -> Any:
+        """Return the request's value for a field as the field parses it, or `empty` when it is omitted or invalid.
 
-    def _stored_condition_group_keys(self, stored_filters: Mapping[str, Any]) -> set[str]:
-        # Incoming filters reach the comparison normalized. A flag saved before a normalization rule
-        # stores the older form, so both forms of each stored group count as unchanged. Each group is
-        # normalized on its own, because an invalid group or payload elsewhere would fail the rest.
+        The field itself reports an invalid value.
+        """
+        if not isinstance(self.initial_data, Mapping) or field_name not in self.initial_data:
+            return empty
+        try:
+            return self.fields[field_name].run_validation(self.initial_data[field_name])
+        except serializers.ValidationError:
+            return empty
+
+    def _changes_serving(self) -> bool:
+        """Return whether the request restores, enables, or rebuckets the flag, which changes who it matches."""
+        instance = self.instance
+        if instance is None:
+            return False
+        if instance.deleted and self._requested("deleted") is False:
+            return True
+        if not instance.active and self._requested("active") is True:
+            return True
+        return any(
+            (value := self._requested(field)) is not empty and value != getattr(instance, field)
+            for field in _BUCKETING_FIELDS
+        )
+
+    def _keeps_stored_matching(self, merged: Mapping[str, Any], stored_filters: Mapping[str, Any]) -> bool:
+        """Return whether `merged` matches the same people as the stored filters, with the same variants.
+
+        Incoming filters reach the comparison normalized. A flag saved before a normalization rule stores
+        the older form, so each stored part matches in its stored form or in a normalized form. The stored
+        filters are normalized whole, without groups, and one group at a time, because an invalid part
+        fails the normalization of everything it is validated with.
+        """
+        stored_groups = stored_filters.get("groups") or []
+        merged_groups = merged.get("groups") or []
+        if len(merged_groups) != len(stored_groups):
+            return False
         context = {
             FLAG_ID_CONTEXT_KEY: getattr(self.instance, "id", None),
             PRESERVE_UNKNOWN_KEYS_CONTEXT_KEY: not _all_filters_rules_are_enforced(),
         }
-        flag_aggregation = stored_filters.get("aggregation_group_type_index")
-        keys: set[str] = set()
-        for group in stored_filters.get("groups") or []:
-            keys.add(_condition_group_key(group, flag_aggregation))
-            structural = FlagConditionGroupSerializer(data=copy.deepcopy(group), context=context)
+        stored_forms: list[Mapping[str, Any]] = [stored_filters]
+        for data in (
+            {key: value for key, value in stored_filters.items() if key != "payloads"},
+            {key: value for key, value in stored_filters.items() if key not in _NON_MATCHING_FILTER_KEYS},
+        ):
+            structural = FeatureFlagFiltersSerializer(data=copy.deepcopy(data), context=context)
             if structural.is_valid():
-                keys.add(_condition_group_key(structural.validated_data, flag_aggregation))
-        return keys
+                stored_forms.append(structural.validated_data)
+        # Every write distributes the aggregation the same way before this comparison.
+        for form in list(stored_forms):
+            distributed = copy.deepcopy(dict(form))
+            _distribute_condition_aggregation(distributed)
+            stored_forms.append(distributed)
+        if _filters_matching_key(merged) not in {_filters_matching_key(form) for form in stored_forms}:
+            return False
+
+        stored_group_keys: list[set[str]] = [set() for _ in stored_groups]
+        for form in stored_forms:
+            form_groups = form.get("groups") or []
+            if len(form_groups) == len(stored_groups):
+                for keys, group in zip(stored_group_keys, form_groups):
+                    keys.add(_condition_group_key(group, form.get("aggregation_group_type_index")))
+        stored_aggregation = stored_filters.get("aggregation_group_type_index")
+        for keys, group in zip(stored_group_keys, stored_groups):
+            structural_group = FlagConditionGroupSerializer(data=copy.deepcopy(group), context=context)
+            if structural_group.is_valid():
+                keys.add(_condition_group_key(structural_group.validated_data, stored_aggregation))
+        merged_aggregation = merged.get("aggregation_group_type_index")
+        return all(
+            _condition_group_key(group, merged_aggregation) in keys
+            for group, keys in zip(merged_groups, stored_group_keys)
+        )
 
     def _validate_condition_cohorts(
         self, cohort_conditions: list[_FlagFilterProperty], merged: Mapping[str, Any], stored_filters: Mapping[str, Any]
@@ -2778,30 +2849,15 @@ class FeatureFlagSerializer(
             [located.prop.get("value") for located in cohort_conditions], self.context["project_id"]
         )
         viewable_ids = _viewable_cohort_ids(cohorts_by_id.values(), self.context.get("request"))
-        hidden_ids = cohorts_by_id.keys() - viewable_ids
-        hidden_group_indexes = {
-            located.group_index
-            for located in cohort_conditions
-            if _condition_cohort_id(located.prop.get("value")) in hidden_ids
-        }
-        # Resending a condition group that the flag already stores matches no new people, so it
-        # needs no view check. Restoring a deleted flag checks every group.
-        unchanged_group_indexes: set[int] = set()
-        if hidden_group_indexes and self.instance is not None and not self._restores_deleted_flag():
-            stored_group_keys = self._stored_condition_group_keys(stored_filters)
-            merged_groups = merged["groups"]
-            unchanged_group_indexes = {
-                index
-                for index in hidden_group_indexes
-                if _condition_group_key(merged_groups[index], merged.get("aggregation_group_type_index"))
-                in stored_group_keys
-            }
+        require_view = not (
+            cohorts_by_id.keys() - viewable_ids
+            and self.instance is not None
+            and not self._changes_serving()
+            and self._keeps_stored_matching(merged, stored_filters)
+        )
         return [
             _validate_cohort_reference(
-                located.prop.get("value"),
-                cohorts_by_id,
-                viewable_ids,
-                require_view=located.group_index not in unchanged_group_indexes,
+                located.prop.get("value"), cohorts_by_id, viewable_ids, require_view=require_view
             )
             for located in cohort_conditions
         ]
