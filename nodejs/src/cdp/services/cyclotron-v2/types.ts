@@ -65,6 +65,9 @@ export type PendingWakeEntry = {
     eventName?: string
     eventUuid?: string
     eventTimestamp?: string
+    // A second matching event, used when the first one is the run's own trigger event. Null when the
+    // matcher looked and found none; absent when the writer never looks.
+    next?: Pick<PendingWakeEntry, 'eventName' | 'eventUuid' | 'eventTimestamp'> | null
 }
 export type PendingWake = Record<string, PendingWakeEntry>
 
@@ -133,7 +136,6 @@ export interface CyclotronV2DequeuedJob {
     defer(options: { scheduledAt: Date; state?: Buffer }): Promise<void>
     cancel(): Promise<void>
     heartbeat(): Promise<void>
-    stillOwned(): Promise<boolean>
     // `cancelRequested: true` means the check-in was refused: a cancel flag landed on this
     // job (CyclotronV2Manager.cancelJobs) before the transaction took its row lock, so
     // nothing was inserted and the job is STILL HELD — the caller must dispose of it
@@ -279,6 +281,7 @@ export type CyclotronV2WorkerConfig = Pick<CyclotronV2QueueRoles, 'fairDequeueQu
     heartbeatTimeoutMs?: number
     releaseWriteHeartbeatLimitMs?: number
     releaseWriteRetry?: boolean
+    releaseWriteRetryUntilLimitTeams?: string
     includeEmptyBatches?: boolean
     boundedPolls?: boolean
     ownershipReadTimeoutMs?: number

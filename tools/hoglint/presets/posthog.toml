@@ -59,10 +59,6 @@ migrations = [
 # A third-party end reads no package, so it is no crossing.
 [conditions]
 crosses-package = "src.package != dst.package and dst.external == none"
-# A use whose import public-surface reports: a product module past its export, in another package,
-# that no allowance of public-surface lets through. model-crossings leaves it there: one rule
-# owns each coupling.
-public-surface-reports = "surface.tier == 'product' and surface.package != src.package and src.history != true and not (surface.exported or (src.wiring == 'registration' and surface.wiring == 'location') or (surface.permanent == true and src.tier == 'core'))"
 # A facade's own code, its fixtures left out.
 facade-code = "src.zone == 'facade' and src.zone != 'fixtures'"
 # A capability submodule hands out wiring and holds no body: a module the `capability` zone
@@ -162,7 +158,7 @@ set   = { package = "{product}", tier = "product", role = "feature" }
 
 # Foundation products others build on. They never depend on feature products.
 [[assign]]
-match    = ["products/access_control/**", "products/notifications/**", "products/event_definitions/**"]
+match    = ["products/access_control/**", "products/notifications/**", "products/event_definitions/**", "products/highlights/**"]
 set      = { role = "foundation" }
 override = true
 
@@ -187,7 +183,7 @@ set   = { package = "core", tier = "core" }
 
 [[assign]]
 match    = "posthog/{infra}/**"
-only     = { infra = ["egress", "ingress", "kafka_client", "personhog_client"] }
+only     = { infra = ["egress", "hogql_client", "ingress", "kafka_client", "personhog_client"] }
 set      = { package = "{infra}", zone = "infrastructure" }
 override = true
 
@@ -443,7 +439,7 @@ composition    = {}
 infrastructure = {}
 backend        = { paths = ["backend/**"] }
 facade         = { parent = "backend", paths = ["backend/facade/**"] }
-contracts      = { parent = "facade", paths = ["backend/facade/contracts.py", "backend/facade/enums.py"] }
+contracts      = { parent = "facade", paths = ["backend/facade/contracts.py", "backend/facade/enums.py", "backend/facade/types.py"] }
 # A capability submodule hands out wiring and holds no body. These names always are one; `api*.py`
 # holds the data capabilities and never is one. Both apply at the top of the facade only.
 capability     = { parent = "facade", paths = [
@@ -837,7 +833,8 @@ ways       = [
 ]
 example    = { finding = "from rest_framework import serializers  # in backend/facade/api.py", fixed = "from products.billing.backend.facade.contracts import InvoiceRow" }
 view       = "zones"
-from       = "facade-code"
+# The fixtures count too: every test that imports them would load DRF.
+from       = "src.zone == 'facade'"
 deny       = "dst.external == 'rest_framework' or dst.module startswith 'django.http' or dst.zone in ['presentation', 'api']"
 identity   = "module-pair"
 growth_key = ["dst.module", "src.package"]
@@ -1038,7 +1035,7 @@ growth_key = ["dst.module", "src.package"]
 
 [rules.model-crossings]
 primitive    = "use-shape"
-doc          = "Outside its package, a model appears only in allowed shapes: a type, a cast, value rows, a signal sender, the team-extension registry. Judged at the origin, so a re-export hides nothing. A use that came in past the export, where public-surface reports its import, is that rule's (one rule owns each coupling)."
+doc          = "Outside its package, a model appears only in allowed shapes: a type, a cast, value rows, a signal sender, the team-extension registry. Judged at the origin, so a re-export hides nothing. A use is judged however the model was imported, so a query on a model imported past the export is this rule's too."
 why          = "Outside its product, a model may appear only as a type, a cast, value rows, a signal sender or in the team-extension registry. A query or a write from outside the product depends on the tables of that product."
 ways         = [
   { safety = "care", text = "If the code reads a few values, call a facade function that returns them as values or as a contract type." },
@@ -1047,7 +1044,7 @@ ways         = [
 ]
 example      = { finding = "Invoice.objects.filter(team_id=team_id).count()  # outside the billing product", fixed = "billing_api.count_invoices(team_id)" }
 kinds        = ["reference"]
-select       = "dst.kind == 'model' and dst.tier == 'product' and crosses-package and edge.shape != none and not public-surface-reports"
+select       = "dst.kind == 'model' and dst.tier == 'product' and crosses-package and edge.shape != none"
 endpoint     = "origin"
 allow_shapes = [
   "annotation", "exception", "nested-class-attr", "_meta", "scalar-chain", "subquery", "sender",
@@ -1059,9 +1056,8 @@ requires     = ["django.uses"]
 identity     = "crossing"
 counted      = true
 growth_key   = ["dst.symbol", "edge.label", "src.package"]
-# Reports and never blocks, as public-surface does.
-report       = "advisory"
-ledger       = false
+# Blocks with a ledger, apart from public-surface: a new query or write on the tables of another
+# product is a new coupling, and a facade function of that product is the way out.
 
 [rules.get-model]
 primitive  = "edge"
@@ -1075,14 +1071,12 @@ example    = { finding = "apps.get_model(\"billing\", \"Invoice\")  # outside th
 kinds      = ["model-label"]
 select     = "edge.shape == 'get_model' and dst.tier == 'product' and crosses-package"
 contexts   = { exclude = ["test", "migration"] }
-# A label held in a variable, or one no model answers for, is an item, not a finding.
-on_unresolved = "incomplete"
+# A label held in a variable is a finding, so the existing ones sit in the ledger as debt and a new
+# one blocks like a literal label. As an unknown it would block every policy change that exposes it.
+on_unresolved = "finding"
 identity   = "crossing"
 counted    = true
 growth_key = ["dst.symbol", "edge.label", "src.package"]
-# Reports and never blocks, as public-surface does.
-report     = "advisory"
-ledger     = false
 
 [rules.reverse-accessor]
 primitive     = "edge"
@@ -1297,6 +1291,24 @@ deny       = "dst.tier == 'product' or dst.stage == 'proto-product'"
 contexts   = { exclude = ["test", "type_only"] }
 identity   = "package-pair"
 growth_key = ["src.package", "dst.package"]
+
+[rules.hogql-execution-through-client]
+primitive  = "edge"
+doc        = "Outside posthog/hogql/ and posthog/hogql_service/, production code does not use HogQLQueryExecutor or hogql_execution_override from posthog.hogql.query. Migrations are frozen history and are not judged. Not caught: execute_hogql_query through the posthog.hogql.query forwarder, which still reaches the client; a use through the module object (`query.HogQLQueryExecutor`)."
+why        = "HogQL execution goes through posthog.hogql_client, so it can move to a separate HogQL service later. Code that builds a HogQLQueryExecutor or sets hogql_execution_override runs the query in this process and never reaches the service."
+ways       = [
+  { safety = "safe", text = "If the code only runs a query, call execute_hogql_query from posthog.hogql_client.execute." },
+  { safety = "care", text = "If the code needs the generated SQL, the executor's other methods or an execution override, add that operation to posthog.hogql_client and call it there." },
+  { safety = "person", text = "If the code must stay on the executor, stop and tell the person. The owners of the HogQL service decide what the client offers." },
+]
+example    = { finding = "from posthog.hogql.query import HogQLQueryExecutor  # in products/<name>/backend/logic/", fixed = "from posthog.hogql_client.execute import execute_hogql_query" }
+kinds      = ["import"]
+contexts   = { exclude = ["test", "type_only", "migration"] }
+from       = "not (src.path startswith 'posthog/hogql/' or src.path startswith 'posthog/hogql_service/')"
+deny       = "dst.symbol in ['posthog.hogql.query.HogQLQueryExecutor', 'posthog.hogql.query.hogql_execution_override']"
+on_unresolved = "incomplete"
+identity   = "module-symbol"
+growth_key = ["dst.symbol", "src.package"]
 
 [rules.no-product-lists-in-core]
 primitive  = "edge"

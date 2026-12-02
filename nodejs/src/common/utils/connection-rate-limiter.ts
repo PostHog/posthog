@@ -18,13 +18,41 @@ const unavailableCounter = new Counter({
 // Each new connection holds one of ~55,000 NAT ports per destination IP for a while after it closes. The budget lives
 // in Redis because a per-pod budget grows with the pod count and the NAT's ports do not.
 export class ConnectionRateLimiter {
+    private queued: { key: string; cost: number; resolve: (paid: boolean | null) => void }[] = []
+    private flushing = false
+
     constructor(
         private readonly redis: RedisV2,
         private readonly options: ConnectionRateLimiterOptions
     ) {}
 
-    async tryTake(keys: string[]): Promise<boolean[]> {
-        const { perSecond, burst, redisDeadlineMs = 50 } = this.options
+    // A negative cost hands tokens back. null means Redis did not answer, so the connection goes through unpaid.
+    // The pool lets only a few calls wait for a client, so a burst of separate checks would mostly fail open. Checks
+    // share one pipeline instead, and only one pipeline is in flight: checks made meanwhile go in the next.
+    tryTake(keys: string[], cost = 1): Promise<(boolean | null)[]> {
+        return Promise.all(
+            keys.map(
+                (key) =>
+                    new Promise<boolean | null>((resolve) => {
+                        this.queued.push({ key, cost, resolve })
+                        this.scheduleFlush()
+                    })
+            )
+        )
+    }
+
+    private scheduleFlush(): void {
+        if (!this.flushing && this.queued.length > 0) {
+            this.flushing = true
+            setImmediate(() => void this.flush())
+        }
+    }
+
+    private async flush(): Promise<void> {
+        const batch = this.queued
+        this.queued = []
+        // A busy worker's event loop lags past 100ms, so a shorter deadline drops most replies that Redis sent in time.
+        const { perSecond, burst, redisDeadlineMs = 500 } = this.options
         const now = Math.round(Date.now() / 1000)
         const ttlSeconds = Math.ceil(burst / perSecond) + 60
         // failOpen does not cover a pool that cannot hand out a client in time, so that error is caught here.
@@ -32,11 +60,11 @@ export class ConnectionRateLimiter {
             .usePipeline(
                 { name: 'connection-rate-limiter', failOpen: true, deadlineMs: redisDeadlineMs },
                 (pipeline) => {
-                    for (const key of keys) {
+                    for (const { key, cost } of batch) {
                         pipeline.checkRateLimitV2(
                             `@posthog/new-connections/${key}`,
                             now,
-                            1,
+                            cost,
                             burst,
                             perSecond,
                             ttlSeconds
@@ -46,14 +74,17 @@ export class ConnectionRateLimiter {
             )
             .catch(() => null)
         // The script returns -1 when the bucket could not pay, and 0 when it paid its last token.
-        return keys.map((_, index) => {
+        batch.forEach(({ resolve }, index) => {
             const [error, result] = res?.[index] ?? [null, null]
-            if (error !== null || result === null) {
+            if (error !== null || !Array.isArray(result)) {
                 unavailableCounter.inc()
-                return true
+                resolve(null)
+                return
             }
-            return Number(result[1]) >= 0
+            resolve(Number(result[1]) >= 0)
         })
+        this.flushing = false
+        this.scheduleFlush()
     }
 }
 

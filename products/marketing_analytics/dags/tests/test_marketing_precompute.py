@@ -38,12 +38,15 @@ from products.marketing_analytics.dags.marketing_precompute import (
     SHARDS_ENV_VAR,
     TEAM_CONCURRENCY_ENV_VAR,
     WALL_CLOCK_BUDGET_ENV_VAR,
+    _empty_result,
     _recently_active_team_ids,
+    _shard_count,
+    _split_into_shards,
+    _sum_shard_results,
     _WarmCounts,
     get_selected_team_ids,
     marketing_precompute_job,
-    split_marketing_precompute_teams_op,
-    summarize_marketing_precompute_op,
+    warm_marketing_precompute_op,
     warm_selected_teams,
 )
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
@@ -189,23 +192,23 @@ class TestShardSplit:
     def test_shards_are_team_disjoint_and_cover_every_team(self, _name, shards, expected_shards):
         # A team in two shards would be warmed twice in parallel; a dropped team would stay cold.
         team_ids = [3, 4, 5, 6, 7]
-        with patch.dict(os.environ, {SELECTED_TEAM_IDS_ENV_VAR: ",".join(map(str, team_ids)), SHARDS_ENV_VAR: shards}):
-            outputs = list(split_marketing_precompute_teams_op(dagster.build_op_context()))
+        with patch.dict(os.environ, {SHARDS_ENV_VAR: shards}):
+            outputs = _split_into_shards(team_ids, _shard_count(), datetime.now(UTC))
 
         assert len(outputs) == expected_shards
-        assert sorted(tid for out in outputs for tid in out.value["team_ids"]) == team_ids
-        assert len({out.value["end"] for out in outputs}) == 1
+        assert sorted(tid for out in outputs for tid in out["team_ids"]) == team_ids
+        assert len({out["end"] for out in outputs}) == 1
 
-    def test_empty_audience_yields_no_shards(self):
+    def test_empty_audience_warms_nothing(self):
         with patch.dict(os.environ, {SELECTED_TEAM_IDS_ENV_VAR: ""}):
-            assert list(split_marketing_precompute_teams_op(dagster.build_op_context())) == []
+            assert warm_marketing_precompute_op(dagster.build_op_context()) == _empty_result()
 
     def test_summary_sums_every_shard_key(self):
         shards = [
             {"teams": 3, "conversion_teams": 2, "costs_teams": 1, "failures": 1, "deferred": 0},
             {"teams": 4, "conversion_teams": 1, "costs_teams": 0, "failures": 0, "deferred": 3},
         ]
-        total = summarize_marketing_precompute_op(dagster.build_op_context(), shards)
+        total = _sum_shard_results(shards)
         assert total == {"teams": 7, "conversion_teams": 3, "costs_teams": 1, "failures": 1, "deferred": 3}
 
 
@@ -666,16 +669,20 @@ class TestCostsWarming(APIBaseTest):
     def test_warms_costs_per_source_at_every_grain(self, _db, ensure_mock):
         # One source materializable at all 3 grains → one costs job per grain, independent of conversion goals.
         team = self._make_team("A")
+        adapter = self._fake_adapter()
+        synced_at = datetime(2026, 6, 15, 12, tzinfo=UTC)
+        adapter.cost_data_synced_at.return_value = synced_at
         with (
             patch(_FF, _flag_fn(costs=True)),
             patch(_DWT),  # team has warehouse tables → reach the factory (real emptiness tested separately)
-            patch(_FACTORY, return_value=self._fake_factory([self._fake_adapter()])),
+            patch(_FACTORY, return_value=self._fake_factory([adapter])),
             patch.dict(os.environ, {SELECTED_TEAM_IDS_ENV_VAR: f"{team.pk}"}),
         ):
             result = warm_selected_teams(dagster.build_op_context())
         assert result["costs_teams"] == 1
         tables = _tables(ensure_mock)
         assert tables == [LazyComputationTable.MARKETING_COSTS_PREAGGREGATED] * len(COST_MATERIALIZATION_GRAINS)
+        assert {call.kwargs["ttl_seconds"].source_changed_at for call in ensure_mock.call_args_list} == {synced_at}
 
     @patch(_ENSURE, new_callable=_ready_mock)
     @patch(_SINGLE_CHUNK, _BIG_CHUNK)

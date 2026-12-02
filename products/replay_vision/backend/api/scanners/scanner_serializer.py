@@ -28,14 +28,18 @@ from products.authorization.backend.facade.contracts import Subject
 from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.billing import observation_credits_for_model, projected_monthly_credits
-from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE
+from products.replay_vision.backend.consent import require_ai_consent
+from products.replay_vision.backend.core.scanners.stored_config import parse_experiment_config
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
     ScannerDisabledReason,
     ScannerModel,
     ScannerProvider,
     ScannerType,
-    config_experiment_scope,
+)
+from products.replay_vision.backend.models.replay_scanner_sweep_state import (
+    ReplayScannerSweepState,
+    load_sweep_state_or_default,
 )
 from products.replay_vision.backend.models.vision_alert import VisionAlertConfiguration
 from products.replay_vision.backend.prompt_questions import question_fields_for_save, scanner_question
@@ -64,6 +68,7 @@ from products.replay_vision.backend.scanner_dashboard import (
     live_dashboard_ids,
     scanners_ready_for_dashboard,
 )
+from products.replay_vision.backend.scanner_lifecycle import scanner_lifecycle_properties
 from products.replay_vision.backend.scope.experiment import ExperimentScope
 from products.replay_vision.backend.scope.flag import scope_api_enabled
 from products.replay_vision.backend.scope.load import experiment_id_of, scope_for
@@ -157,7 +162,9 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         allow_null=True,
         help_text=(
             "Which sessions the scanner watches beyond its filters, and the label it gives each "
-            "one. Null watches every session the filters match. Set null to remove the scope."
+            "one. Null on a scanner that has no scope watches every session the filters match. A "
+            "stored scope can be narrowed or widened but not removed, because its experiment is "
+            "fixed after creation; make a new scanner to watch every session instead."
         ),
     )
     scope_summary = serializers.SerializerMethodField(
@@ -295,11 +302,13 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         help_text="Increments on every config-changing save. Observations snapshot this value.",
     )
     estimated_monthly_observations = serializers.IntegerField(
+        source="sweep_state.estimated_monthly_observations",
         read_only=True,
         allow_null=True,
         help_text="Latest projected observations/month for this scanner. Null until first computed.",
     )
     estimated_at = serializers.DateTimeField(
+        source="sweep_state.estimated_at",
         read_only=True,
         allow_null=True,
         help_text=(
@@ -390,8 +399,19 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         ),
     )
     last_swept_at = serializers.DateTimeField(
+        source="sweep_state.last_swept_at",
         read_only=True,
         help_text="Watermark for the scanner's last scheduled fire. Mirrors Temporal schedule state for recovery.",
+    )
+    filter_error = serializers.CharField(
+        source="sweep_state.filter_error",
+        read_only=True,
+        allow_null=True,
+        style={"base_template": "textarea.html"},
+        help_text=(
+            "Why the scanner's recording filter cannot run, from the last sweep or estimate that tried it. "
+            "Cleared when the filter changes or a sweep runs it."
+        ),
     )
     created_by = UserBasicSerializer(
         read_only=True,
@@ -481,7 +501,9 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
 
     @extend_schema_field(serializers.IntegerField(allow_null=True))
     def get_estimated_monthly_credits(self, scanner: ReplayScanner) -> int | None:
-        return projected_monthly_credits(scanner.model, scanner.estimated_monthly_observations, scanner.credit_limit)
+        return projected_monthly_credits(
+            scanner.model, scanner.sweep_state.estimated_monthly_observations, scanner.credit_limit
+        )
 
     def _page_scanners(self) -> list[ReplayScanner] | None:
         """The list page's scanners, or None when serializing a single scanner."""
@@ -542,8 +564,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
     @extend_schema_field(serializers.IntegerField())
     def get_sweep_throttle_factor(self, scanner: ReplayScanner) -> int:
         return current_sweep_throttle_factor(
-            scanner.fast_read_bytes_by_hour,
-            scanner.sweep_read_bytes_by_hour,
+            scanner.sweep_state.fast_read_bytes_by_hour,
+            scanner.sweep_state.sweep_read_bytes_by_hour,
             scanner.sweep_throttle_factor_override,
             datetime.now(UTC),
         )
@@ -556,11 +578,11 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             SweepCadenceInputs(
                 created_at=scanner.created_at,
                 updated_at=scanner.updated_at,
-                last_found_candidates_at=scanner.last_found_candidates_at,
-                sweep_paused_until=scanner.sweep_paused_until,
+                last_found_candidates_at=scanner.sweep_state.last_found_candidates_at,
+                sweep_paused_until=scanner.sweep_state.sweep_paused_until,
                 # The stored factor, not the live one, so the interval shown is the one the schedule runs at.
                 throttle_factor=scheduled_sweep_throttle_factor(
-                    scanner.sweep_throttle_factor, scanner.sweep_throttle_factor_override
+                    scanner.sweep_state.sweep_throttle_factor, scanner.sweep_throttle_factor_override
                 ),
                 has_enabled_alert=scanner.id in self._page_alerting_scanner_ids(scanner),
             ),
@@ -646,11 +668,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         take_over = attrs.pop("take_over_as_creator", False)
         if self.instance is None or self.instance.enabled or not attrs.get("enabled"):
             return
-        if not self.context["get_team"]().organization.is_ai_data_processing_approved:
-            raise serializers.ValidationError(
-                "Your organization needs to allow AI analysis before you can turn on a Replay Vision scanner.",
-                code=AI_CONSENT_REQUIRED_CODE,
-            )
+        require_ai_consent(self.context["get_team"]().id, "turn on a Replay Vision scanner")
         if not creator_can_scan(self.instance):
             if not take_over:
                 raise serializers.ValidationError(
@@ -732,7 +750,11 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         the scope model treats as immutable.
         """
         self._refuse_a_legacy_write_that_moves_the_scope(attrs)
-        if "scope" not in attrs or attrs["scope"] is None:
+        self._refuse_clearing_the_store_a_scope_mirrors(attrs)
+        if "scope" not in attrs:
+            return
+        if attrs["scope"] is None:
+            self._refuse_clearing_a_stored_scope()
             return
         scope = attrs["scope"]
         self._refuse_a_new_scope_that_names_no_variant(scope)
@@ -768,6 +790,52 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             raise serializers.ValidationError(
                 {"scope": "A scanner's experiment is fixed after creation. Make a new scanner instead."}
             )
+
+    def _refuse_clearing_a_stored_scope(self) -> None:
+        """Hold the experiment fixed across a clear, not only across an edit.
+
+        The immutability check below compares a written scope against the stored one, so it has
+        nothing to compare after a clear. Allowing one would let two writes do what a single
+        retarget cannot: `scope: null`, then a scope naming another experiment. The scanner's
+        earlier observations stay, and a later per-variant readout counts them under the new
+        experiment, which is the comparison the fixed-experiment rule exists to protect.
+
+        Nothing offers clearing a scope: the editor narrows or widens one, and a scanner that
+        should watch every session is a new scanner without one.
+        """
+        if self.instance is None or not isinstance(self.instance.scope, dict):
+            return
+        raise serializers.ValidationError({"scope": "A scanner's scope cannot be removed. Make a new scanner instead."})
+
+    def _refuse_clearing_the_store_a_scope_mirrors(self, attrs: dict[str, Any]) -> None:
+        """Refuse a legacy clear that would take the scope with it.
+
+        Clearing `experiment_targeting` on a row whose scope the mirror derived from it makes
+        `save()` derive None and write it, so the scope goes too. That is the same removal
+        `_refuse_clearing_a_stored_scope` refuses, reached through the older store: empty it, and
+        the fixed-experiment check has nothing left to compare, so the next write may name another
+        experiment. The scanner's earlier observations stay, and a per-variant readout then counts
+        them under the experiment they were never scanned for.
+        """
+        if self.instance is None or "experiment_targeting" not in attrs or attrs["experiment_targeting"]:
+            return
+        if not isinstance(self.instance.experiment_targeting, dict):
+            return
+        if not isinstance(self.instance.scope, dict):
+            return
+        # Only under the flag. With it off a scope cannot be written, so there is no scope edit to
+        # protect and clearing the older store is the ordinary way to stop watching an experiment.
+        get_team = self.context.get("get_team")
+        if get_team is None or not scope_api_enabled(get_team(), acting_user(self.context)):
+            return
+        raise serializers.ValidationError(
+            {
+                "experiment_targeting": (
+                    "A scanner's experiment is fixed after creation, and clearing this would remove "
+                    "its scope. Make a new scanner instead."
+                )
+            }
+        )
 
     def _refuse_a_new_scope_that_names_no_variant(self, scope: dict[str, Any]) -> None:
         """Keep the variant-less shape to the rows that already carry it.
@@ -939,7 +1007,10 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         team = self.context["get_team"]()
         config = attrs.get("scanner_config", getattr(self.instance, "scanner_config", None)) or {}
         enabled = attrs.get("enabled", self.instance.enabled if self.instance is not None else True)
-        if self.instance is not None and config_experiment_scope(config) == self.instance.experiment_scope():
+        if (
+            self.instance is not None
+            and parse_experiment_config(config).experiment_scope() == self.instance.experiment_scope()
+        ):
             # Unchanged scope (the restore already required experiment access on updates): the
             # linkage was checked when the scope was written. Only the launch can have moved since.
             experiment_id = config.get("experiment_id")
@@ -1041,6 +1112,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         return query
 
     def to_representation(self, instance: ReplayScanner) -> dict[str, Any]:
+        # One scanner without its sweep-state row must not fail the whole list.
+        load_sweep_state_or_default(instance)
         data = super().to_representation(instance)
         # `is not None` (not falsy) so empty-dict queries still revalidate against future schema changes.
         if data.get("query") is not None:
@@ -1139,11 +1212,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
     def create(self, validated_data: dict[str, Any]) -> ReplayScanner:
         team = self.context["get_team"]()
         user = acting_user(self.context)
-        if not team.organization.is_ai_data_processing_approved:
-            raise serializers.ValidationError(
-                "Your organization needs to allow AI analysis before you can create a Replay Vision scanner.",
-                code=AI_CONSENT_REQUIRED_CODE,
-            )
+        require_ai_consent(team.id, "create a Replay Vision scanner")
         # Tags become TaggedItem rows below, not a scanner column.
         tags = validated_data.pop("tags", None)
         # Telemetry only, so it must not reach the model constructor.
@@ -1173,7 +1242,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             # scanners turn out better. It names the calling surface when the caller is not the app,
             # since only the UI knows how the form was filled.
             {
-                **lifecycle.scanner_lifecycle_properties(scanner),
+                **scanner_lifecycle_properties(scanner),
                 "creation_method": _reported_creation_method(self.context, creation_method),
                 "entry_point": _reported_entry_point(self.context, entry_point),
             },
@@ -1225,13 +1294,12 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 self._reraise_unique_name_violation(e)
         if limit_changed:
             # A changed limit starts a fresh notification cycle: reaching the new limit is news.
-            # Targeted update because the model save deliberately never writes this sweep-owned column.
-            ReplayScanner.objects.filter(pk=scanner.pk).update(limit_notified_period_start=None)
-            scanner.limit_notified_period_start = None
+            ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(limit_notified_period_start=None)
         # Model save clears `estimated_at` when volume inputs change. Re-enables only refresh inline when
         # the background refresher has fallen behind, so a stale number never enters the quota sum.
-        needs_refresh = scanner.estimated_at is None or (
-            scanner.enabled and not was_enabled and timezone.now() - scanner.estimated_at >= ESTIMATE_STALE_AFTER
+        estimated_at = scanner.sweep_state.estimated_at
+        needs_refresh = estimated_at is None or (
+            scanner.enabled and not was_enabled and timezone.now() - estimated_at >= ESTIMATE_STALE_AFTER
         )
         if needs_refresh:
             lifecycle._refresh_estimate_fail_soft(scanner)
@@ -1245,7 +1313,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             report_user_action(
                 user,
                 "replay_vision_scanner_enabled" if scanner.enabled else "replay_vision_scanner_disabled",
-                lifecycle.scanner_lifecycle_properties(scanner),
+                scanner_lifecycle_properties(scanner),
                 team=team,
                 **source_kwargs,
             )
@@ -1255,7 +1323,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 user,
                 "replay_vision_scanner_edited",
                 {
-                    **lifecycle.scanner_lifecycle_properties(scanner),
+                    **scanner_lifecycle_properties(scanner),
                     "edited_fields": changed_fields,
                     # Applying a recommendation edits the scanner too, and reports itself as such.
                     "edit_source": "manual",

@@ -19,7 +19,15 @@ tools:
         title: Read business knowledge document context
         description: >
             Returns a window of content chunks from a business knowledge document, centered around a specific ordinal.
-            Use after searching knowledge to get more surrounding context for a specific result.
+            Use after searching knowledge to get more surrounding context for a specific result. Pass the search
+            result's document_id as id and its ordinal as around_ordinal.
+        param_overrides:
+            id:
+                aliases:
+                    - document_id
+            around_ordinal:
+                aliases:
+                    - ordinal
         feature_flag: product-business-knowledge
     business-knowledge-documents-search:
         operation: business_knowledge_documents_search_list
@@ -33,15 +41,15 @@ tools:
         title: Search business knowledge
         description: >
             Hybrid (semantic + full-text) search over the project's business knowledge base. Returns ranked chunks with
-            document_id and ordinal — pass these to the document-window tool to drill down into surrounding context. Use
-            for a question about the user's own company: its product, internal terms, policies, decisions, or internal
-            docs. Do not use it to answer a question from project data, or for how PostHog works unless PostHog is the
-            user's own company; use docs-search for PostHog. Each chunk has matched_by and similarity. Rely on chunks
-            where matched_by is both or semantic. A result with only keyword and context chunks shares words with the
-            query and may not answer it: read it before you use it, and say the knowledge base does not cover the
-            question when it does not. Results are reranked for relevance by default; pass rerank=false for a faster
-            search in fused rank order. Pass library_id to search one library, and pass that same id to repository
-            search and file read. Omit library_id to search every ready source.
+            document_id and ordinal. To drill down into surrounding context, pass them to the document-window tool as id
+            and around_ordinal. Use for a question about the user's own company: its product, internal terms, policies,
+            decisions, or internal docs. Do not use it to answer a question from project data, or for how PostHog works
+            unless PostHog is the user's own company; use docs-search for PostHog. Each chunk has matched_by and
+            similarity. Rely on chunks where matched_by is both or semantic. A result with only keyword and context
+            chunks shares words with the query and may not answer it: read it before you use it, and say the knowledge
+            base does not cover the question when it does not. Results are reranked for relevance by default; pass
+            rerank=false for a faster search in fused rank order. Pass library_id to search one library, and pass that
+            same id to repository search and file read. Omit library_id to search every ready source.
         param_overrides:
             rerank:
                 description: >
@@ -155,7 +163,8 @@ tools:
             description says the repository holds a handbook or docs, search that repository for those words and read
             the file. Does not search inside file contents and does not call GitHub code search. Pass library_id to
             search repositories in that library, using the same id as document search and file read. Omit library_id to
-            search every selected repository.
+            search every selected repository. An empty repositories list in the response means no repository is selected
+            for this project: do not retry, and answer from other sources.
         feature_flag: product-business-knowledge
     business-knowledge-sources-list:
         operation: business_knowledge_sources_list

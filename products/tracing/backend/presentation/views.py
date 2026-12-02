@@ -47,6 +47,7 @@ from posthog.api.documentation import _FallbackSerializer
 from posthog.api.mixins import PydanticModelMixin, ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.clickhouse.query_tagging import Feature, tag_queries
+from posthog.clickhouse.traces.stored_traces import find_stored_trace_id
 from posthog.errors import CHQueryErrorTooManyBytes
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
@@ -78,7 +79,7 @@ from ..facade.api import (
     summarize_trace,
 )
 from ..facade.enums import ServiceHealthStatus
-from ..has_spans_query_runner import find_stored_trace_id, team_has_spans
+from ..has_spans_query_runner import team_has_spans
 from ..logic import (
     _ROW_LIMIT,
     DEFAULT_AGGREGATION_ROW_LIMIT,

@@ -19,7 +19,8 @@ export function PinToggleButton({
 }): JSX.Element {
     const label = pinned ? 'Unpin from sidebar' : 'Pin to sidebar'
     return (
-        <Tooltip>
+        // The tooltip takes no pointer, so it never covers the row above while the pointer moves to it.
+        <Tooltip disableHoverablePopup>
             <TooltipTrigger
                 delay={0}
                 render={
