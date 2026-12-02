@@ -240,7 +240,11 @@ def build_plan(
 
     example_values = env_file.values(example)
     rows = [_row(parsed, key, want, example_values.get(key, [])) for key, want in desired.items()]
-    unsafe = [row for row in rows if row.new is not None and not env_file.is_safe_value(row.new)]
+    unsafe = [
+        row
+        for row in rows
+        if row.action not in NO_CHANGE_ACTIONS and row.new is not None and not env_file.is_safe_value(row.new)
+    ]
     for row in unsafe:
         remaining[f"unsafe:{row.key}"] = (
             f"Set {row.key} in {row.file} by hand: it holds characters hogli does not write unquoted."
@@ -286,12 +290,10 @@ def _disable_rows(parsed: Mapping[str, Mapping[str, list[str]]]) -> list[Row]:
     rows: list[Row] = []
     for file in (ENV, ENV_LOCAL):
         for key in LEGACY_KEYS:
-            if key not in parsed[file]:
-                continue
-            value = parsed[file][key][-1]
-            reason = disable_reason(key, value)
+            values = parsed[file].get(key, [])
+            reason = next((reason for value in values if (reason := disable_reason(key, value)) is not None), None)
             if reason is not None:
-                rows.append(Row(key, file, value, None, "disable", reason))
+                rows.append(Row(key, file, values[-1], None, "disable", reason))
     return rows
 
 

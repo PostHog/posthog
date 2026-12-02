@@ -106,6 +106,12 @@ def _plan(sandbox: Sandbox, *, funnel_host: str | None = None) -> dict[tuple[str
         ("", "SANDBOX_PROVIDER=modal\n", "SANDBOX_PROVIDER", (".env.local", "update", True)),
         ("SANDBOX_PROVIDER=docker\n", "SANDBOX_PROVIDER=modal\n", "SANDBOX_PROVIDER", (".env", "update", False)),
         ("SANDBOX_AI_GATEWAY_PRODUCTS=slack_app\n", "", "SANDBOX_AI_GATEWAY_PRODUCTS", (".env", "update", False)),
+        (
+            "SANDBOX_AI_GATEWAY_PRODUCTS=posthog_code, slack_app\n",
+            "",
+            "SANDBOX_AI_GATEWAY_PRODUCTS",
+            (".env", "keep", False),
+        ),
         ("", "SANDBOX_API_URL=https://old.ngrok.app\n", "SANDBOX_API_URL", (".env.local", "update", True)),
         ("SANDBOX_AI_GATEWAY_DEV_TOKEN=phe_expired\n", "", "SANDBOX_AI_GATEWAY_DEV_TOKEN", (".env", "update", False)),
         ("SANDBOX_AI_GATEWAY_DEV_TOKEN=sk-other\n", "", "SANDBOX_AI_GATEWAY_DEV_TOKEN", (".env", "update", True)),
@@ -115,6 +121,13 @@ def _plan(sandbox: Sandbox, *, funnel_host: str | None = None) -> dict[tuple[str
             "SANDBOX_AI_GATEWAY_WORKER_URL=http://host.docker.internal:3308\n",
             "SANDBOX_AI_GATEWAY_WORKER_URL",
             (".env.local", "disable", False),
+        ),
+        (
+            "SANDBOX_AI_GATEWAY_WORKER_URL=http://localhost:3308\n"
+            "SANDBOX_AI_GATEWAY_WORKER_URL=https://gateway.internal.example.com\n",
+            "",
+            "SANDBOX_AI_GATEWAY_WORKER_URL",
+            (".env", "disable", False),
         ),
     ],
 )
