@@ -10,7 +10,6 @@ interface MathSettingsInputProps {
     disabled?: boolean
 }
 
-/** The input for math types that need settings beyond the math type itself, such as a custom percentile's value. */
 export function MathSettingsInput({
     math,
     settings,

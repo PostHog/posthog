@@ -19,12 +19,10 @@ export function customPercentileName(percentile: number | null | undefined): str
     return `${percentile}${getOrdinalSuffix(percentile)} percentile`
 }
 
-/** Settings that some math types need beyond the math type itself. */
 export interface MathSettingsValues {
     math_percentile?: number
 }
 
-/** Whether the math type needs settings beyond the math type itself, and so an input for them. */
 export function hasMathSettings(math: string | null | undefined): boolean {
     return isCustomPercentileMath(math)
 }
