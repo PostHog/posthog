@@ -14039,3 +14039,34 @@ def get_agent_egress_registration(
         lease_expires_at=registration.lease_expires_at,
         revoked=registration.revoked,
     )
+
+
+def run_dev_task(
+    *,
+    prompt: str,
+    repo: str | None,
+    user_email: str | None,
+    team_id: int | None,
+    wait: bool,
+    timeout_seconds: int,
+    emit: Callable[[dict[str, Any]], None],
+) -> bool:
+    from products.tasks.backend.logic.services import dev_task_run  # noqa: PLC0415
+
+    return dev_task_run.run_dev_task(
+        prompt=prompt,
+        repo=repo,
+        user_email=user_email,
+        team_id=team_id,
+        wait=wait,
+        timeout_seconds=timeout_seconds,
+        emit=emit,
+    )
+
+
+def show_dev_task_run_logs(
+    *, run_id: str, follow: bool, timeout_seconds: int, emit: Callable[[dict[str, Any]], None]
+) -> bool:
+    from products.tasks.backend.logic.services import dev_task_run  # noqa: PLC0415
+
+    return dev_task_run.show_dev_task_run_logs(run_id=run_id, follow=follow, timeout_seconds=timeout_seconds, emit=emit)
