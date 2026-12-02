@@ -17,7 +17,11 @@ import dateutil.parser
 from parameterized import parameterized
 from rest_framework import status
 
-from posthog.api.event_definition import create_event_definitions_count_sql, create_event_definitions_sql
+from posthog.api.event_definition import (
+    DEFINITION_USAGE_SECTION_FLAG,
+    create_event_definitions_count_sql,
+    create_event_definitions_sql,
+)
 from posthog.api.test.test_organization import create_organization
 from posthog.api.test.test_team import create_team
 from posthog.api.test.test_user import create_user
@@ -382,6 +386,7 @@ class TestEventDefinitionAPI(APIBaseTest):
             patch.object(definition_search, "PROJECT_SCAN_MAX_DEFINITIONS", 2),
             patch.object(definition_search, "NAME_ORDER_MIN_DEFINITIONS", name_order_min),
             patch("posthog.api.event_definition.LARGE_PROJECT_COUNT_CAP", 3),
+            usage_section_flag(True),
         ):
             response = self.client.get(f"/api/projects/@current/event_definitions/{query_string}")
 
@@ -1168,11 +1173,14 @@ class TestEventDefinitionQueryUsage(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("most_queried", "-query_usage", ["b", "c", "a", "d"]),
-            ("least_queried", "query_usage", ["a", "d", "c", "b"]),
+            ("most_queried", "-query_usage", True, ["b", "c", "a", "d"]),
+            ("least_queried", "query_usage", True, ["a", "d", "c", "b"]),
+            ("ignored_without_the_flag", "-query_usage", False, ["a", "b", "c", "d"]),
         ]
     )
-    def test_orders_by_query_usage_across_pages(self, _name: str, ordering: str, expected: list[str]) -> None:
+    def test_orders_by_query_usage_across_pages(
+        self, _name: str, ordering: str, flag_on: bool, expected: list[str]
+    ) -> None:
         for name in ("a", "b", "c", "d"):
             EventDefinition.objects.create(team=self.team, name=name)
         for name, count in (("b", 5), ("c", 1)):
@@ -1185,7 +1193,8 @@ class TestEventDefinitionQueryUsage(ClickhouseTestMixin, APIBaseTest):
             )
         url = f"/api/projects/{self.team.pk}/event_definitions/"
 
-        pages = [self.client.get(url, {"ordering": ordering, "limit": 2, "offset": offset}) for offset in (0, 2)]
+        with usage_section_flag(flag_on):
+            pages = [self.client.get(url, {"ordering": ordering, "limit": 2, "offset": offset}) for offset in (0, 2)]
 
         assert [row["name"] for page in pages for row in page.json()["results"]] == expected
 
@@ -1205,6 +1214,7 @@ class TestEventDefinitionQueryUsage(ClickhouseTestMixin, APIBaseTest):
         with (
             patch.object(definition_search, "PROJECT_SCAN_MAX_DEFINITIONS", 2),
             patch("posthog.api.event_definition.LARGE_PROJECT_COUNT_CAP", 3),
+            usage_section_flag(True),
         ):
             pages = [
                 self.client.get(url, {"ordering": "query_usage", "limit": 2, "offset": offset}).json()
@@ -1263,6 +1273,13 @@ class EventFixture:
     distinct_id: str
     timestamp: datetime
     properties: dict[str, Any]
+
+
+def usage_section_flag(enabled: bool):
+    return patch(
+        "posthog.api.event_definition.posthoganalytics.feature_enabled",
+        side_effect=lambda key, *args, **kwargs: enabled and key == DEFINITION_USAGE_SECTION_FLAG,
+    )
 
 
 def capture_event(event: EventFixture):

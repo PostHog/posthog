@@ -526,6 +526,8 @@ class GeneratedGolangDefinitionsSerializer(GeneratedDefinitionsSerializer):
 
 
 BULK_HIDE_FLAG = "event-definitions-bulk-hide"
+# Gates the query usage sort and the `only_stale` filter on the list, as it gates their controls in the web app.
+DEFINITION_USAGE_SECTION_FLAG = "definition-usage-section"
 
 
 class BulkHideBurstRateThrottle(PersonalApiKeyOrUserRateThrottle):
@@ -590,6 +592,9 @@ class EventDefinitionViewSet(
         exclude_stale = self.request.GET.get("exclude_stale", "false").lower() == "true"
         only_stale = self.request.GET.get("only_stale", "false").lower() == "true"
         usage_ordering = self._requested_usage_ordering()
+        if (only_stale or usage_ordering is not None) and not self._definition_usage_section_enabled():
+            # Without the flag the list answers as it did before these parameters existed, which ignored them.
+            only_stale, usage_ordering = False, None
         verified_param = self.request.GET.get("verified") if EE_AVAILABLE else None
         names = [name for value in self.request.query_params.getlist("names") for name in value.split(",") if name]
         tags_list = self._tags_filter_from_request()
@@ -1128,6 +1133,24 @@ class EventDefinitionViewSet(
                 groups={"organization": organization_id, "project": str(team.id)},
                 group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.id)}},
                 only_evaluate_locally=False,
+                send_feature_flag_events=False,
+            )
+        )
+
+    def _definition_usage_section_enabled(self) -> bool:
+        user = self.request.user
+        if not isinstance(user, User):
+            return False
+        team = self.team
+        organization_id = str(team.organization_id)
+        # The flag targets projects by id, so local evaluation decides it and the list makes no network call.
+        return bool(
+            posthoganalytics.feature_enabled(
+                DEFINITION_USAGE_SECTION_FLAG,
+                str(user.distinct_id),
+                groups={"organization": organization_id, "project": str(team.id)},
+                group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.id)}},
+                only_evaluate_locally=True,
                 send_feature_flag_events=False,
             )
         )
