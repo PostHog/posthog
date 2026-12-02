@@ -10,7 +10,7 @@ A per-user scope would put one label value per connected ChatGPT account on the 
 
 ## Budget
 
-None: calls are recorded, never gated (`RecordedEgressClient`).
+None: calls are recorded, never gated (the `EgressDomain` declares `budget=None`).
 OpenAI documents no request limit for the OAuth token endpoint.
 Add a gate only if OpenAI publishes a request limit for it.
 
@@ -25,6 +25,7 @@ It revokes the refresh token when the user disconnects.
 
 None documented, so the domain declares no gauges.
 The counter is `openai_auth_api_requests_total`, labeled `scope, method, endpoint, status_code, source`.
+The declaration keeps this name through `legacy_metrics` instead of the shared `egress_api_*` family, so existing dashboards stay valid.
 
 ## Auth
 
