@@ -38,10 +38,10 @@ import {
 } from 'products/experiments/frontend/experimentActions'
 import { isExperimentExposureFrozen, isExperimentPaused } from 'products/experiments/frontend/experimentStatus'
 import { getTotalExposures } from 'products/experiments/frontend/health/exposureHealth'
+import { isLegacyExperiment } from 'products/experiments/frontend/utils'
 
 import { experimentLogic } from '../experimentLogic'
 import { modalsLogic } from '../modalsLogic'
-import { isLegacyExperiment } from '../utils'
 
 /** Keep `disabledReason` a plain string (LemonMenu also allows elements) so the
  * ScenePanel can use it as a `disabledReasons` key without silently dropping it. */

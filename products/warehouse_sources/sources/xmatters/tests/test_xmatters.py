@@ -3,6 +3,8 @@ from typing import Any, Optional
 
 import pytest
 
+from structlog.testing import capture_logs
+
 from products.warehouse_sources.sources.sdk.testing import (
     ScriptedResponse,
     SourceDriver,
@@ -109,6 +111,8 @@ class TestValidateCredentials:
             ("audits", "/api/xm/1/events"),
             ("group_members", "/api/xm/1/groups"),
             ("group_shifts", "/api/xm/1/groups"),
+            # Two levels deep: the probe walks past the middle fan-out to the top-level listing.
+            ("shift_members", "/api/xm/1/groups"),
         ],
     )
     def test_probe_path(self, endpoint: Optional[str], expected_path: str) -> None:
@@ -128,12 +132,29 @@ class TestPagination:
         assert result.params("offset") == ["0", str(PAGE_SIZE)]
         assert result.requests[0].param("limit") == str(PAGE_SIZE)
 
-    def test_resumes_from_saved_offset(self) -> None:
+    @pytest.mark.parametrize(
+        "endpoint,expected_offsets,expects_checkpoint",
+        [
+            ("events", [str(PAGE_SIZE), str(2 * PAGE_SIZE)], True),
+            # These lists have no stable order, so a stale offset could skip rows added since.
+            ("changes", ["0", str(PAGE_SIZE)], False),
+            ("forms", ["0", str(PAGE_SIZE)], False),
+        ],
+    )
+    def test_resume_from_saved_offset(
+        self, endpoint: str, expected_offsets: list[str], expects_checkpoint: bool
+    ) -> None:
         result = _driver().run(
-            "events", [_response([{"id": "x"}])], resume_state=XmattersResumeConfig(offset=PAGE_SIZE)
+            endpoint,
+            [
+                _response([{"id": "x"}], next_url=f"/api/xm/1/{endpoint}?offset=2000"),
+                _response([{"id": "y"}]),
+            ],
+            resume_state=XmattersResumeConfig(offset=PAGE_SIZE),
         )
 
-        assert result.requests[0].param("offset") == str(PAGE_SIZE)
+        assert result.params("offset") == expected_offsets
+        assert bool(result.saved_states) is expects_checkpoint
 
     def test_empty_page_stops_with_one_request_and_no_checkpoint(self) -> None:
         result = _driver().run("events", [_response([], next_url="/api/xm/1/events?offset=1000")])
@@ -242,6 +263,34 @@ class TestFanout:
                 ],
                 [{"group_id": "p-1", "shift_id": "s-1", "start": "2026-02-01T08:00:00Z"}],
             ),
+            (
+                "on_call_summary",
+                "/groups",
+                "/on-call-summary",
+                {"groupType": "ON_CALL"},
+                {"groups": "p-1", "recipientsPerShift": "100"},
+                # The summary is a bare array, not the usual `data` wrapper.
+                ScriptedResponse(
+                    json=[
+                        {
+                            "group": {"id": "p-1"},
+                            "shift": {"id": "s-1"},
+                            "recipient": {"id": "r-1", "recipientType": "PERSON"},
+                            "escalationLevel": 1,
+                        },
+                        {
+                            "group": {"id": "p-1"},
+                            "shift": {"id": "s-1"},
+                            "recipient": {"id": "r-2", "recipientType": "DEVICE"},
+                            "escalationLevel": 2,
+                        },
+                    ]
+                ),
+                [
+                    {"group_id": "p-1", "shift_id": "s-1", "recipient_id": "r-1", "escalationLevel": 1},
+                    {"group_id": "p-1", "shift_id": "s-1", "recipient_id": "r-2", "escalationLevel": 2},
+                ],
+            ),
         ],
     )
     def test_fans_out_over_parent_rows(
@@ -251,10 +300,11 @@ class TestFanout:
         child_path: str,
         parent_params: dict[str, str],
         child_params: dict[str, str],
-        child_rows: list[dict[str, Any]],
+        child_rows: list[dict[str, Any]] | ScriptedResponse,
         expected_rows: list[dict[str, Any]],
     ) -> None:
-        script = route({child_path: [_response(child_rows)], parent_path: [_response([{"id": "p-1"}])]})
+        child_response = child_rows if isinstance(child_rows, ScriptedResponse) else _response(child_rows)
+        script = route({child_path: [child_response], parent_path: [_response([{"id": "p-1"}])]})
         result = _driver().run(endpoint, script)
 
         assert result.raised is None
@@ -273,6 +323,8 @@ class TestFanout:
             assert child_request.param("eventId") == "p-1"
         # user-deliveries only serves historical data, so every request must carry `at`.
         assert (child_request.param("at") is not None) is (endpoint == "user_deliveries")
+        # The unpaginated summary documents no page params.
+        assert (child_request.param("limit") is None) is (endpoint == "on_call_summary")
 
     def test_fanout_saves_per_parent_progress(self) -> None:
         script = route(
@@ -337,3 +389,67 @@ class TestFanout:
         assert result.raised is None
         assert [row["id"] for row in result.rows] == ["s-1", "s-2"]
         assert [r.param("offset") for r in result.requests if r.path.endswith("/shifts")] == ["0", str(PAGE_SIZE)]
+
+    def test_on_call_summary_warns_when_a_shift_hits_the_recipient_cap(self) -> None:
+        recipients_per_shift = {"s-1": 100, "s-2": 99}
+        summary = [
+            {
+                "group": {"id": "p-1"},
+                "shift": {"id": shift},
+                "recipient": {"id": f"{shift}-r-{n}"},
+                "escalationLevel": n,
+            }
+            for shift, count in recipients_per_shift.items()
+            for n in range(count)
+        ]
+        script = route({"/on-call-summary": [ScriptedResponse(json=summary)], "/groups": [_response([{"id": "p-1"}])]})
+
+        with capture_logs() as logs:
+            result = _driver().run("on_call_summary", script)
+
+        assert result.raised is None
+        assert len(result.rows) == len(summary)
+        capped = [log for log in logs if "recipients-per-shift cap" in log["event"]]
+        assert [(log["group_id"], log["shift_id"]) for log in capped] == [("p-1", "s-1")]
+
+
+class TestShiftMembers:
+    @staticmethod
+    def _member(recipient_id: str) -> dict[str, Any]:
+        return {
+            "shift": {"id": "ignored"},
+            "recipient": {"id": recipient_id, "recipientType": "PERSON"},
+            "position": 1,
+            "delay": 0,
+        }
+
+    def _shift(self, shift_id: str, group_id: str) -> dict[str, Any]:
+        return {"id": shift_id, "group": {"id": group_id}, "name": shift_id}
+
+    def test_walks_groups_then_shifts_then_members(self) -> None:
+        script = route(
+            {
+                "/groups/g-1/shifts/s-1/members": [
+                    _response([self._member("r-1")], next_url="/api/xm/1/groups/g-1/shifts/s-1/members?offset=1000"),
+                    _response([self._member("r-2")]),
+                ],
+                "/groups/g-1/shifts/s-gone/members": [ScriptedResponse(status=404, json={"code": 404})],
+                "/groups/g-2/shifts/s-2/members": [_response([self._member("r-1")])],
+                "/groups/g-1/shifts": [_response([self._shift("s-1", "g-1"), self._shift("s-gone", "g-1")])],
+                "/groups/g-2/shifts": [_response([self._shift("s-2", "g-2")])],
+                "/groups": [_response([{"id": "g-1"}, {"id": "g-2"}])],
+            }
+        )
+        result = _driver().run("shift_members", script)
+
+        assert result.raised is None
+        # The same person in two groups' shifts stays two rows under the composite key.
+        assert [(row["group_id"], row["shift_id"], row["recipient_id"]) for row in result.rows] == [
+            ("g-1", "s-1", "r-1"),
+            ("g-1", "s-1", "r-2"),
+            ("g-2", "s-2", "r-1"),
+        ]
+        groups_request = next(r for r in result.requests if r.path == "/api/xm/1/groups")
+        assert groups_request.param("groupType") == "ON_CALL"
+        member_offsets = [r.param("offset") for r in result.requests if r.path.endswith("/s-1/members")]
+        assert member_offsets == ["0", str(PAGE_SIZE)]

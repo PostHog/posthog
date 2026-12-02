@@ -268,6 +268,7 @@ describe('EmailService', () => {
                 sesEndpoint: hub.SES_ENDPOINT,
                 sesTrackedConfigurationSet: hub.SES_TRACKED_CONFIGURATION_SET,
                 sesUntrackedConfigurationSet: hub.SES_UNTRACKED_CONFIGURATION_SET,
+                sesOneAttemptTeams: '*',
                 ...config,
             },
             hub.integrationManager,
@@ -758,7 +759,6 @@ describe('EmailService', () => {
             // the transport layer). SendingPausedException is *not* retryable —
             // it signals a reputation/account-state issue that needs operator
             // attention, not a 500ms reschedule.
-            // The SDK retries a throttle by itself before it gives up, so SES throttles every attempt here.
             const tooManyRequests: FakeSesFault = {
                 status: 429,
                 type: 'TooManyRequestsException',
@@ -770,8 +770,6 @@ describe('EmailService', () => {
             ]
             it.each(throttleCases)('reschedules instead of failing when SES returns %s', async (_name, fault) => {
                 ses.failWith(fault)
-                // Only the clock is frozen, so the SDK still waits between its own retries,
-                // and the reschedule lands exactly the jittered 500 to 1000ms past `now`.
                 const now = Date.now()
                 const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
                 const result = await service.executeSendEmail(invocation).finally(() => clock.mockRestore())
@@ -788,6 +786,18 @@ describe('EmailService', () => {
                 // No business metric emitted on throttle — the eventual retry
                 // will produce email_sent.
                 expect(result.metrics ?? []).toEqual([])
+            })
+
+            it('fails an editor test send on a throttle, because it runs inline and cannot wait for a reschedule', async () => {
+                ses.failWith(tooManyRequests)
+
+                const result = await service.executeSendEmail(invocation, true)
+
+                expect({ finished: result.finished, error: result.error, sent: ses.sent.length }).toEqual({
+                    finished: true,
+                    error: expect.stringContaining('Too many requests'),
+                    sent: 0,
+                })
             })
 
             it('keeps the send priority class across a throttle reschedule', async () => {
@@ -827,9 +837,9 @@ describe('EmailService', () => {
                 [
                     'an error name SES does not document',
                     { status: 500, type: 'InternalFailure', message: 'Internal failure' },
-                    'other',
+                    'may_have_sent',
                 ],
-                ['a dropped connection', 'drop-connection', 'other'],
+                ['a dropped connection', 'drop-connection', 'may_have_sent'],
             ])('fails the job without a resend when SES answers %s, and counts it', async (_name, fault, counted) => {
                 const before = await metricValue('cdp_ses_send_results_total', { result: counted })
                 ses.failWith(fault)
@@ -855,53 +865,33 @@ describe('EmailService', () => {
                 })
             })
 
-            it('fails the job when SES records the email and answers 500, after the SDK sent it on each of its attempts', async () => {
-                ses.failWith({ acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' } })
-
-                const result = await service.executeSendEmail(invocation)
-
-                expect({ finished: result.finished, error: result.error, sent: ses.sent.length }).toEqual({
-                    finished: true,
-                    error: 'Failed to send email via SES: Internal failure',
-                    sent: 3,
-                })
-            })
-
-            it.each<[string, FakeSesFault]>([
-                ['drops the answer', 'accept-then-drop-connection'],
+            it.each([
                 [
-                    'answers 500',
-                    { acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' } },
+                    'fails the job without a resend',
+                    'on',
+                    (teamId: number) => `${teamId}`,
+                    { error: 'Failed to send email via SES: Internal failure', sent: 1 },
+                ],
+                [
+                    'resends the email as the SDK retries',
+                    'off',
+                    (teamId: number) => `${teamId + 1}`,
+                    { error: undefined, sent: 2 },
                 ],
             ])(
-                'fails the job without a resend when SES records the email, %s, then throttles the retry',
-                async (_name, firstAnswer) => {
-                    ses.failInTurn(firstAnswer, tooManyRequests)
-                    service.sesTransport = sesTransportFor(ses, { maxAttempts: 2 })
-                    const before = await metricValue('cdp_ses_send_results_total', { result: 'may_have_sent' })
-                    const throttledBefore = await metricValue('cdp_ses_send_results_total', { result: 'throttled' })
+                '%s when SES records the email and answers 500, for a team %s the one-attempt list',
+                async (_name, _list, listFor, expected) => {
+                    ses.failOnce({
+                        acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' },
+                    })
 
-                    const result = await service.executeSendEmail(invocation)
+                    const result = await createService({
+                        sesOneAttemptTeams: listFor(invocation.teamId),
+                    }).executeSendEmail(invocation)
 
-                    expect({
-                        finished: result.finished,
-                        rescheduledAt: result.invocation.queueScheduledAt,
-                        error: result.error,
-                        failed: result.metrics.map((metric) => metric.metric_name),
-                        counted:
-                            (await metricValue('cdp_ses_send_results_total', { result: 'may_have_sent' })) - before,
-                        countedThrottled:
-                            (await metricValue('cdp_ses_send_results_total', { result: 'throttled' })) -
-                            throttledBefore,
-                        sent: ses.sent.length,
-                    }).toEqual({
+                    expect({ finished: result.finished, error: result.error, sent: ses.sent.length }).toEqual({
                         finished: true,
-                        rescheduledAt: invocation.queueScheduledAt,
-                        error: 'Failed to send email via SES: SES throttled a retry after an earlier attempt that may have sent the email, so it is not sent again.',
-                        failed: ['email_failed'],
-                        counted: 1,
-                        countedThrottled: 0,
-                        sent: 1,
+                        ...expected,
                     })
                 }
             )
@@ -2257,18 +2247,23 @@ describe('EmailService', () => {
         )
 
         it.each([
-            ['an ordinary template', {}, '$pageview', { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/) }],
+            [
+                'an ordinary template',
+                {},
+                '$pageview',
+                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_msg: 'invocation-1' },
+            ],
             [
                 'a sensitive template',
                 { sensitive: true },
                 '$pageview',
-                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_sensitive: 'true' },
+                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_msg: 'invocation-1', ph_sensitive: 'true' },
             ],
             [
                 'a transactional email run',
                 {},
                 TRANSACTIONAL_EMAIL_EVENT,
-                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_email_status: 'true' },
+                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_msg: 'invocation-1', ph_email_status: 'true' },
             ],
             [
                 'a transactional email from a template',
@@ -2276,6 +2271,7 @@ describe('EmailService', () => {
                 TRANSACTIONAL_EMAIL_EVENT,
                 {
                     ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/),
+                    ph_msg: 'invocation-1',
                     ph_email_status: 'true',
                     ph_template_id: '0190e3a1-aaaa-7000-8000-00000000abcd',
                 },
@@ -2286,6 +2282,7 @@ describe('EmailService', () => {
                 TRANSACTIONAL_EMAIL_EVENT,
                 {
                     ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/),
+                    ph_msg: 'invocation-1',
                     ph_email_status: 'true',
                     ph_template_key: 'welcome_v2',
                 },
@@ -2294,25 +2291,25 @@ describe('EmailService', () => {
                 'a code send by a key longer than an SES tag allows',
                 { template_key: 'k'.repeat(257) },
                 TRANSACTIONAL_EMAIL_EVENT,
-                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_email_status: 'true' },
+                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_msg: 'invocation-1', ph_email_status: 'true' },
             ],
             [
                 'a transactional email whose template id SES would reject',
                 { template_uuid: 'not a tag value' },
                 TRANSACTIONAL_EMAIL_EVENT,
-                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_email_status: 'true' },
+                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_msg: 'invocation-1', ph_email_status: 'true' },
             ],
             [
                 'a transactional email whose template id has a dot',
                 { template_uuid: 'template.v2' },
                 TRANSACTIONAL_EMAIL_EVENT,
-                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_email_status: 'true' },
+                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_msg: 'invocation-1', ph_email_status: 'true' },
             ],
             [
                 'a workflow email made from a template',
                 { template_uuid: '0190e3a1-aaaa-7000-8000-00000000abcd' },
                 '$pageview',
-                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/) },
+                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_msg: 'invocation-1' },
             ],
         ])('should send an email if verified, for %s', async (_name, extraMetadata, triggerEvent, expectedTags) => {
             invocation.hogFunction.metadata = { message_category_type: 'transactional', ...extraMetadata }
@@ -2337,6 +2334,28 @@ describe('EmailService', () => {
             ])
         })
 
+        it('tags a workflow email step with one message id across a retry and a rerun, and a new one on a loop', async () => {
+            const sendStep = async (step: { actionStepCount: number; attempts: number; rerunAttempts: number }) => {
+                invocation.state.actionId = 'email-step'
+                invocation.state.actionStepCount = step.actionStepCount
+                invocation.state.attempts = step.attempts
+                invocation.state.rerunAttempts = step.rerunAttempts
+                expect((await service.executeSendEmail(invocation)).emailSendResult).toEqual({ status: 'accepted' })
+            }
+
+            await sendStep({ actionStepCount: 2, attempts: 0, rerunAttempts: 0 })
+            await sendStep({ actionStepCount: 2, attempts: 1, rerunAttempts: 0 })
+            await sendStep({ actionStepCount: 2, attempts: 0, rerunAttempts: 1 })
+            await sendStep({ actionStepCount: 5, attempts: 0, rerunAttempts: 0 })
+
+            const tags = ses.sent.map((sent) => sent.tags.ph_msg)
+            const uuidV5 = expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+            expect(tags).toEqual([uuidV5, uuidV5, uuidV5, uuidV5])
+            const [first, retry, rerun, loop] = tags
+            expect([retry, rerun]).toEqual([first, first])
+            expect(loop).not.toEqual(first)
+        })
+
         it('names the template the email was rendered with, after its step moves to another template', async () => {
             await captureEngagementEvents()
             invocation.hogFunction.metadata = { message_category_type: 'transactional', template_uuid: 'template-2' }
@@ -2353,6 +2372,25 @@ describe('EmailService', () => {
             expect(result.capturedPostHogEvents[0].properties.$email_template_id).toEqual('template-1')
         })
 
+        it('tags a code send with the tags its caller set, on SES and on its sent event', async () => {
+            await captureEngagementEvents()
+            invocation.hogFunction.metadata = { message_category_type: 'transactional' }
+            invocation.state.globals.event.event = TRANSACTIONAL_EMAIL_EVENT
+            invocation.queueParameters = createEmailParams({
+                from: { integrationId: 1 },
+                tags: { plan: 'pro', flow: 'order-shipped' },
+            })
+
+            const result = await service.executeSendEmail(invocation)
+
+            expect(result.error).toBeUndefined()
+            expect(ses.sent[0].tags).toMatchObject({ ph_tag_plan: 'pro', ph_tag_flow: 'order-shipped' })
+            expect(result.capturedPostHogEvents[0].properties.$email_tags).toEqual({
+                plan: 'pro',
+                flow: 'order-shipped',
+            })
+        })
+
         it('sends a transactional email without template tags for a team outside the template tags allowlist', async () => {
             await captureEngagementEvents()
             invocation.hogFunction.metadata = {
@@ -2367,6 +2405,7 @@ describe('EmailService', () => {
             expect(result.error).toBeUndefined()
             expect(ses.sent[0].tags).toEqual({
                 ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/),
+                ph_msg: 'invocation-1',
                 ph_email_status: 'true',
             })
             expect(result.capturedPostHogEvents[0].properties).toMatchObject({
@@ -2458,14 +2497,12 @@ describe('EmailService', () => {
                 teamDailyCap,
                 teamConfigDb,
                 attachmentSendDeadlineMs,
-                ownershipCheckTimeoutMs,
                 textPartTeams,
                 admits = 'each send with files',
             }: {
                 teamDailyCap?: number
                 teamConfigDb?: PostgresRouter
                 attachmentSendDeadlineMs?: number
-                ownershipCheckTimeoutMs?: number
                 textPartTeams?: string
                 admits?: 'each send with files' | 'nothing'
             } = {}): EmailService => {
@@ -2475,7 +2512,6 @@ describe('EmailService', () => {
                             ? { teamEmailCapMode: 'enforce', teamEmailTierDailyCaps: [teamDailyCap] }
                             : {}),
                         attachmentSendDeadlineMs,
-                        ownershipCheckTimeoutMs,
                         textPartTeams,
                     },
                     {
@@ -2752,10 +2788,24 @@ describe('EmailService', () => {
                             message_id: invocation.id,
                             status: 'sent',
                             reason,
+                            provider_message_id: ses.sent.at(-1)?.messageId,
                         }),
                     ])
                 }
             )
+
+            it('publishes the SES message id on the sent row of a send with files', async () => {
+                sendAsTransactionalEmail()
+                invocation.hogFunction.metadata = { message_category_type: 'transactional' }
+
+                const result = await sender().executeSendEmail(invocation)
+
+                expect(result.error).toBeUndefined()
+                expect(ses.sent.at(-1)?.attachments).toHaveLength(2)
+                expect(await recordedEmailStatuses()).toEqual([
+                    expect.objectContaining({ status: 'sent', provider_message_id: ses.sent.at(-1)?.messageId }),
+                ])
+            })
 
             it.each([
                 ['with files that SES accepts', (): StoredFile[] => [pdf], sesAccepts, 'success', 'true', 'false'],
@@ -2831,69 +2881,6 @@ describe('EmailService', () => {
                     expect(await sendsLeftInTheTeamBudget(emailService)).toBe(1)
                 })
 
-                it('charges it and the workflow limit once, waits before each retry, and sends once the ownership check failed on each of its retries', async () => {
-                    const emailService = sender({ teamDailyCap: 2 })
-                    invocation.hogFunction.metadata = { email_sending_rate_limit: { count: 1, period: 'hour' } }
-                    emailService.checkJobOwnershipBeforeSend((checked) =>
-                        checked.id === invocation.id
-                            ? Promise.reject(new Error('Connection terminated unexpectedly'))
-                            : Promise.resolve(true)
-                    )
-
-                    const stopped: boolean[] = []
-                    let result = await emailService.executeSendEmail(invocation)
-                    while (!result.finished && stopped.length < 10) {
-                        stopped.push(
-                            deliveredTo(ses, recipient).length === 0 &&
-                                result.invocation.queueScheduledAt!.toMillis() > Date.now()
-                        )
-                        result = await emailService.executeSendEmail(result.invocation)
-                    }
-
-                    expect(stopped).toEqual([true, true, true, true, true])
-                    expect(result.finished).toBe(true)
-                    expect(deliveredTo(ses, recipient)).toHaveLength(1)
-                    expect(await sendsLeftInTheTeamBudget(emailService)).toBe(1)
-                })
-
-                it('sends nothing when the ownership check answers that the job is lost after it failed on each of its retries', async () => {
-                    const emailService = sender()
-                    let jobLost = false
-                    emailService.checkJobOwnershipBeforeSend(() =>
-                        jobLost
-                            ? Promise.resolve(false)
-                            : Promise.reject(new Error('Connection terminated unexpectedly'))
-                    )
-                    let result = await emailService.executeSendEmail(invocation)
-                    for (let retry = 1; retry < 5; retry++) {
-                        result = await emailService.executeSendEmail(result.invocation)
-                    }
-                    jobLost = true
-
-                    result = await emailService.executeSendEmail(result.invocation)
-
-                    expect(result.finished).toBe(false)
-                    expect(deliveredTo(ses, recipient)).toEqual([])
-                })
-
-                it('claims the workflow limit again when the flow loops back to an email whose earlier pass kept its pacing token', async () => {
-                    const emailService = sender()
-                    let ownsJob = false
-                    emailService.checkJobOwnershipBeforeSend(() => Promise.resolve(ownsJob))
-                    invocation.hogFunction.metadata = { email_sending_rate_limit: { count: 1, period: 'hour' } }
-                    invocation.state.actionId = 'email-step'
-                    invocation.state.actionStepCount = 2
-                    const stopped = await emailService.executeSendEmail(invocation)
-                    ownsJob = true
-                    stopped.invocation.state.actionStepCount = 3
-
-                    const result = await emailService.executeSendEmail(stopped.invocation)
-
-                    expect(stopped.finished).toBe(false)
-                    expect(result.finished).toBe(false)
-                    expect(deliveredTo(ses, recipient)).toHaveLength(0)
-                })
-
                 it('claims the workflow limit for an email that carries the pacing marker of another email step', async () => {
                     const emailService = sender()
                     invocation.hogFunction.metadata = { email_sending_rate_limit: { count: 1, period: 'hour' } }
@@ -2943,10 +2930,6 @@ describe('EmailService', () => {
                 const sesRefusesItsFirstConnection: FailTheTry = (emailService) =>
                     sesRefusesTheFirstConnection(emailService)
                 const sesThrottlesOnce: FailTheTry = () => ses.failOnce(sesThrottles)
-                const ownershipCheckFails: FailTheTry = (emailService) =>
-                    emailService.checkJobOwnershipBeforeSend(() =>
-                        Promise.reject(new Error('Connection terminated unexpectedly'))
-                    )
 
                 const sendAfterFailedTries = async (
                     emailService: EmailService,
@@ -2958,7 +2941,6 @@ describe('EmailService', () => {
                         const tried = await emailService.executeSendEmail(next)
                         expect(tried.finished).toBe(false)
                         bucket.answer = 'pass'
-                        emailService.checkJobOwnershipBeforeSend(() => Promise.resolve(true))
                         next = tried.invocation
                         untilDue(next)
                     }
@@ -2969,11 +2951,6 @@ describe('EmailService', () => {
                     ['a download that fails', 1, [downloadFails]],
                     ['SES refusing the first connection', 0, [sesRefusesItsFirstConnection]],
                     ['SES throttling the first request', 0, [sesThrottlesOnce]],
-                    [
-                        'a failed ownership check and then a refused connection',
-                        0,
-                        [ownershipCheckFails, sesRefusesItsFirstConnection],
-                    ],
                 ])(
                     'claims the workflow limit again for the retry after %s, so the retry parks for the next slot and sends once in it, with %s sends left in a team budget of two',
                     async (_cause, sendsLeftInTheBudget, failedTries) => {
@@ -3133,60 +3110,6 @@ describe('EmailService', () => {
             const sent = { finished: true, error: undefined, retryLater: false }
             const retriedLoad = { finished: false, error: undefined, retryLater: true }
 
-            it.each([
-                ['fails', 'with files', () => Promise.reject(new Error('Connection terminated unexpectedly'))],
-                ['does not answer before the send deadline', 'with files', () => new Promise<boolean>(() => undefined)],
-                ['fails', 'without files', () => Promise.reject(new Error('Connection terminated unexpectedly'))],
-                ['does not answer in time', 'without files', () => new Promise<boolean>(() => undefined)],
-            ])(
-                'when the check that this worker still holds the job %s, a send %s sends nothing and keeps the send for a retry',
-                async (_name, withFiles, stillOwnsJob) => {
-                    const emailService = sender({ attachmentSendDeadlineMs: 1_000, ownershipCheckTimeoutMs: 1_000 })
-                    emailService.checkJobOwnershipBeforeSend(stillOwnsJob)
-                    const files = withFiles === 'with files' ? [pdf] : []
-                    send(files)
-
-                    const result = await emailService.executeSendEmail(invocation)
-
-                    expect({ finished: result.finished, error: result.error }).toEqual({
-                        finished: false,
-                        error: undefined,
-                    })
-                    expect(result.invocation.queueParameters).toMatchObject({
-                        attachments: files.map((file) => file.metadata),
-                    })
-                    expect(deliveredTo(ses, recipient)).toEqual([])
-                }
-            )
-
-            it.each([
-                ['fast', 0],
-                ['slow', 2_000],
-            ])(
-                'sends a send with %s downloads at the retry cap when its ownership check stops answering, within the send deadline',
-                async (_speed, downloadDelayMs) => {
-                    const emailService = sender({ attachmentSendDeadlineMs: 3_000, ownershipCheckTimeoutMs: 2_000 })
-                    let checkAnswers = true
-                    emailService.checkJobOwnershipBeforeSend(() =>
-                        checkAnswers
-                            ? Promise.reject(new Error('Connection terminated unexpectedly'))
-                            : new Promise<boolean>(() => undefined)
-                    )
-                    send([pdf])
-                    let result = await emailService.executeSendEmail(invocation)
-                    for (let retry = 1; retry < 5; retry++) {
-                        result = await emailService.executeSendEmail(result.invocation)
-                    }
-                    checkAnswers = false
-                    bucket.downloadDelayMs = downloadDelayMs
-
-                    result = await emailService.executeSendEmail(result.invocation)
-
-                    expect(outcomeOf(result)).toEqual(sent)
-                    expect(deliveredTo(ses, recipient)).toHaveLength(1)
-                }
-            )
-
             it('after an email abandoned a download mid-body, the next email in the same admission loads its files and sends', async () => {
                 const emailService = sender({ attachmentSendDeadlineMs: 2_000, admits: 'nothing' })
                 const logoRef = { filename: 'logo.png', contentType: 'image/png', contentId: 'logo' }
@@ -3264,12 +3187,6 @@ describe('EmailService', () => {
                         })
                     },
                 ],
-                [
-                    'SES refuses the connection',
-                    (emailService: EmailService) => {
-                        emailService.sesTransport = sesTransportFor({ endpoint: ENDPOINT_THAT_REFUSES_CONNECTIONS })
-                    },
-                ],
             ])(
                 'when %s, retries the send later and delivers it with its files once',
                 async (_name, fault: (emailService: EmailService) => void) => {
@@ -3298,26 +3215,105 @@ describe('EmailService', () => {
                 }
             )
 
-            it.each<[string, FakeSesFault, number, number]>([
-                ['SES receives the request and does not answer past the deadline', 'no-answer', 0, 1],
-                ['SES answers 200 and its body stalls past the deadline', 'stalled-body', 0, 1],
-                ['the connection drops after the request went out', 'drop-connection', 0, 0],
-                [
-                    'SES records the email and answers 500',
-                    { acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' } },
-                    1,
-                    0,
-                ],
-                ['SES records the email and drops the connection', 'accept-then-drop-connection', 1, 0],
-                [
-                    'SES answers 500 without recording the email',
-                    { status: 500, type: 'InternalFailure', message: 'Internal failure' },
-                    0,
-                    0,
-                ],
-            ])(
-                'when %s once, fails the send without a retry, because SES may have sent it',
-                async (_name, fault, timesSesRecordedIt, countedAsMayHaveSent) => {
+            const sendKinds = {
+                'a workflow email with files': { files: true, transactional: false },
+                'a workflow email': { files: false, transactional: false },
+                'a transactional email': { files: false, transactional: true },
+            }
+            type SendKind = keyof typeof sendKinds
+            const sendAs = (kind: SendKind): void => {
+                if (!sendKinds[kind].files) {
+                    send([])
+                }
+                if (sendKinds[kind].transactional) {
+                    sendAsTransactionalEmail()
+                }
+            }
+            const attachmentsOf = (kind: SendKind): ReturnType<(typeof deliveredFiles)[number]>[] =>
+                sendKinds[kind].files ? deliveredFiles.map((file) => file()) : []
+            const statusesOf = (kind: SendKind, status: Record<string, any>): Record<string, any>[] =>
+                sendKinds[kind].transactional ? [status] : []
+            const eachSendKind = <Row extends readonly unknown[]>(
+                rows: Row[],
+                appliesTo: (row: Row, kind: SendKind) => boolean = () => true
+            ): [SendKind, ...Row][] =>
+                rows.flatMap((row) =>
+                    (Object.keys(sendKinds) as SendKind[])
+                        .filter((kind) => appliesTo(row, kind))
+                        .map((kind): [SendKind, ...Row] => [kind, ...row])
+                )
+
+            it.each(
+                eachSendKind<[string, (emailService: EmailService) => void]>([
+                    [
+                        'SES refuses the connection',
+                        (emailService) => {
+                            emailService.sesTransport = sesTransportFor({ endpoint: ENDPOINT_THAT_REFUSES_CONNECTIONS })
+                        },
+                    ],
+                    [
+                        'the SES client gets no credentials',
+                        (emailService) => {
+                            emailService.sesTransport = sesTransportFor(ses, {
+                                credentials: () => Promise.reject(new Error('the credential provider failed')),
+                            })
+                        },
+                    ],
+                ])
+            )('retries %s later and SES accepts it once, when %s', async (kind, _name, fault) => {
+                sendAs(kind)
+                const emailService = sender()
+                const ownTransport = emailService.sesTransport
+                fault(emailService)
+
+                const retry = await emailService.executeSendEmail(invocation)
+                expect({
+                    finished: retry.finished,
+                    error: retry.error,
+                    retryLater: retry.invocation.queueScheduledAt!.toMillis() > Date.now(),
+                    delivered: deliveredTo(ses, recipient),
+                }).toEqual({ finished: false, error: undefined, retryLater: true, delivered: [] })
+
+                emailService.sesTransport = ownTransport
+                const result = await emailService.executeSendEmail(retry.invocation)
+
+                expect({
+                    finished: result.finished,
+                    error: result.error,
+                    delivered: deliveredTo(ses, recipient),
+                    statuses: await recordedEmailStatuses(),
+                }).toEqual({
+                    finished: true,
+                    error: undefined,
+                    delivered: [{ to: [expect.stringContaining(recipient)], attachments: attachmentsOf(kind) }],
+                    statuses: statusesOf(kind, expect.objectContaining({ status: 'sent' })),
+                })
+            })
+
+            it.each(
+                eachSendKind<[string, FakeSesFault, number]>(
+                    [
+                        ['SES receives the request and does not answer past the deadline', 'no-answer', 0],
+                        ['SES answers 200 and its body stalls past the deadline', 'stalled-body', 0],
+                        ['the connection drops after the request went out', 'drop-connection', 0],
+                        [
+                            'SES records the email and answers 500',
+                            { acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' } },
+                            1,
+                        ],
+                        ['SES records the email and drops the connection', 'accept-then-drop-connection', 1],
+                        [
+                            'SES answers 500 without recording the email',
+                            { status: 500, type: 'InternalFailure', message: 'Internal failure' },
+                            0,
+                        ],
+                    ],
+                    ([, fault], kind) => sendKinds[kind].files || (fault !== 'no-answer' && fault !== 'stalled-body')
+                )
+            )(
+                'fails %s without a retry when %s once, because SES may have sent it',
+                async (kind, _name, fault, timesSesRecordedIt) => {
+                    sendAs(kind)
                     const emailService = sender({ attachmentSendDeadlineMs: 1000 })
                     ses.failOnce(fault)
                     const labels = { result: 'may_have_sent' }
@@ -3331,12 +3327,14 @@ describe('EmailService', () => {
                         failed: result.metrics.some((metric) => metric.metric_name === 'email_failed'),
                         timesSesRecordedIt: deliveredTo(ses, recipient).length,
                         countedAsMayHaveSent: (await metricValue('cdp_ses_send_results_total', labels)) - before,
+                        statuses: await recordedEmailStatuses(),
                     }).toEqual({
                         finished: true,
                         error: expect.stringMatching(/^Failed to send email via SES: /),
                         failed: true,
                         timesSesRecordedIt,
-                        countedAsMayHaveSent,
+                        countedAsMayHaveSent: 1,
+                        statuses: statusesOf(kind, failedEmailStatus('provider_error')),
                     })
                 }
             )
@@ -3660,6 +3658,7 @@ describe('EmailService', () => {
                       ]
                     : []
             )
+            expect(rows.filter((row) => row.status === 'failed' && 'provider_message_id' in row)).toEqual([])
         })
 
         const skipGates = {
@@ -4655,6 +4654,30 @@ describe('EmailService', () => {
             expect(ses.sent[0].headers['References']).toEqual(expected)
         })
 
+        it('sends the headers a code send set, and keeps the ones the send path owns', async () => {
+            invocation.queueParameters = createEmailParams({
+                from: { integrationId: 1 },
+                thread: { inReplyTo: '<parent@mail.example.com>', references: [] },
+                headers: {
+                    'X-Entity-Ref-ID': 'order-1',
+                    'X-Note': 'a café b',
+                    'in-reply-to': '<caller@mail.example.com>',
+                },
+            })
+
+            const result = await service.executeSendEmail(invocation)
+
+            expect(result.error).toBeUndefined()
+            const { headers } = ses.sent[0]
+            expect(headers['X-Entity-Ref-ID']).toEqual('order-1')
+            expect(headers['X-Note']).toEqual('=?UTF-8?Q?a_caf=C3=A9_b?=')
+            expect(headers['In-Reply-To']).toEqual('<parent@mail.example.com>')
+            expect(headers['in-reply-to']).toBeUndefined()
+            const names = Object.keys(headers)
+            expect(names.indexOf('X-PostHog-Tracking-Code')).toBeGreaterThanOrEqual(0)
+            expect(names.indexOf('X-PostHog-Tracking-Code')).toBeLessThan(names.indexOf('X-Entity-Ref-ID'))
+        })
+
         it('attaches the X-PostHog-Tracking-Code header carrying the full signed code', async () => {
             // The header is the authoritative tracking-code carrier (the EmailTag is the
             // bounded backwards-compat fallback). It rides on every outbound message,
@@ -4833,6 +4856,8 @@ describe('EmailService', () => {
             const TAGGED_HREF = 'https://app.posthog-test.com/?ref=email&amp;ph_workflow_run=invocation-1'
             const STRIPPED_HREF = 'https://app.posthog-test.com/?ref=email'
             const CLEAN_HREF = 'https://app.posthog-test.com/pricing'
+            const SIGNED_HREF = 'https://app.posthog-test.com/reset?token=reset-token&signature=abc'
+            const UNTRACKED_HREF = 'https://app.posthog-test.com/app?ph_workflow_run=earlier-run'
 
             it.each<{
                 case: string
@@ -4845,6 +4870,7 @@ describe('EmailService', () => {
                 teamOptedOut?: boolean
                 storedRunLinkTag?: unknown
                 href: string
+                cleanTagged?: boolean
             }>([
                 {
                     case: 'tags the links of a tracked send',
@@ -4914,12 +4940,62 @@ describe('EmailService', () => {
                     href: STALE_HREF,
                 },
                 {
-                    case: 'leaves the links of a sensitive email that opts in to click tracking',
+                    case: 'tags only the links without a query of a sensitive email that opts in to click tracking',
                     trackingEnabled: true,
                     allowlisted: true,
                     isTest: false,
                     sensitive: true,
                     clickTrackingEnabled: true,
+                    href: STALE_HREF,
+                    cleanTagged: true,
+                },
+                {
+                    case: 'tags only the links without a query of a sensitive code send that turns clicks on',
+                    trackingEnabled: true,
+                    allowlisted: true,
+                    isTest: false,
+                    sensitive: true,
+                    send: { tracking: { clicks: true } },
+                    href: STALE_HREF,
+                    cleanTagged: true,
+                },
+                {
+                    case: "tags only the links without a query of a code send marked sensitive that turns clicks on, on a workflow that isn't sensitive",
+                    trackingEnabled: true,
+                    allowlisted: true,
+                    isTest: false,
+                    sensitive: false,
+                    send: { sensitive: true, tracking: { clicks: true } },
+                    href: STALE_HREF,
+                    cleanTagged: true,
+                },
+                {
+                    case: 'leaves the links of a sensitive test send that turns clicks on',
+                    trackingEnabled: true,
+                    allowlisted: true,
+                    isTest: true,
+                    sensitive: true,
+                    send: { tracking: { clicks: true } },
+                    href: STALE_HREF,
+                },
+                {
+                    case: 'leaves the run ids of earlier sends on the links with a query of a sensitive code send that turns clicks on, in a team that turned link tagging off',
+                    trackingEnabled: true,
+                    allowlisted: true,
+                    isTest: false,
+                    sensitive: true,
+                    send: { tracking: { clicks: true } },
+                    teamOptedOut: true,
+                    href: STALE_HREF,
+                },
+                {
+                    case: 'leaves the run ids of earlier sends on the links with a query of a sensitive code send that turns clicks on, on an email that turned link tagging off',
+                    trackingEnabled: true,
+                    allowlisted: true,
+                    isTest: false,
+                    sensitive: true,
+                    send: { tracking: { clicks: true } },
+                    storedRunLinkTag: false,
                     href: STALE_HREF,
                 },
                 {
@@ -4970,6 +5046,7 @@ describe('EmailService', () => {
                     teamOptedOut,
                     storedRunLinkTag,
                     href,
+                    cleanTagged,
                 }) => {
                     if (teamOptedOut) {
                         await hub.postgres.query(
@@ -4999,17 +5076,43 @@ describe('EmailService', () => {
                     }
                     invocation.queueParameters = createEmailParams({
                         from: { integrationId: 1 },
-                        html: `<a href="${STALE_HREF}">a</a><a href="${CLEAN_HREF}">b</a><a href="https://example.com/">c</a>`,
+                        html: `<a href="${STALE_HREF}">a</a><a href="${CLEAN_HREF}">b</a><a href="https://example.com/">c</a><a href="${SIGNED_HREF}">d</a><a href="${UNTRACKED_HREF}" data-ph-no-track>e</a>`,
                     })
                     const result = await taggingService.executeSendEmail(invocation, isTest)
                     expect(result.error).toBeUndefined()
                     expect([...ses.sent[0].html!.matchAll(/href="([^"]*)"/g)].map(([, sent]) => sent)).toEqual([
                         href,
-                        href === TAGGED_HREF ? `${CLEAN_HREF}?ph_workflow_run=invocation-1` : CLEAN_HREF,
+                        href === TAGGED_HREF || cleanTagged ? `${CLEAN_HREF}?ph_workflow_run=invocation-1` : CLEAN_HREF,
                         'https://example.com/',
+                        SIGNED_HREF,
+                        UNTRACKED_HREF,
                     ])
                 }
             )
+
+            it('tags a link of a sensitive email that only its UTM tags give a query', async () => {
+                const taggingService = createService({
+                    workflowRunLinkTagTeams: String(team.id),
+                    utmLinkScannerTeams: '*',
+                })
+                invocation.hogFunction.metadata = {
+                    tracking_enabled: true,
+                    sensitive: true,
+                    utm_tags_enabled: true,
+                    hog_flow_name: 'Reset',
+                    hog_flow_action_name: 'Email',
+                }
+                invocation.state.send = { tracking: { captureEngagement: true, clicks: true } }
+                invocation.queueParameters = createEmailParams({
+                    from: { integrationId: 1 },
+                    html: `<a href="${CLEAN_HREF}">b</a>`,
+                })
+                const result = await taggingService.executeSendEmail(invocation)
+                expect(result.error).toBeUndefined()
+                expect(ses.sent[0].html).toEqual(
+                    `<a href="${CLEAN_HREF}?ph_workflow_run=invocation-1&amp;utm_source=posthog&amp;utm_medium=email&amp;utm_campaign=Reset&amp;utm_content=Email" ses:tags="phl:0">b</a>`
+                )
+            })
 
             it('sends without any run id when the link tag lookup fails', async () => {
                 const teamConfigDb = await postgresThatDropsConnections(hub.DATABASE_URL, () => true)

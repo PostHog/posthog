@@ -36,7 +36,7 @@ const chapter = (start: number, end: number, title: string, kind = 'activity'): 
 })
 
 function withReasoning(observation: ReplayObservationApi, reasoning: string): ReplayObservationApi {
-    const result = observation.scanner_result as { model_output: Record<string, unknown> }
+    const result = observation.scanner_result!
     return {
         ...observation,
         scanner_result: { ...result, model_output: { ...result.model_output, reasoning } },
@@ -76,6 +76,7 @@ describe('recordingTimeline', () => {
                         chapter(10_000, 70_000, 'Idle', 'idle'),
                         chapter(70_000, 80_000, 'B'),
                     ],
+                    inactive_periods: [],
                 }),
             ],
             state: 'ready',

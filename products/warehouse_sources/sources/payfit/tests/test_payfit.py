@@ -81,13 +81,52 @@ class TestGetRows:
         assert result.rows == [{"id": "5"}]
         assert result.params("nextPageToken") == [None, "tok-99"]
 
-    def test_company_object_is_one_row(self) -> None:
-        company = {"id": COMPANY_ID, "name": "Example company", "country": "FR", "nbActiveContracts": 3}
-        result = _driver().run("company", [_introspection_response(), ScriptedResponse(json=company)])
+    @parameterized.expand(
+        [
+            (
+                "company_object_is_one_row",
+                "company",
+                "",
+                {"id": COMPANY_ID, "name": "Example company", "country": "FR", "nbActiveContracts": 3},
+                [{"id": COMPANY_ID, "name": "Example company", "country": "FR", "nbActiveContracts": 3}],
+            ),
+            (
+                "health_insurance_contracts_unwrap_envelope",
+                "health_insurance_contracts",
+                "/health-insurance-contracts",
+                {
+                    "contracts": [
+                        {
+                            "idContrat": "hi-1",
+                            "affiliatedContractIds": ["ct-1", "ct-2"],
+                            "tauxCotisationPatronale": 0.5,
+                        },
+                        {"idContrat": "hi-2", "affiliatedContractIds": [], "tauxCotisationPatronale": None},
+                    ]
+                },
+                [
+                    {"idContrat": "hi-1", "affiliatedContractIds": ["ct-1", "ct-2"], "tauxCotisationPatronale": 0.5},
+                    {"idContrat": "hi-2", "affiliatedContractIds": [], "tauxCotisationPatronale": None},
+                ],
+            ),
+            (
+                "empty_contract_list_yields_nothing",
+                "provident_fund_contracts",
+                "/provident-fund-contracts",
+                {"contracts": []},
+                [],
+            ),
+        ]
+    )
+    def test_unpaginated_endpoint_rows(
+        self, _name: str, endpoint: str, path: str, body: Any, expected: list[dict[str, Any]]
+    ) -> None:
+        result = _driver().run(endpoint, [_introspection_response(), ScriptedResponse(json=body)])
 
         assert result.raised is None
-        assert result.items == [[company]]
-        assert result.paths == ["/introspect", f"/companies/{COMPANY_ID}"]
+        assert result.items == ([expected] if expected else [])
+        assert result.paths == ["/introspect", f"/companies/{COMPANY_ID}{path}"]
+        assert result.params("maxResults") == [None, None]
 
 
 class TestGetMonthlyRows:
@@ -303,6 +342,30 @@ class TestFetchPage(_ResponseSessionMixin):
         _fetch_page_unwrapped(session, "/companies/c/collaborators", "collaborators", "tok-42", {}, MagicMock())
         _, kwargs = session.get.call_args
         assert kwargs["params"] == {"maxResults": PAGE_SIZE, "nextPageToken": "tok-42"}
+
+
+class TestUnpaginatedEnvelope:
+    @parameterized.expand(
+        [
+            ("missing_data_key", {"meta": {}}),
+            ("data_key_not_a_list", {"contracts": {"idContrat": "hi-1"}}),
+            ("non_dict_rows", {"contracts": ["hi-1"]}),
+            ("bare_array_body", [{"idContrat": "hi-1"}]),
+        ]
+    )
+    def test_envelope_mismatch_is_retryable(self, _name: str, body: Any) -> None:
+        result = _driver().run(
+            "health_insurance_contracts",
+            route(
+                {
+                    "/introspect": [_introspection_response()],
+                    "/health-insurance-contracts": [ScriptedResponse(json=body)] * 5,
+                }
+            ),
+        )
+
+        assert isinstance(result.raised, PayFitRetryableError)
+        assert result.rows == []
 
 
 class TestFetchPayslips(_ResponseSessionMixin):

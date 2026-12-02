@@ -40,7 +40,7 @@
                     ["response_type", "code"],
                     ["state", "{state}"],
                     ["access_type", "offline"],
-                    ["prompt", "consent"]
+                    ["prompt", "consent select_account"]
                 ],
                 "scope": "https://www.googleapis.com/auth/adwords https://www.googleapis.com/auth/userinfo.email",
                 "pkce": false,

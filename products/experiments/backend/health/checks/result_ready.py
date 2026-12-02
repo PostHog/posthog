@@ -3,7 +3,8 @@ A running experiment whose primary metric has its answer: a variant that every s
 for some days, or the planned sample without a significant variant. Pure functions, no I/O.
 
 The finding states what the stored results show and offers to end the experiment. It doesn't judge the statistics: the
-early significance check does that, and this check stays quiet while that check asks to wait.
+early significance check does that, and this check stays quiet while that check asks to wait. It also stays quiet
+while the results can still change a lot or can be biased, so that it never offers to end the experiment on them.
 """
 
 from collections.abc import Mapping
@@ -19,7 +20,13 @@ from products.experiments.backend.facade.contracts import (
     ExperimentHealthFindingSeverity,
     ExperimentHealthValueKey,
 )
+from products.experiments.backend.health.checks.bucketing_changed import bucketing_changed_mid_run
+from products.experiments.backend.health.checks.conditions_changed import release_conditions_changed_mid_run
 from products.experiments.backend.health.checks.early_significance import early_significance
+from products.experiments.backend.health.checks.exposure_filters import exposure_filters
+from products.experiments.backend.health.checks.forced_variant import forced_variant_release_condition
+from products.experiments.backend.health.checks.metrics_not_matured import window_open_for_first_users
+from products.experiments.backend.health.checks.split_changed import split_changed_mid_run
 from products.experiments.backend.health.context import HealthContext, PrimaryMetric
 from products.experiments.backend.health.skips import (
     NEEDS_PRIMARY_METRIC,
@@ -43,6 +50,25 @@ TARGET_REACHED_NOT_SIGNIFICANT = "target_reached_not_significant"
 
 SIGNIFICANT_DAYS = 3
 REPORTED_BY_EARLY_SIGNIFICANCE = "The early significance check asks to wait for the planned sample"
+# In the first days a result often turns significant or stops being significant, so neither subcode speaks before then.
+WAITS_FOR_DAYS = f"Runs once the experiment has run for {SIGNIFICANT_DAYS} days"
+# Until then no user has had the whole window to convert, so the results undercount every variant.
+WAITS_FOR_WINDOW = "Runs once the primary metric's conversion or retention window has passed for the first users"
+# The panel and the MCP give the same reason when a warning of the exposure answer makes the finding step aside, so a
+# change here changes `RESULT_READY_QUESTIONED_REASON` in both.
+QUESTIONED_BY_A_WARNING = "A warning says that the results can be biased"
+
+# The checks of the health endpoint whose warning says that the variants compare users who were not assigned the way
+# the split says. Their info findings say that the effect is too small to matter. The exposure checks that say so too,
+# such as `srm`, run on the exposure answer, which this check can't read, so the panel and the MCP apply the same rule
+# to them.
+_BIAS_CHECKS = (
+    split_changed_mid_run,
+    bucketing_changed_mid_run,
+    release_conditions_changed_mid_run,
+    forced_variant_release_condition,
+    exposure_filters,
+)
 
 
 @frozen
@@ -95,9 +121,26 @@ def result_ready(ctx: HealthContext) -> CheckOutcome:
         return readout
     if isinstance(early_significance(ctx), ExperimentHealthFinding):
         return not_applicable(REPORTED_BY_EARLY_SIGNIFICANCE)
+    waits_for = _waits_for(ctx.hours_since_launch, readout.metric.window_seconds)
+    if waits_for is not None:
+        return not_applicable(waits_for)
+    if any(_warns(check(ctx)) for check in _BIAS_CHECKS):
+        return not_applicable(QUESTIONED_BY_A_WARNING)
     if readout.significance.significant_since:
         return _stayed_significant(ctx, readout)
     return _target_reached_not_significant(readout)
+
+
+def _waits_for(hours_since_launch: float | None, window_seconds: int) -> str | None:
+    if hours_since_launch is None or hours_since_launch < SIGNIFICANT_DAYS * 24:
+        return WAITS_FOR_DAYS
+    if window_open_for_first_users(window_seconds, hours_since_launch):
+        return WAITS_FOR_WINDOW
+    return None
+
+
+def _warns(outcome: CheckOutcome) -> bool:
+    return isinstance(outcome, ExperimentHealthFinding) and outcome.severity != ExperimentHealthFindingSeverity.INFO
 
 
 def _stayed_significant(ctx: HealthContext, readout: _Readout) -> ExperimentHealthFinding | None:

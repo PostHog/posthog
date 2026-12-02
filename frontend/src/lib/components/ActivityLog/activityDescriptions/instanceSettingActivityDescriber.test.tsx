@@ -39,8 +39,8 @@ const describedText = (item: ActivityLogItem): string => {
 
 describe('instanceSettingActivityDescriber', () => {
     it('renders a non-secret boolean change with both values', () => {
-        const text = describedText(makeLogItem('AUTO_START_ASYNC_MIGRATIONS', false, true))
-        expect(text).toContain('changed instance setting AUTO_START_ASYNC_MIGRATIONS from false to true')
+        const text = describedText(makeLogItem('GROWTH_SIGNUP_ENRICHMENT_ENABLED', false, true))
+        expect(text).toContain('changed instance setting GROWTH_SIGNUP_ENRICHMENT_ENABLED from false to true')
     })
 
     it('renders a non-secret string change with both values verbatim', () => {

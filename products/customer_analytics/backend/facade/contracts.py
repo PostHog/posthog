@@ -21,6 +21,7 @@ from uuid import UUID
 
 from pydantic.dataclasses import dataclass
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 
 from products.customer_analytics.backend.facade.enums import WarehousePersonPropertyMissingRowBehavior
@@ -888,6 +889,7 @@ class UserBasicInfo:
     time exactly as before.
     """
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None
@@ -1215,6 +1217,7 @@ class CustomPropertyDefinitionView:
 
     id: UUID | None = None
     name: str = ""
+    key: str | None = None
     description: str | None = None
     display_type: str = "text"
     target_type: str = "account"

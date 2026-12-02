@@ -1,9 +1,8 @@
+import sys
 from dataclasses import replace
 from datetime import datetime
 
 from django.utils import timezone
-
-import structlog
 
 from products.engineering_analytics.backend.facade.contracts import (
     AttentionPullRequestList,
@@ -22,7 +21,6 @@ from products.engineering_analytics.backend.facade.contracts import (
 )
 from products.engineering_analytics.backend.logic._shared import (
     _DEFAULT_WINDOW,
-    _parse_date,
     _parse_window,
     _require_repo,
     _split_repo,
@@ -45,10 +43,8 @@ from products.engineering_analytics.backend.logic.queries.pull_request_list impo
 )
 from products.engineering_analytics.backend.logic.queries.resolve_branch import query_resolve_branch
 
-logger = structlog.get_logger(__name__)
 
-
-def build_pr_lifecycle(*, curated: CuratedGitHubSource, pr_number: int, repo: str | None) -> PRLifecycle | None:
+def build_pr_lifecycle(*, curated: CuratedGitHubSource, pr_number: int, repo: str | None) -> PRLifecycle:
     owner, name = _require_repo(repo)
     return query_pr_lifecycle(curated=curated, pr_number=pr_number, repo_owner=owner, repo_name=name)
 
@@ -78,14 +74,9 @@ def build_ci_failure_logs(*, curated: CuratedGitHubSource, pr_number: int, repo:
 
 def build_pr_cost(*, curated: CuratedGitHubSource, pr_number: int, repo: str | None) -> PRCostSummary:
     owner, name = _require_repo(repo)
+    # The spend read's header lookup raises NotFoundError for an unknown PR, so it runs before the cost query.
+    llm_spend = query_pr_llm_spend(curated=curated, pr_number=pr_number, repo_owner=owner, repo_name=name)
     summary = query_pr_cost(curated=curated, pr_number=pr_number, repo_owner=owner, repo_name=name)
-    # The spend join scans the events table across the PR's whole lifetime, so it can time out.
-    # The spend is optional, so a failure leaves it null and keeps the cost summary.
-    try:
-        llm_spend = query_pr_llm_spend(curated=curated, pr_number=pr_number, repo_owner=owner, repo_name=name)
-    except Exception:
-        logger.warning("engineering_analytics.pr_llm_spend_failed", pr_number=pr_number, exc_info=True)
-        llm_spend = None
     return replace(summary, llm_spend=llm_spend)
 
 
@@ -162,10 +153,9 @@ def build_pull_request_list(
     limit: int | None = None,
     offset: int | None = None,
 ) -> PullRequestList:
-    parsed_from = _parse_date(curated.team, date_from or _DEFAULT_WINDOW)
-    parsed_to = _parse_date(curated.team, date_to) if date_to else None
-    if parsed_to is not None and parsed_to < parsed_from:
-        raise ValueError("date_to must be on or after date_from")
+    parsed_from, parsed_to = _parse_window(
+        curated.team, date_from, date_to, default=_DEFAULT_WINDOW, max_days=sys.maxsize
+    )
     try:
         parsed_state = PRState(state) if state else None
     except ValueError:

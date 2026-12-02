@@ -1,5 +1,4 @@
 import json
-from collections.abc import Callable
 from datetime import datetime
 from urllib.parse import urlencode
 from uuid import UUID
@@ -14,6 +13,7 @@ from posthog.admin.console.panels import Owner, ReasonForm, Tone
 from posthog.admin.console.records import RecordLink
 from posthog.admin.console.registry import console
 from posthog.admin.console.tools import (
+    PAGE_PARAM,
     Cell,
     ConsoleTool,
     FieldGroup,
@@ -131,23 +131,6 @@ def _uuid_param(request: HttpRequest, name: str) -> UUID | None:
         return None
 
 
-def _paging(
-    number: int,
-    num_pages: int,
-    count: int,
-    noun: str,
-    params: dict[str, str],
-    url: Callable[..., str] = _tool_url,
-) -> Paging:
-    return Paging(
-        number=number,
-        num_pages=num_pages,
-        summary=f"{count} {noun} in total",
-        previous_url=url(**params, page=str(number - 1)) if number > 1 else None,
-        next_url=url(**params, page=str(number + 1)) if number < num_pages else None,
-    )
-
-
 def _is_auto_disabled(schema: StaffSchemaSummary) -> bool:
     return schema.auto_disabled_at is not None and not schema.should_sync and not schema.deleted
 
@@ -202,8 +185,8 @@ class SchemaPage:
         return Table(columns=("Temporal schedule", "Link"), rows=tuple(rows))
 
     @staticmethod
-    def jobs(schema: StaffSchemaSummary, page_number: str | None) -> tuple[Table, Paging]:
-        page = list_schema_jobs_for_staff(schema.id, page_number)
+    def jobs(request: HttpRequest, schema: StaffSchemaSummary) -> tuple[Table, Paging]:
+        page = list_schema_jobs_for_staff(schema.id, request.GET.get(PAGE_PARAM))
         rows = []
         for job in page.rows:
             error = job.latest_error or ""
@@ -253,7 +236,7 @@ class SchemaPage:
             rows=tuple(rows),
             empty_text="No jobs found for this schema.",
         )
-        return table, _paging(page.number, page.num_pages, page.count, "jobs", {"schema": str(schema.id)})
+        return table, Paging.build(request, number=page.number, num_pages=page.num_pages, count=page.count, noun="job")
 
     @staticmethod
     def auto_disabled(schema: StaffSchemaSummary) -> tuple[Notice, ...]:
@@ -271,12 +254,12 @@ class SchemaPage:
         )
 
     @classmethod
-    def build(cls, schema: StaffSchemaSummary, page_number: str | None) -> Page:
-        jobs, paging = cls.jobs(schema, page_number)
+    def build(cls, request: HttpRequest, schema: StaffSchemaSummary) -> Page:
+        jobs, paging = cls.jobs(request, schema)
         return Page(
             blocks=(
                 Notice(
-                    text=f"Schema {schema.name} ({schema.id}) of a {schema.source_type} source, team "
+                    text=f"Schema {schema.name} ({schema.id}) of a {schema.source_type} source, project "
                     f"{schema.team_name} ({schema.team_id}).",
                     link_text="All schemas of this source",
                     href=_tool_url(source=str(schema.source_id)),
@@ -288,7 +271,7 @@ class SchemaPage:
                         "schedule and can race it. Pause the schedule before repartition or trigger sync work, "
                         "then unpause it when you finish."
                     ),
-                    link_text="Open the team",
+                    link_text="Open the project",
                     href=_team_url(schema.team_id),
                 ),
                 cls.partitioning(schema),
@@ -301,8 +284,8 @@ class SchemaPage:
 
 class SourcePage:
     @staticmethod
-    def build(source: StaffSourceSummary, page_number: str | None) -> Page:
-        page = list_source_schemas_for_staff(source.id, page_number)
+    def build(request: HttpRequest, source: StaffSourceSummary) -> Page:
+        page = list_source_schemas_for_staff(source.id, request.GET.get(PAGE_PARAM))
         rows = []
         for schema in page.rows:
             rows.append(
@@ -331,9 +314,9 @@ class SourcePage:
         return Page(
             blocks=(
                 Notice(
-                    text=f"{source.source_type} source {source.prefix or ''} ({source.id}), team {source.team_name} "
+                    text=f"{source.source_type} source {source.prefix or ''} ({source.id}), project {source.team_name} "
                     f"({source.team_id}).",
-                    link_text="Open the team",
+                    link_text="Open the project",
                     href=_team_url(source.team_id),
                 ),
                 Table(
@@ -352,7 +335,7 @@ class SourcePage:
                     rows=tuple(rows),
                     empty_text="No schemas found for this source.",
                 ),
-                _paging(page.number, page.num_pages, page.count, "schemas", {"source": str(source.id)}),
+                Paging.build(request, number=page.number, num_pages=page.num_pages, count=page.count, noun="schema"),
             )
         )
 
@@ -499,15 +482,15 @@ class WarehouseSourcesTool(ConsoleTool):
         )
 
     def page(self, request: HttpRequest) -> Page:
-        page_number = request.GET.get("page")
+
         schema_id = _uuid_param(request, "schema")
         schema = _schema(request, schema_id) if schema_id is not None else None
         if schema is not None:
-            return SchemaPage.build(schema, page_number)
+            return SchemaPage.build(request, schema)
         source_id = _uuid_param(request, "source")
         source = _source(request, source_id) if source_id is not None else None
         if source is not None:
-            return SourcePage.build(source, page_number)
+            return SourcePage.build(request, source)
         return Page(
             blocks=(
                 Notice(
@@ -527,7 +510,7 @@ class WarehouseSourcesTool(ConsoleTool):
         # Danger confirms name the whole target, because schema names repeat across sources and teams.
         target = (
             f"schema {schema.name} ({schema.id}) of the {schema.source_type} source {schema.source_id}, "
-            f"team {schema.team_name} ({schema.team_id})"
+            f"project {schema.team_name} ({schema.team_id})"
         )
         columns_note = (
             f" Columns: {', '.join(schema.available_columns)}."
@@ -626,7 +609,7 @@ for old in ("repartition", "trigger-sync", "pause-schedule", "unpause-schedule",
 
 
 FILTER_PARAMS = ("days", "source_type", "error", "team")
-SCHEMA_COLUMNS = ("Schema", "Team", "Source type", "Stopped at (UTC)", "Latest error")
+SCHEMA_COLUMNS = ("Schema", "Project", "Source type", "Stopped at (UTC)", "Latest error")
 
 
 class AutoDisabledFilterForm(forms.Form):
@@ -643,7 +626,7 @@ class AutoDisabledFilterForm(forms.Form):
         label="Source type", required=False, help_text="The exact source type, for example Postgres or Stripe."
     )
     error = forms.CharField(label="Error contains", required=False, help_text="Matches any letter case.")
-    team = forms.IntegerField(label="Team ID", required=False, min_value=1)
+    team = forms.IntegerField(label="Project ID", required=False, min_value=1)
 
     def selection(self) -> AutoDisabledSchemaFilter:
         data = self.cleaned_data
@@ -748,14 +731,14 @@ class ReenableToolPage:
             )
         selection = form.selection() if form.is_bound else AutoDisabledSchemaFilter(days=DEFAULT_DAYS)
         summary = summarize_auto_disabled_schemas_for_staff(selection)
-        page = list_auto_disabled_schemas_for_staff(selection, request.GET.get("page"))
+        page = list_auto_disabled_schemas_for_staff(selection, request.GET.get(PAGE_PARAM))
         blocks: list[Notice | Filters | Stats | Table | Paging] = [
             Notice(text=cls.INTRO),
             filters,
             Stats(
                 items=(
                     Stat(label="Auto-disabled schemas", value=str(summary.total)),
-                    Stat(label="Teams", value=str(summary.team_count)),
+                    Stat(label="Projects", value=str(summary.team_count)),
                     Stat(label="Sources", value=str(summary.source_count)),
                 )
             ),
@@ -777,7 +760,7 @@ class ReenableToolPage:
                 rows=_schema_rows(page.rows),
                 empty_text="No auto-disabled schemas match these filters.",
             ),
-            _paging(page.number, page.num_pages, page.count, "schemas", _filter_params(selection), _reenable_url),
+            Paging.build(request, number=page.number, num_pages=page.num_pages, count=page.count, noun="schema"),
         ]
         return Page(blocks=tuple(blocks))
 

@@ -6,7 +6,7 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast'
 
 import { type Dashboard, activeGridTab, gridTabs } from '../document/dashboardTypes'
 import { findTile } from '../document/tileTree'
-import { type ImageFormat, copyDashboardImage, downloadDashboardImage } from './dashboardImage'
+import { type ImageFormat, copyDashboardImage, downloadBoardImage, downloadDashboardImage } from './dashboardImage'
 
 type ImageExport = {
     done: 'downloaded' | 'copied'
@@ -60,10 +60,12 @@ function imageWords(
 export function useDashboardImage(
     rootRef: RefObject<HTMLElement | null>,
     dashboard: Dashboard,
-    activeTabId: string | null
+    activeTabId: string | null,
+    onActiveTabChange: (tabId: string) => void
 ): {
     capturing: { tileId?: string } | null
     downloadImage: (format: ImageFormat, tileId?: string) => Promise<void>
+    downloadAllTabsImage: (format: ImageFormat) => Promise<void>
     copyImage: (tileId?: string) => Promise<void>
 } {
     const [capturing, setCapturing] = useState<{ tileId?: string } | null>(null)
@@ -100,5 +102,29 @@ export function useDashboardImage(
         [exportImage]
     )
     const copyImage = useCallback((tileId?: string) => exportImage(tileId, TO_CLIPBOARD), [exportImage])
-    return { capturing, downloadImage, copyImage }
+    const downloadAllTabsImage = useCallback(
+        async (format: ImageFormat): Promise<void> => {
+            const root = rootRef.current
+            if (!root) {
+                return
+            }
+            const shown = activeGridTab(dashboard, activeTabId).id
+            const tabs = gridTabs(dashboard).map(({ id, title }) => ({ id, title }))
+            setCapturing({})
+            try {
+                await lemonToast.promise(downloadBoardImage(root, dashboard.title, tabs, onActiveTabChange, format), {
+                    pending: `Drawing all ${tabs.length} tabs`,
+                    success: 'Image of every tab downloaded',
+                    error: 'Could not create the image. Try again.',
+                })
+            } catch {
+                // The toast already says it failed.
+            } finally {
+                onActiveTabChange(shown)
+                setCapturing(null)
+            }
+        },
+        [rootRef, dashboard, activeTabId, onActiveTabChange]
+    )
+    return { capturing, downloadImage, downloadAllTabsImage, copyImage }
 }

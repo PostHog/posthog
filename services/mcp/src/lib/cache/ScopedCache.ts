@@ -7,6 +7,9 @@ export abstract class ScopedCache<T extends Record<string, any>> {
     abstract delete<K extends keyof T>(key: K): Promise<void>
     abstract clear(): Promise<void>
 
+    /** A cache without expiry keeps every key, so it has nothing to renew. */
+    async refreshTtl<K extends keyof T>(_keys: K[]): Promise<void> {}
+
     async setMany(entries: Partial<{ [K in keyof T]: T[K] }>): Promise<void> {
         const promises: Promise<void>[] = []
         for (const key of Object.keys(entries) as (keyof T)[]) {
