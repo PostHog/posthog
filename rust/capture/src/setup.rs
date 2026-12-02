@@ -19,8 +19,8 @@ use crate::ai_event_size_caps::AiEventSizeCaps;
 use crate::config::{CaptureMode, Config};
 use crate::event_restrictions::{EventRestrictionService, Pipeline, RedisRestrictionsRepository};
 use crate::events::ai_byte_limit::ENVELOPE_WEIGHT_BYTES;
-use crate::fallback;
 use crate::global_rate_limiter::{ai_byte_limit_window, GlobalRateLimiter};
+use crate::kafka_output;
 use crate::outputs::{Output, OutputRegistry};
 use crate::producers::{self, ProducerConfig, ProducerName, ProducerRegistry};
 use crate::prometheus::setup_metrics_recorder;
@@ -556,7 +556,7 @@ async fn create_output(
         sink_handle.clone()
     };
     let (kafka_output, producers) =
-        fallback::build_kafka_output(config, producer_configs, kafka_handle.clone()).await?;
+        kafka_output::build(config, producer_configs, kafka_handle.clone()).await?;
 
     if !config.s3_fallback_enabled {
         return Ok((kafka_output, Some(producers)));

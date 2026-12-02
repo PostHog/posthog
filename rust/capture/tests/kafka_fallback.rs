@@ -11,7 +11,7 @@ use reqwest::StatusCode;
 use serde_json::json;
 
 use capture::config::Config;
-use capture::fallback::FALLBACK_BROKERS_VAR;
+use capture::kafka_output::FALLBACK_BROKERS_VAR;
 
 const TOKEN: &str = "phc_fallback_test_token";
 const FALLBACK_EVENTS_TOPIC: &str = "fallback_events";
