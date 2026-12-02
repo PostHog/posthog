@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
@@ -85,6 +86,24 @@ def _touch_or_exit(path: str) -> None:
     Path(path).touch()
 
 
+def _write_pid_or_wait_for_its_exit(pid_path: str) -> bool:
+    if pid_path.endswith("first"):
+        partial_path = Path(f"{pid_path}.partial")
+        partial_path.write_text(str(os.getpid()))
+        partial_path.replace(pid_path)
+        return True
+    first_pid_path = Path(pid_path).with_name("first")
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if first_pid_path.exists():
+            try:
+                os.kill(int(first_pid_path.read_text()), 0)
+            except ProcessLookupError:
+                return True
+        time.sleep(0.1)
+    return False
+
+
 class TestRunInProcesses:
     def test_runs_each_item_in_a_spawned_process_in_item_order(self) -> None:
         with override_settings(TEST=False):
@@ -112,3 +131,11 @@ class TestRunInProcesses:
 
         assert (tmp_path / "first").exists()
         assert (tmp_path / "last").exists()
+
+    def test_a_finished_item_frees_its_process_before_the_slowest_item_finishes(self, tmp_path: Path) -> None:
+        with override_settings(TEST=False):
+            results = run_in_processes(
+                _write_pid_or_wait_for_its_exit, [str(tmp_path / "first"), str(tmp_path / "last")]
+            )
+
+        assert results == [True, True]
