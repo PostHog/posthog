@@ -226,9 +226,10 @@ class UniqueKeyTracker:
     def _raise_if_over_disk_budget(self) -> None:
         assert self._spill_directory is not None
         directory = Path(self._spill_directory.name)
-        if (directory / _SPILL_FILE).stat().st_size > MAX_UNIQUE_KEY_SPILL_BYTES or (
-            shutil.disk_usage(directory).free < MIN_FREE_SPILL_DISK_BYTES
-        ):
+        # A window's rollback journal sits beside the index, so it counts against the same budget.
+        journal = directory / f"{_SPILL_FILE}-journal"
+        spill_bytes = (directory / _SPILL_FILE).stat().st_size + (journal.stat().st_size if journal.exists() else 0)
+        if spill_bytes > MAX_UNIQUE_KEY_SPILL_BYTES or (shutil.disk_usage(directory).free < MIN_FREE_SPILL_DISK_BYTES):
             raise UniqueKeyCapError(
                 "This query returns too many unique keys to verify. Reduce the rows the query returns, or "
                 "turn off incremental materialization for this view to fall back to a full refresh."
@@ -273,9 +274,9 @@ class UniqueKeyTracker:
         self._spill_directory = TemporaryDirectory(prefix="posthog-materialization-keys-")
         # Each check is awaited before the next starts, but asyncio.to_thread may choose another thread.
         self._spill = sqlite3.connect(Path(self._spill_directory.name) / _SPILL_FILE, check_same_thread=False)
-        # The index is discarded with the run, so fsync buys nothing. The journal stays in memory
-        # because a rolled back window needs it.
-        self._spill.execute("PRAGMA journal_mode=MEMORY")
+        # The index is discarded with the run, so fsync buys nothing. The rollback journal stays on
+        # disk: a window can touch most of the index, and an in-memory journal would grow with it.
+        self._spill.execute("PRAGMA journal_mode=TRUNCATE")
         self._spill.execute("PRAGMA synchronous=OFF")
         self._spill.execute("CREATE TABLE unique_keys (key TEXT PRIMARY KEY) WITHOUT ROWID")
         window_mark, self._window_mark = self._window_mark, None
