@@ -225,10 +225,10 @@ def get_deleted_board(team_id: int, uid: str) -> BoardDetail:
     return _detail(board)
 
 
-def undelete_board(team_id: int, uid: str, user_id: int) -> BoardDetail:
+def undelete_board(team_id: int, uid: str, board_id: UUID, user_id: int) -> BoardDetail:
     try:
         with transaction.atomic():
-            board = _latest_deleted(team_id, uid).select_for_update().first()
+            board = _latest_deleted(team_id, uid).filter(id=board_id).select_for_update().first()
             if board is None:
                 raise BoardNotFound(uid)
             board.deleted = False

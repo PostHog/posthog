@@ -309,9 +309,9 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     @action(methods=["POST"], detail=True)
     def undelete(self, request: Request, uid: str, **kwargs: Any) -> Response:
         """Bring back the most recently deleted board with this uid, with its document and history."""
-        self.get_object()
+        checked = self.get_object()
         try:
-            board = api.undelete_board(self.team_id, uid, cast(User, request.user).id)
+            board = api.undelete_board(self.team_id, uid, checked.id, cast(User, request.user).id)
         except BoardNotFound:
             raise exceptions.NotFound()
         except BoardUidTaken:
