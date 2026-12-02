@@ -1,7 +1,6 @@
 import uuid
 from collections.abc import Callable
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from posthog.test.base import APIBaseTest
@@ -13,7 +12,6 @@ from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 from rest_framework import status
-from rest_framework.views import APIView
 
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, Team, User
@@ -126,21 +124,6 @@ def test_refusals_refuse_a_second_candidate_for_the_same_join(second: JoinCandid
     assert list(refusals([_orm(), second], APP, TABLES)) == [1]
 
 
-def test_throttle_buckets_ignore_id_spelling_and_belong_to_the_project() -> None:
-    throttle = JoinCandidatesSourceThrottle()
-    source_id = uuid.uuid4()
-
-    def key(body: object, team_id: int) -> str | None:
-        return throttle.get_cache_key(
-            cast(Any, SimpleNamespace(data=body)), cast(APIView, SimpleNamespace(kwargs={}, team_id=team_id))
-        )
-
-    assert key({"source_id": str(source_id).upper()}, 1) == key({"source_id": source_id.hex}, 1)
-    assert key({"source_id": str(source_id)}, 1) != key({"source_id": str(source_id)}, 2)
-    assert key({"source_id": "not-a-uuid"}, 1) is None
-    assert key([], 1) is None
-
-
 def _source(team: Team, source_type: str) -> ExternalDataSource:
     return ExternalDataSource.objects.create(
         team_id=team.pk,
@@ -188,10 +171,10 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
             **changes,
         }
 
-    def _post(self, candidates: list[dict[str, Any]], source_id: uuid.UUID | None = None) -> dict[str, Any]:
+    def _post(self, candidates: list[dict[str, Any]], source_id: uuid.UUID | int | None = None) -> dict[str, Any]:
         response = self.client.post(
             f"/api/projects/{self.team.pk}/data_catalog/join_candidates/",
-            {"source_id": str(source_id or self.app.id), "candidates": candidates},
+            {"source_id": source_id or self.app.id, "candidates": candidates},
             format="json",
         )
         return {"status": response.status_code, "body": response.json()}
@@ -401,7 +384,8 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
             self._limit_member("external_data_source", str(self.app.id))
             refused = self._post([self._orm()])["status"]
             self.client.force_login(User.objects.create_and_join(self.organization, "second@example.com", "testtest"))
-            statuses = [self._post([self._orm()])["status"] for _ in range(2)]
+            # The same source with its id spelled in another way, so the second call is over the limit.
+            statuses = [self._post([self._orm()], source_id=id_)["status"] for id_ in (self.app.id, self.app.id.int)]
 
         assert [refused, *statuses] == [
             status.HTTP_404_NOT_FOUND,

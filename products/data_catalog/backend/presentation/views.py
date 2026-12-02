@@ -4,7 +4,6 @@ Thin: validate via the serializer, call the facade, serialize the result. Domain
 (name uniqueness, upsert, rename, validation, drift, approval) live in the logic layer behind the facade.
 """
 
-import uuid
 from collections import Counter
 from functools import reduce
 from operator import or_
@@ -125,15 +124,9 @@ class JoinCandidatesSourceThrottle(SimpleRateThrottle):
     rate = "30/hour"
 
     def get_cache_key(self, request: Request, view: APIView) -> str | None:
-        # The project in the key keeps a caller from charging another project's source, and the parsed UUID
-        # gives every spelling of an id the same bucket. A body with no valid id fails validation later.
-        data: object = request.data
-        if not isinstance(data, dict):
-            return None
-        try:
-            source_id = uuid.UUID(str(data.get("source_id")))
-        except ValueError:
-            return None
+        # The project in the key keeps a caller from charging another project's source. The validated id gives every
+        # spelling of it the same bucket, also a JSON integer, which the serializer accepts.
+        source_id = cast(ValidatedRequest, request).validated_data["source_id"]
         team_id = PersonalApiKeyRateThrottle.safely_get_team_id_from_view(view)
         return self.cache_format % {"scope": self.scope, "ident": f"{team_id}:{source_id}"}
 
