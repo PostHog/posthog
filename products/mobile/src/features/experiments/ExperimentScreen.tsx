@@ -8,6 +8,7 @@ import type { ExperimentApi } from '@/api/experiments'
 import { useAuthStore } from '@/auth/authStore'
 import { useViewer } from '@/auth/useViewer'
 import { EXPERIMENT_OBJECT_TYPE } from '@/features/chat/objectContext'
+import { followLinkProject } from '@/features/report/reportLinkScope'
 import { HeaderMenu } from '@/features/views/screen/HeaderMenu'
 import { ViewChrome } from '@/features/views/screen/ViewChrome'
 import { useViewBack } from '@/features/views/screen/ViewScreenFrame'
@@ -21,6 +22,7 @@ import { ChevronUpIcon } from '@/ui/icons/ChevronUpIcon'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
 import { OverlayHost } from '@/ui/OverlayPortal'
 import { Pressable44 } from '@/ui/Pressable44'
+import { ScreenBlur } from '@/ui/ScreenBlur'
 import { StateView } from '@/ui/StateView'
 import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
@@ -123,12 +125,11 @@ function Placeholder({ children, onBack }: { children: ReactElement; onBack: () 
     const styles = useStyles()
     const insets = useScreenInsets()
     return (
-        <>
+        <ScreenBlur chrome={<ViewChrome onBack={onBack} />}>
             <View style={[styles.fill, styles.placeholder, { paddingTop: topOffset(insets, SCREEN_CONTENT_TOP) }]}>
                 {children}
             </View>
-            <ViewChrome onBack={onBack} />
-        </>
+        </ScreenBlur>
     )
 }
 
@@ -371,12 +372,18 @@ function ExperimentLoaded({
         : undefined
     const title = experiment.name.trim() || 'Untitled experiment'
     const openChat = useCallback((): void => {
+        // Chat reads the session's project, so an experiment from another project moves the session there first.
+        // When the session cannot move, the web opens the experiment instead of the chat loading the wrong project.
+        if (!followLinkProject(scope?.projectId)) {
+            openWeb?.()
+            return
+        }
         trackExperimentChatOpened()
         router.push({
             pathname: '/chat',
             params: { entry: 'experiment', objectType: EXPERIMENT_OBJECT_TYPE, objectId: id, objectLabel: title },
         })
-    }, [router, id, title])
+    }, [router, id, title, scope, openWeb])
 
     const explain = (target: AboutTarget): void => {
         trackExperimentNumberExplained({ what: target.kind === 'target' ? 'target' : target.what })
@@ -575,44 +582,49 @@ function ExperimentLoaded({
 
     return (
         <>
-            <ScrollView
-                style={styles.fill}
-                contentContainerStyle={[styles.content, { paddingTop: topOffset(insets, SCREEN_CONTENT_TOP) }]}
-                refreshControl={
-                    <RefreshControl
-                        refreshing={recalculation.pulling}
-                        onRefresh={recalculation.onPull}
-                        tintColor={colors.tertiary}
-                        progressBackgroundColor={colors.surface}
-                        colors={[colors.tertiary]}
-                        progressViewOffset={topOffset(insets, SCREEN_CONTENT_TOP)}
-                    />
-                }
-                onScroll={scrollTitle.onScroll}
-                scrollEventThrottle={16}
-                testID="experiment-scroll"
+            <ScreenBlur
+                chrome={<ViewChrome title={scrollTitle.title} onBack={onBack} onMore={() => setMenuOpen(true)} />}
             >
-                <ExperimentHeader
-                    onTitleLayout={scrollTitle.onTitleLayout}
-                    eyebrow={viewer.projectName ? `Experiment · ${viewer.projectName}` : 'Experiment'}
-                    status={status}
-                    name={title}
-                    byline={byline}
-                />
-                {experiment.description?.trim() ? (
-                    <HypothesisCard
-                        text={experiment.description.trim()}
-                        expanded={hypothesisOpen}
-                        onToggle={() => {
-                            trackExperimentHypothesisToggled({ expanded: !hypothesisOpen })
-                            setHypothesisOpen(!hypothesisOpen)
-                        }}
+                <ScrollView
+                    style={styles.fill}
+                    contentContainerStyle={[styles.content, { paddingTop: topOffset(insets, SCREEN_CONTENT_TOP) }]}
+                    refreshControl={
+                        <RefreshControl
+                            refreshing={recalculation.pulling}
+                            onRefresh={recalculation.onPull}
+                            tintColor={colors.tertiary}
+                            progressBackgroundColor={colors.surface}
+                            colors={[colors.tertiary]}
+                            progressViewOffset={topOffset(insets, SCREEN_CONTENT_TOP)}
+                        />
+                    }
+                    onScroll={scrollTitle.onScroll}
+                    scrollEventThrottle={16}
+                    testID="experiment-scroll"
+                >
+                    <ExperimentHeader
+                        onTitleLayout={scrollTitle.onTitleLayout}
+                        eyebrow={viewer.projectName ? `Experiment · ${viewer.projectName}` : 'Experiment'}
+                        status={status}
+                        name={title}
+                        byline={byline}
                     />
-                ) : null}
-                {live ? <PendingApprovalBanner experiment={experiment} onResume={() => actions.open('ship')} /> : null}
-                {body}
-            </ScrollView>
-            <ViewChrome title={scrollTitle.title} onBack={onBack} onMore={() => setMenuOpen(true)} />
+                    {experiment.description?.trim() ? (
+                        <HypothesisCard
+                            text={experiment.description.trim()}
+                            expanded={hypothesisOpen}
+                            onToggle={() => {
+                                trackExperimentHypothesisToggled({ expanded: !hypothesisOpen })
+                                setHypothesisOpen(!hypothesisOpen)
+                            }}
+                        />
+                    ) : null}
+                    {live ? (
+                        <PendingApprovalBanner experiment={experiment} onResume={() => actions.open('ship')} />
+                    ) : null}
+                    {body}
+                </ScrollView>
+            </ScreenBlur>
             <ExperimentActionBar
                 experiment={experiment}
                 latest={latestData ?? null}

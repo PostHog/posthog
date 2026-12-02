@@ -6,9 +6,10 @@ import type { ExperimentListSegment } from '@/api/experiments'
 import { useAuthStore } from '@/auth/authStore'
 import { DEMO_ME } from '@/demo/fixtures'
 import { changeNavPin } from '@/features/tabs/navPinActions'
+import { NAV_PINS_ENABLED } from '@/features/tabs/navPinSlot'
 import { type NavChrome, useIsNavPinned } from '@/features/tabs/navPinStore'
+import { TabHeaderPublisher } from '@/features/tabs/TabHeaderPublisher'
 import { TABS_HEADER_BOTTOM } from '@/features/tabs/TabsHeader'
-import { useTabHeader } from '@/features/tabs/tabHeaderStore'
 import { HeaderMenu } from '@/features/views/screen/HeaderMenu'
 import { ViewChrome } from '@/features/views/screen/ViewChrome'
 import { useViewBack } from '@/features/views/screen/ViewScreenFrame'
@@ -24,6 +25,7 @@ import { SearchIcon } from '@/ui/icons/SearchIcon'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
 import { ListPaginationFooter } from '@/ui/ListPaginationFooter'
 import { OverlayHost } from '@/ui/OverlayPortal'
+import { ScreenBlur } from '@/ui/ScreenBlur'
 import { SearchField } from '@/ui/SearchField'
 import { SegmentedPill } from '@/ui/SegmentedPill'
 import { StateView } from '@/ui/StateView'
@@ -98,6 +100,7 @@ function useVisibleIds(): {
 function ExperimentsListBody({ chrome }: { chrome: NavChrome }): ReactElement {
     const colors = useColors()
     const styles = useStyles()
+    const listRef = useRef<FlatList<ExperimentRow>>(null)
     const router = useRouter()
     const insets = useScreenInsets()
     const tabBottom = useTabBottomOffset()
@@ -302,6 +305,7 @@ function ExperimentsListBody({ chrome }: { chrome: NavChrome }): ReactElement {
         }
         body = (
             <FlatList
+                ref={listRef}
                 onScroll={scrollTitle.onScroll}
                 scrollEventThrottle={16}
                 data={rows}
@@ -367,39 +371,55 @@ function ExperimentsListBody({ chrome }: { chrome: NavChrome }): ReactElement {
 
     return (
         <View style={styles.fill}>
-            {chrome === 'tab' ? <TabHeaderPublisher status={status} /> : null}
-            {body}
+            {chrome === 'tab' ? (
+                <TabHeaderPublisher
+                    tab="experiments"
+                    status={status}
+                    refreshing={list.pulling}
+                    scrollToTop={() => listRef.current?.scrollToOffset({ offset: 0, animated: true })}
+                />
+            ) : null}
             {chrome === 'stack' ? (
-                <>
-                    <ViewChrome title={scrollTitle.title} onBack={goBack} onMore={() => setMenuOpen(true)} />
-                    <HeaderMenu
-                        visible={menuOpen}
-                        onClose={() => setMenuOpen(false)}
-                        testID="experiments-menu"
-                        items={[
-                            {
-                                key: pinned ? 'unpin' : 'pin',
-                                label: pinned ? 'Unpin from navigation' : 'Pin to navigation',
-                                Icon: PinIcon,
-                                onPress: () => changeNavPin('experiments', !pinned, 'list_menu', toasts.show),
+                <ScreenBlur
+                    chrome={<ViewChrome title={scrollTitle.title} onBack={goBack} onMore={() => setMenuOpen(true)} />}
+                >
+                    {body}
+                </ScreenBlur>
+            ) : (
+                body
+            )}
+            {chrome === 'stack' ? (
+                <HeaderMenu
+                    visible={menuOpen}
+                    onClose={() => setMenuOpen(false)}
+                    testID="experiments-menu"
+                    items={[
+                        ...(NAV_PINS_ENABLED
+                            ? [
+                                  {
+                                      key: pinned ? 'unpin' : 'pin',
+                                      label: pinned ? 'Unpin from navigation' : 'Pin to navigation',
+                                      Icon: PinIcon,
+                                      onPress: () => changeNavPin('experiments', !pinned, 'list_menu', toasts.show),
+                                  },
+                              ]
+                            : []),
+                        {
+                            key: 'web',
+                            label: 'Open on web',
+                            Icon: ExternalLinkIcon,
+                            disabled: !webUrl,
+                            meta: webUrl ? null : 'Not in the demo',
+                            onPress: () => {
+                                const safe = webUrl ? safeHttpsUrl(webUrl) : undefined
+                                if (safe) {
+                                    trackExperimentsOpenedInWeb()
+                                    Linking.openURL(safe).catch(() => undefined)
+                                }
                             },
-                            {
-                                key: 'web',
-                                label: 'Open on web',
-                                Icon: ExternalLinkIcon,
-                                disabled: !webUrl,
-                                meta: webUrl ? null : 'Not in the demo',
-                                onPress: () => {
-                                    const safe = webUrl ? safeHttpsUrl(webUrl) : undefined
-                                    if (safe) {
-                                        trackExperimentsOpenedInWeb()
-                                        Linking.openURL(safe).catch(() => undefined)
-                                    }
-                                },
-                            },
-                        ]}
-                    />
-                </>
+                        },
+                    ]}
+                />
             ) : null}
             <LaunchSheet
                 visible={launchId !== null}
@@ -420,15 +440,6 @@ function ExperimentsListBody({ chrome }: { chrome: NavChrome }): ReactElement {
             />
         </View>
     )
-}
-
-/**
- * The pinned tab's status line in the shared tabs header. Its own component, so a pushed Experiments screen never
- * writes the tab's header slot, and never clears it when it closes.
- */
-function TabHeaderPublisher({ status }: { status: string | null }): null {
-    useTabHeader('experiments', { hint: null, status, editing: null, editPins: null, filter: null })
-    return null
 }
 
 function ExperimentsListSkeleton({ count = 6 }: { count?: number }): ReactElement {

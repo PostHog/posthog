@@ -5,6 +5,7 @@ import { ProjectScopeOverride, useSessionProjectScope } from '@/auth/projectScop
 import { useDataMode } from '@/demo/demoMode'
 import { ViewChrome } from '@/features/views/screen/ViewChrome'
 import { useViewBack } from '@/features/views/screen/ViewScreenFrame'
+import { ScreenBlur } from '@/ui/ScreenBlur'
 import { StateView } from '@/ui/StateView'
 
 export function ExperimentLinkScope({
@@ -28,14 +29,15 @@ export function ExperimentLinkScope({
     if (elsewhere) {
         return (
             <View style={{ flex: 1 }}>
-                <StateView
-                    title="Sign in to open this experiment"
-                    message="This link belongs to a different region or server. Sign in there, then open the link again."
-                    actionLabel="Go back"
-                    onAction={goBack}
-                    testID="experiment-elsewhere"
-                />
-                <ViewChrome onBack={goBack} />
+                <ScreenBlur chrome={<ViewChrome onBack={goBack} />}>
+                    <StateView
+                        title="Sign in to open this experiment"
+                        message="This link belongs to a different region or server. Sign in there, then open the link again."
+                        actionLabel="Go back"
+                        onAction={goBack}
+                        testID="experiment-elsewhere"
+                    />
+                </ScreenBlur>
             </View>
         )
     }

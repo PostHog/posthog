@@ -463,8 +463,9 @@ See [DATA.md](DATA.md) for the endpoint map and every adapter rule.
 
 ### Experiments list
 
-- **A Browse row first, a tab after a pin.** Experiments is a row in Views › Browse, like Errors and Sessions, and a long press pins it.
-  The `mobile-experiments` flag controls it. Unlike Errors and Sessions, it works in the demo.
+- **A Browse row with a pushed list.** Experiments is a row in Views › Browse, like Errors and Sessions.
+  Its tab stays registered, but navigation pins and their menu items stay hidden while the pin slot is retired.
+  The `mobile-experiments` flag controls it. It works in the demo.
 - **Three segments and search, no filters.** Running, Done and Drafts. No tags, created-by or sort controls.
   Search filters the loaded rows by name and flag key, and asks the server only when the segment has more pages.
 - **Running includes paused and frozen experiments.** A paused row says Paused.
@@ -508,4 +509,4 @@ See [DATA.md](DATA.md) for the endpoint map and every adapter rule.
   A 409 on pause or resume shows a toast.
 - **The cleanup target loads when the sheet opens**, as on the web. The cleanup row hides without `task:write`.
 - **Rare actions are in More and confirm in a sheet:** Pause and Resume while live, and Edit conclusion and Archive after the end.
-- **Toasts fit one line.** "· cleanup PR started" shows only when the response has `flag_cleanup_task_id`.
+- **Toasts can wrap.** "· cleanup PR started" shows only when the response has `flag_cleanup_task_id`.

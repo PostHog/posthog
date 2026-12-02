@@ -371,7 +371,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   Watch replay opens `ReplayVideoPlayer`, a full-screen modal: "Session replay" and a close button, then "Preparing video" with a spinner and the time waited, the video on black with native controls, or "Couldn't play this recording" with Try again and Open in PostHog.
 - **Experiments list** (`features/experiments/ExperimentsListScreen.tsx`): one body in two chromes, like the Errors list.
   The pushed screen opens from the Experiments row in Views › Browse (flask icon). It has Back, More, a 28 pt title and a status line.
-  As a pinned tab, the tabs header draws the title and the status line.
+  Its tab stays registered without a visible slot while navigation pins are retired.
   The status line gives the age of the oldest result on screen (Running), "Final results" (Done) or "Not launched yet" (Drafts).
   Below it are the search field, when a segment has rows, and the Running, Done and Drafts pill.
   A row (`ExperimentListRow.tsx`) is one tap target with three lines: the name with a badge, the result and the meta.
@@ -380,7 +380,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   A result that is still loading is a gray bar. A draft row has a Launch pill.
   A page holds 20 rows, with a Load more footer.
   Loading, the error, sign-in, the empty state of each segment and "no matches" with Clear search are separate screens.
-  More (pushed screen only) holds Pin or Unpin and Open on web.
+  More (pushed screen only) holds Open on web. Pin and Unpin stay hidden while navigation pins are retired.
 - **Experiment** (`features/experiments/ExperimentScreen.tsx`): floating Back and More, and the name as the scroll title.
   The header has a status chip, the name, a clock byline and a flag byline with the method.
   The chip colors are green (Running), orange (Paused), blue (Exposure frozen), gray (Draft) and purple (Complete).
