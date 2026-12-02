@@ -412,6 +412,7 @@ class TestExports(APIBaseTest):
                 None,
                 ["dashboard:read"],
                 200,
+                True,
             ),
             (
                 "dashboard_image_dashboard_write",
@@ -420,12 +421,53 @@ class TestExports(APIBaseTest):
                 None,
                 ["dashboard:write"],
                 200,
+                True,
             ),
-            ("insight_image_insight_read", "insight", ExportedAsset.ExportFormat.PNG, None, ["insight:read"], 200),
-            ("insight_image_dashboard_read", "insight", ExportedAsset.ExportFormat.PNG, None, ["dashboard:read"], 403),
-            ("dashboard_image_export_read", "dashboard", ExportedAsset.ExportFormat.PNG, None, ["export:read"], 200),
-            ("insight_image_export_write", "insight", ExportedAsset.ExportFormat.PNG, None, ["export:write"], 200),
-            ("dashboard_image_neither_scope", "dashboard", ExportedAsset.ExportFormat.PNG, None, ["query:read"], 403),
+            (
+                "insight_image_insight_read",
+                "insight",
+                ExportedAsset.ExportFormat.PNG,
+                None,
+                ["insight:read"],
+                200,
+                True,
+            ),
+            (
+                "insight_image_dashboard_read",
+                "insight",
+                ExportedAsset.ExportFormat.PNG,
+                None,
+                ["dashboard:read"],
+                403,
+                True,
+            ),
+            (
+                "dashboard_image_export_read",
+                "dashboard",
+                ExportedAsset.ExportFormat.PNG,
+                None,
+                ["export:read"],
+                200,
+                True,
+            ),
+            (
+                "insight_image_export_write",
+                "insight",
+                ExportedAsset.ExportFormat.PNG,
+                None,
+                ["export:write"],
+                200,
+                True,
+            ),
+            (
+                "dashboard_image_neither_scope",
+                "dashboard",
+                ExportedAsset.ExportFormat.PNG,
+                None,
+                ["query:read"],
+                403,
+                True,
+            ),
             (
                 "dashboard_csv_dashboard_read",
                 "dashboard",
@@ -433,8 +475,17 @@ class TestExports(APIBaseTest):
                 None,
                 ["dashboard:read"],
                 403,
+                True,
             ),
-            ("dashboard_csv_export_read", "dashboard", ExportedAsset.ExportFormat.CSV, None, ["export:read"], 200),
+            (
+                "dashboard_csv_export_read",
+                "dashboard",
+                ExportedAsset.ExportFormat.CSV,
+                None,
+                ["export:read"],
+                200,
+                True,
+            ),
             (
                 "dashboard_image_with_source_dashboard_read",
                 "dashboard",
@@ -442,6 +493,16 @@ class TestExports(APIBaseTest):
                 {"source": HOGQL_EXPORT_SOURCE},
                 ["dashboard:read"],
                 403,
+                True,
+            ),
+            (
+                "dashboard_image_rendered_by_another_credential",
+                "dashboard",
+                ExportedAsset.ExportFormat.PNG,
+                None,
+                ["dashboard:read"],
+                403,
+                False,
             ),
         ]
     )
@@ -453,23 +514,26 @@ class TestExports(APIBaseTest):
         export_context: dict | None,
         scopes: list[str],
         expected_status: int,
+        rendered_by_this_key: bool,
     ) -> None:
         content = b"export bytes"
+        token = generate_random_token_personal()
+        key = PersonalAPIKey.objects.create(
+            user=self.user,
+            label="export read key",
+            secure_value=hash_key_value(token),
+            scopes=scopes,
+            scoped_teams=[self.team.id],
+        )
         asset = ExportedAsset.objects.create(
             team=self.team,
             created_by=self.user,
             export_format=export_format,
             export_context=export_context,
             content=content,
+            source_authentication=ExportedAsset.SourceAuthentication.PERSONAL_API_KEY,
+            source_credential_id=key.id if rendered_by_this_key else "another-key",
             **({"insight": self.insight} if target == "insight" else {"dashboard": self.dashboard}),
-        )
-        token = generate_random_token_personal()
-        PersonalAPIKey.objects.create(
-            user=self.user,
-            label="export read key",
-            secure_value=hash_key_value(token),
-            scopes=scopes,
-            scoped_teams=[self.team.id],
         )
         authorization = f"Bearer {token}"
 
@@ -485,6 +549,9 @@ class TestExports(APIBaseTest):
         if expected_status == 200:
             assert retrieve.json()["has_content"] is True
             assert fetched.content == content
+
+        malformed = self.client.get(f"/api/projects/{self.team.id}/exports/²/", HTTP_AUTHORIZATION=authorization)
+        assert malformed.status_code == 404
 
     @parameterized.expand([("dashboard_read", ["dashboard:read"], 403), ("export_read", ["export:read"], 200)])
     def test_listing_exports_requires_export_read(self, _name: str, scopes: list[str], expected_status: int) -> None:

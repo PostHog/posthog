@@ -674,12 +674,21 @@ class ExportedAssetViewSet(
             return cached
         scopes = ["export:read"]
         pk = str(getattr(self, "kwargs", {}).get("pk", ""))
+        if not (pk.isascii() and pk.isdigit() and len(pk) <= 18):
+            raise NotFound()
         user = getattr(request, "user", None)
-        if pk.isdigit() and user is not None and user.is_authenticated:
-            # Only the creator can read a dashboard or insight export, so other users' assets keep the
-            # default scope, and the scope error does not reveal what another user's asset holds.
+        source = get_export_source_authentication(request.successful_authenticator) or {}
+        if user is not None and user.is_authenticated and source.get("source_credential_id"):
+            # A read scope reads only the images its own credential rendered. Any other asset keeps the
+            # default scope, and the scope error does not reveal what it holds.
             asset = (
-                ExportedAsset.objects.filter(team_id=self.team_id, pk=int(pk), created_by_id=user.pk)
+                ExportedAsset.objects.filter(
+                    team_id=self.team_id,
+                    pk=int(pk),
+                    created_by_id=user.pk,
+                    source_authentication=source["source_authentication"],
+                    source_credential_id=str(source["source_credential_id"]),
+                )
                 .only("export_format", "insight_id", "dashboard_id", "export_context")
                 .first()
             )
