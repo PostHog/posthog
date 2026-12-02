@@ -18,6 +18,7 @@ export const trialFixtureConfig: SignalScoutConfigApi = {
     deprecation: null,
     scout_origin: 'custom',
     scout_role: 'specialist',
+    run_billing: 'billed',
     managed_by: 'team',
     owners: [],
     enabled: true,
