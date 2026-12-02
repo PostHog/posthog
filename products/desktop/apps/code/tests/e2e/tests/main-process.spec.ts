@@ -44,31 +44,40 @@ test.describe("Main Process", () => {
     window,
   }) => {
     const targetUrl = "custom-scheme://sandbox-navigation-test/payload";
-    type NavigationRecord = { defaultPrevented: boolean; isMainFrame: boolean };
-    type NavigationProbe = typeof globalThis & {
-      __e2eSubframeNavigation?: NavigationRecord;
-    };
 
-    // The listener records the event instead of racing a timer against the
-    // renderer setup below, which takes tens of seconds under Rosetta.
-    await electronApp.evaluate(({ BrowserWindow }, expectedUrl) => {
-      const mainWindow = BrowserWindow.getAllWindows()[0];
-      if (!mainWindow) throw new Error("Main window not found");
+    // One evaluate stays pending in the main process until the event fires.
+    // Reading the result back with a second evaluate after the click races a
+    // main process that is busy handling the blocked navigation: V8 holds the
+    // promise of a finished evaluate weakly, and Playwright reports a collected
+    // one as "Resulting promise was garbage collected". The pending listener
+    // keeps this promise reachable, and no evaluate runs during the click.
+    const navigation = electronApp.evaluate(
+      ({ BrowserWindow }, expectedUrl) => {
+        const mainWindow = BrowserWindow.getAllWindows()[0];
+        if (!mainWindow) throw new Error("Main window not found");
 
-      const probe = globalThis as NavigationProbe;
-      probe.__e2eSubframeNavigation = undefined;
-      const listener = (
-        event: Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>,
-      ): void => {
-        if (event.url !== expectedUrl) return;
-        mainWindow.webContents.off("will-frame-navigate", listener);
-        probe.__e2eSubframeNavigation = {
-          defaultPrevented: event.defaultPrevented,
-          isMainFrame: event.isMainFrame,
-        };
-      };
-      mainWindow.webContents.on("will-frame-navigate", listener);
-    }, targetUrl);
+        type WillFrameNavigate =
+          Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>;
+
+        return new Promise<{ defaultPrevented: boolean; isMainFrame: boolean }>(
+          (resolve) => {
+            const listener = (event: WillFrameNavigate): void => {
+              if (event.url !== expectedUrl) return;
+              mainWindow.webContents.off("will-frame-navigate", listener);
+              resolve({
+                defaultPrevented: event.defaultPrevented,
+                isMainFrame: event.isMainFrame,
+              });
+            };
+            mainWindow.webContents.on("will-frame-navigate", listener);
+          },
+        );
+      },
+      targetUrl,
+    );
+    // A failure before the await below must not surface as an unhandled
+    // rejection when the app closes under the pending evaluate.
+    navigation.catch(() => undefined);
 
     const frameHandle = await window.evaluateHandle(() => {
       const iframe = document.createElement("iframe");
@@ -89,30 +98,9 @@ test.describe("Main Process", () => {
 
     await frame.getByText("Navigate externally").click();
 
-    // The event fires as soon as the click lands, so this only bounds the
-    // delivery. It starts after the setup above, which is the slow part.
-    // Playwright can drop a single main-process evaluate on a loaded runner
-    // with "Resulting promise was garbage collected". The probe lives in the
-    // main process, so a dropped read is safe to repeat; poll again instead of
-    // failing on the first one.
-    await expect
-      .poll(
-        () =>
-          electronApp
-            .evaluate(
-              () => (globalThis as NavigationProbe).__e2eSubframeNavigation,
-            )
-            .catch((error: Error) => {
-              if (!error.message.includes("promise was garbage collected")) {
-                throw error;
-              }
-              return undefined;
-            }),
-        { timeout: 30000 },
-      )
-      .toEqual({
-        defaultPrevented: true,
-        isMainFrame: false,
-      });
+    expect(await navigation).toEqual({
+      defaultPrevented: true,
+      isMainFrame: false,
+    });
   });
 });
