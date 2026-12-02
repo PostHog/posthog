@@ -434,6 +434,11 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com/?q=[REDACTED]%20public done',
         ],
         [
+            'bearer_token_with_plus_in_url',
+            'GET https://example.com/?authorization=Bearer%20fixture.A+BcDe0123&x=1 done',
+            'GET https://example.com/?authorization=[REDACTED]&x=1 done',
+        ],
+        [
             'bearer_in_url_without_digit',
             'GET https://example.com/?h=Bearer%20onlyletterstoken done',
             'GET https://example.com/?h=[REDACTED] done',

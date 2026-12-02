@@ -62,7 +62,7 @@ const BEARER_TOKEN = new RegExp(
     'g'
 )
 const BEARER_TOKEN_IN_URL = new RegExp(
-    String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s|%20|\+)+(${body('A-Za-z0-9._~/=_-', ESCAPE)}+)`,
+    String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s|%20|\+)+(${body('A-Za-z0-9._~+/=_-', ESCAPE)}+)`,
     'g'
 )
 
@@ -72,6 +72,7 @@ const hasDigit = (token: string): boolean => /[0-9]/.test(decodeEscapes(token))
 const looksLikeToken = (token: string): boolean => token.length >= 16 && hasDigit(token)
 const looksLikeTokenInUrl = (token: string): boolean =>
     token.length >= 16 || hasDigit(token) || /[._~/=-]/.test(decodeEscapes(token))
+const startsLikeTokenInQuery = (token: string): boolean => looksLikeTokenInUrl(token.split('+')[0])
 
 const redactSecretShapes = (text: string, bearer: RegExp, isToken: (token: string) => boolean): string =>
     text.replace(bearer, (match, token: string) => (isToken(token) ? REDACTED : match)).replace(SECRET_SHAPES, REDACTED)
@@ -253,7 +254,7 @@ const scrubUrl = (value: unknown, inText: boolean): string => {
     const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1), inText)}`
     return (
         redactSecretShapes(head, BEARER_TOKEN, looksLikeTokenInUrl) +
-        redactSecretShapes(`${query}${fragment}`, BEARER_TOKEN_IN_URL, looksLikeTokenInUrl)
+        redactSecretShapes(`${query}${fragment}`, BEARER_TOKEN_IN_URL, startsLikeTokenInQuery)
     )
 }
 
