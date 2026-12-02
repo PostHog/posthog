@@ -374,7 +374,7 @@ jobs:
                   && !startsWith(github.head_ref, 'trunk-merge/')
                   && github.run_attempt == 1
                   && contains(github.event.pull_request.labels.*.name, 'run-ci-frontend')
-                  && steps.filter.outputs.frontend_code == 'true'
+                  && (steps.filter.outputs.frontend_code || 'true') == 'true'
                   && (steps.exclude.outputs.outside_node_product_workspaces || 'true') == 'true' }}
               continue-on-error: true
               timeout-minutes: 1

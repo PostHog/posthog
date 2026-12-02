@@ -8,6 +8,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
+    type Context,
     type JsonValue,
     evaluateCondition,
     evaluateTemplate,
@@ -2232,7 +2233,8 @@ describe('run-ci label removal', () => {
             ].map((answer) => ({ file, label, ...answer }))
         )
     )('$file sends one DELETE for $label and reports a $response answer', ({ file, label, stderr, status, output }) => {
-        const github = pullRequest({ labels: [label] })
+        const github: Context = { ...pullRequest({ labels: [label] }), token: 'workflow-token' }
+        const prNumber = (github.event as unknown as { pull_request: { number: number } }).pull_request.number
         const context = { github, steps: { 'full-run-label-token': { outputs: { token: 'app-token' } } } }
         const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
         const [step] = removalSteps(file, label)
@@ -2247,7 +2249,7 @@ describe('run-ci label removal', () => {
             const calls = path.join(dir, 'calls')
             writeFileSync(
                 path.join(dir, 'gh'),
-                `#!/bin/sh\nprintf '%s\\n' "$@" > '${calls}'\n[ -n '${stderr}' ] && echo '${stderr}' >&2\nexit ${status}\n`,
+                `#!/bin/sh\nprintf '%s\\n' "token=$GH_TOKEN" "$@" >> '${calls}'\n[ -n '${stderr}' ] && echo '${stderr}' >&2\nexit ${status}\n`,
                 { mode: 0o755 }
             )
             const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', String(step!.run)], {
@@ -2258,13 +2260,13 @@ describe('run-ci label removal', () => {
             expect(result.stdout).toContain(output)
             const args = readFileSync(calls, 'utf8').split('\n').filter(Boolean)
             expect({
-                token: env.GH_TOKEN,
+                calls: args.filter((arg) => arg.startsWith('token=')),
                 method: args[args.indexOf('--method') + 1],
                 target: args.find((arg) => arg.startsWith('repos/')),
             }).toEqual({
-                token: file === DEPOT_BACKEND ? 'app-token' : expect.any(String),
+                calls: [file === DEPOT_BACKEND ? 'token=app-token' : 'token=workflow-token'],
                 method: 'DELETE',
-                target: `repos/${github.repository}/issues/${github.event.pull_request.number}/labels/${label}`,
+                target: `repos/${String(github.repository)}/issues/${prNumber}/labels/${label}`,
             })
         } finally {
             rmSync(dir, { recursive: true, force: true })
