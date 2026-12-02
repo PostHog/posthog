@@ -1252,6 +1252,14 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
             ),
             ("teammate_tools_list", False, {"method": "tools/list", "params": {}}, True, []),
             (
+                "teammate_non_string_method",
+                False,
+                {"method": ["resources/read"], "params": {}},
+                False,
+                [("['resources/read']", "blocked")],
+            ),
+            ("owner_non_string_method", True, {"method": ["resources/read"], "params": {}}, True, []),
+            (
                 "owner_prompt",
                 True,
                 {"method": "prompts/get", "params": {"name": "summary"}},
