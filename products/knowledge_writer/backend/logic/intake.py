@@ -22,7 +22,6 @@ from .caps import OPEN_PULL_REQUEST_CAP, WriterCapReached, alert_cap_reached, da
 from .grounding import read_source_diffs
 from .launch import docs_url_path_of, routed_page_keys_of, rules_file_paths, start_writer
 from .pull_requests import (
-    FREE_PAGES,
     GITHUB_READ_ERRORS,
     OpenDocsPullRequest,
     OpenPullRequestsUnavailable,
@@ -30,7 +29,6 @@ from .pull_requests import (
     WriterPullRequestFailed,
     author_opt_in_state,
     capture_writer_event,
-    changes_only_docs,
     close_pull_request_to_rerun,
     docs_github,
     is_stacked_rerun_wanted,
@@ -39,7 +37,6 @@ from .pull_requests import (
     source_github_by_change,
     source_repository_github,
     stacked_task_ids_by_pull_request,
-    start_commit_paths,
     stored_published_pull_request,
 )
 from .records import (
@@ -276,10 +273,6 @@ def launch_batch(queued: Sequence[QueuedLaunch], writer: WriterSettings, *, team
     stacked_numbers = stacked_task_ids_by_pull_request(writer).keys()
     claimable = [listed for listed in open_pull_requests if not is_retargeted_stack(listed, stacked_numbers)]
     claims = [page_claim_of(routed_launch, claimable, writer) for routed_launch in routed]
-    try:
-        claims = claims_starting_from_docs(routed, claims, base_sha, writer)
-    except (*DOCS_READ_ERRORS, WriterPullRequestFailed) as error:
-        raise WriterLaunchDeferred("the claimed pull request could not be read") from error
     batch = [
         routed_launch
         for routed_launch, claim in zip(routed, claims)
@@ -325,23 +318,6 @@ def page_claim_of(
     )
 
 
-def claims_starting_from_docs(
-    routed: Sequence[RoutedLaunch], claims: Sequence[PageClaim], base_sha: str, writer: WriterSettings
-) -> list[PageClaim]:
-    start_shas = {claim.start_sha for claim in claims if claim.start_sha is not None}
-    paths_by_start_sha = {start_sha: start_commit_paths(writer, base_sha, start_sha) for start_sha in start_shas}
-    return [
-        claim
-        if claim.start_sha is None
-        or changes_only_docs(
-            paths_by_start_sha[claim.start_sha],
-            docs_folders_of(writer, routed_launch.queued.request.docs_content_root),
-        )
-        else FREE_PAGES
-        for routed_launch, claim in zip(routed, claims)
-    ]
-
-
 def is_batchable(lead: RoutedLaunch, other: RoutedLaunch) -> bool:
     lead_request, other_request = lead.queued.request, other.queued.request
     if lead_request.docs_content_root != other_request.docs_content_root:
@@ -365,9 +341,8 @@ def launch_routed_batch(
     request = requests[0]
     page_urls = tuple(dict.fromkeys(url for routed_launch in batch for url in routed_launch.routing.page_urls))
     routing = PageRouting(page_urls=page_urls)
-    writer_base_sha = claim.start_sha or base_sha
     try:
-        rules_text_by_path = docs_rules_texts(writer, writer_base_sha, rules_file_paths(request, routing, writer))
+        rules_text_by_path = docs_rules_texts(writer, base_sha, rules_file_paths(request, routing, writer))
         joined_head_branch = claim.joined.pull_request.head_branch if claim.joined is not None else None
         if is_open_pull_request_cap_reached(writer, listed_open_count, joined_head_branch):
             return capped_outcome("open_pull_request", requests, team.id)
@@ -382,7 +357,8 @@ def launch_routed_batch(
             routing,
             team=team,
             writer=writer,
-            base_sha=writer_base_sha,
+            base_sha=claim.start_sha or base_sha,
+            default_sha=base_sha,
             source_diff=read_source_diffs(source_github_by_change(team.id, requests, writer.docs_repository)),
             rules_text_by_path=rules_text_by_path,
             before_task_create=lambda: admit_launch(

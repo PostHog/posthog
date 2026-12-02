@@ -647,7 +647,9 @@ def run_scratch_request(
     base_sha = docs_branch_head(github, writer.docs_repository)
     if base_sha is None:
         raise CommandError(f"Could not read the default branch head of {writer.docs_repository}")
-    task_id = start_writer(request, routing, team=team, writer=writer, base_sha=base_sha, start_workflow=False)
+    task_id = start_writer(
+        request, routing, team=team, writer=writer, base_sha=base_sha, default_sha=base_sha, start_workflow=False
+    )
     head_branch = tasks_facade.read_task_state_entry(task_id, team.id, HEAD_BRANCH_STATE_KEY)
     if not isinstance(head_branch, str):
         raise CommandError(f"Task {task_id} was issued no docs branch")

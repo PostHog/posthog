@@ -62,13 +62,13 @@ CHECK_SCRIPT_ATTACHMENT_NAME = "check-writer-change.py"
 WRITER_GITHUB_TOKEN_SCOPE = "read"
 HEAD_BRANCH_PREFIX = "knowledge-writer/"
 JOINED_PULL_REQUEST_INSTRUCTION = (
-    "The commit you start from is the head of an open docs pull request for earlier source changes, "
+    "The pages you start from are those of an open docs pull request for earlier source changes, "
     "and your change joins that pull request. Where its pages list versions or exceptions, "
     "extend that list instead of adding a parallel one."
 )
 
 STACKED_PULL_REQUEST_INSTRUCTION = (
-    "The commit you start from is the head of an open docs pull request that a person is writing on these pages, "
+    "The pages you start from are those of an open docs pull request that a person is writing on, "
     "and your change is stacked on it. Keep their edits as they are and change only what this source change needs."
 )
 BATCH_INSTRUCTION = (
@@ -88,10 +88,15 @@ DOCS_PAGES_SOURCE = Path(docs_pages.__file__).read_text()
 
 
 def change_check_script(
-    base_sha: str, docs_folders: tuple[str, ...], docs_url_path: str, routed_page_keys: frozenset[str] = frozenset()
+    start_sha: str,
+    default_sha: str,
+    docs_folders: tuple[str, ...],
+    docs_url_path: str,
+    routed_page_keys: frozenset[str] = frozenset(),
 ) -> str:
     settings = docs_pages.SandboxChangeSettings(
-        base_sha=base_sha,
+        start_sha=start_sha,
+        default_sha=default_sha,
         docs_folders=tuple(docs_folders),
         docs_url_path=docs_url_path,
         max_path_bytes=MAX_PATH_BYTES,
@@ -101,16 +106,18 @@ def change_check_script(
         manifest_path=WRITER_CHANGE_MANIFEST_PATH,
         routed_page_keys=routed_page_keys,
     )
-    check_call = f"raise SystemExit({docs_pages.sandbox_change_check.__name__}({settings!r}))\n"
+    check_call = f"raise SystemExit({docs_pages.run_sandbox_script.__name__}({settings!r}))\n"
     return f"{DOCS_PAGES_SOURCE.rstrip()}\n\n\n{check_call}"
 
 
-def change_instruction(base_sha: str) -> str:
+def change_instruction() -> str:
     return (
-        f"Start from commit `{base_sha}`: run `git fetch origin {base_sha}` and `git checkout --detach {base_sha}` "
-        "before you edit anything. You cannot push. Do not commit, push or open a pull request.\n\n"
-        f"When your docs change is ready, run the check script attached as `{CHECK_SCRIPT_ATTACHMENT_NAME}` "
-        "from the repository root with `python3 <the attachment's path>`. "
+        f"Before you edit anything, run the script attached as `{CHECK_SCRIPT_ATTACHMENT_NAME}` from the repository "
+        f"root with `python3 <the attachment's path> {docs_pages.START_ARGUMENT}`. It checks out the files you start "
+        "from. Do not check out any other commit. "
+        "You cannot push. Do not commit, push or open a pull request.\n\n"
+        "When your docs change is ready, run the same script from the repository root with "
+        "`python3 <the attachment's path>` and no argument to check it. "
         "The check lists each problem it finds. Fix them and run it again. "
         f"Once it succeeds it writes your whole change to `{WRITER_CHANGE_MANIFEST_PATH}`.\n\n"
         "Lines starting with `warning:` do not stop the change: the pull request opens as a draft that lists each "
@@ -134,7 +141,6 @@ def build_writer_prompt(
     requests: Sequence[DocsRequest],
     routing: PageRouting,
     *,
-    base_sha: str,
     rules_paths: list[str] | None = None,
     is_joining: bool = False,
     is_stacking: bool = False,
@@ -144,7 +150,7 @@ def build_writer_prompt(
         *dict.fromkeys(REGISTRY[request.source].instructions for request in requests),
         f"Change kind: {', '.join(dict.fromkeys(request.change_kind for request in requests))}.",
         *([BATCH_INSTRUCTION.format(count=len(requests))] if len(requests) > 1 else []),
-        change_instruction(base_sha),
+        change_instruction(),
         *([JOINED_PULL_REQUEST_INSTRUCTION] if is_joining else []),
         *([STACKED_PULL_REQUEST_INSTRUCTION] if is_stacking else []),
         *([rules_instruction(rules_paths)] if rules_paths else []),
@@ -236,6 +242,7 @@ def start_writer(
     team: Team,
     writer: WriterSettings,
     base_sha: str,
+    default_sha: str,
     source_diff: str | None = None,
     rules_text_by_path: Mapping[str, str] | None = None,
     start_workflow: bool = True,
@@ -273,13 +280,12 @@ def start_writer(
     description = build_writer_prompt(
         requests,
         routing,
-        base_sha=base_sha,
         rules_paths=sorted(rules_text_by_path),
         is_joining=joined_pull_request is not None,
         is_stacking=stacked_pull_request is not None and joined_pull_request is None,
     )
     check_script = change_check_script(
-        base_sha, docs_folders, docs_url_path, routed_page_keys_of(routing, docs_url_path)
+        base_sha, default_sha, docs_folders, docs_url_path, routed_page_keys_of(routing, docs_url_path)
     )
     stored_inputs = [
         stored_run_input(team.id, CHECK_SCRIPT_ATTACHMENT_NAME, check_script.encode()),

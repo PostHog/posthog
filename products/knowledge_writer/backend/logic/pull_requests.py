@@ -30,7 +30,6 @@ from ..facade.contracts import DocsRequest
 from ..feature_flags import open_pull_requests_author_flag_state, open_pull_requests_flag_state
 from ..settings import WriterSettings, configured_writer_user_id, docs_source_for, writer_settings
 from .docs_pages import (
-    COMPANION_PATHS,
     DOCS_SOURCE_EXTENSIONS,
     CompanionCheck,
     PatchMismatch,
@@ -42,9 +41,7 @@ from .docs_pages import (
     docs_folder_page_key,
     extra_pages,
     is_companion_path,
-    is_docs_path,
     is_editable_base_mode,
-    is_rules_file,
 )
 from .grounding import MAX_GROUNDED_LINES, GroundingResult, ground_draft
 from .launch import HEAD_BRANCH_PREFIX, replace_entry_with
@@ -109,7 +106,6 @@ MAX_PULL_REQUEST_PAGES = 20
 OPEN_PULL_REQUESTS_PER_QUERY = 50
 OPEN_PULL_REQUEST_FILES = 100
 GITHUB_REST_PULL_REQUEST_FILES_LIMIT = 3000
-GITHUB_COMPARE_FILES_LIMIT = 300
 MAX_PULL_REQUEST_FILE_PAGES = GITHUB_REST_PULL_REQUEST_FILES_LIMIT // OPEN_PULL_REQUEST_FILES
 MAX_OPEN_PULL_REQUEST_QUERIES = 40
 OPEN_PULL_REQUESTS_QUERY = """
@@ -566,39 +562,16 @@ def open_pull_request_page_claim(
         or any(docs_folder_page_key(path, docs_folders) in routed_page_keys for path in listed.changed_paths)
     ]
     writer_overlapping = [listed for listed in overlapping if listed.writer_pull_request is not None]
-    if len(writer_overlapping) == 1 and not writer_overlapping[0].is_approved:
+    if len(writer_overlapping) == 1 and is_joinable(writer_overlapping[0]):
         return joining_claim(writer_overlapping[0], open_pull_requests)
     stackable_overlapping = [listed for listed in overlapping if listed.stackable is not None]
-    if len(stackable_overlapping) == 1:
+    if len(stackable_overlapping) == 1 and not stackable_overlapping[0].has_unlisted_paths:
         return PageClaim(stacked=stackable_overlapping[0].stackable)
     return FREE_PAGES
 
 
-def start_commit_paths(writer: WriterSettings, base_sha: str, start_sha: str) -> PullRequestPaths:
-    compared = read_github_json(
-        writer_docs_github(writer),
-        f"/repos/{writer.docs_repository}/compare/{base_sha}...{start_sha}",
-        endpoint="/repos/{owner}/{repo}/compare/{basehead}",
-    )
-    if not isinstance(compared, dict):
-        raise WriterPullRequestFailed("knowledge writer read a comparison that is not an object")
-    changed_files = compared["files"]
-    return PullRequestPaths(
-        changed_paths=paths_of_changed_files(changed_files),
-        has_unlisted_paths=len(changed_files) >= GITHUB_COMPARE_FILES_LIMIT,
-    )
-
-
-def changes_only_docs(start_paths: PullRequestPaths, docs_folders: tuple[str, ...]) -> bool:
-    return not start_paths.has_unlisted_paths and all(
-        is_docs_page_or_companion(path, docs_folders) for path in start_paths.changed_paths
-    )
-
-
-def is_docs_page_or_companion(path: str, docs_folders: tuple[str, ...]) -> bool:
-    if is_rules_file(path) or any(segment.startswith(".") for segment in path.split("/")):
-        return False
-    return path in COMPANION_PATHS or (path.endswith(DOCS_SOURCE_EXTENSIONS) and is_docs_path(path, docs_folders))
+def is_joinable(listed: OpenDocsPullRequest) -> bool:
+    return not listed.is_approved and not listed.has_unlisted_paths
 
 
 def joining_claim(listed: OpenDocsPullRequest, open_pull_requests: Sequence[OpenDocsPullRequest]) -> PageClaim:

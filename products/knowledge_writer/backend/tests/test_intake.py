@@ -57,7 +57,6 @@ from products.knowledge_writer.backend.logic.pull_requests import (
     AUTHOR_FLAG_UNREADABLE,
     AUTHOR_NOT_OPTED_IN,
     DRAFT_EVENT,
-    GITHUB_COMPARE_FILES_LIMIT,
     GITHUB_REST_PULL_REQUEST_FILES_LIMIT,
     LINK_BACK_START,
     OPEN_PULL_REQUEST_FILES,
@@ -322,7 +321,6 @@ class DocsGitHub:
         self.person_merged_at: str | None = None
         self.person_head_sha = PERSON_HEAD_SHA
         self.person_comparison = "identical"
-        self.reverted_paths_by_sha: dict[str, tuple[str, ...]] = {}
         self.body_status_code = 200
         self.moved_branch_tip: str | None = None
         self.ref_update_status_code = 200
@@ -439,7 +437,7 @@ class DocsGitHub:
                 }
             )
         if "/compare/" in path:
-            return _replied({"status": self.person_comparison, "files": self.start_commit_files(path)})
+            return _replied({"status": self.person_comparison})
         if path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}"):
             return _replied(
                 {
@@ -558,17 +556,6 @@ class DocsGitHub:
             },
             "reviews": {"nodes": [{"authorAssociation": association} for association in self.approving_associations]},
         }
-
-    def start_commit_files(self, compare_path: str) -> list[dict]:
-        start_sha = compare_path.rsplit("...", 1)[1]
-        heads = [listed for listed in self.listed if listed["head"]["sha"] == start_sha]
-        stacked_on = {listed.get("base") for listed in heads}
-        bases = [listed for listed in self.listed if listed["head"]["ref"] in stacked_on]
-        merged_paths = self.reverted_paths_by_sha.get(start_sha, ())
-        return [
-            *({"filename": path, "status": "added"} for path in merged_paths),
-            *(changed for listed in [*heads, *bases] for changed in self.listed_files(listed["number"])),
-        ][:GITHUB_COMPARE_FILES_LIMIT]
 
     def change_type(self, changed_path: str) -> str:
         return "RENAMED" if changed_path in self.renamed_from_by_path else "MODIFIED"
@@ -882,7 +869,6 @@ def test_a_request_starts_one_read_only_writer_task_and_a_repeat_even_after_a_fa
     assert isinstance(stored_request, dict)
     assert stored_request["dedupe_id"] == verdict.request.dedupe_id
     assert tasks_facade.read_task_state_entry(task.id, team.id, BASE_SHA_STATE_KEY) == BASE_SHA
-    assert BASE_SHA in task.description
     run = TaskRun.objects.get(task_id=task.id)
     assert run.state["github_token_scope"] == "read"
     assert run.state["pending_dispatch"]["create_pr"] is False
@@ -1859,7 +1845,6 @@ def test_a_request_for_a_page_one_open_writer_pull_request_changes_joins_that_pu
 BULK_PAGE_PATHS = tuple(f"contents/docs/bulk/page-{index}.mdx" for index in range(OPEN_PULL_REQUEST_FILES))
 TWO_PAGE_PATHS = (DOCS_PAGE_PATH, SHARING_PAGE_PATH)
 RULES_FILE_PATH = "contents/docs/session-replay/AGENTS.md"
-RENAMED_RULES_FILE_PATH = f"{RULES_FILE_PATH}.orig"
 UNLISTED_DOCS_PAGE_PATHS = (
     *(f"contents/docs/bulk/page-{index}.mdx" for index in range(GITHUB_REST_PULL_REQUEST_FILES_LIMIT)),
     DOCS_PAGE_PATH,
@@ -1887,24 +1872,6 @@ UNLISTED_DOCS_PAGE_PATHS = (
             (),
             False,
             id="skips_two_writer_pull_requests",
-        ),
-        pytest.param(
-            (OPENED_PULL_REQUEST_NUMBER,),
-            (DOCS_PAGE_PATH, RULES_FILE_PATH),
-            {},
-            WRITER_HEAD_BRANCH,
-            (),
-            False,
-            id="skips_a_writer_pull_request_that_changes_a_rules_file",
-        ),
-        pytest.param(
-            (OPENED_PULL_REQUEST_NUMBER,),
-            (DOCS_PAGE_PATH, RENAMED_RULES_FILE_PATH),
-            {RENAMED_RULES_FILE_PATH: RULES_FILE_PATH},
-            WRITER_HEAD_BRANCH,
-            (),
-            False,
-            id="skips_a_writer_pull_request_that_renames_a_rules_file_away",
         ),
         pytest.param(
             (OPENED_PULL_REQUEST_NUMBER,),
@@ -2032,6 +1999,11 @@ def test_a_request_for_a_page_a_person_is_changing_opens_a_pull_request_on_their
         )
     assert started.task_id is not None
     assert tasks_facade.read_task_state_entry(started.task_id, team.id, BASE_SHA_STATE_KEY) == PERSON_HEAD_SHA
+    run = TaskRun.objects.get(task_id=started.task_id)
+    check_attachment = next(entry for entry in run.artifacts if entry["name"] == CHECK_SCRIPT_ATTACHMENT_NAME)
+    check_script = object_storage.read(check_attachment["storage_path"])
+    assert check_script is not None
+    assert f"start_sha='{PERSON_HEAD_SHA}', default_sha='{BASE_SHA}'" in check_script
     for attribute_name, value in github_state_at_publish.items():
         setattr(docs_github, attribute_name, value)
     with patch(CREATE_PULL_REQUEST, return_value=OPENED) as create_pull_request, patch(CAPTURE_DRAFT):
@@ -2156,36 +2128,17 @@ def test_a_persons_closed_pull_request_reruns_the_requests_stacked_on_it_from_th
             id="skips_a_fork",
         ),
         pytest.param({"base": "docs/other"}, (DOCS_PAGE_PATH,), None, None, False, id="skips_one_on_another_branch"),
-        pytest.param({}, (DOCS_PAGE_PATH, RULES_FILE_PATH), None, None, False, id="skips_a_rules_file_change"),
-        pytest.param(
-            {}, (DOCS_PAGE_PATH, "contents/docs/.lintstagedrc.js"), None, None, False, id="skips_a_tool_config_change"
-        ),
         pytest.param(
             {},
-            (DOCS_PAGE_PATH, "contents/docs/.claude/skills/retention/SKILL.md"),
+            (DOCS_PAGE_PATH, RULES_FILE_PATH),
             None,
-            None,
+            PERSON_STACK,
             False,
-            id="skips_an_agent_skill_change",
+            id="stacks_on_one_that_changes_other_files",
         ),
-        pytest.param(
-            {"reverted_paths": ("contents/docs/AGENTS.md",)},
-            (DOCS_PAGE_PATH,),
-            PERSON_HEAD_BRANCH,
-            None,
-            False,
-            id="skips_one_whose_head_still_holds_a_reverted_rules_file",
-        ),
+        pytest.param({}, UNLISTED_DOCS_PAGE_PATHS, None, None, False, id="skips_one_with_unlisted_files"),
         pytest.param({}, (DOCS_PAGE_PATH,), "master", None, True, id="joins_a_writer_pull_request_first"),
         pytest.param({}, (DOCS_PAGE_PATH,), PERSON_HEAD_BRANCH, PERSON_STACK, True, id="joins_one_stacked_on_a_person"),
-        pytest.param(
-            {"changed_paths": (DOCS_PAGE_PATH, RULES_FILE_PATH)},
-            (DOCS_PAGE_PATH,),
-            PERSON_HEAD_BRANCH,
-            None,
-            False,
-            id="skips_one_stacked_on_a_rules_file_change",
-        ),
         pytest.param(
             {}, (DOCS_PAGE_PATH,), "docs/closed", None, False, id="skips_one_stacked_on_a_closed_pull_request"
         ),
@@ -2205,12 +2158,9 @@ def test_a_request_stacks_only_on_a_pull_request_it_can_take(
         *([] if writer_base is None else [(OPENED_PULL_REQUEST_NUMBER, link_back_block([EARLIER_SOURCE_URL]))]),
         changed_paths_by_number={
             OPENED_PULL_REQUEST_NUMBER: changed_paths,
-            PERSON_PULL_REQUEST_NUMBER: person_changes.get("changed_paths", changed_paths),
+            PERSON_PULL_REQUEST_NUMBER: changed_paths,
         },
     )
-    docs_github.reverted_paths_by_sha = {
-        listed["head"]["sha"]: person_changes.get("reverted_paths", ()) for listed in docs_github.listed
-    }
     docs_github.listed = [
         *({**listed, "base": writer_base} for listed in docs_github.listed),
         {**PERSON_PULL_REQUEST, **person_changes},
@@ -2421,6 +2371,89 @@ def test_a_missing_tool_in_enforcer_output_counts_as_not_run(enforcer_output: st
     assert MISSING_TOOL_PATTERN.search(enforcer_output) is not None
 
 
+def _git(folder: Path, *arguments: str) -> str:
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+    return subprocess.run(
+        ["git", *identity, *arguments], cwd=folder, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _commit_files(folder: Path, text_by_path: dict[str, str]) -> str:
+    for path, text in text_by_path.items():
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_text(text)
+    _git(folder, "add", "-A")
+    _git(folder, "commit", "-q", "-m", "docs")
+    return _git(folder, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize(
+    "has_fetched_start, is_started, edited_path, expected_output",
+    [
+        pytest.param(True, True, DOCS_PAGE_PATH, "Wrote ", id="page_edit"),
+        pytest.param(True, True, "AGENTS.md", "another version of this file", id="edit_of_a_rules_file_that_differs"),
+        pytest.param(True, True, "tool.config.js", "Undo your edits to them", id="edit_outside_the_docs"),
+        pytest.param(True, False, DOCS_PAGE_PATH, "last commit does not hold", id="start_that_failed_after_its_fetch"),
+        pytest.param(False, False, DOCS_PAGE_PATH, "last commit does not hold", id="run_that_skipped_the_start"),
+    ],
+)
+def test_a_run_on_a_stale_pull_request_takes_only_its_pages(
+    tmp_path: Path, has_fetched_start: bool, is_started: bool, edited_path: str, expected_output: str
+) -> None:
+    origin, sandbox = tmp_path / "origin", tmp_path / "sandbox"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "master")
+    _commit_files(
+        origin,
+        {
+            DOCS_PAGE_PATH: "Retention lasts 30 days.\n",
+            "contents/docs/removed.mdx": "Old page.\n",
+            "AGENTS.md": "Old rules.\n",
+            PRE_COMMIT_CONFIG_PATH: "repos: []\n",
+        },
+    )
+    _git(origin, "checkout", "-q", "-b", "docs/retention")
+    (origin / "contents/docs/removed.mdx").unlink()
+    start_sha = _commit_files(origin, {DOCS_PAGE_PATH: "Retention lasts 60 days.\n", "tool.config.js": "old\n"})
+    _git(origin, "checkout", "-q", "master")
+    (origin / PRE_COMMIT_CONFIG_PATH).unlink()
+    default_sha = _commit_files(origin, {"AGENTS.md": "New rules.\n"})
+    _git(tmp_path, "clone", "-q", "--depth", "1", "--single-branch", origin.as_uri(), "sandbox")
+    if has_fetched_start:
+        _git(sandbox, "fetch", "-q", "origin", start_sha)
+    script = tmp_path / CHECK_SCRIPT_ATTACHMENT_NAME
+    script.write_text(change_check_script(start_sha, default_sha, ("contents/docs",), "/docs/"))
+    if is_started:
+        subprocess.run(["python3", str(script), "start"], cwd=sandbox, check=True)
+        assert {
+            path: (sandbox / path).read_text() if (sandbox / path).exists() else None
+            for path in (
+                DOCS_PAGE_PATH,
+                "contents/docs/removed.mdx",
+                "AGENTS.md",
+                PRE_COMMIT_CONFIG_PATH,
+                "tool.config.js",
+            )
+        } == {
+            DOCS_PAGE_PATH: "Retention lasts 60 days.\n",
+            "contents/docs/removed.mdx": None,
+            "AGENTS.md": "New rules.\n",
+            PRE_COMMIT_CONFIG_PATH: None,
+            "tool.config.js": None,
+        }
+    (sandbox / edited_path).write_text("Retention lasts 90 days.\n")
+
+    check = subprocess.run(["python3", str(script)], cwd=sandbox, capture_output=True, text=True)
+
+    assert (check.returncode == 0, check.stderr) == (expected_output == "Wrote ", "")
+    assert expected_output in check.stdout
+    if expected_output == "Wrote ":
+        manifest = json.loads((sandbox / ".git" / WRITER_CHANGE_ARTIFACT_NAME).read_text())
+        assert manifest["patches"] == {
+            DOCS_PAGE_PATH: "@@ -1 +1 @@\n-Retention lasts 60 days.\n+Retention lasts 90 days.\n"
+        }
+
+
 def _fake_uvx_folder(tmp_path_factory: pytest.TempPathFactory) -> Path:
     folder = tmp_path_factory.mktemp("fake-bin")
     uvx = folder / "uvx"
@@ -2522,6 +2555,7 @@ def test_the_sandbox_change_check_runs_without_posthog_on_the_path(
         capture_output=True,
         text=True,
     ).stdout.strip()
+    subprocess.run(["git", "update-ref", "HEAD", base], cwd=tmp_path, env=git_env, check=True)
     page.write_text("Retention lasts 90 days.\n")
     removed_page.unlink()
     if is_adding_page_with_nav_edit:
@@ -2539,7 +2573,7 @@ def test_the_sandbox_change_check_runs_without_posthog_on_the_path(
 
     check_script = tmp_path / ".posthog" / "attachments" / "run" / "check" / CHECK_SCRIPT_ATTACHMENT_NAME
     check_script.parent.mkdir(parents=True)
-    check_script.write_text(change_check_script(base, ("contents/docs",), "/docs/", routed_page_keys))
+    check_script.write_text(change_check_script(base, base, ("contents/docs",), "/docs/", routed_page_keys))
 
     check = subprocess.run(
         ["python3", str(check_script.relative_to(tmp_path))],
