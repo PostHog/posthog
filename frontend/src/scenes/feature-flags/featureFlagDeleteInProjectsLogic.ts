@@ -4,6 +4,7 @@ import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
+import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { pluralize } from 'lib/utils/strings'
 import { urls } from 'scenes/urls'
 
@@ -153,6 +154,16 @@ export const featureFlagDeleteInProjectsLogic = kea<featureFlagDeleteInProjectsL
             }
             if (values.currentFlagDeleted && typeof values.featureFlag.id === 'number') {
                 actions.deleteFlag(values.featureFlag.id)
+            }
+        },
+        deleteInProjectsFailure: ({ errorObject }) => {
+            // The endpoint deletes project by project, so a failed request can still have deleted the flag in some.
+            actions.loadProjectsWithCurrentFlag()
+            // The global loader handler toasts only errors with an HTTP status, so a dropped connection needs its own.
+            if (errorObject?.status === undefined) {
+                lemonToast.error(
+                    "Couldn't confirm which projects the flag was deleted in. Check the list before you try again."
+                )
             }
         },
         closeDeleteInProjectsResult: () => {

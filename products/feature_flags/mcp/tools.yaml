@@ -186,9 +186,9 @@ tools:
             deleted and the projects where it was not, each with the reason. A flag is not deleted when the project does
             not exist or has no flag with that key, when the user cannot edit the flag there, or when the delete is
             blocked, for example by an early access feature, a running experiment, flags that depend on it, a survey, or
-            a product tour. Name every project that failed and its reason to the user. Use `feature-flag-restore` in
-            each project to undo a delete. A flag whose `filters.version` is 2 cannot be restored yet, so tell the user
-            before deleting one.
+            a product tour. Name every project that failed and its reason to the user. To undo a delete, call
+            `switch-project` to each project and then `feature-flag-restore`, because that tool works only in the active
+            project. A flag whose `filters.version` is 2 cannot be restored yet, so tell the user before deleting one.
         feature_flag: feature-flag-delete-in-projects
     feature-flag-disable:
         operation: feature_flags_disable_create

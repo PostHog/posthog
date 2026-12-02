@@ -17,9 +17,10 @@ import { cohortsModel } from '~/models/cohortsModel'
 import { type Noun, groupsModel } from '~/models/groupsModel'
 import { OrganizationFeatureFlag, OrganizationType } from '~/types'
 
+import { orgFeatureFlagsDeleteInProjectsBodyProjectIdsMax } from 'products/feature_flags/frontend/generated/api.zod'
+
 import { organizationLogic } from '../organizationLogic'
 import { featureFlagDeleteInProjectsLogic } from './featureFlagDeleteInProjectsLogic'
-import { FeatureFlagDeleteInProjectsResultModal } from './FeatureFlagDeleteInProjectsResultModal'
 import {
     dependencyActionLabel,
     dependencyDisabledReason,
@@ -31,9 +32,6 @@ import { groupFilters } from './FeatureFlags'
 import { FeatureFlagsTab } from './featureFlagsLogic'
 import { FlagActiveToggleTag } from './FlagActiveToggleTag'
 import { confirmFlagActiveToggleInProject, flagToggleKey } from './updateFlagActiveInProject'
-
-// Matches the limit of the delete_in_projects endpoint.
-const MAX_DELETE_IN_PROJECTS = 50
 
 const getColumns = ({
     aggregationLabel,
@@ -317,6 +315,12 @@ function FeatureFlagCopySection(): JSX.Element {
     )
 }
 
+// The endpoint deletes only in a project's main environment, so a row of another environment cannot be selected.
+function canDeleteInProject(record: OrganizationFeatureFlag, currentOrganization: OrganizationType | null): boolean {
+    const team = currentOrganization?.teams?.find((t) => t.id === record.team_id)
+    return !!team && team.id === team.project_id && record.flag_id !== null
+}
+
 export default function FeatureFlagProjects(): JSX.Element {
     const { props, projectsWithCurrentFlag, featureFlag, projectFlagsToggling } = useValues(featureFlagLogic)
     const { deleteInProjectsResultLoading } = useValues(featureFlagDeleteInProjectsLogic({ id: props.id }))
@@ -358,8 +362,7 @@ export default function FeatureFlagProjects(): JSX.Element {
                 bulkSelection={
                     deleteInProjectsEnabled
                         ? {
-                              getKey: (record) => record.team_id ?? -1,
-                              isRowSelectable: (record) => record.team_id !== null && record.flag_id !== null,
+                              isRowSelectable: (record) => canDeleteInProject(record, currentOrganization),
                               rowAriaLabel: (record) =>
                                   `Select ${currentOrganization?.teams?.find((t) => t.id === record.team_id)?.name ?? 'project'}`,
                               headerAriaLabel: 'Select all projects',
@@ -377,8 +380,8 @@ export default function FeatureFlagProjects(): JSX.Element {
                                       icon={<IconTrash />}
                                       loading={deleteInProjectsResultLoading}
                                       disabledReason={
-                                          ctx.selectedCount > MAX_DELETE_IN_PROJECTS
-                                              ? `Select up to ${MAX_DELETE_IN_PROJECTS} projects at a time`
+                                          ctx.selectedCount > orgFeatureFlagsDeleteInProjectsBodyProjectIdsMax
+                                              ? `Select up to ${orgFeatureFlagsDeleteInProjectsBodyProjectIdsMax} projects at a time`
                                               : undefined
                                       }
                                       onClick={() => confirmDeleteInProjects(ctx.selectedKeys.map(Number))}
@@ -399,7 +402,6 @@ export default function FeatureFlagProjects(): JSX.Element {
                 })}
                 emptyState="This feature flag is not being used in any other project."
             />
-            <FeatureFlagDeleteInProjectsResultModal id={props.id} />
         </div>
     )
 }
