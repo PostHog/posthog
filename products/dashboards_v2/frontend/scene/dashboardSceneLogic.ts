@@ -227,8 +227,9 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
                     ? {
                           activity_scope: ActivityScope.DASHBOARD,
                           activity_item_id: board.id,
-                          access_control_resource: 'dashboard',
-                          access_control_resource_id: board.id,
+                          // Access control and comments go through classic dashboard endpoints and links, which
+                          // don't know boards yet, so the side panel shows only the activity log.
+                          discussions_disabled: true,
                       }
                     : null,
         ],
