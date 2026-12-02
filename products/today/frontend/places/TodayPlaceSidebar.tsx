@@ -2,16 +2,7 @@ import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import {
-    IconArrowRight,
-    IconCopy,
-    IconDrag,
-    IconPencil,
-    IconPlus,
-    IconPlusSquare,
-    IconTrash,
-    IconX,
-} from '@posthog/icons'
+import { IconArrowRight, IconCopy, IconDrag, IconPencil, IconPlus, IconPlusSquare, IconTrash } from '@posthog/icons'
 import {
     Button,
     ContextMenu,
@@ -49,6 +40,7 @@ import {
     placeItemMeta,
     placeRailIcon,
     placePath,
+    productPageForHref,
     readPlaceDrop,
     recordDraft,
     setPlaceItemDrag,
@@ -59,6 +51,8 @@ import { SidebarSearchList } from '~/layout/today/sidebar/SidebarSearchList'
 import { SidebarSection } from '~/layout/today/sidebar/SidebarSection'
 import { newestByName } from '~/layout/today/todayNewestByName'
 import { TodayPinnedRecentSections } from '~/layout/today/TodayPinnedRecentSections'
+import { TodayProductPreview, productPreview } from '~/layout/today/todayPreviewCards'
+import { TodayPreviewTrigger } from '~/layout/today/TodayPreviewTrigger'
 import { TodayRecentRow } from '~/layout/today/TodayRecentRow'
 import { todayRecentsLogic } from '~/layout/today/todayRecentsLogic'
 
@@ -67,6 +61,7 @@ import { useToolStreamListener } from 'products/posthog_ai/frontend/api/logics'
 import { todayHomeLogic } from '../home/todayHomeLogic'
 import { HomeObjectRow, homeObjectRows } from '../home/todayHomeObjects'
 import { localRecentEntry } from '../rail/todayRailPreviewItems'
+import { TodayPlaceRemoveButton } from './TodayPlaceRemoveButton'
 import { TodayPlaceSectionTitle } from './TodayPlaceSectionTitle'
 
 const RECENTS_SHOWN = 8
@@ -210,6 +205,24 @@ export function TodayPlaceSidebar(): JSX.Element | null {
         }
     }, [place, pinnedRows, matchingRecentRows])
 
+    // The shared card stores the payload, so it must keep its identity between renders.
+    const productPreviews = useMemo(() => {
+        const previews = new Map<string, TodayProductPreview>()
+        for (const item of place?.items ?? []) {
+            if (item.kind !== 'link' || item.type) {
+                continue
+            }
+            const page = productPageForHref(item.href)
+            if (page?.href && placePath(page.href) === placePath(item.href)) {
+                const preview = productPreview(placeItemLabel(item), page)
+                if (preview.description) {
+                    previews.set(item.id, preview)
+                }
+            }
+        }
+        return previews
+    }, [place?.items])
+
     if (!place) {
         return null
     }
@@ -282,6 +295,31 @@ export function TodayPlaceSidebar(): JSX.Element | null {
         if (!matches(label)) {
             return null
         }
+        const preview = productPreviews.get(item.id)
+        const row = (
+            <SidebarRow
+                value={`place:${item.id}`}
+                label={label}
+                icon={placeItemIcon(item)}
+                meta={placeItemMeta(item)}
+                to={item.href}
+                active={
+                    activeItemId === item.id ||
+                    (menuOpen && menuTarget.kind === 'item' && menuTarget.itemId === item.id)
+                }
+                dataAttr={`place-sidebar-${item.type ? 'record' : 'product'}`}
+                action={
+                    editMode ? (
+                        <span className="flex items-center gap-0.5 text-muted-foreground">
+                            <IconDrag className="size-3.5 cursor-grab" aria-hidden />
+                            <TodayPlaceRemoveButton label={label} onClick={() => removeItem(place.id, item.id)} />
+                        </span>
+                    ) : null
+                }
+                actionVisible={editMode}
+                hideTitle={editMode}
+            />
+        )
         return (
             <div
                 key={item.id}
@@ -294,34 +332,7 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                 onDragEnd={() => setDraggingId(null)}
                 className={cn('relative', draggingId === item.id && 'opacity-30')}
             >
-                <SidebarRow
-                    value={`place:${item.id}`}
-                    label={label}
-                    icon={placeItemIcon(item)}
-                    meta={placeItemMeta(item)}
-                    to={item.href}
-                    active={
-                        activeItemId === item.id ||
-                        (menuOpen && menuTarget.kind === 'item' && menuTarget.itemId === item.id)
-                    }
-                    dataAttr={`place-sidebar-${item.type ? 'record' : 'product'}`}
-                    action={
-                        editMode ? (
-                            <span className="flex items-center gap-0.5 text-muted-foreground">
-                                <IconDrag className="size-3.5 cursor-grab" aria-hidden />
-                                <Button
-                                    size="icon-xs"
-                                    aria-label={`Remove ${label}`}
-                                    tooltip={`Remove ${label}`}
-                                    onClick={() => removeItem(place.id, item.id)}
-                                >
-                                    <IconX />
-                                </Button>
-                            </span>
-                        ) : null
-                    }
-                    actionVisible={editMode}
-                />
+                {preview ? <TodayPreviewTrigger payload={preview}>{row}</TodayPreviewTrigger> : row}
                 <TodayPlaceEditPopover placeId={place.id} itemId={item.id} />
             </div>
         )
@@ -466,14 +477,10 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                                                   }
                                                   actions={
                                                       editMode && !renaming ? (
-                                                          <Button
-                                                              size="icon-xs"
-                                                              aria-label={`Remove ${section.label || 'section'}`}
-                                                              tooltip={`Remove ${section.label || 'section'}`}
+                                                          <TodayPlaceRemoveButton
+                                                              label={section.label || 'section'}
                                                               onClick={() => removeItem(place.id, section.id)}
-                                                          >
-                                                              <IconX />
-                                                          </Button>
+                                                          />
                                                       ) : null
                                                   }
                                               >
