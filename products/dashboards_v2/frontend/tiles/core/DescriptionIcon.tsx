@@ -11,10 +11,7 @@ export const DESCRIPTION_IMAGE_ONLY_CLASS = 'dash-DescriptionIcon__image-text'
 /** The info icon next to a tile's or a section's title, which opens the description. */
 export function DescriptionIcon({ description }: { description: string }): JSX.Element {
     return (
-        <TapTooltip
-            text={description}
-            className={`${DESCRIPTION_ICON_CLASS} inline-flex shrink-0 text-muted-foreground`}
-        >
+        <TapTooltip text={description} className={DESCRIPTION_ICON_CLASS}>
             <IconInfo />
         </TapTooltip>
     )

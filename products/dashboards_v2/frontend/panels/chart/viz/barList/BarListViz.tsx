@@ -1,3 +1,5 @@
+import './BarListViz.css'
+
 import { useMemo } from 'react'
 
 import { BarList, type Series } from '@posthog/quill-charts'
@@ -21,7 +23,7 @@ export function BarListViz({ frames, onItemClick }: VizProps<NoOptions>): JSX.El
                 ((row) => (
                     <button
                         type="button"
-                        className="truncate cursor-pointer text-left hover:underline"
+                        className="BarListViz__label"
                         data-attr="dashboard-v2-bar-list-item"
                         onClick={() => onItemClick(clickOf(row))}
                     >
