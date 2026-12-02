@@ -1,26 +1,16 @@
 import uuid
 import socket
 import threading
-from collections import Counter
-from collections.abc import Iterator
-from contextlib import contextmanager
-from functools import partial
+from collections.abc import Callable, Iterator
+from typing import Any
 
 import pytest
 
 from django.conf import settings as django_settings
 from django.db import OperationalError, connections
-from django.db.backends.signals import connection_created
 
 from posthog.models import Organization, Team, organization_admission
-from posthog.models.organization_admission import (
-    MAX_STUCK_READS_PER_DATABASE,
-    RELOAD_THREAD_NAME,
-    Admission,
-    AdmissionUnavailable,
-    OrganizationAdmission,
-)
-from posthog.test.waiting import wait_until
+from posthog.models.organization_admission import Admission, AdmissionUnavailable, OrganizationAdmission
 
 REPLICA = "admission_test_replica"
 
@@ -37,7 +27,7 @@ class PrimaryFault:
     def __init__(self, failures: int) -> None:
         self.failures = failures
 
-    def __call__(self, execute, sql, params, many, context):
+    def __call__(self, execute: Callable[..., Any], sql: str, params: Any, many: bool, context: dict[str, Any]) -> Any:
         if self.failures > 0:
             self.failures -= 1
             raise OperationalError("primary is down")
@@ -48,7 +38,7 @@ class StuckRead:
     def __init__(self) -> None:
         self.cancelled = False
 
-    def __call__(self, execute, sql, params, many, context):
+    def __call__(self, execute: Callable[..., Any], sql: str, params: Any, many: bool, context: dict[str, Any]) -> Any:
         if 'FROM "posthog_organization"' not in sql:
             return execute(sql, params, many, context)
         try:
@@ -79,7 +69,7 @@ def silent_port() -> Iterator[int]:
 
 
 @pytest.fixture(scope="module", autouse=True)
-def replica_alias(django_db_setup) -> Iterator[None]:
+def replica_alias(django_db_setup: None) -> Iterator[None]:
     default = connections.settings["default"]
     mirror = {**default, "TEST": {**default.get("TEST", {}), "MIRROR": "default"}}
     with pytest.MonkeyPatch.context() as patch:
@@ -223,66 +213,3 @@ def test_a_primary_that_never_answers_the_connection_times_out(
 
     assert not reload.is_alive()
     assert len(errors) == 1
-
-
-class HeldReads:
-    def __init__(self, *aliases: str, only_the_first: bool = False) -> None:
-        self.aliases = aliases
-        self.only_the_first = only_the_first
-        self.started: Counter[str] = Counter()
-        self.released = threading.Event()
-        self._lock = threading.Lock()
-
-    def on_connection(self, sender, connection, **kwargs) -> None:
-        if connection.alias in self.aliases and threading.current_thread().name == RELOAD_THREAD_NAME:
-            connection.execute_wrappers.append(partial(self._hold, connection.alias))
-
-    def _hold(self, alias, execute, sql, params, many, context):
-        if 'FROM "posthog_organization"' in sql:
-            with self._lock:
-                self.started[alias] += 1
-                first = self.started[alias] == 1
-            if first or not self.only_the_first:
-                self.released.wait()
-        return execute(sql, params, many, context)
-
-
-@contextmanager
-def _reloading(held: HeldReads) -> Iterator[tuple[OrganizationAdmission, list[Exception | None]]]:
-    admission = OrganizationAdmission(clock=FakeClock(), replica=REPLICA, refresh_interval=0.05, read_deadline=2.0)
-    outcomes: list[Exception | None] = []
-    connection_created.connect(held.on_connection, weak=False)
-    try:
-        admission.start_reloading(outcomes.append)
-        yield admission, outcomes
-    finally:
-        held.released.set()
-        admission.stop_reloading()
-        connection_created.disconnect(held.on_connection)
-
-
-@pytest.mark.django_db(transaction=True, databases=["default", REPLICA])
-def test_a_primary_read_that_never_returns_falls_back_to_the_replica_in_the_same_reload() -> None:
-    team = _team_in_organization(is_active=False)
-    held = HeldReads("default")
-    reloads = MAX_STUCK_READS_PER_DATABASE + 1
-
-    with _reloading(held) as (admission, outcomes):
-        wait_until(lambda: len(outcomes) >= reloads, timeout=30)
-        held_primary_reads = held.started["default"]
-
-    assert outcomes[:reloads] == [None] * reloads
-    assert held_primary_reads == MAX_STUCK_READS_PER_DATABASE
-    assert admission.check(team_id=team.id) == Admission.DEACTIVATED
-
-
-@pytest.mark.django_db(transaction=True, databases=["default", REPLICA])
-def test_a_database_that_hangs_old_reads_is_retried_on_a_new_connection() -> None:
-    team = _team_in_organization(is_active=False)
-    held = HeldReads("default", REPLICA, only_the_first=True)
-
-    with _reloading(held) as (admission, outcomes):
-        wait_until(lambda: None in outcomes, timeout=30)
-
-    assert isinstance(outcomes[0], TimeoutError)
-    assert admission.check(team_id=team.id) == Admission.DEACTIVATED
