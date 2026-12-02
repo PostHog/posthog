@@ -116,9 +116,7 @@ describe('Generated confirmed tools', () => {
                 toolMeta: prepareTool._meta,
                 toolName: prepareTool.name,
                 params: input,
-            })
-                .content.map((part) => part.text)
-                .join('')
+            }).content[0].text
             expect(prepared.message).toMatch(message)
             expect(shown).toMatch(message)
             const result = await GENERATED_TOOL_MAP[`${tool}-execute`]!().handler(context, {

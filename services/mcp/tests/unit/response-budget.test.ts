@@ -9,7 +9,7 @@ import {
 } from '@/lib/build-tool-result'
 import { estimateTokens } from '@/lib/estimate-tokens'
 import { RESPONSE_BUDGET_KEY, boundText, jsonResponseBody, maxResponseBytes } from '@/lib/response-budget'
-import { withAgentNote, withInformationalResponse } from '@/tools/tool-utils'
+import { withAgentNote, withImages, withInformationalResponse } from '@/tools/tool-utils'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
 const BUDGET = 10_000
@@ -24,7 +24,7 @@ function textPayload(text: string): ToolResultPayload {
 }
 
 function text(response: ToolResultPayload): string {
-    return response.content.map((part) => part.text).join('')
+    return response.content[0].text
 }
 
 function rows(count: number): Record<string, unknown>[] {
@@ -43,6 +43,29 @@ describe('capResponseToBudget', () => {
         const response = textPayload(body)
 
         expect(capResponseToBudget(response, budget)).toBe(response)
+    })
+
+    it('shortens the text but keeps every image whole, and does not spend the budget on image bytes', () => {
+        const image = { data: 'A'.repeat(MAX_BYTES * 2), mimeType: 'image/png' as const }
+        const small = buildToolResultPayload({
+            handlerResult: withImages({ summary: 'ok' }, [image]),
+            toolName: 'screenshot',
+            params: {},
+        })
+        const large = buildToolResultPayload({
+            handlerResult: withImages({ results: rows(5_000) }, [image, image]),
+            toolName: 'screenshot',
+            params: {},
+        })
+
+        const capped = capResponseToBudget(large, BUDGET)
+
+        expect(capResponseToBudget(small, BUDGET)).toBe(small)
+        expect(byteLength(text(capped))).toBeLessThanOrEqual(MAX_BYTES)
+        expect(capped.content.slice(1)).toEqual([
+            { type: 'image', ...image },
+            { type: 'image', ...image },
+        ])
     })
 
     it('re-serializes an oversized result as whole rows and keeps its pointer fields', () => {
