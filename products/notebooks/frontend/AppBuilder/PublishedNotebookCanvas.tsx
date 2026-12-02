@@ -15,7 +15,7 @@ import { NotebookAppBlock } from './NotebookAppBlock'
 import { appSourceCells } from './notebookAppLayout'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { PublishedNotebookAppControls } from './PublishedNotebookAppControls'
-import { viewerWidgetSession } from './viewerWidgetFrames'
+import { viewerCanvasInputs, viewerWidgetSession } from './viewerWidgetFrames'
 
 export function PublishedNotebookCanvas({
     viewer,
@@ -27,7 +27,15 @@ export function PublishedNotebookCanvas({
     block: NotebookAppBlockApi
 }): JSX.Element {
     const logic = notebookAppViewerLogic(viewer)
-    const { variables, results, dirty, auto, resultsLoading: busy, refreshFailed: failed } = useValues(logic)
+    const {
+        variables,
+        results,
+        publishedResults,
+        dirty,
+        auto,
+        resultsLoading: busy,
+        refreshFailed: failed,
+    } = useValues(logic)
     const { changeInput, changeInputs, refresh, setAuto } = useActions(logic)
     const cells = useMemo(() => appSourceCells(release.markdown), [release.markdown])
     const cell = cells.find(
@@ -35,18 +43,10 @@ export function PublishedNotebookCanvas({
     )
     const [stage, setStage] = useState<HTMLElement | null>(null)
     const [legacyControls, setLegacyControls] = useState(false)
-    const inputs = variables.map((variable) => {
-        const input = release.layout.blocks.find((item) => item.kind === 'input' && item.variable === variable.name)
-        return {
-            ...variable,
-            label: input?.title || variable.name,
-            kind: input?.input_kind,
-            options: input?.options,
-            min: input?.min,
-            max: input?.max,
-            step: input?.step,
-        }
-    })
+    const inputs = useMemo(
+        () => viewerCanvasInputs(variables, release, results?.outputs ?? {}, publishedResults),
+        [variables, release, results, publishedResults]
+    )
     const controls = { viewer, release, cells, activeTab: release.layout.tabs[0]?.id ?? '' }
     const waitingForFrames = !!block.canvas_exports?.length && !results
 

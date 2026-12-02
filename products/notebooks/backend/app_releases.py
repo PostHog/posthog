@@ -153,6 +153,7 @@ def review_sources(
     }
     states = release_cell_states(notebook, result_ids)
     unsupported = unsupported_viewer_cells(states)
+    canvas_sources = {export.source_node_id for block in blocks for export in block.canvas_exports or []}
     completed: list[datetime] = []
     for block in blocks:
         name = block.title or block.id
@@ -177,7 +178,7 @@ def review_sources(
             problems.append(f"{name}: the source cell is missing.")
         elif block.needs_query_choices and sources[node_id].tag_name != "SQLV2":
             problems.append(f"{name}: choose a native SQL cell for dropdown options.")
-        elif block.needs_query_choices and node_id in unsupported:
+        elif (block.needs_query_choices or node_id in canvas_sources) and node_id in unsupported:
             problems.append(f"{name}: choose a native SQL cell that only depends on native SQL.")
         elif block.needs_result and node_id in result_ids:
             cell = states.get(node_id)

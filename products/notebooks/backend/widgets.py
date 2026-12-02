@@ -631,6 +631,7 @@ def _improvement_input_contract(
     instance: NotebookWidgetInstance,
     base_version: GeneratedWidgetVersion,
     inspection: WidgetInputInspection,
+    requested_frames: list[str] | None,
 ) -> list[dict[str, object]]:
     available = {item.name: item.contract for item in inspection.resolved_inputs}
     bindings = instance.input_bindings if isinstance(instance.input_bindings, dict) else {}
@@ -643,6 +644,8 @@ def _improvement_input_contract(
             if isinstance(binding, dict) and isinstance(binding.get("source"), str)
             else str(item.get("sourceName") or slot)
         )
+        if requested_frames is not None and source not in requested_frames:
+            continue
         if source not in available:
             raise WidgetConflictError(
                 f'Run the cell that creates "{source}" before improving this widget.',
@@ -787,7 +790,7 @@ def start_widget_generation(
         input_contract = input_contract_override if input_contract_override is not None else inspection.contract
         if operation == GeneratedWidgetVersion.Operation.IMPROVE and input_contract_override is None:
             assert base_version is not None
-            input_contract = _improvement_input_contract(locked_instance, base_version, inspection)
+            input_contract = _improvement_input_contract(locked_instance, base_version, inspection, requested_frames)
         job = GeneratedWidgetGenerationJob.objects.for_team(notebook.team_id).create(
             idempotency_key=generation_id,
             team_id=notebook.team_id,

@@ -1704,6 +1704,37 @@ class TestWidgetData(APIBaseTest):
         assert "unrun_df" not in [item["slot"] for item in job.input_contract]
         workflow.assert_called_once()
 
+    @parameterized.expand([("selected", True), ("empty", False)])
+    def test_improvement_limits_existing_inputs_to_explicit_exports(self, _name: str, include_source: bool) -> None:
+        instance = self._mapping()
+        version = self._pinned_version(instance)
+        version.input_contract.append({**version.input_contract[0], "slot": "excluded_df", "sourceName": "excluded_df"})
+        version.save(update_fields=["input_contract"])
+        self._run()
+        dataframes = [self.INPUT_NAME] if include_source else []
+        request = {
+            "prompt": "Use only the selected dataframes",
+            "generation_id": str(uuid4()),
+            "generation_operation": "improve",
+            "expected_current_version_id": str(version.id),
+            "dataframes": dataframes,
+        }
+        url = f"/api/projects/{self.team.id}/notebooks/{self.notebook.short_id}/widgets/{self.NODE_ID}/generate/"
+        with (
+            patch("products.notebooks.backend.widgets._is_ai_usage_limited", return_value=False),
+            patch("products.notebooks.backend.widgets.start_widget_generation_workflow"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.post(url, data=request, format="json")
+            assert response.status_code == 202, response.json()
+            retry = self.client.post(url, data=request, format="json")
+
+        assert retry.status_code == 202, retry.json()
+        job = GeneratedWidgetGenerationJob.objects.for_team(self.team.id).get()
+        assert job.base_version_id == version.id
+        assert [item["slot"] for item in job.input_contract] == dataframes
+        assert [item["sourceName"] for item in job.input_contract] == dataframes
+
     def test_improvement_rejects_a_stale_current_version_before_creating_a_job(self) -> None:
         self._mapping()
 

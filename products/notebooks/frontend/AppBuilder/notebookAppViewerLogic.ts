@@ -141,7 +141,8 @@ async function resolveViewerOutputs(
                     outputs[plan.node_id] = {
                         query: plan.query,
                         result,
-                        generation: canvas ? frameGeneration(previous, result) : (previous?.generation ?? 0) + 1,
+                        generation:
+                            canvas && !force ? frameGeneration(previous, result) : (previous?.generation ?? 0) + 1,
                         widgetSlots: plan.widget_slots ?? [],
                     }
                 },

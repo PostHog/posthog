@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -14,7 +15,7 @@ from parameterized import parameterized
 from posthog.models import Team
 
 from products.notebooks.backend.app_releases import review_sources
-from products.notebooks.backend.facade.contracts import AppBlockSource
+from products.notebooks.backend.facade.contracts import AppBlockSource, AppCanvasExport, AppWidgetSlot
 from products.notebooks.backend.markdown_conversion import build_markdown_notebook_content
 from products.notebooks.backend.models import (
     GeneratedWidget,
@@ -137,19 +138,80 @@ def test_option_column_preserves_sql_identifier_whitespace() -> None:
     assert block.validated_data["option_column"] == " region "
 
 
-def test_publish_review_rejects_option_sources_with_non_native_ancestors() -> None:
+@pytest.mark.parametrize(
+    ("presentation", "upstream", "blocked"),
+    [
+        ("query_select", "python", True),
+        ("canvas", "python", True),
+        ("canvas", "external", True),
+        ("canvas", "raw_sql", True),
+        ("canvas", "native", False),
+        ("grid", "python", False),
+    ],
+)
+def test_publish_review_checks_native_ancestors_for_live_sources(
+    presentation: str, upstream: str, blocked: bool
+) -> None:
     notebook = Notebook(variables=[{"name": "region", "type": "string", "value": ""}])
-    source = AppBlockSource(id="options", kind="input", input_kind="query_select", variable="region", node_id="regions")
-    with patch(
-        "products.notebooks.backend.app_releases.release_cell_states",
-        return_value={
-            "python": NotebookCellState(node_id="python", cell_type="python", dependents=["joined", "off-canvas"]),
-            "joined": NotebookCellState(node_id="joined", cell_type="sql", dependents=["regions"]),
-            "regions": NotebookCellState(node_id="regions", cell_type="sql"),
-        },
+    source = (
+        AppBlockSource(
+            id="regions",
+            kind="input",
+            input_kind="query_select",
+            variable="region",
+            node_id="regions",
+            option_column="region",
+        )
+        if presentation == "query_select"
+        else AppBlockSource(
+            id="canvas",
+            kind="cell",
+            display="output",
+            node_id="widget",
+            canvas_exports=[AppCanvasExport(slot="regions", source_node_id="regions")]
+            if presentation == "canvas"
+            else None,
+        )
+    )
+    finished = datetime(2026, 1, 15, tzinfo=UTC)
+    markdown = (
+        '<SQLV2 nodeId="regions" code="select * from joined" runId="run-1" result={{"columns":["region"]}} />'
+        '\n\n<Widget nodeId="widget" />'
+    )
+    with (
+        patch(
+            "products.notebooks.backend.app_releases.widget_source_slots",
+            return_value={"regions": [AppWidgetSlot(node_id="widget", version_id=uuid4(), slot="regions")]},
+        ),
+        patch(
+            "products.notebooks.backend.widgets.get_widget_status",
+            return_value=SimpleNamespace(lifecycle_status="ready"),
+        ),
+        patch(
+            "products.notebooks.backend.app_releases.release_cell_states",
+            return_value={
+                "upstream": NotebookCellState(
+                    node_id="upstream",
+                    cell_type="python" if upstream == "python" else "sql",
+                    connection_id="warehouse" if upstream == "external" else None,
+                    send_raw_query=upstream == "raw_sql",
+                    dependents=["joined", "off-canvas"],
+                ),
+                "joined": NotebookCellState(node_id="joined", cell_type="sql", dependents=["regions"]),
+                "regions": NotebookCellState(
+                    node_id="regions",
+                    cell_type="sql",
+                    status="done",
+                    last_run={"run_id": "run-1", "finished_at": finished},
+                ),
+            },
+        ),
     ):
-        review = review_sources(notebook, '<SQLV2 nodeId="regions" code="select * from joined" />', [source])
-    assert review.problems == ["options: choose a native SQL cell that only depends on native SQL."]
+        review = review_sources(notebook, markdown, [source], canvas=presentation == "canvas")
+    assert review.problems == (
+        ["regions: choose a native SQL cell that only depends on native SQL."] if blocked else []
+    )
+    assert review.results_as_of == (None if blocked else finished)
 
 
 @pytest.mark.parametrize(

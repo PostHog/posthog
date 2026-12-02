@@ -1,7 +1,10 @@
-import type { WidgetFrameApi } from '../generated/api.schemas'
+import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariables'
+
+import type { NotebookAppReleaseApi, WidgetFrameApi } from '../generated/api.schemas'
 import type { ViewerOutput } from './notebookAppViewerLogic'
 import {
     parseWidgetQueryResponse,
+    viewerCanvasInputs,
     viewerWidgetFrames,
     viewerWidgetPage,
     viewerWidgetSession,
@@ -27,6 +30,43 @@ const authorized: WidgetFrameApi = {
 }
 
 describe('viewer widget frames', () => {
+    it('updates canvas dropdown choices from saved and refreshed SQL results', () => {
+        const variables: NotebookVariable[] = [{ name: 'region', type: 'string', value: 'North' }]
+        const release: NotebookAppReleaseApi = {
+            revision: 1,
+            title: 'Regions',
+            markdown: '<SQLV2 nodeId="choices" runId="saved" code="SELECT region" />',
+            variables,
+            published_at: null,
+            results_as_of: null,
+            has_previous: false,
+            layout: {
+                tabs: [{ id: 'overview', title: 'Overview' }],
+                blocks: [
+                    {
+                        id: 'region',
+                        tab_id: 'overview',
+                        kind: 'input',
+                        variable: 'region',
+                        input_kind: 'query_select',
+                        node_id: 'choices',
+                        option_column: 'region',
+                    },
+                ],
+            },
+        }
+        const saved = {
+            choices: { result: { columns: ['region'], results: [['North'], ['South']] }, rows: 'complete' as const },
+        }
+        expect(viewerCanvasInputs(variables, release, {}, saved)[0]).toMatchObject({
+            kind: 'query_select',
+            options: ['North', 'South'],
+        })
+        const refreshed = { choices: { ...output, result: { columns: ['region'], results: [['East']] } } }
+        expect(viewerCanvasInputs(variables, release, refreshed, saved)[0].options).toEqual(['East'])
+        expect(viewerCanvasInputs(variables, release, {}, {})[0].options).toEqual([])
+    })
+
     it('serves canvas rows only for a matching export, placement, version and pinned source run', async () => {
         const load = jest.fn(async () => authorized)
         const exports = [{ slot: 'records', source_node_id: 'weekly' }]

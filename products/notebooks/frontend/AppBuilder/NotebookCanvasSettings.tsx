@@ -1,12 +1,17 @@
+import { useActions, useMountedLogic, useValues } from 'kea'
 import { useMemo } from 'react'
 
-import { LemonButton, LemonCheckbox, LemonDialog, LemonSelect } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonCheckbox, LemonDialog, LemonSelect } from '@posthog/lemon-ui'
 
 import type { NotebookBlockNode } from 'lib/components/MarkdownNotebook/types'
+import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariables'
+import { teamLogic } from 'scenes/teamLogic'
 
 import type { NotebookAppLayoutApi } from '../generated/api.schemas'
 import { appCellTitle, canvasExportSources, newAppBlock } from './notebookAppLayout'
+import { canvasExportOptions } from './notebookCanvasExports'
+import { notebookCanvasSettingsLogic } from './notebookCanvasSettingsLogic'
 
 export function NotebookCanvasSettings({
     layout,
@@ -24,8 +29,14 @@ export function NotebookCanvasSettings({
     onSource: (id: string) => void
 }): JSX.Element | null {
     const root = layout.blocks.find((block) => block.canvas_exports !== undefined)
+    const { shortId } = useMountedLogic(notebookLogic).props
+    const { currentTeamId } = useValues(teamLogic)
+    const logic = notebookCanvasSettingsLogic({ projectId: currentTeamId, shortId, nodeId: root?.node_id })
+    const { status, statusLoading, statusFailed } = useValues(logic)
+    const { loadStatus } = useActions(logic)
     const hasCanvas = !!root
     const sources = useMemo(() => (hasCanvas ? canvasExportSources(markdown, cells) : []), [cells, markdown, hasCanvas])
+    const exportOptions = useMemo(() => canvasExportOptions(sources, status), [sources, status])
     const widgets = cells.filter((cell) => cell.type === 'component' && cell.tagName === 'Widget')
     if (!widgets.length && !root) {
         return null
@@ -61,7 +72,14 @@ export function NotebookCanvasSettings({
         }
     }
     return (
-        <details className="border rounded p-3 mb-4">
+        <details
+            className="border rounded p-3 mb-4"
+            onToggle={(event) => {
+                if (event.currentTarget.open && !statusLoading) {
+                    loadStatus()
+                }
+            }}
+        >
             <summary className="cursor-pointer font-semibold">
                 {root ? 'Canvas data and widget' : 'Use an existing notebook widget'}
             </summary>
@@ -107,65 +125,84 @@ export function NotebookCanvasSettings({
                         <p className="text-secondary text-xs">
                             Each selected SQL result shares all of its output columns.
                         </p>
-                        {sources.map((source) => {
-                            const bound = exports.filter((entry) => entry.source_node_id === source.nodeId)
-                            return (
-                                <LemonCheckbox
-                                    key={source.nodeId}
-                                    label={
-                                        <span title={source.columns.map(([name]) => name).join(', ')}>
-                                            {bound.length ? bound.map(({ slot }) => slot).join(', ') : source.name}
-                                        </span>
-                                    }
-                                    checked={bound.length > 0}
-                                    onChange={(checked) =>
-                                        onChange({
-                                            ...layout,
-                                            blocks: layout.blocks.map((block) =>
-                                                block !== root
-                                                    ? block
-                                                    : {
-                                                          ...root,
-                                                          canvas_exports: checked
-                                                              ? [
-                                                                    ...exports,
-                                                                    {
-                                                                        slot: source.name,
-                                                                        source_node_id: source.nodeId,
-                                                                    },
-                                                                ]
-                                                              : exports.filter(
-                                                                    (entry) => entry.source_node_id !== source.nodeId
-                                                                ),
-                                                      }
-                                            ),
-                                        })
-                                    }
-                                />
-                            )
-                        })}
-                        {exports
-                            .filter((entry) => !sources.some(({ nodeId }) => nodeId === entry.source_node_id))
-                            .map((missing) => (
-                                <LemonCheckbox
-                                    key={missing.slot}
-                                    checked
-                                    label={`${missing.slot} (source unavailable)`}
-                                    onChange={() =>
-                                        onChange({
-                                            ...layout,
-                                            blocks: layout.blocks.map((block) =>
-                                                block === root
-                                                    ? {
-                                                          ...root,
-                                                          canvas_exports: exports.filter((entry) => entry !== missing),
-                                                      }
-                                                    : block
-                                            ),
-                                        })
-                                    }
-                                />
-                            ))}
+                        {statusLoading && <span role="status">Loading widget data…</span>}
+                        {statusFailed && (
+                            <LemonBanner type="error" action={{ children: 'Retry', onClick: loadStatus }}>
+                                Couldn't load widget data. Try again.
+                            </LemonBanner>
+                        )}
+                        {!statusFailed &&
+                            exportOptions.map(({ slot, source }) => {
+                                const bound = exports.some(
+                                    (entry) => entry.slot === slot && entry.source_node_id === source.nodeId
+                                )
+                                return (
+                                    <LemonCheckbox
+                                        key={slot}
+                                        label={
+                                            <span title={source.columns.map(([name]) => name).join(', ')}>{slot}</span>
+                                        }
+                                        checked={bound}
+                                        disabledReason={statusLoading ? 'Wait for widget data to load.' : undefined}
+                                        onChange={(checked) =>
+                                            onChange({
+                                                ...layout,
+                                                blocks: layout.blocks.map((block) =>
+                                                    block !== root
+                                                        ? block
+                                                        : {
+                                                              ...root,
+                                                              canvas_exports: checked
+                                                                  ? [
+                                                                        ...exports.filter(
+                                                                            (entry) => entry.slot !== slot
+                                                                        ),
+                                                                        {
+                                                                            slot,
+                                                                            source_node_id: source.nodeId,
+                                                                        },
+                                                                    ]
+                                                                  : exports.filter((entry) => entry.slot !== slot),
+                                                          }
+                                                ),
+                                            })
+                                        }
+                                    />
+                                )
+                            })}
+                        {!statusLoading &&
+                            !statusFailed &&
+                            status &&
+                            exports
+                                .filter(
+                                    (entry) =>
+                                        !exportOptions.some(
+                                            ({ slot, source }) =>
+                                                slot === entry.slot && source.nodeId === entry.source_node_id
+                                        )
+                                )
+                                .map((missing) => (
+                                    <LemonCheckbox
+                                        key={missing.slot}
+                                        checked
+                                        label={`${missing.slot} (source unavailable)`}
+                                        onChange={() =>
+                                            onChange({
+                                                ...layout,
+                                                blocks: layout.blocks.map((block) =>
+                                                    block === root
+                                                        ? {
+                                                              ...root,
+                                                              canvas_exports: exports.filter(
+                                                                  (entry) => entry !== missing
+                                                              ),
+                                                          }
+                                                        : block
+                                                ),
+                                            })
+                                        }
+                                    />
+                                ))}
                         {!exports.length && <span className="text-xs text-secondary">No data exported</span>}
                     </fieldset>
                     <fieldset className="border-0 p-0 m-0">

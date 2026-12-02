@@ -1,5 +1,6 @@
 import os
 import re
+import json
 import hashlib
 import tempfile
 import subprocess
@@ -220,6 +221,123 @@ class TestCanvasCloudBuilder(SimpleTestCase):
                 process.exit(0);
             })().catch(error => { console.error(error); process.exit(1); });
         """,
+        )
+
+    @parameterized.expand(
+        [
+            (
+                "boolean_dropdown",
+                {"type": "boolean", "kind": "select", "options": ["true", "false"], "value": False},
+                {"options": ["false", "true"], "value": True},
+                "false",
+                False,
+            ),
+            (
+                "query_dropdown",
+                {"type": "string", "kind": "query_select", "options": ["US", "GB"], "value": "GB"},
+                {"options": ["DE", "FR"], "value": "FR"},
+                "DE",
+                "DE",
+            ),
+            (
+                "list_with_commas",
+                {"type": "list", "kind": "auto", "value": ["New York, NY", "London"]},
+                {"value": ["New York, NY", "London"]},
+                '["New York, NY", "London", "Berlin"]',
+                ["New York, NY", "London", "Berlin"],
+            ),
+        ]
+    )
+    def test_notebook_controls_preserve_values_and_refresh_options(
+        self,
+        _name: str,
+        initial: dict[str, Any],
+        refreshed: dict[str, Any],
+        edit: str,
+        expected: Any,
+    ) -> None:
+        result = run_cloud_builder(self._notebook_project("void ph.watchInput"))
+        self.assertEqual(result["status"], "ready", result["diagnostics"])
+        runtime = next(file["content"] for file in result["files"] if file["path"] == "assets/canvas-runtime.js")
+        self._check_notebook_runtime(
+            runtime,
+            f"const scenario = {json.dumps({'initial': initial, 'refreshed': refreshed, 'edit': edit, 'expected': expected})};"
+            + """
+            const assert = require("node:assert/strict");
+            class ControlElement {
+                constructor(tag) {
+                    this.tagName = tag.toUpperCase();
+                    this.children = []; this.style = {}; this.listeners = new Map();
+                    this.attributes = {}; this._value = ""; this._type = "text";
+                }
+                get type() { return this.tagName === "SELECT" ? (this.multiple ? "select-multiple" : "select-one") : this._type; }
+                set type(value) { this._type = value; }
+                get options() { return this.children; }
+                get selectedOptions() { return this.options.filter(option => option.selected); }
+                get value() { return this.tagName === "SELECT" ? this.selectedOptions[0]?.value ?? "" : this._value; }
+                set value(value) {
+                    if (this.tagName === "SELECT") {
+                        this.options.forEach(option => { option.selected = option.value === value; });
+                    } else { this._value = value; }
+                }
+                append(...items) {
+                    this.children.push(...items);
+                    if (this.tagName === "SELECT" && !this.multiple && !this.selectedOptions.length && this.options.length) {
+                        this.options[0].selected = true;
+                    }
+                }
+                prepend(...items) { this.children.unshift(...items); }
+                add(option) { this.append(option); }
+                replaceChildren(...items) { this.children = []; this.append(...items); }
+                setAttribute(name, value) { this.attributes[name] = value; }
+                setCustomValidity(value) { this.validationMessage = value; }
+                addEventListener(type, fn) { this.listeners.set(type, fn); }
+                dispatchEvent(event) { this.listeners.get(event.type)?.(event); }
+                remove() {}
+            }
+            globalThis.Option = class {
+                constructor(text, value) { this.text = text; this.value = value; this.selected = false; }
+            };
+            document.createElement = tag => new ControlElement(tag);
+            document.body = new ControlElement("body");
+            const channel = "posthog-canvas";
+            let checkpoint = 0;
+            function update(input) {
+                const next = ++checkpoint;
+                return new Promise(resolve => {
+                    const unsubscribe = ph.watchInput("checkpoint", value => {
+                        if (value === next) { unsubscribe(); resolve(); }
+                    });
+                    host.postMessage({channel, type:"notebook-update", frames:[], inputs:[
+                        {name:"filter", label:"Filter", ...input},
+                        {name:"checkpoint", type:"number", value:next}
+                    ]});
+                });
+            }
+            function assertControl(field, input) {
+                assert.equal(field.tagName, input.options ? "SELECT" : "INPUT");
+                assert.equal(field.value, Array.isArray(input.value) ? JSON.stringify(input.value) : String(input.value));
+                if (input.options) { assert.deepEqual(field.options.map(option => option.value), input.options); }
+            }
+            (async () => {
+                await update(scenario.initial);
+                const field = document.body.children[0].children[0].children[0];
+                assertControl(field, scenario.initial);
+                const refreshed = {...scenario.initial, ...scenario.refreshed};
+                await update(refreshed);
+                assert.equal(document.body.children[0].children[0].children[0], field);
+                assertControl(field, refreshed);
+                const written = new Promise(resolve => host.on("message", message => {
+                    if (message.method !== "stateSet") return;
+                    host.postMessage({channel, type:"data-response", id:message.id, ok:true, result:{value:message.payload.value}});
+                    resolve(message.payload.value);
+                }));
+                field.value = scenario.edit;
+                field.dispatchEvent({type:"change"});
+                assert.deepEqual(await written, scenario.expected);
+                process.exit(0);
+            })().catch(error => { console.error(error); process.exit(1); });
+            """,
         )
 
     def _check_notebook_runtime(self, runtime: str, checks: str) -> None:

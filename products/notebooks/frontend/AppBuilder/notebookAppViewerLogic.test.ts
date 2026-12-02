@@ -190,6 +190,55 @@ describe('published viewer refreshes', () => {
         }
     })
 
+    it('keeps identical canvas results stable on input changes but renews them on explicit refresh', async () => {
+        const weeks = { name: 'weeks', type: 'number', value: 1 }
+        jest.spyOn(notebookApi, 'notebooksAppReleaseRetrieve').mockResolvedValue({
+            revision: 1,
+            title: 'Weekly totals',
+            markdown: '',
+            layout: {
+                ...emptyAppLayout(),
+                blocks: [
+                    { id: 'weeks', kind: 'input', tab_id: 'overview', variable: 'weeks' },
+                    {
+                        id: 'canvas',
+                        kind: 'cell',
+                        tab_id: 'overview',
+                        node_id: 'canvas',
+                        display: 'output',
+                        canvas_exports: [{ slot: 'totals', source_node_id: 'totals' }],
+                    },
+                ],
+            },
+            variables: [weeks],
+            has_previous: false,
+            results_as_of: null,
+            published_at: null,
+        })
+        jest.spyOn(notebookApi, 'notebooksAppQueriesCreate').mockImplementation(async (_project, _shortId, request) => [
+            {
+                node_id: 'totals',
+                query: `SELECT count() FROM events WHERE timestamp >= now() - INTERVAL ${request.variables[0].value} WEEK`,
+                widget_slots: [{ node_id: 'canvas', version_id: 'build', slot: 'totals', run_id: 'published' }],
+                matches_defaults: request.variables[0].value === 1,
+            },
+        ])
+        jest.spyOn(queryRunner, 'performQuery').mockResolvedValue({ columns: ['count'], results: [[7]] })
+        const viewer = notebookAppViewerLogic({ project: '1', shortId: 'totals', sessionId: 'canvas-refresh' })
+        const unmount = viewer.mount()
+        try {
+            await waitFor(() => expect(viewer.values.results?.outputs.totals.generation).toBe(1))
+            viewer.actions.changeInput('weeks', 2)
+            await waitFor(() => expect(viewer.values.results?.variables).toEqual([{ ...weeks, value: 2 }]))
+            expect(viewer.values.results?.outputs.totals.generation).toBe(1)
+
+            viewer.actions.refresh(true)
+            await waitFor(() => expect(viewer.values.results?.outputs.totals.generation).toBe(2))
+        } finally {
+            unmount()
+        }
+    })
+
     it('bounds simultaneous queries, commits their results together, and cancels only the superseded viewer queries', async () => {
         const plans = Array.from({ length: 6 }, (_, i) => ({
             node_id: String(i),
