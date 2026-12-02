@@ -29,7 +29,11 @@ fn scrubs_adversarial_text_in_linear_time() {
 #[test]
 fn scrubs_chains_of_rejected_candidates_in_linear_time() {
     let limit = Duration::from_secs(2);
-    for input in ["a=".repeat(10_000), "bearer+".repeat(15_000)] {
+    for input in [
+        "a=".repeat(10_000),
+        "a=a?".repeat(5_000),
+        "bearer+".repeat(15_000),
+    ] {
         assert_scrubs_within(&input, &input, limit);
     }
     assert_scrubs_within(&"password=".repeat(2_000), "password=[REDACTED]", limit);
