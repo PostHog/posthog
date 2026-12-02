@@ -101,6 +101,7 @@ class UnusableEmailSender:
 class UnusableEmailStep:
     """An email step that cannot send all its emails. `senders` is empty when the step names no sender at all."""
 
+    id: str
     name: str
     senders: tuple[UnusableEmailSender, ...]
 

@@ -1,7 +1,7 @@
 from collections.abc import Iterator, Mapping
 from typing import Any
 
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 
 import structlog
 import posthoganalytics
@@ -13,6 +13,7 @@ from posthog.models.team import Team
 from posthog.tasks.email import send_workflow_email_sender_unusable
 
 from products.workflows.backend.facade.contracts import UnusableEmailSender, UnusableEmailStep
+from products.workflows.backend.facade.enums import HogFlowOriginProduct
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.services.sandbox_email.provisioning import own_sender_verification
 
@@ -60,17 +61,23 @@ def email_step_sender_ids(action: dict[str, Any]) -> list[str | None]:
     sender = value.get("from") if isinstance(value, dict) else None
     if not isinstance(sender, dict):
         return []
-    # The send path picks from the rotation alone when one is set.
+    primary = _whole_number(sender.get("integrationId"))
     rotation = sender.get("integrationIds")
-    configured = rotation if isinstance(rotation, list) and rotation else [sender.get("integrationId")]
+    if not isinstance(rotation, list) or not rotation:
+        return [] if primary in (None, "") else [_loadable_sender_id(primary)]
+    # The send path picks from the rotation alone, but its queue schema still needs a numeric integrationId.
+    rotated = [_loadable_sender_id(_whole_number(value)) for value in rotation if value not in (None, "")]
+    return rotated if isinstance(primary, int) else [*rotated, None]
+
+
+def _whole_number(value: Any) -> Any:
     # JSON can carry an id as 42.0, which the send path reads as sender 42.
-    configured = [int(value) if isinstance(value, float) and value.is_integer() else value for value in configured]
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
+def _loadable_sender_id(value: Any) -> str | None:
     # The send path loads a sender only from a JSON number, so an id stored as text, such as "42", names none.
-    return [
-        str(sender_id) if isinstance(sender_id, int) else None
-        for sender_id in configured
-        if sender_id not in (None, "")
-    ]
+    return str(value) if isinstance(value, int) else None
 
 
 def unusable_email_steps(actions: list[dict[str, Any]], *, team_id: int) -> list[UnusableEmailStep]:
@@ -95,7 +102,7 @@ def live_workflows_with_unusable_senders(team_id: int) -> list[WorkflowWithUnusa
 
 
 def _live_email_workflows(team_id: int) -> Iterator[Mapping[str, Any]]:
-    live = HogFlow.objects.filter(_HAS_EMAIL_STEP, team_id=team_id, status=HogFlow.State.ACTIVE).order_by("id")
+    live = _live_with_email_steps().filter(team_id=team_id).order_by("id")
     page = list(live.values("id", "name", "actions", "created_by_id")[:_WORKFLOW_PAGE_SIZE])
     while page:
         yield from page
@@ -168,7 +175,9 @@ def _unusable_steps(actions: list[dict[str, Any]], verification: Mapping[str, bo
             if sender_id is None or not verification.get(sender_id)
         )
         if senders or not sender_ids:
-            steps.append(UnusableEmailStep(name=action.get("name") or "Email", senders=senders))
+            steps.append(
+                UnusableEmailStep(id=str(action.get("id") or ""), name=action.get("name") or "Email", senders=senders)
+            )
     return steps
 
 
@@ -180,13 +189,21 @@ def _is_email_step(action: dict[str, Any]) -> bool:
 def _teams_with_live_email_workflows() -> Iterator[int]:
     after_team_id = 0
     while page := list(
-        HogFlow.objects.filter(_HAS_EMAIL_STEP, status=HogFlow.State.ACTIVE, team_id__gt=after_team_id)
+        _live_with_email_steps()
+        .filter(team_id__gt=after_team_id)
         .order_by("team_id")
         .values_list("team_id", flat=True)
         .distinct()[:_PAGE_SIZE]
     ):
         yield from page
         after_team_id = page[-1]
+
+
+def _live_with_email_steps() -> QuerySet[HogFlow]:
+    # A code email key stores no sender, because each send names its own.
+    return HogFlow.objects.filter(_HAS_EMAIL_STEP, status=HogFlow.State.ACTIVE).exclude(
+        origin_product=HogFlowOriginProduct.TRANSACTIONAL_EMAIL_KEYS
+    )
 
 
 def _rolled_out(team_id: int) -> bool | None:
@@ -210,6 +227,7 @@ def _queue_sender_unusable_email(team_id: int, workflow: WorkflowWithUnusableSen
             created_by_id=workflow.created_by_id,
             steps=[
                 {
+                    "id": step.id,
                     "name": step.name,
                     "no_sender": step.has_no_sender,
                     "missing": any(not sender.unverified for sender in step.senders),

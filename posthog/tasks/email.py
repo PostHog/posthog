@@ -50,6 +50,7 @@ from posthog.models.comment import Comment
 from posthog.models.comment.comment import OBSERVATION_COMMENT_SCOPES
 from posthog.models.comment.utils import DESKTOP_COMMENT_SCOPES, OBSERVATION_NOTE_PLACEHOLDER, build_comment_item_url
 from posthog.models.messaging import MessagingRecord, get_email_hashes
+from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_notification_lock import (
     GovernedSetting,
     effective_notification_settings,
@@ -1038,8 +1039,7 @@ def send_workflow_email_sender_unusable(
     if not viewers:
         return
     broken = sorted(str(sender_id) for sender_id in sender_ids)
-    if any(step.get("no_sender") for step in steps):
-        broken.append("no_sender")
+    broken.extend(sorted(f"no_sender:{step.get('id')}" for step in steps if step.get("no_sender")))
     senders_digest = hashlib.sha256("|".join(broken).encode()).hexdigest()
     workflow_label = single_line(hog_flow_name or "an unnamed workflow")
     message = EmailMessage(
@@ -1069,7 +1069,8 @@ def _users_who_can_view_workflow(
         return [
             user
             for user in users
-            if _can_view_workflow(Subject(user_id=user.pk), Resource.project(team.id), workflows, workflow)
+            if not OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization)
+            and _can_view_workflow(Subject(user_id=user.pk), Resource.project(team.id), workflows, workflow)
         ]
 
 
