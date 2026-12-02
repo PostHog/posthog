@@ -1,8 +1,9 @@
+import unicodedata
 from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Scenario(BaseModel):
@@ -14,6 +15,19 @@ class Scenario(BaseModel):
     intent: str = Field(min_length=10)
     success_criteria: str = Field(min_length=10)
     expected_tools: tuple[str, ...] = ()
+    # A scenario drafted from recorded usage can quote a customer, which limits where its text may be sent.
+    source: Literal["hand_written", "recorded"] = "hand_written"
+
+    @field_validator("intent", "success_criteria")
+    @classmethod
+    def _no_hidden_characters(cls, text: str) -> str:
+        # The agent receives every character, so a reviewer must be able to see every character.
+        hidden = sorted(
+            {f"U+{ord(char):04X}" for char in text if char not in "\n\t" and unicodedata.category(char)[0] == "C"}
+        )
+        if hidden:
+            raise ValueError(f"hidden characters: {', '.join(hidden)}")
+        return text
 
 
 class ScenarioFile(BaseModel):

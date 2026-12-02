@@ -3,7 +3,7 @@
 The same trials can be graded again by other graders to compare them. ``jev`` sends the request,
 the success criteria and the agent's answer to a System One model. On TypeSafe, which is approved
 only for experiments that send no customer data, grade runs against synthetic or PostHog-owned
-projects.
+projects. The scenario text is data too, so ``jev`` refuses scenarios drafted from recorded usage.
 """
 
 import json
@@ -71,6 +71,13 @@ class Command(BaseCommand):
         missing = sorted({trial.scenario_id for trial in run.trials} - set(scenarios))
         if missing:
             raise CommandError(f"report has trials for scenarios it does not record: {', '.join(missing)}")
+
+        recorded = sorted(scenario.id for scenario in run.scenarios if scenario.source == "recorded")
+        if "jev" in names and recorded:
+            raise CommandError(
+                f"jev cannot grade {', '.join(recorded)}: scenarios drafted from recorded usage can quote "
+                "a customer, and TypeSafe may receive no customer data"
+            )
 
         judge_model = cast(str, options["judge_model"])
         grader_settings = GraderSettings(anthropic_api_key=settings.ANTHROPIC_API_KEY or "", judge_model=judge_model)

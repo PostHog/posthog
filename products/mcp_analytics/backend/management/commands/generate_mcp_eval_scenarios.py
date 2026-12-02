@@ -11,6 +11,7 @@ file until someone has read it and set ``reviewed: true``.
 
 import os
 import asyncio
+import tempfile
 from pathlib import Path
 from typing import cast, get_args
 from urllib.parse import urlsplit
@@ -101,11 +102,20 @@ class Command(BaseCommand):
         if not result.scenarios:
             raise CommandError(f"no scenarios kept: {format_skipped(result.skipped)}")
 
-        out.touch(mode=0o600)
-        # A file from an earlier run keeps its mode through touch.
-        out.chmod(0o600)
-        out.write_text(scenarios_yaml(result.scenarios), encoding="utf-8")
+        _write_private(out, scenarios_yaml(result.scenarios))
         self.stdout.write(f"wrote {len(result.scenarios)} scenarios to {out}\n{format_skipped(result.skipped)}")
+
+
+def _write_private(out: Path, text: str) -> None:
+    """Replace the path with a new file only its owner can read.
+
+    Writing into the file already there would show the drafts to anyone who holds it open, and
+    would follow a symlink put at the path after it was checked.
+    """
+    descriptor, temporary = tempfile.mkstemp(dir=out.parent, prefix=f".{out.name}.")
+    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+        file.write(text)
+    os.replace(temporary, out)
 
 
 def _writable(out: Path) -> Path:

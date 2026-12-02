@@ -225,6 +225,7 @@ async def draft_scenario(call: RecordedCall, number: int, drafter: Drafter) -> S
             intent=draft.intent,
             success_criteria=draft.success_criteria,
             expected_tools=(call.tool,),
+            source="recorded",
         )
     except ValidationError:
         return "invalid"

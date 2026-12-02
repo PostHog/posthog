@@ -209,12 +209,14 @@ class TestMakeDrafter(SimpleTestCase):
 class TestDraftScenario(SimpleTestCase):
     @parameterized.expand(
         [
-            ("usable", _fixed(DRAFT), Scenario(id="example-widget-list-validation-error-7", intent=DRAFT.intent, success_criteria=DRAFT.success_criteria, expected_tools=("example-widget-list",))),
+            ("usable", _fixed(DRAFT), Scenario(id="example-widget-list-validation-error-7", intent=DRAFT.intent, success_criteria=DRAFT.success_criteria, expected_tools=("example-widget-list",), source="recorded")),
             ("unusable", _fixed(TaskDraft(usable=False, intent="", success_criteria="")), "unusable"),
             ("fails_scenario_validation", _fixed(TaskDraft(usable=True, intent="Too short", success_criteria="ok")), "invalid"),
             ("model_call_raised", _crashing, "model_error TimeoutError"),
+            ("tag_characters_a_reviewer_cannot_see", _fixed(TaskDraft(usable=True, intent=DRAFT.intent + "\U000e0064\U000e006f end", success_criteria=DRAFT.success_criteria)), "invalid"),
+            ("a_direction_override_a_reviewer_cannot_see", _fixed(TaskDraft(usable=True, intent=DRAFT.intent, success_criteria="\u202e" + DRAFT.success_criteria)), "invalid"),
             ("a_reply_with_a_wrong_type_is_not_trusted", _drafter(_FakeMessages(_reply(json.dumps({"usable": "false", "intent": DRAFT.intent, "success_criteria": DRAFT.success_criteria})))), "invalid"),
-            ("surrounding_whitespace_is_trimmed", _fixed(TaskDraft(usable=True, intent=DRAFT.intent + " \x85", success_criteria="\n" + DRAFT.success_criteria)), Scenario(id="example-widget-list-validation-error-7", intent=DRAFT.intent, success_criteria=DRAFT.success_criteria, expected_tools=("example-widget-list",))),
+            ("surrounding_whitespace_is_trimmed", _fixed(TaskDraft(usable=True, intent=DRAFT.intent + " \x85", success_criteria="\n" + DRAFT.success_criteria)), Scenario(id="example-widget-list-validation-error-7", intent=DRAFT.intent, success_criteria=DRAFT.success_criteria, expected_tools=("example-widget-list",), source="recorded")),
         ]
     )  # fmt: skip
     def test_outcome(self, _name: str, drafter: Drafter, expected: Scenario | str) -> None:
@@ -268,7 +270,9 @@ class TestScenariosYaml(SimpleTestCase):
                 success_criteria='  Names the widget.  It is "hidden" for a reason: yes.',
                 expected_tools=("example-widget-get", "other"),
             ),
-            Scenario(id="a-ok-2", intent="Plain request here.", success_criteria="Plain answer here."),
+            Scenario(
+                id="a-ok-2", intent="Plain request here.", success_criteria="Plain answer here.", source="recorded"
+            ),
         )
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "scenarios.yaml"
@@ -337,6 +341,33 @@ class TestGenerateCommand(SimpleTestCase):
         [scenario] = load_scenarios(out).scenarios
         assert (scenario.id, scenario.intent, scenario.expected_tools) == ("t-ok-1", DRAFT.intent, ("t",))
         assert printed.splitlines() == [f"wrote 1 scenarios to {out}", "skipped 0 calls"]
+
+    @override_settings(ANTHROPIC_API_KEY="sk-example")
+    def test_a_rerun_replaces_the_file_so_an_earlier_reader_never_sees_the_new_drafts(self) -> None:
+        out = self.directory / "out.yaml"
+        out.write_text("from an earlier run")
+        out.chmod(0o644)
+
+        with out.open() as held_open:
+            self._run_with(_fixed(DRAFT))
+
+            assert held_open.read() == "from an earlier run"
+        assert stat.S_IMODE(out.stat().st_mode) == 0o600
+        assert DRAFT.intent in out.read_text()
+
+    @override_settings(ANTHROPIC_API_KEY="sk-example")
+    def test_a_symlink_put_at_the_path_while_drafting_is_replaced_not_followed(self) -> None:
+        out, elsewhere = self.directory / "out.yaml", self.directory / "elsewhere.yaml"
+
+        async def swapping(call: RecordedCall) -> TaskDraft:
+            out.symlink_to(elsewhere)
+            return DRAFT
+
+        self._run_with(swapping)
+
+        assert not out.is_symlink()
+        assert DRAFT.intent in out.read_text()
+        assert not elsewhere.exists()
 
     @override_settings(ANTHROPIC_API_KEY="sk-example")
     def test_a_run_that_keeps_nothing_writes_nothing_and_says_why(self) -> None:
