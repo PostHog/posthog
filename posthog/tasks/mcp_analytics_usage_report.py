@@ -28,7 +28,6 @@ from posthog.tasks.ai_observability_usage_report import (
     QUERY_RETRY_DELAY,
     REPORT_STAMP_OFFSET,
     REPORTED_LOOKUP_WINDOW,
-    _filter_breakdown,
     _is_final_attempt,
     _merge_map_breakdowns,
     get_ph_client,
@@ -45,6 +44,9 @@ DISABLE_FLAG = "mcp-analytics-disable-usage-reports"
 CELERY_TASK_ID = "posthog.tasks.mcp_analytics_usage_report.send_mcp_analytics_usage_reports"
 # Outlives redelivery and retries of one run. Past it, only the internal-project lookup guards a rerun.
 DISPATCH_CLAIM_TIMEOUT_SECONDS = int(timedelta(days=1).total_seconds())
+# Breakdown values come from customer events, so each team keeps its top values, truncated.
+BREAKDOWN_TOP_N = 100
+BREAKDOWN_LABEL_MAX_LENGTH = 200
 
 TOOL_CALL_EVENT = "$mcp_tool_call"
 COUNTED_EVENTS = [TOOL_CALL_EVENT, "$mcp_tools_list", "$mcp_missing_capability", "$mcp_initialize"]
@@ -176,22 +178,36 @@ def get_mcp_counts(begin: datetime, end: datetime, team_ids: list[int]) -> dict[
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_mcp_breakdowns(begin: datetime, end: datetime, team_ids: list[int]) -> dict[int, dict[str, dict[str, int]]]:
     use_new = use_new_events_schema(None)
-    columns = _breakdown_columns(_property_reader(use_new))
+    dimensions = ", ".join(f"('{key}', {expr})" for key, expr in _breakdown_columns(_property_reader(use_new)).items())
     query = f"""
-        SELECT team_id, {", ".join(f"sumMap(map({expr}, toUInt64(1)))" for expr in columns.values())}
+        SELECT team_id, dimension.1 AS breakdown, left(dimension.2, %(max_length)s) AS label, count() AS calls
         FROM {events_read_table(use_new)}
+        ARRAY JOIN [{dimensions}] AS dimension
         WHERE team_id IN %(team_ids)s
           AND event = %(event)s
           AND timestamp >= %(begin)s
           AND timestamp < %(end)s
-        GROUP BY team_id
+          AND trim(label) != ''
+        GROUP BY team_id, breakdown, label
+        ORDER BY calls DESC, label
+        LIMIT %(top_n)s BY team_id, breakdown
     """
     rows = _execute(
         query,
-        {"team_ids": team_ids, "event": TOOL_CALL_EVENT, "begin": begin, "end": end},
+        {
+            "team_ids": team_ids,
+            "event": TOOL_CALL_EVENT,
+            "begin": begin,
+            "end": end,
+            "max_length": BREAKDOWN_LABEL_MAX_LENGTH,
+            "top_n": BREAKDOWN_TOP_N,
+        },
         "Get MCP breakdowns",
     )
-    return {row[0]: {key: _filter_breakdown(value) for key, value in zip(columns, row[1:])} for row in rows}
+    breakdowns: dict[int, dict[str, dict[str, int]]] = {}
+    for team_id, breakdown, label, calls in rows:
+        breakdowns.setdefault(team_id, {}).setdefault(breakdown, {})[label] = calls
+    return breakdowns
 
 
 @timed_log()
@@ -266,14 +282,19 @@ def _get_all_mcp_analytics_reports(*, period: DayRange) -> dict[str, dict[str, A
 def capture_mcp_analytics_report(
     self: Task, *, organization_id: str, report_dict: dict[str, Any], at_date: str | None = None
 ) -> None:
+    if settings.OPT_OUT_CAPTURE:
+        return
     try:
-        capture_event(
+        event_uuid = capture_event(
             pha_client=get_ph_client(),
             name=MCP_ANALYTICS_USAGE_EVENT,
             organization_id=organization_id,
             properties=report_dict,
             timestamp=at_date,
         )
+        # The sync client returns None instead of raising once its send retries are spent.
+        if event_uuid is None:
+            raise RuntimeError("MCP analytics usage report was not delivered")
     except Exception as err:
         log = logger.error if _is_final_attempt(self) else logger.warning
         log(

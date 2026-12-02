@@ -172,6 +172,16 @@ class TestMCPAnalyticsUsageReport(APIBaseTest, ClickhouseTestMixin, ClickhouseDe
         }
         assert reports == {str(self.organization.id): org_1_report, str(org_2.id): org_2_report}
 
+    @patch(f"{MODULE}.BREAKDOWN_TOP_N", 1)
+    def test_breakdowns_keep_only_the_top_values_per_team(self) -> None:
+        for server in ("docs", "docs", "ops"):
+            self._event(self.team, "$mcp_tool_call", "user-1", {"$mcp_server_name": server})
+        flush_persons_and_events()
+
+        reports = _get_all_mcp_analytics_reports(period=get_previous_day())
+
+        assert reports[str(self.organization.id)]["mcp_server_breakdown"] == {"docs": 2}
+
     @parameterized.expand(
         [
             ("covering_the_same_period", "2022-01-05T00:00:00+00:00", 0),
@@ -256,17 +266,30 @@ class TestMCPAnalyticsUsageReportTaskWiring(SimpleTestCase):
         queued = [call.kwargs["organization_id"] for call in mock_capture_report.delay.call_args_list]
         assert queued == [org_a, org_b, org_b]
 
-    @patch(f"{MODULE}.capture_event", side_effect=[Exception("capture down"), None])
+    @parameterized.expand(
+        [
+            ("send_raises", Exception("capture down"), "capture down"),
+            ("send_retries_exhausted", None, "MCP analytics usage report was not delivered"),
+        ]
+    )
+    @patch(f"{MODULE}.capture_event")
     @patch(f"{MODULE}.get_ph_client")
     def test_capture_failure_sends_the_failure_event(
-        self, _mock_get_ph_client: MagicMock, mock_capture_event: MagicMock
+        self,
+        _name: str,
+        send_result: Exception | None,
+        error: str,
+        _mock_get_ph_client: MagicMock,
+        mock_capture_event: MagicMock,
     ) -> None:
-        with pytest.raises(Exception, match="capture down"):
+        mock_capture_event.side_effect = [send_result, "failure-event-uuid"]
+
+        with pytest.raises(Exception, match=error):
             capture_mcp_analytics_report.run(organization_id="org", report_dict={}, at_date=None)
 
         failure_call = mock_capture_event.call_args_list[1].kwargs
         assert failure_call["name"] == MCP_ANALYTICS_USAGE_FAILURE_EVENT
-        assert failure_call["properties"] == {"error": "capture down"}
+        assert failure_call["properties"] == {"error": error}
 
     @patch("posthog.management.commands.send_mcp_analytics_usage_report.send_mcp_analytics_usage_reports")
     def test_command_claims_each_date_once(self, mock_task: MagicMock) -> None:
