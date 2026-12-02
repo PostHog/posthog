@@ -171,6 +171,7 @@ def resolve_member_unlisted_tool_state(
         caller=GatewayCaller(kind="member", user_id=user_id),
         gateway_server_id=gateway_server_id,
         legacy_rows={},
+        installation_owner_id=installation.user_id,
     )
     state = _member_tool_state(context, tool_name, tool.annotations, block_locked_approvals=True)
     return state if state == "do_not_use" else "needs_approval"

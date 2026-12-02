@@ -1260,7 +1260,17 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
             ),
             ("owner_non_string_method", True, {"method": ["resources/read"], "params": {}}, True, []),
             ("teammate_batch_with_a_non_object", False, ["resources/list"], False, [("invalid request", "blocked")]),
-            ("teammate_batch_of_repeated_items", False, [0, 0, 0], False, [("invalid request", "blocked")]),
+            ("teammate_batch_of_repeated_items", False, [0, 0, 0], False, [("invalid request", "blocked")] * 3),
+            (
+                "owner_batch_of_repeated_reads",
+                True,
+                [
+                    {"jsonrpc": "2.0", "id": i, "method": "resources/read", "params": {"uri": "file:///notes.md"}}
+                    for i in (1, 2)
+                ],
+                True,
+                [("resources/read file:///notes.md", "auto")] * 2,
+            ),
             (
                 "teammate_batch_with_a_tool_call",
                 False,

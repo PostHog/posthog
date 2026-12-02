@@ -753,12 +753,10 @@ def proxy_mcp_request(
             caller_user_id=caller.user_id if caller is not None and caller.kind == "member" else None,
             may_run_write_tools=may_run_write_tools,
         )
-    audit_entries += sorted(
-        {
-            (_content_read_label(item), "blocked" if refused or enforcement_response else "auto")
-            for item, refused in read_verdicts
-        }
-    )
+    audit_entries += [
+        (_content_read_label(item), "blocked" if refused or enforcement_response else "auto")
+        for item, refused in read_verdicts
+    ]
     if gateway_server is not None and caller is not None and audit_entries:
         _write_audit_events(
             installation,

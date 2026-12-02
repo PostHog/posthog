@@ -7,7 +7,7 @@ from rest_framework import status
 
 from posthog.models import User
 
-from products.mcp_store.backend.facade.api import resolve_member_tool_states
+from products.mcp_store.backend.facade.api import resolve_member_tool_states, resolve_member_unlisted_tool_state
 from products.mcp_store.backend.models import (
     MCPGatewayServer,
     MCPServerInstallation,
@@ -257,3 +257,23 @@ class TestMCPGatewayToolPoliciesAPI(APIBaseTest):
         )
 
         assert context.resolve("search_items").state == "do_not_use"
+
+    def test_teammate_unlisted_tool_keeps_the_owners_do_not_use(self) -> None:
+        server, installation = self._server_with_tool("unlisted", legacy_state=SYNC_DEFAULT_APPROVAL_STATE)
+        installation.scope = "shared"
+        installation.save(update_fields=["scope"])
+        teammate = User.objects.create_and_join(self.organization, "mate@example.com", None)
+        MCPToolPolicy.objects.for_team(self.team.id).create(
+            team=self.team,
+            gateway_server=server,
+            tool_name="search_items",
+            scope_type="member",
+            scope_user=self.user,
+            state="do_not_use",
+        )
+
+        state = resolve_member_unlisted_tool_state(
+            str(installation.id), self.team.id, server.id, teammate.id, "search_items"
+        )
+
+        assert state == "do_not_use"
