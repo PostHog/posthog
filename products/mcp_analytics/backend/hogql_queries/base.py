@@ -66,7 +66,7 @@ def missing_capability_report_expr() -> ast.Expr:
     report. Both SDKs put the report text in `$mcp_intent`.
     """
     return parse_expr(
-        "event = {missing_capability_event} OR (event = {feedback_event} AND properties.$mcp_feedback_type = 'missing_capability')",
+        "event IN ({missing_capability_event}, {feedback_event}) AND (event = {missing_capability_event} OR (event = {feedback_event} AND properties.$mcp_feedback_type = 'missing_capability'))",
         placeholders={
             "missing_capability_event": ast.Constant(value=MCP_MISSING_CAPABILITY_EVENT),
             "feedback_event": ast.Constant(value=MCP_FEEDBACK_EVENT),
