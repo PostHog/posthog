@@ -294,6 +294,7 @@ DeliveryOutcomeLabel = Literal[
     "sent",
     "failed",
     "misconfigured",
+    "unavailable",
     "ambiguous",
     "already_delivered",
     "busy",
@@ -332,7 +333,9 @@ def increment_deliveries(source: str, provider: str, path: str, outcome: Deliver
     `already_delivered` is a retry finding its send done, and `busy` a send that waits on another
     one holding the thread. Neither sent anything, so a rising `sent` with a flat `failed` is the
     only reading that says alerts reach people. `misconfigured` is a refusal only the destination's
-    owner can fix, so it stays out of `failed`, which measures the platform. `ambiguous` is a send
+    owner can fix, so it stays out of `failed`, which measures the platform. `unavailable` is a
+    destination that answered with an error a retry can get past, such as a 503, and stays out of
+    `failed` for the same reason. `ambiguous` is a send
     whose answer was lost after the request went out, recorded as delivered rather than retried.
     """
     labels: Attributes = {"source": source, "provider": provider, "path": path, "outcome": outcome}
