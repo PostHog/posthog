@@ -58,6 +58,8 @@ teams:
 rules:
     - match: Dockerfile.llm-analytics
       owners: team-ai-observability
+    - match: Dockerfile.aeo
+      owners: team-analytics
     - match:
           - Dockerfile
           - 'docker-compose*.yml'
@@ -95,6 +97,10 @@ rules:
       owners: team-devex
     - match: '/.claude/agents/ingestion/'
       owners: team-ingestion
+    - match:
+          - '/.github/scripts/check-posthog-cli-frozen.py'
+          - '/.github/scripts/test_check_posthog_cli_frozen.py'
+      owners: team-growth
     - match: '/cli/'
       owners: team-growth
     - match: '/docs/onboarding/ai-observability/'

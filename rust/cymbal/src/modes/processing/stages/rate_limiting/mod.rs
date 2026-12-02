@@ -687,6 +687,7 @@ mod tests {
                     name: None,
                     description: None,
                     created_at: Utc::now(),
+                    receipt_age_ms: None,
                 },
             },
         })
