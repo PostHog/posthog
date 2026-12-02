@@ -12,6 +12,7 @@ pub use writer::{ScrubbingMakeWriter, ScrubbingWriter};
 
 const REDACTED: &str = "[REDACTED]";
 const MAX_DEPTH: usize = 6;
+const MIN_TOKEN_LENGTH: usize = 16;
 
 const EXPLICIT_NAMES: &str = "token api_key personal_api_key access_token refresh_token id_token \
     client_secret secret password passwd signature x-amz-signature x-amz-credential \
@@ -167,7 +168,11 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
 fn bearer(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     let scheme = found.get(0).expect("a match has a whole group");
     let end = token_end(text, scheme.end());
-    if !looks_like_token(&text[scheme.end()..end]) {
+    let token = &text[scheme.end()..end];
+    if token.len() < MIN_TOKEN_LENGTH {
+        return Err(scheme.end());
+    }
+    if !looks_like_token(token) {
         return Err(end);
     }
     Ok((end, format!("{}{REDACTED}", scheme.as_str())))
@@ -188,7 +193,7 @@ fn looks_like_token(token: &str) -> bool {
     let has_digit = decoded.bytes().any(|byte| byte.is_ascii_digit());
     let mixed_case = decoded.bytes().any(|byte| byte.is_ascii_lowercase())
         && decoded.bytes().any(|byte| byte.is_ascii_uppercase());
-    token.len() >= 16 && (has_digit || mixed_case)
+    has_digit || mixed_case
 }
 
 fn is_listed(names: &str, name: &str) -> bool {
