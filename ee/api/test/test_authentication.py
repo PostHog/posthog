@@ -4,6 +4,7 @@ import json
 import uuid
 import smtplib
 import datetime
+from collections.abc import Callable
 from contextlib import nullcontext
 from hashlib import sha256
 from types import SimpleNamespace
@@ -34,6 +35,7 @@ from rest_framework.test import APIClient
 from social_core.exceptions import AuthConnectionError, AuthFailed, AuthMissingParameter, AuthTokenError
 from social_django.models import Partial, UserSocialAuth
 from social_django.utils import load_strategy
+from structlog.testing import capture_logs
 
 from posthog.api.authentication import (
     _identity_provider_identity,
@@ -142,14 +144,20 @@ class TestOIDCAuthentication(APILicensedTest):
         request.session["oidc_organization_id"] = self.organization.id
         self.backend = MultitenantOIDCAuth(load_strategy(request), "https://app.example.com/complete/oidc/")
 
-    @parameterized.expand([("malformed", b"not-json"), ("non_object", b"[]")])
-    def test_oidc_rejects_invalid_discovery_json(self, _name, content):
+    @parameterized.expand(
+        [
+            ("malformed", b"not-json", "provider_json_invalid"),
+            ("non_object", b"[]", "provider_json_not_object"),
+        ]
+    )
+    def test_oidc_rejects_invalid_discovery_json(self, _name: str, content: bytes, reason: str) -> None:
         response = Response()
         response.status_code = 200
         response._content = content
-        with patch.object(self.backend, "request", return_value=response):
+        with patch.object(self.backend, "request", return_value=response), capture_logs() as logs:
             with self.assertRaises(AuthFailed):
                 self.backend.get_json("https://idp.example.com/.well-known/openid-configuration")
+        self.assertEqual([log["reason"] for log in logs if log["event"] == "oidc_validation_failed"], [reason])
 
     @parameterized.expand([("missing_keys", {}), ("non_list_keys", {"keys": {}}), ("non_object_key", {"keys": [None]})])
     def test_oidc_rejects_invalid_jwks_document(self, _name, document):
@@ -322,18 +330,31 @@ class TestOIDCAuthentication(APILicensedTest):
         self.assertEqual(social_auth.uid, f"{self.config.oidc_issuer_url}:example-user")
         self.assertEqual(social_auth.extra_data, {})
 
-    @parameterized.expand([("identical", ""), ("trailing_space", " ")])
-    def test_a_replayed_authorization_code_is_rejected(self, _name: str, padding: str) -> None:
+    @parameterized.expand(
+        [
+            ("identical_legacy", False, str),
+            ("trailing_space_legacy", False, lambda code: f"{code} "),
+            ("case_legacy", False, str.upper),
+            ("whitespace_punctuation_and_unicode_legacy", False, lambda code: code.replace("Ab-C_", "Ａb\tC.")),
+            ("case_with_issuer", True, str.upper),
+        ]
+    )
+    def test_a_replayed_authorization_code_is_rejected(
+        self, _name: str, issuer_supported: bool, replay_code: Callable[[str], str]
+    ) -> None:
         self.user.email = "member@example.com"
         self.user.save()
         self.client.logout()
 
-        code = uuid.uuid4().hex
-        first = self._complete_oidc_login("member@example.com", code=code)
+        code = f"Ab-C_{uuid.uuid4().hex}"
+        first = self._complete_oidc_login("member@example.com", code=code, issuer_supported=issuer_supported)
         self.assertEqual(first.status_code, 302)
         self.assertEqual(self.client.session["_auth_user_id"], str(self.user.pk))
 
-        replayed = self._complete_oidc_login("member@example.com", code=f"{code}{padding}")
+        self.client = APIClient()
+        replayed = self._complete_oidc_login(
+            "member@example.com", code=replay_code(code), issuer_supported=issuer_supported
+        )
         self.assertEqual(replayed.status_code, 302)
         query = parse_qs(urlparse(replayed["Location"]).query)
         self.assertEqual(query["error_code"], ["social_login_failure"])
@@ -400,6 +421,12 @@ class TestOIDCAuthentication(APILicensedTest):
         self.assertEqual(self.client.session["_auth_user_id"], str(self.user.pk))
         # The session must stay on the provider's backend, or the SSO-only exemptions stop applying.
         self.assertEqual(self.client.session["_auth_user_backend"], "posthog.api.oidc.MultitenantOIDCAuth")
+        login_activity = ActivityLog.objects.filter(
+            organization_id=self.organization.id, user=self.user, scope="User", activity="logged_in"
+        ).latest("created_at")
+        assert login_activity.detail is not None
+        self.assertEqual(login_activity.detail["context"]["identity_provider_config_id"], str(self.config.id))
+        self.assertEqual(login_activity.detail["context"]["issuer_url"], self.config.oidc_issuer_url)
         self.assertTrue(
             IdentityProviderEmailVerification.objects.filter(
                 user=self.user,
@@ -650,6 +677,16 @@ class TestOIDCAuthentication(APILicensedTest):
         self.assertNotIn(CODE_BASED_VERIFICATION_SSO_SESSION_KEY, self.client.session)
         self.assertEqual(self.client.session["_auth_user_id"], str(self.user.pk))
         self.assertFalse(IdentityProviderEmailVerification.objects.filter(user=self.user).exists())
+        login_activity = ActivityLog.objects.get(
+            organization_id=self.organization.id,
+            user=self.user,
+            scope="User",
+            activity="logged_in",
+            detail__context__reauth=True,
+        )
+        assert login_activity.detail is not None
+        self.assertEqual(login_activity.detail["context"]["identity_provider_config_id"], str(self.config.id))
+        self.assertEqual(login_activity.detail["context"]["issuer_url"], self.config.oidc_issuer_url)
 
     @pytest.mark.disable_mock_code_based_verifier
     def test_idp_email_timeout_does_not_queue_an_unusable_code(self) -> None:
@@ -1508,7 +1545,9 @@ class TestOIDCAuthentication(APILicensedTest):
             ("mixed_case_https_scheme", "Https://idp.example.com", "Https://idp.example.com", True),
         ]
     )
-    def test_oidc_checks_discovery_issuer(self, _name, configured_issuer, discovered_issuer, accepted):
+    def test_oidc_checks_discovery_issuer(
+        self, _name: str, configured_issuer: str, discovered_issuer: str, accepted: bool
+    ) -> None:
         self.config.oidc_issuer_url = configured_issuer
         self.config.save()
 
@@ -1525,8 +1564,12 @@ class TestOIDCAuthentication(APILicensedTest):
             if accepted:
                 self.assertEqual(self.backend.oidc_config()["issuer"], discovered_issuer)
             else:
-                with self.assertRaises(AuthFailed):
+                with self.assertRaises(AuthFailed), capture_logs() as logs:
                     self.backend.oidc_config()
+                self.assertEqual(
+                    [log["reason"] for log in logs if log["event"] == "oidc_validation_failed"],
+                    ["discovery_issuer_mismatch"],
+                )
 
     @parameterized.expand(
         [

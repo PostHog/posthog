@@ -96,6 +96,9 @@
 .DashboardTabs__scroller {
     --dv2-fade-size: 24px;
 
+    min-width: 0;
+    overflow-x: auto;
+
     @supports (animation-timeline: scroll()) {
         mask-image: linear-gradient(
             to right,
@@ -119,4 +122,38 @@
     outline: 2px solid var(--dv2-interaction-color);
     outline-offset: -2px;
     box-shadow: none;
+}
+
+.DashboardTabs {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    border-bottom: 1px solid var(--border);
+}
+
+.DashboardTabs__rename {
+    height: 1.5rem;
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+}
+
+.DashboardTabs__link {
+    display: inline-flex;
+    gap: 0.375rem;
+    align-items: center;
+    padding-right: 0.5rem;
+    padding-left: 0.5rem;
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    white-space: nowrap;
+}
+
+.DashboardTabs__link-icon {
+    width: 0.75rem;
+    height: 0.75rem;
+    color: var(--color-text-secondary);
+}
+
+.DashboardTabs__add {
+    flex-shrink: 0;
 }
