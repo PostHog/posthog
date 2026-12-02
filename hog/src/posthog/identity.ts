@@ -35,13 +35,11 @@ export function isCloudHost(host: string): boolean {
 
 interface LoginCache<T> {
     entry: T | undefined
-    // Entries older than `maxAgeMs` are dropped, so logins that ended don't pile up.
     save(entry: T, maxAgeMs: number): Promise<void>
 }
 
-// A file in ~/.posthog that keeps one entry for each login's project, such as its identity or its
-// feature flags. Undefined without a home folder. hog writes the file itself, so a file it can't read
-// is broken and hog starts a new one, and a file it can't write is asked about again on the next run.
+// One entry per login's project in a ~/.posthog file. hog writes the file itself, so a file it can't
+// read is broken and hog starts a new one. `save` drops entries older than `maxAgeMs`.
 export async function openLoginCache<T extends { checkedAt: number }>(
     runtime: Runtime,
     file: string,

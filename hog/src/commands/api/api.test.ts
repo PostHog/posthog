@@ -906,7 +906,6 @@ describe('hog api feature flags', () => {
     const FLAGS_URL = 'https://us.i.posthog.com/flags/?v=2'
     const GATED = tool('gated-tool', 'Data warehouse', ['warehouse_table:read'], 'read')
 
-    // Shows the gated tool when its flag is on, as the MCP library does.
     const gatedLibrary = (options: ApiToolLibraryOptions): ApiToolLibrary => {
         const tools = options.featureFlags?.['gated-flag'] === true ? [...TOOLS, GATED] : TOOLS
         return { ...fakeLibrary([]), tools: () => tools, featureFlagKeys: () => ['gated-flag'] }
@@ -942,7 +941,6 @@ describe('hog api feature flags', () => {
             ...options,
         })
 
-    // A hidden tool is one hog has never heard of.
     const shown = (result: HogRun): boolean => {
         if (result.exitCode !== EXIT_SUCCESS) {
             expect(result.error().code).toBe('unknown_tool')

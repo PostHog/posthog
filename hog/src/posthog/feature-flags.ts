@@ -11,14 +11,11 @@ import { cloudIdentity, isCloudHost, openLoginCache } from './identity'
 
 const FLAGS_FILE = 'hog-feature-flags.json'
 const FLAGS_URL = new URL('/flags/?v=2', INGESTION_HOSTS.us)
-// A warm request answers in well under this, and a cold one from far from the US still fits, so a
-// slow or unreachable PostHog costs a command at most this long, at most once per FLAGS_CACHE_MS.
+// Long enough for a cold request from far from the US. A slow PostHog costs a command no more.
 const FLAGS_TIMEOUT_MS = 1000
-// How long a user waits to see a tool PostHog turned on for them, or stops seeing one turned off.
+// How long a flag change takes to reach the user.
 const FLAGS_CACHE_MS = 60 * 60 * 1000
-// After a failed evaluation, so an outage doesn't cost every command the timeout.
 const RETRY_MS = 10 * 60 * 1000
-// Logins that ended stop being checked, so their entries are dropped once they are this old.
 const FORGET_MS = 30 * 24 * 60 * 60 * 1000
 
 const FlagValue = z.union([z.boolean(), z.string()])
@@ -44,11 +41,8 @@ interface FlagGated {
     featureFlagKeys(): string[]
 }
 
-// Builds a library, such as the API tools, with the user's PostHog feature flags, which decide
-// which gated tools and skills it shows. The flags are PostHog's own, evaluated as the MCP server
-// evaluates them: for the user's distinct ID, with their organization and project as groups. Each
-// login's project keeps them for FLAGS_CACHE_MS. When they are due, hog asks again for at most
-// FLAGS_TIMEOUT_MS and otherwise keeps the flags it has, so gated items it never had flags for stay hidden.
+// Builds a library with the user's flags in PostHog's own project, evaluated as the MCP server
+// evaluates them. On a failure, gated items it never had flags for stay hidden.
 export async function withFeatureFlags<T extends FlagGated>(
     runtime: Runtime,
     loggedInKey: () => Promise<AccessKey | undefined>,
