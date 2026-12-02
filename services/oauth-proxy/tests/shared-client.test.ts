@@ -241,6 +241,21 @@ describe('a client shared by users in both regions', () => {
         expect(puts.filter((key) => key.startsWith('pkce_route:') || key.startsWith('refresh_route:'))).toEqual([])
     })
 
+    it('routes a refresh through the client mapping even when the token has a recorded route', async () => {
+        stubRegions({ rt_eu: 'eu' })
+        const viaRegionalClientId = await token(kv, {
+            client_id: MAPPING.eu_client_id,
+            client_secret: MAPPING.eu_client_secret,
+            grant_type: 'refresh_token',
+            refresh_token: 'rt_eu',
+        })
+        expect(viaRegionalClientId.status).toBe(200)
+
+        const response = await token(kv, { grant_type: 'refresh_token', refresh_token: 'rt_eu' })
+
+        expect(response.status).toBe(200)
+    })
+
     it('records nothing for a callback that carries an error instead of a code', async () => {
         const flow = await authorize(kv, 'eu', 'denied_state')
         const response = await callback(kv, flow, 'error=access_denied')

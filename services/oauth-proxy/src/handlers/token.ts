@@ -142,10 +142,13 @@ interface RecordedRegion {
     source: 'pkce' | 'refresh_token'
 }
 
-/** Both records exist only for clients without a mapping, so neither needs a client_id rewrite. */
+/** A recorded route skips the client_id rewrite, so a client with a mapping never takes one. */
 async function recordedRegion(kv: KVNamespace, params: TokenParams): Promise<RecordedRegion | null> {
     const { clientId, grantType, codeVerifier, refreshToken } = params
-    if (grantType === 'authorization_code' && clientId && codeVerifier) {
+    if (!clientId || (await getClientMapping(kv, clientId))) {
+        return null
+    }
+    if (grantType === 'authorization_code' && codeVerifier) {
         const region = await getPkceRoute(kv, clientId, codeVerifier)
         return region ? { region, source: 'pkce' } : null
     }
