@@ -479,7 +479,7 @@ const accessControlMembersList = (): ToolBase<
         } as typeof result
         return withAgentNote(
             await withPostHogUrl(context, filtered, '/settings/environment-access-control'),
-            'For object or property permissions, use access-control-member-objects-list or access-control-member-properties-list.\n'
+            "For permissions on individual objects, use access-control-member-objects-list. For person or event properties, use access-control-member-properties-list. These tools return the member's own rules; check the corresponding role and default tools for rules inherited from those sources. Use access-control-defaults-get to find the allowed permission levels.\n"
         )
     },
 })
@@ -785,7 +785,7 @@ const accessControlServiceAccountsList = (): ToolBase<
         } as typeof result
         return withAgentNote(
             await withPostHogUrl(context, filtered, '/settings/environment-access-control'),
-            'For object or property permissions, use access-control-member-objects-list or access-control-member-properties-list.\n'
+            "For permissions on individual objects, use access-control-member-objects-list. For person or event properties, use access-control-member-properties-list. These tools return the service account's own rules; check the corresponding role and default tools for rules inherited from those sources. Use access-control-defaults-get to find the allowed permission levels.\n"
         )
     },
 })

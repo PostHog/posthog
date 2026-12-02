@@ -252,7 +252,7 @@
                 "kind": "list",
                 "baseUrl": "/settings/environment-access-control"
             },
-            "agentNote": "For object or property permissions, use access-control-member-objects-list or access-control-member-properties-list.\n",
+            "agentNote": "For permissions on individual objects, use access-control-member-objects-list. For person or event properties, use access-control-member-properties-list. These tools return the member's own rules; check the corresponding role and default tools for rules inherited from those sources. Use access-control-defaults-get to find the allowed permission levels.\n",
             "informational": null,
             "textInclude": []
         },
@@ -444,7 +444,7 @@
                 "kind": "list",
                 "baseUrl": "/settings/environment-access-control"
             },
-            "agentNote": "For object or property permissions, use access-control-member-objects-list or access-control-member-properties-list.\n",
+            "agentNote": "For permissions on individual objects, use access-control-member-objects-list. For person or event properties, use access-control-member-properties-list. These tools return the service account's own rules; check the corresponding role and default tools for rules inherited from those sources. Use access-control-defaults-get to find the allowed permission levels.\n",
             "informational": null,
             "textInclude": []
         },
@@ -44492,6 +44492,7 @@
                     "description",
                     "scout_origin",
                     "scout_role",
+                    "run_billing",
                     "enabled",
                     "status",
                     "pause_reason",

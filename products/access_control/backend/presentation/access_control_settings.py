@@ -368,7 +368,7 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
         # An optional member_id narrows the walk to one member, so the detail panel doesn't pay for the whole list
         if request.query_params.get("member_id"):
             memberships = memberships.filter(id=self._get_membership(request, team).id)
-            if not memberships.exists():
+            if not memberships:
                 raise exceptions.NotFound()
 
         can_edit = user_access_control.check_can_modify_access_levels_for_object(
