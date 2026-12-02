@@ -2255,14 +2255,34 @@ describe('run-ci label removal', () => {
 
     it('mints the PostHog tests App token in a backend job that runs no pull request code', () => {
         const steps = workflow(DEPOT_BACKEND).jobs['remove-full-run-label']?.steps ?? []
-        expect(steps.flatMap((step) => (step.uses ? [step.uses.split('@')[0]] : []))).toEqual([
-            'actions/create-github-app-token',
-        ])
+        expect(steps.find((step) => step.id === 'full-run-label-token')?.uses).toMatch(
+            /^actions\/create-github-app-token@/
+        )
+        expect(
+            steps.filter(
+                (step) =>
+                    /^(\.\/|actions\/checkout@)/.test(step.uses ?? '') || /\bgit\b/.test(String(step.run ?? ''))
+            )
+        ).toEqual([])
+    })
+
+    it('keeps every Depot attempt guard on a step, where Depot sets github.run_attempt', () => {
+        expect(
+            Object.entries(workflow(DEPOT_BACKEND).jobs)
+                .filter(([, job]) => String(job.if ?? '').includes('run_attempt'))
+                .map(([name]) => name)
+        ).toEqual([])
     })
 
     const EVENT_UPDATED_AT = '2026-12-01T10:00:00Z'
     const OTHER_HEAD_SHA = 'f'.repeat(40)
-    const applied = { labeledAt: '2026-11-30T08:00:00Z\n2026-12-01T09:00:00Z' }
+    const labelEvents = (label: string, labeledAt: string[]): string =>
+        JSON.stringify([
+            ...labeledAt.map((created_at) => ({ event: 'labeled', label: { name: label }, created_at })),
+            { event: 'unlabeled', label: { name: label }, created_at: '2026-12-01T12:00:00Z' },
+            { event: 'labeled', label: { name: 'other-label' }, created_at: '2026-12-01T12:00:00Z' },
+        ])
+    const applied = { labeledAt: ['2026-11-30T08:00:00Z', '2026-12-01T09:00:00Z'] }
     const removed = ['GET pulls', 'GET events', 'DELETE labels']
 
     it.each(
@@ -2299,7 +2319,13 @@ describe('run-ci label removal', () => {
                 },
                 {
                     answer: 'label added again after the event',
-                    labeledAt: '2026-11-30T08:00:00Z\n2026-12-01T11:00:00Z',
+                    labeledAt: ['2026-12-01T11:00:00Z', '2026-11-30T08:00:00Z'],
+                    output: `${label} was added again after the event of this run, so it stays for the next push.`,
+                    requests: ['GET pulls', 'GET events'],
+                },
+                {
+                    answer: 'label added again in the second of the event',
+                    labeledAt: ['2026-11-30T08:00:00Z', EVENT_UPDATED_AT],
                     output: `${label} was added again after the event of this run, so it stays for the next push.`,
                     requests: ['GET pulls', 'GET events'],
                 },
@@ -2347,11 +2373,13 @@ describe('run-ci label removal', () => {
                     '[ "$1" = api ] || { echo "unknown command $1" >&2; exit 2; }',
                     'line="token=$GH_TOKEN"; for arg in "$@"; do line+=$\'\\t\'"$arg"; done; echo "$line" >> "$FAKE_CALLS"',
                     'case "$2" in',
-                    '    */pulls/*) [ -z "$FAKE_PULL_ERROR" ] || { echo "$FAKE_PULL_ERROR" >&2; exit 1; }; echo "$FAKE_LIVE_HEAD" ;;',
-                    '    */events) [ -z "$FAKE_EVENTS_ERROR" ] || { echo "$FAKE_EVENTS_ERROR" >&2; exit 1; }; echo "$FAKE_LABELED_AT" ;;',
-                    '    */labels/*) [ -z "$FAKE_DELETE_ERROR" ] || { echo "$FAKE_DELETE_ERROR" >&2; exit 1; } ;;',
+                    '    */pulls/*) [ -z "$FAKE_PULL_ERROR" ] || { echo "$FAKE_PULL_ERROR" >&2; exit 1; }; body="{\\"head\\":{\\"sha\\":\\"$FAKE_LIVE_HEAD\\"}}" ;;',
+                    '    */events) [ -z "$FAKE_EVENTS_ERROR" ] || { echo "$FAKE_EVENTS_ERROR" >&2; exit 1; }; body=$FAKE_EVENTS ;;',
+                    '    */labels/*) [ -z "$FAKE_DELETE_ERROR" ] || { echo "$FAKE_DELETE_ERROR" >&2; exit 1; }; body="[]" ;;',
                     '    *) echo "unexpected endpoint $2" >&2; exit 2 ;;',
                     'esac',
+                    'for ((i = 1; i <= $#; i++)); do [ "${!i}" = --jq ] && { j=$((i + 1)); jq -r "${!j}" <<<"$body"; exit; }; done',
+                    'exit 0',
                     '',
                 ].join('\n'),
                 { mode: 0o755 }
@@ -2362,7 +2390,7 @@ describe('run-ci label removal', () => {
                     GITHUB_REPOSITORY: String(github.repository),
                     FAKE_CALLS: calls,
                     FAKE_LIVE_HEAD: 'liveHead' in testCase ? testCase.liveHead : event.pull_request.head.sha,
-                    FAKE_LABELED_AT: testCase.labeledAt,
+                    FAKE_EVENTS: labelEvents(label, testCase.labeledAt),
                     FAKE_PULL_ERROR: 'pullError' in testCase ? testCase.pullError : '',
                     FAKE_EVENTS_ERROR: 'eventsError' in testCase ? testCase.eventsError : '',
                     FAKE_DELETE_ERROR: 'deleteError' in testCase ? testCase.deleteError : '',

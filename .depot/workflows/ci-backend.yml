@@ -731,7 +731,6 @@ jobs:
         if: >-
             ${{ github.event_name == 'pull_request'
             && !startsWith(github.head_ref, 'trunk-merge/')
-            && github.run_attempt == 1
             && contains(github.event.pull_request.labels.*.name, 'run-ci-backend') }}
         runs-on: depot-ubuntu-24.04
         timeout-minutes: 3
@@ -741,6 +740,7 @@ jobs:
         steps:
             - name: Mint full-run label token
               id: full-run-label-token
+              if: ${{ github.run_attempt == '1' }}
               continue-on-error: true
               timeout-minutes: 1
               uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
@@ -775,7 +775,7 @@ jobs:
                       echo "::warning::Could not read the label history of this pull request, so run-ci-backend stays and the next push runs the full matrices too."
                       exit 0
                   fi
-                  if [[ "$(sort <<<"$labeled" | tail -n 1)" > "$EVENT_UPDATED_AT" ]]; then
+                  if [[ ! "$(sort <<<"$labeled" | tail -n 1)" < "$EVENT_UPDATED_AT" ]]; then
                       echo "run-ci-backend was added again after the event of this run, so it stays for the next push."
                       exit 0
                   fi
