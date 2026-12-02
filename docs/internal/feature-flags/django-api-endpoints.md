@@ -94,6 +94,7 @@ A caller who can see a project but can't edit flags there gets a `failed` entry 
 
 `delete_in_projects` requires editor access to the flag in each project, and runs the checks of a single delete through `flag_deletion.delete_flag`, which also refuses flags that a survey or a product tour owns.
 Each project is independent: a project that fails gets a `failed` entry, and the flags already deleted stay deleted.
+A listed project with no flag for the key, or with a flag the caller cannot view, gets a `failed` entry with "Feature flag not found."
 `project_ids` is capped at `MAX_DELETE_FLAG_PROJECTS` (50) per call.
 
 ## Key actions in detail

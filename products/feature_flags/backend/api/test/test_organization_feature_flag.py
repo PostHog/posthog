@@ -37,6 +37,7 @@ from products.feature_flags.backend.api.organization_feature_flag import (
     DELETE_UNEXPECTED_ERROR,
     EXISTING_TARGET_SCHEDULE_DEPENDENCY_WARNING,
     MAX_COPY_FLAGS_TARGET_PROJECTS,
+    MAX_DELETE_FLAG_PROJECTS,
     TARGET_COPY_PERMISSION_ERROR,
     OrganizationFeatureFlagView,
 )
@@ -50,6 +51,7 @@ from products.feature_flags.backend.flag_deletion import delete_flag
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
+from products.product_tours.backend.models import ProductTour
 from products.surveys.backend.models import Survey
 
 
@@ -3174,11 +3176,16 @@ class TestOrganizationFeatureFlagDeleteInProjects(APIBaseTest):
             ("early_access", "in use with early access features"),
             ("survey", "belongs to a survey"),
             ("survey_and_experiment", "belongs to a survey"),
+            ("archived_product_tour", "belongs to a product tour"),
         ]
     )
     def test_blocked_project_does_not_stop_the_others(self, blocker, expected_error):
         if blocker == "early_access":
             EarlyAccessFeature.objects.create(team=self.team_2, name="Feature", stage="beta", feature_flag=self.flag_2)
+        elif blocker == "archived_product_tour":
+            ProductTour.objects.create(
+                team=self.team_2, name="Tour", internal_targeting_flag=self.flag_2, archived=True
+            )
         else:
             if blocker == "survey_and_experiment":
                 create_experiment(team_id=self.team_2.id, feature_flag_id=self.flag_2.id, created_by_id=self.user.id)
@@ -3191,6 +3198,14 @@ class TestOrganizationFeatureFlagDeleteInProjects(APIBaseTest):
         assert failure["project_id"] == self.team_2.id
         assert expected_error in failure["error_message"]
         assert not self._is_deleted(self.flag_2)
+
+    def test_refuses_too_many_projects(self):
+        response = self._delete([*range(10_000, 10_000 + MAX_DELETE_FLAG_PROJECTS), self.team.id])
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "project_ids"
+        assert response.json()["code"] == "max_length"
+        assert not self._is_deleted(self.flag_1)
 
     @parameterized.expand([("before_the_write", False), ("after_the_write", True)])
     def test_unexpected_error_still_reports_the_other_projects(self, _name, error_after_write):

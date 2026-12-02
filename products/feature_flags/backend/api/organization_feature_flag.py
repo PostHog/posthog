@@ -698,9 +698,9 @@ class OrganizationFeatureFlagView(
         try:
             return delete_flag(flag, team=team, user=user, request=FlagLifecycleWriteRequest(request))
         except Exception as e:
-            # The flag write saves the deletion before its response steps run, for example the payload
-            # decryption for a personal API key. An error in those steps must not report a saved deletion
-            # as a failure, because a retry then finds no flag.
+            # The flag write commits the deletion and then builds its response, which decrypts payloads
+            # when a personal API key calls it. An error after the commit must not report a saved
+            # deletion as a failure, because a retry then finds no flag.
             if FeatureFlag.objects_including_soft_deleted.filter(pk=flag.pk, team=team, deleted=True).exists():
                 capture_exception(e)
                 return flag
