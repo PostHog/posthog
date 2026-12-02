@@ -35085,7 +35085,7 @@ export namespace Schemas {
     } as const;
 
     export interface CostPerMergeBucket {
-      /** Bucket start, aligned to cost_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to cost_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Estimated Depot CI cost (USD) of all runs started in this bucket. Null when nothing was costable (no billable self-hosted Linux jobs) or the job source isn't synced.
@@ -42186,7 +42186,7 @@ export namespace Schemas {
     }
 
     export interface DeploymentFrequencyBucket {
-      /** Bucket start, aligned to series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /** Deployments whose first success status landed in this bucket, within the environment scope. Zero-filled: 0 means nothing shipped. */
       deployment_count: number;
@@ -43497,7 +43497,7 @@ export namespace Schemas {
     } as const;
 
     export interface LeadTimeBucket {
-      /** Bucket start, aligned to series_granularity (top of hour, midnight, or Monday). Keyed on deploy time: a PR lands in the bucket its first post-merge deploy succeeded in. */
+      /** Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday). Keyed on deploy time: a PR lands in the bucket its first post-merge deploy succeeded in. */
       bucket_start: string;
       /** PRs whose first post-merge successful deployment landed in this bucket (bots and drafts excluded; narrowed by github_team when given). The same population backs every lead-time series, so the stages compare bucket by bucket. */
       deployed_pr_count: number;
@@ -83424,7 +83424,7 @@ export namespace Schemas {
     } as const;
 
     export interface OpenToMergeBucket {
-      /** Bucket start, aligned to open_to_merge_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to open_to_merge_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Median merged_at - created_at seconds over PRs merged in this bucket, bots and drafts excluded. Null when nothing merged in the bucket (a gap, not instant merges).
@@ -94235,7 +94235,7 @@ export namespace Schemas {
     }
 
     export interface PassRateBucket {
-      /** Bucket start, aligned to success_rate_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to success_rate_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Fraction (0-1) of conclusive runs started in this bucket that succeeded. Skipped, cancelled, neutral, and action_required runs are excluded. Null when the bucket had no conclusive run (a gap, not a 0% pass rate).
@@ -115672,7 +115672,7 @@ export namespace Schemas {
     }
 
     export interface ReadyToMergeBucket {
-      /** Bucket start, aligned to ready_to_merge_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to ready_to_merge_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Median per-PR ready_to_merge_seconds (merged_at minus the last observed ready-for-review transition) over PRs merged in this bucket, bots and drafts excluded. Null when nothing merged with an observed value (a gap, never zero).
@@ -116416,7 +116416,7 @@ export namespace Schemas {
     }
 
     export interface TimeToGreenBucket {
-      /** Bucket start, aligned to time_to_green_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to time_to_green_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Median wall-clock seconds from a PR push round's first run start until every workflow on that head SHA first completed as success or neutral, over rounds started in this bucket (merge-queue gates and partially-attributed fork rounds excluded). A workflow whose runs on the push all skipped, or finished in seconds without failing, is left out. Null when the bucket had no fully green round (a gap, not instant CI).
@@ -116426,7 +116426,7 @@ export namespace Schemas {
     }
 
     export interface RevertShareBucket {
-      /** Bucket start, aligned to revert_share_series_granularity (top of hour, midnight, or Monday). Keyed on the revert's own merge time. */
+      /** Bucket start as a UTC timestamp, aligned to revert_share_series_granularity in the project's timezone (top of hour, midnight, or Monday). Keyed on the revert's own merge time. */
       bucket_start: string;
       /** PRs merged in this bucket, all authors and bots included. */
       merged_pr_count: number;
@@ -121469,6 +121469,14 @@ export namespace Schemas {
       Operational: 'operational',
     } as const;
 
+    export type ScoutRunBillingEnum = typeof ScoutRunBillingEnum[keyof typeof ScoutRunBillingEnum];
+
+
+    export const ScoutRunBillingEnum = {
+      Included: 'included',
+      Billed: 'billed',
+    } as const;
+
     /**
      * * `announced` - announced
      * * `retired` - retired
@@ -121617,6 +121625,8 @@ export namespace Schemas {
       readonly scout_origin: ScoutOriginEnum;
       /** What this scout is to the harness: `specialist` for one that watches a product surface, or `operational` for one PostHog ships to watch the self-driving system itself. An operational scout is exempt from the inactivity sweep and from the enabled-scout cap, and is not a scout a project should delete. Always `specialist` for a custom scout. */
       readonly scout_role: ScoutRoleEnum;
+      /** Whether this scout's runs cost the project credits: `included` for a scout PostHog runs at no charge, or `billed` for one whose runs are charged. A scout is `included` when it is a PostHog system scout, such as an operational one, and the project has not edited it. Editing an `included` scout makes it `billed`, like a custom scout. Pausing an `included` scout saves the project nothing, so do not pause one to cut cost. */
+      readonly run_billing: ScoutRunBillingEnum;
       /** Set when PostHog is retiring this scout, and null otherwise. Carries the phase, the reason to show, what replaces the scout, and when it stops running. Only a canonical scout the project has not edited is ever marked: a project's own copy keeps running and reads as null. */
       readonly deprecation: ScoutDeprecation | null;
       /** Who answers for this scout, seed-creator first. Ownership is recorded on the scout's skill rather than on this config, so editing the skill or toggling the scout leaves it unchanged. Reports the scout files suggest these people as reviewers. Prefer this over `created_by`-style fields, which only say who last flipped a switch. Empty when nobody owns the scout, when the owners are no longer members with access to the project, or when the caller is a scout sandbox token: owners are member PII, and a scout reads them through the skill API instead. */
@@ -138934,7 +138944,7 @@ export namespace Schemas {
     }
 
     export interface WorkflowHealthBucket {
-      /** Bucket start, aligned to the item's granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to the item's granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /** Runs started in this bucket. */
       run_count: number;
