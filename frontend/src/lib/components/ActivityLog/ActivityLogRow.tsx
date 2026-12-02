@@ -175,13 +175,7 @@ function RowActor({ logItem }: { logItem: HumanizedActivityLogItem }): JSX.Eleme
                             logItem.isSystem || logItem.wasImpersonated || !logItem.email ? logItem.name : undefined,
                         email: logItem.email ?? undefined,
                     }}
-                    type={
-                        logItem.isSystem || logItem.wasImpersonated
-                            ? 'system'
-                            : logItem.isServiceAccount
-                              ? 'bot'
-                              : 'person'
-                    }
+                    type={logItem.isSystem || logItem.wasImpersonated ? 'system' : 'person'}
                     size="lg"
                 />
             </span>

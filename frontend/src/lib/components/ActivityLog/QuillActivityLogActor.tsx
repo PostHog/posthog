@@ -11,7 +11,6 @@ export function QuillActivityLogActor({ logItem }: { logItem: HumanizedActivityL
             name={logItem.name ?? ''}
             email={logItem.email ?? undefined}
             system={logItem.isSystem || logItem.wasImpersonated}
-            bot={logItem.isServiceAccount}
         />
     )
 
