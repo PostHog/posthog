@@ -91,7 +91,7 @@ Notes on what you'll (not) see here:
 Run `hogli tasks:doctor` first: the guide's [troubleshooting table](../../../docs/internal/sandboxes-setup-guide.md#troubleshooting-local-modal-runs) maps each setup failure to its check and fix. Failures it doesn't cover:
 
 - **`Could not determine cloud region from access token`** — the wizard hit cloud auth instead of your local instance. Local needs the wizard pointed at the local base URL; see `run_wizard._build_wizard_command` (`--base-url`, DEBUG-gated).
-- **`gateway_token_unavailable`**: no token reached the sandbox, usually because `SANDBOX_AI_GATEWAY_PRODUCTS` doesn't list the run's `ai_product`. `tasks:setup` only adds `posthog_code`, so add other products by hand, then re-activate flox and run `hogli stop && hogli up -d`.
+- **`gateway_token_unavailable`**: no token reached the sandbox, usually because `SANDBOX_AI_GATEWAY_PRODUCTS` doesn't list the run's `ai_product`. `tasks:setup` writes `*` (every product, DEBUG-only) but keeps an explicit list you set, so add the product to that list or run `hogli tasks:setup --products '*'`, then re-activate flox and run `hogli stop && hogli up -d`.
 - **`... sandbox is for local development only`** at import: `DEBUG` is off, usually because the process runs outside `flox activate`.
 - **Workflow "running" but nothing happening** — it's in the wait loop (CI follow-up / inactivity). The workflow's Temporal **Current Details** field names what it's waiting on.
 
