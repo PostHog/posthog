@@ -52,7 +52,7 @@ class WorkflowWithUnusableSenders:
         return any(step.has_no_sender for step in self.steps)
 
 
-def email_step_sender_ids(action: Any) -> list[str | None]:
+def email_step_sender_ids(action: Mapping[str, Any]) -> list[str | None]:
     if not _is_email_step(action):
         return []
     inputs = _mapping(_mapping(action.get("config")).get("inputs"))
