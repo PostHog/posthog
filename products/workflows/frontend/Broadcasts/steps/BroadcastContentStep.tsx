@@ -161,7 +161,7 @@ export function BroadcastContentStep(): JSX.Element {
                     send until its domain is verified.
                 </LemonBanner>
             ) : null}
-            <BroadcastSandboxTest />
+            <BroadcastSandboxTest onSetUpDomain={() => setSenderSetup('new')} />
             {senderSetup ? (
                 <EmailSetupModal
                     integration={senderSetup === 'new' ? undefined : senderSetup}

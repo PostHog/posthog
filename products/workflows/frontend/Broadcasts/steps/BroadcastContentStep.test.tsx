@@ -2,7 +2,7 @@ import { MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { BindLogic } from 'kea'
 import { expectLogic } from 'kea-test-utils'
@@ -16,6 +16,7 @@ import { initKeaTests } from '~/test/init'
 
 import type { HogFlowApi, WorkflowEmailSandboxStatusApi } from 'products/workflows/frontend/generated/api.schemas'
 
+import { FakeEmailDomainBackend } from '../../Channels/EmailDomain/__mocks__/fakeEmailDomainBackend'
 import { sandboxSenderLogic } from '../../Channels/sandboxSenderLogic'
 import { workflowsEmailSuspensionLogic } from '../../workflowsEmailSuspensionLogic'
 import { broadcastTestSendLogic } from '../broadcastTestSendLogic'
@@ -33,6 +34,15 @@ const ADOPTABLE: WorkflowEmailSandboxStatusApi = {
 const VERIFIED_SENDER = { id: 3, kind: 'email', display_name: 'team@example.com', config: { verified: true } }
 const TEST_EVENTS = ['workflows sandbox test sent', 'workflows test email sent']
 const SAVED_DRAFT = { id: 'broadcast-1', status: 'draft', actions: [] }
+const NEW_SENDER_ID = 42
+
+const element = (attr: string): HTMLElement => {
+    const found = document.querySelector<HTMLElement>(`[data-attr="${attr}"]`)
+    if (!found) {
+        throw new Error(`No element with data-attr ${attr} on the page`)
+    }
+    return found
+}
 
 describe('BroadcastContentStep', () => {
     beforeEach(() => {
@@ -180,6 +190,7 @@ describe('BroadcastContentStep', () => {
                 draft: 'new' as const,
                 execResult: { status: 'accepted' },
                 shown: /Sent from the PostHog test sender/,
+                domainPrompt: true,
                 events: [
                     [
                         'workflows sandbox test sent',
@@ -201,6 +212,7 @@ describe('BroadcastContentStep', () => {
                 draft: 'new' as const,
                 execResult: { status: 'skipped', reason: 'not_member' },
                 shown: /only delivers to verified members of your organization/,
+                domainPrompt: false,
                 events: [
                     [
                         'workflows sandbox test sent',
@@ -213,6 +225,7 @@ describe('BroadcastContentStep', () => {
                 draft: 'saved' as const,
                 execResult: { status: 'accepted' },
                 shown: /Sent from the PostHog test sender/,
+                domainPrompt: true,
                 events: [
                     [
                         'workflows sandbox test sent',
@@ -231,7 +244,7 @@ describe('BroadcastContentStep', () => {
             },
         ])(
             'sends the signed-in person a test and reports it when $outcome',
-            async ({ draft, execResult, shown, events }) => {
+            async ({ draft, execResult, shown, domainPrompt, events }) => {
                 useMocks(boundary({ execResult }))
                 jest.mocked(posthog.capture).mockClear()
                 await openDraftFrom('survey_respondents', draft)
@@ -239,6 +252,9 @@ describe('BroadcastContentStep', () => {
                 await userEvent.click(await screen.findByText('Send me a test'))
 
                 expect(await screen.findByText(shown)).toBeInTheDocument()
+                expect(!!document.querySelector('[data-attr="broadcast-sandbox-test-set-up-domain"]')).toBe(
+                    domainPrompt
+                )
                 expect(provisioned).toBe(1)
                 expect(submitted).toHaveLength(1)
                 const [{ configuration, current_action_id }] = submitted
@@ -266,6 +282,31 @@ describe('BroadcastContentStep', () => {
                 expect(capturedTestEvents()).toEqual(events)
             }
         )
+
+        it('sets up a domain in place after a sent test and sends the draft from it', async () => {
+            const domains = new FakeEmailDomainBackend()
+            domains.hostDnsAt('acme.com', 'cloudflare')
+            useMocks(domains.mocks())
+            useMocks(boundary())
+            await openDraftFrom('survey_respondents')
+            await userEvent.click(await screen.findByText('Send me a test'))
+
+            await waitFor(() => element('broadcast-sandbox-test-set-up-domain'))
+            fireEvent.click(element('broadcast-sandbox-test-set-up-domain'))
+            await waitFor(() => element('email-domain-use-custom-domain'))
+            fireEvent.change(document.getElementById('email-domain-another-domain') as HTMLInputElement, {
+                target: { value: 'acme.com' },
+            })
+            fireEvent.click(element('email-domain-use-custom-domain'))
+            fireEvent.click(element('email-domain-continue'))
+            await waitFor(() => expect(domains.requestsTo('integration_create')).toHaveLength(1))
+            fireEvent.click(screen.getByLabelText('close'))
+
+            const wizard = broadcastWizardLogic({ id: 'new' })
+            await waitFor(() => expect(wizard.values.email.from.integrationId).toBe(NEW_SENDER_ID))
+            expect(domains.sender(NEW_SENDER_ID)?.config).toMatchObject({ domain: 'mail.acme.com' })
+            expect(wizard.values.email).toMatchObject({ subject: EMAIL.subject, html: EMAIL.html })
+        })
 
         it('reads no test sender status with a verified sender', async () => {
             useMocks(boundary({ senders: [VERIFIED_SENDER] }))

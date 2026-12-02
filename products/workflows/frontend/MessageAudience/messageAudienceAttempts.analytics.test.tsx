@@ -24,6 +24,8 @@ const INGESTION_HOST = 'https://ingest.example.com'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const TEST_SENDER_FOR_WORKFLOW =
     "You don't have a verified email sender yet. You can send a test from the PostHog test sender to verified members of your organization. To email your users, set up your own domain."
+const TEST_SENDER_FOR_BROADCAST =
+    "You don't have a verified email sender yet. You can send yourself a test of this email from the PostHog test sender. To email these people, set up your own domain."
 const NO_SENDER = 'Set up an email sender before sending'
 const UNVERIFIED_SENDER = "Verify the sender's domain before sending"
 
@@ -287,6 +289,7 @@ describe('message audience attempts', () => {
         warning?: string
         kinds?: string[]
         senders?: object[]
+        sandbox?: object
         suspended?: boolean
         matching?: boolean
     }>([
@@ -303,8 +306,8 @@ describe('message audience attempts', () => {
             destination: 'broadcast',
             label: 'Send a one-time email',
             how: 'through Continue',
-            warning: NO_SENDER,
-            kinds: ['no_sender'],
+            warning: TEST_SENDER_FOR_BROADCAST,
+            kinds: ['test_sender_only_broadcast'],
         },
         {
             destination: 'broadcast',
@@ -313,6 +316,7 @@ describe('message audience attempts', () => {
             warning: UNVERIFIED_SENDER,
             kinds: ['unverified_sender'],
             senders: [{ ...verified, config: { verified: false } }],
+            sandbox: { ...testSender, adoption_enabled: false },
         },
         {
             destination: 'broadcast',
@@ -333,9 +337,11 @@ describe('message audience attempts', () => {
         },
     ])(
         'saves the attempt of the sent click event in the $destination opened $how',
-        async ({ destination, label, warning, kinds, senders, suspended, matching }) => {
+        async ({ destination, label, warning, kinds, senders, sandbox, suspended, matching }) => {
             useSendMocks(
-                warning ? { senders: senders ?? [], sandbox: testSender, suspended, matching } : { senders: [verified] }
+                warning
+                    ? { senders: senders ?? [], sandbox: sandbox ?? testSender, suspended, matching }
+                    : { senders: [verified] }
             )
             const source = matching ? 'cohort' : 'early_access'
             app.router.actions.push('/project/997/early_access_features/1')
