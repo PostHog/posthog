@@ -38,10 +38,10 @@ export function ContentTilePlaceholder({
         >
             {showHeader && (
                 <CardHeader className={clsx(editable && 'TileGrid__handle')}>
-                    <CardTitle className="TileGrid__text truncate">{panel.title}</CardTitle>
+                    <CardTitle className="dash-ContentTile__title-text TileGrid__text">{panel.title}</CardTitle>
                 </CardHeader>
             )}
-            <CardContent className="flex flex-col flex-1 min-h-0 overflow-hidden">
+            <CardContent className="dash-ContentTile__body">
                 <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={<PanelLoading />}>
                     <Loading panel={panel} />
                 </ErrorBoundary>

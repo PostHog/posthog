@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 from posthog.enums import LabeledStrEnum
 
@@ -81,6 +82,7 @@ REFERENCING_RESOURCE_FIELDS = ("id", "team_id", "name", "created_at", "created_b
 class ResourceCreator:
     """The user fields the API shows for a creator, the ones core's `UserBasicSerializer` renders."""
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None

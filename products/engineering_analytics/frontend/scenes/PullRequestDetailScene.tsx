@@ -635,7 +635,7 @@ export function PullRequestDetailScene(): JSX.Element {
                                 />
                                 <MetricTile
                                     label="CI wall time"
-                                    tooltip="On the newest commit: earliest run start to latest completed run end."
+                                    tooltip="On the newest commit: from the start of the first run that did CI work to the end of the last one. A skipped run, or one that finishes in seconds without failing, doesn't count as CI work."
                                     value={
                                         latestRound?.wallSeconds != null
                                             ? humanFriendlyDuration(latestRound.wallSeconds, { maxUnits: 2 })

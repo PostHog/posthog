@@ -18,6 +18,7 @@ from posthog.dataclasses import frozen
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
 from products.replay_vision.backend.highlight_builds import ISSUE_CODES
+from products.replay_vision.backend.highlight_rank import current_ranks
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_observation_rank import ReplayObservationRank
 from products.replay_vision.backend.models.replay_scanner_semantics import (
@@ -26,7 +27,6 @@ from products.replay_vision.backend.models.replay_scanner_semantics import (
 )
 from products.replay_vision.backend.observation_formatting import summarize_observation
 from products.replay_vision.backend.scanner_access import readable_experiment_ids
-from products.replay_vision.backend.watch_rank import current_ranks
 
 EXAMPLES_PER_CLUSTER = 3
 

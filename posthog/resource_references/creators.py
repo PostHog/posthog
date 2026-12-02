@@ -1,5 +1,6 @@
 from collections.abc import Collection
 
+from posthog.constants import UserType
 from posthog.models.user import User
 from posthog.resource_references.contracts import ResourceCreator
 
@@ -10,6 +11,7 @@ def resource_creators(user_ids: Collection[int]) -> dict[int, ResourceCreator]:
         return {}
     return {
         user.id: ResourceCreator(
+            type=UserType(user.type),
             id=user.id,
             uuid=user.uuid,
             distinct_id=user.distinct_id,
