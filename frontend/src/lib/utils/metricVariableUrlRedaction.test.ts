@@ -50,6 +50,7 @@ describe('redactMetricVariableUrl', () => {
         ['a reset link element chain', 'a:attr__href="/reset/user-uuid/secret"', ''],
         ['an invite link', 'https://us.posthog.com/signup/invite-id', 'https://us.posthog.com/signup'],
         ['an invite link with a query', '/signup/invite-id?next=x', '/signup'],
+        ['an invite request', 'https://us.posthog.com/api/signup/invite-id/', 'https://us.posthog.com/api/signup'],
         ['a reset validation request', '/api/reset/user-uuid/?token=secret', '/api/reset/user-uuid/'],
         ['a two-factor reset validation request', '/api/reset_2fa/user-uuid?token=secret', '/api/reset_2fa/user-uuid'],
     ])('keeps only the path of %s', (_name, text, expected) => {
@@ -134,7 +135,9 @@ describe('redactMetricVariableUrl', () => {
         ['many quoted reset paths without a token', '"/reset/'.repeat(100_000)],
         ['the signup page', '/signup'],
         ['the signup page with a trailing slash', '/signup/'],
-        ['a signup API request', '/api/signup/precheck'],
+        ['a signup precheck request', '/api/signup/precheck'],
+        ['a signup precheck request with a slash', '/api/signup/precheck/'],
+        ['a resend invite request', '/api/signup/resend-invite'],
         ['a reset request without a token', '/api/reset/'],
         ['many quoted signup paths without an id', '"/signup/'.repeat(100_000)],
     ])('leaves a non-login URL unchanged: %s', (_name, url) => {

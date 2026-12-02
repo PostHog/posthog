@@ -9,8 +9,11 @@ const TOKEN_URL = new RegExp(
     String.raw`${URL_START}(${URL_HOST}\/(?:reset|reset_2fa|verify_email))\/[^/?#\s"'<>(]+\/[^?#\s"'<>(]+`,
     'i'
 )
-// The id in an invite link is the credential that joins the organization.
-const INVITE_URL = new RegExp(String.raw`${URL_START}(${URL_HOST}\/signup)\/[^?#\s"'<>(]+`, 'i')
+// The id in an invite link, or in the API request that loads the invite, is the credential that joins the organization.
+const INVITE_URL = new RegExp(
+    String.raw`${URL_START}(${URL_HOST}(?:\/api)?\/signup)\/(?!(?:precheck|resend-invite)(?:[/?#\s"'<>(]|$))[^?#\s"'<>(]+`,
+    'i'
+)
 // The token of a reset link validation request sits in the query, after the user id.
 const RESET_API_URL_WITH_PARAMS = new RegExp(
     String.raw`${URL_START}${URL_HOST}\/api\/(?:reset|reset_2fa)\/[^/?#\s"'<>(]+\/?[?#]`,
