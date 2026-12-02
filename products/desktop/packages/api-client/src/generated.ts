@@ -17457,6 +17457,7 @@ export namespace Schemas {
         surveyPopupDelaySeconds: number | null;
         allowGoBack: boolean;
         backButtonText: string;
+        skipButtonText: string;
         widgetType: WidgetTypeEnum;
         widgetSelector: string;
         widgetLabel: string;
