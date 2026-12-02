@@ -70,6 +70,10 @@ class _InboxesEnabledMixin(TeamAndOrgViewSetMixin):
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
+        # Rows live under the root team, but access is checked on the URL's team, so a child environment
+        # must not reach them.
+        if self.team.parent_team_id is not None:
+            raise NotFound()
         if not email_inboxes.inboxes_enabled(self.team_id, str(cast(User, request.user).distinct_id)):
             raise NotFound()
 

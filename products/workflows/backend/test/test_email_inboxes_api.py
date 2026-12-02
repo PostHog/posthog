@@ -35,12 +35,7 @@ class TestEmailInboxesApi(APIBaseTest):
         )
         self.base = f"/api/projects/{self.team.id}/email_inboxes"
 
-    @parameterized.expand([("project", False), ("child_environment", True)])
-    def test_creates_an_inbox_on_the_inbound_domain(self, _name: str, child: bool) -> None:
-        if child:
-            environment = Team.objects.create(organization=self.organization, parent_team=self.team, name="Env")
-            self.base = f"/api/projects/{environment.id}/email_inboxes"
-
+    def test_creates_an_inbox_on_the_inbound_domain(self) -> None:
         response = self.client.post(self.base, {"name": "Invoices"})
 
         assert response.status_code == 201, response.json()
@@ -93,6 +88,14 @@ class TestEmailInboxesApi(APIBaseTest):
         response = self.client.get(f"{self.base}/" + path.format(inbox=other_inbox.id, email=other_email.id))
 
         assert response.status_code == 404
+
+    def test_is_hidden_from_a_child_environment(self) -> None:
+        environment = Team.objects.create(organization=self.organization, parent_team=self.team, name="Env")
+
+        response = self.client.post(f"/api/projects/{environment.id}/email_inboxes", {"name": "Invoices"})
+
+        assert response.status_code == 404
+        assert EmailInbox.objects.unscoped().count() == 1
 
     def test_is_hidden_while_the_flag_is_off(self) -> None:
         self.flag.return_value = False

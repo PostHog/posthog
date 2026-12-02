@@ -3,7 +3,6 @@
 import re
 from uuid import UUID
 
-from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team import Team
 
 from products.workflows.backend.facade.contracts import EmailInboxNotFound, EmailInboxRecord, ReceivedEmailRecord
@@ -30,7 +29,7 @@ def create_inbox(*, team_id: int, name: str, created_by_id: int | None) -> Email
 
 
 def list_inboxes(*, team_id: int) -> list[EmailInboxRecord]:
-    inboxes = EmailInbox.objects.filter(team_id=resolve_effective_team_id(team_id)).order_by("-created_at")
+    inboxes = EmailInbox.objects.filter(team_id=team_id).order_by("-created_at")
     return [_inbox_record(inbox) for inbox in inboxes]
 
 
@@ -39,7 +38,7 @@ def get_inbox(*, team_id: int, inbox_id: UUID) -> EmailInboxRecord:
 
 
 def delete_inbox(*, team_id: int, inbox_id: UUID) -> None:
-    if not inbox_writes.delete_inbox(team_id=resolve_effective_team_id(team_id), inbox_id=inbox_id):
+    if not inbox_writes.delete_inbox(team_id=team_id, inbox_id=inbox_id):
         raise EmailInboxNotFound(str(inbox_id))
 
 
@@ -53,7 +52,6 @@ def list_emails(*, team_id: int, inbox_id: UUID, after: UUID | None, limit: int)
 
 
 def get_email(*, team_id: int, inbox_id: UUID, email_id: UUID) -> ReceivedEmailRecord | None:
-    team_id = resolve_effective_team_id(team_id)
     email = ReceivedEmail.objects.filter(team_id=team_id, inbox_id=inbox_id, id=email_id).first()
     if email is None:
         return None
@@ -67,8 +65,7 @@ def _defang(text: str) -> str:
 
 
 def _inbox(team_id: int, inbox_id: UUID) -> EmailInbox:
-    # Rows live under the root team, and a child environment's URL names the child.
-    inbox = EmailInbox.objects.filter(team_id=resolve_effective_team_id(team_id), id=inbox_id).first()
+    inbox = EmailInbox.objects.filter(team_id=team_id, id=inbox_id).first()
     if inbox is None:
         raise EmailInboxNotFound(str(inbox_id))
     return inbox
