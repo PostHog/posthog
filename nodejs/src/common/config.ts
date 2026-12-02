@@ -259,6 +259,8 @@ export type CommonConfig = BaseServerConfig & {
     EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: number
     // When false, a connection over the limit opens anyway and only the metric counts it, to size the limit first.
     EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: boolean
+    // Comma-separated team ids whose connections skip the limit, such as '2'.
+    EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS: string
 
     // PostHog analytics
     POSTHOG_API_KEY: string
@@ -302,6 +304,7 @@ export type ExternalRequestConfig = Pick<
     | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND'
     | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST'
     | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED'
+    | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS'
 >
 
 const EXTERNAL_REQUEST_NUMBER_KEYS = new Set<string>([
@@ -359,6 +362,7 @@ export function getExternalRequestConfig(): ExternalRequestConfig {
         EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: stringToBoolean(
             process.env.EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED
         ),
+        EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS: process.env.EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS ?? '',
     }
 }
 
