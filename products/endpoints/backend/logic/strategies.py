@@ -33,6 +33,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import QueryError
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.printer.hogql import HogQLPrinter
+from posthog.hogql.variables import replace_variables
 from posthog.hogql.visitor import CloningVisitor
 
 from posthog.clickhouse.query_tagging import Product
@@ -144,11 +145,17 @@ def apply_materialized_variable_filter(
     select_query: ast.SelectQuery,
     var: MaterializableVariable,
     value: object,
+    *,
     column_type: str | None = None,
+    template_value: ast.Expr | None = None,
 ) -> None:
-    """Filter a materialized read to one variable value."""
+    """Filter a materialized read to one variable value.
+
+    A template variable substitutes `template_value`, which a request builds with ReplaceVariables.
+    Without it, the value becomes a plain constant, which is enough for the query preview.
+    """
     if var.predicate_template is not None:
-        add_where_condition(select_query, read_predicate(var, value))
+        add_where_condition(select_query, read_predicate(var, template_value or ast.Constant(value=value)))
         return
     apply_where_filter(
         select_query,
@@ -638,7 +645,14 @@ class HogQLEndpointStrategy(EndpointQueryStrategy):
                     if self.version.saved_query
                     else None
                 )
-                apply_materialized_variable_filter(select_query, mat_var, var_value, column_type=column_type)
+                template_value = (
+                    self._resolved_variable_value(mat_var.code_name, var_value)
+                    if mat_var.predicate_template is not None
+                    else None
+                )
+                apply_materialized_variable_filter(
+                    select_query, mat_var, var_value, column_type=column_type, template_value=template_value
+                )
         return None
 
     def build_inline_plan(self, query: dict, data: EndpointRunRequest) -> InlineExecutionPlan:
@@ -646,7 +660,12 @@ class HogQLEndpointStrategy(EndpointQueryStrategy):
             return InlineExecutionPlan()
         return InlineExecutionPlan(variables_override=self._parse_variables(query, data.variables))
 
-    def _parse_variables(self, query: dict, variables: dict[str, str]) -> list[HogQLVariable] | None:
+    def _resolved_variable_value(self, code_name: str, value: object) -> ast.Expr:
+        """The value expression an inline run puts in place of {variables.<code_name>}."""
+        placeholder = ast.Placeholder(expr=ast.Field(chain=["variables", code_name]))
+        return replace_variables(placeholder, self._parse_variables(self.query, {code_name: value}) or [], self.team)
+
+    def _parse_variables(self, query: dict, variables: dict[str, object]) -> list[HogQLVariable] | None:
         query_variables = query.get("variables", None)
         if not query_variables:
             return None

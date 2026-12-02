@@ -8,7 +8,7 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from posthog.schema import DataWarehouseNode, EndpointRunRequest, TrendsQuery
+from posthog.schema import DataWarehouseNode, EndpointRunRequest, HogQLVariable, TrendsQuery
 
 from posthog.hogql import ast
 from posthog.hogql.errors import QueryError
@@ -29,6 +29,7 @@ from products.endpoints.backend.materialization_transforms import (
 )
 from products.endpoints.backend.models import EndpointVersion
 from products.endpoints.backend.tests.conftest import create_endpoint_with_version
+from products.product_analytics.backend.facade.models import InsightVariable
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 
@@ -285,6 +286,26 @@ class TestVariableAnalysis(APIBaseTest):
                 "expression_with_having",
                 "SELECT distinct_id, count() AS c FROM events WHERE NOT (event = {variables.x}) GROUP BY distinct_id HAVING c > 1",
                 "HAVING",
+            ),
+            (
+                "aggregate_nested_in_expression",
+                "SELECT round(count() / 2) AS n FROM events WHERE NOT (event = {variables.x})",
+                "aggregate inside another expression",
+            ),
+            (
+                "group_by_key_not_selected",
+                "SELECT count() AS c FROM events WHERE NOT (event = {variables.x}) GROUP BY distinct_id",
+                "Every GROUP BY column must also be in SELECT",
+            ),
+            (
+                "lambda_argument_named_like_variable",
+                "SELECT count() FROM events WHERE arrayExists(x -> properties.$browser = x, splitByChar(',', {variables.x}))",
+                "same name as a lambda argument",
+            ),
+            (
+                "subquery_inside_function_call",
+                "SELECT count() FROM events WHERE has((SELECT groupArray(distinct_id) FROM events WHERE NOT (event = {variables.x})), distinct_id)",
+                "must be compared directly to a column",
             ),
             (
                 "expression_with_non_reaggregatable_aggregate",
@@ -714,7 +735,7 @@ class TestPredicateTemplates(SimpleTestCase):
         [var] = var_infos
         assert var.column_chain == expected_column
         assert var.bucket_fn is None
-        assert read_predicate(var, "Chrome,Firefox").to_hogql() == expected_read_predicate
+        assert read_predicate(var, ast.Constant(value="Chrome,Firefox")).to_hogql() == expected_read_predicate
 
 
 class TestRangePairDetection(APIBaseTest):
@@ -2051,12 +2072,12 @@ class TestMaterializationEquivalence(ClickhouseTestMixin, APIBaseTest):
                 )
         flush_persons_and_events()
 
-    def _run_hogql(self, query_str: str) -> list[list]:
+    def _run_hogql(self, query_str: str, variables: dict[str, HogQLVariable] | None = None) -> list[list]:
         from posthog.schema import HogQLQuery
 
         from posthog.hogql_queries.hogql_query_runner import HogQLQueryRunner
 
-        runner = HogQLQueryRunner(team=self.team, query=HogQLQuery(query=query_str))
+        runner = HogQLQueryRunner(team=self.team, query=HogQLQuery(query=query_str, variables=variables))
         response = runner.calculate()
         return sorted([list(row) for row in response.results])
 
@@ -2302,46 +2323,60 @@ class TestMaterializationEquivalence(ClickhouseTestMixin, APIBaseTest):
                 "lambda",
                 "SELECT count() FROM events WHERE arrayExists(b -> properties.$browser = b, splitByChar(',', {variables.x}))",
                 "Chrome,Firefox",
+                False,
             ),
             (
                 "not_with_group_by",
                 "SELECT event, count() AS c FROM events WHERE NOT (distinct_id = {variables.x}) GROUP BY event",
                 "user_0",
+                False,
             ),
             (
                 "if_all_matches_everything",
                 "SELECT count() FROM events WHERE if({variables.x} = 'all', 1, event = {variables.x})",
                 "all",
+                False,
             ),
             (
                 "if_all_with_one_value",
                 "SELECT count() FROM events WHERE if({variables.x} = 'all', 1, event = {variables.x})",
                 "$click",
+                False,
             ),
             (
                 "raw_rows_keep_duplicates",
                 "SELECT event FROM events WHERE NOT (properties.$browser = {variables.x})",
                 "Safari",
+                False,
+            ),
+            (
+                "multi_select_scalar_becomes_array",
+                "SELECT count() FROM events WHERE has({variables.x}, event)",
+                "$click",
+                True,
             ),
         ]
     )
-    def test_expression_variable_read_matches_inline(self, name: str, original_query: str, value: str):
+    def test_expression_variable_read_matches_inline(self, name: str, original_query: str, value: str, is_multi: bool):
+        variable = InsightVariable.objects.create(
+            team=self.team, name="X", code_name="x", type="List", values=["$click", "$pageview"], is_multi=is_multi
+        )
+        variable_id = str(variable.id)
         query = {
             "kind": "HogQLQuery",
             "query": original_query,
-            "variables": {"var-1": {"code_name": "x", "value": value}},
+            "variables": {variable_id: {"variableId": variable_id, "code_name": "x", "value": value}},
         }
-        inline_results = self._run_hogql(original_query.replace("{variables.x}", f"'{value}'"))
+        inline_results = self._run_hogql(
+            original_query, variables={variable_id: HogQLVariable(variableId=variable_id, code_name="x", value=value)}
+        )
 
         can_materialize, reason, var_infos = analyze_variables_for_materialization(query)
         assert can_materialize, reason
         materialized_query = transform_query_for_materialization(query, var_infos, self.team)["query"]
 
         endpoint = create_endpoint_with_version(name=name, team=self.team, query=query, created_by=self.user)
-        version = endpoint.versions.get()
-        version.columns = EndpointVersion.extract_columns(query, self.team.pk)
-        version.save()
-        strategy = strategy_for(endpoint, version, self.team)
+        strategy = strategy_for(endpoint, endpoint.versions.get(), self.team)
         read_query, _ = strategy.build_materialized_select(table_name="mat")
         strategy.apply_materialized_filters(read_query, EndpointRunRequest(variables={"x": value}))
 

@@ -501,7 +501,14 @@ def _template_variable(
             "Use it in the top-level query, or compare it directly to a column."
         )
 
-    columns = _free_column_chains(terms)
+    scanner = _scan_template_terms(terms)
+    if code_name in scanner.lambda_arg_names:
+        return None, (
+            f"Variable '{code_name}' has the same name as a lambda argument in WHERE. "
+            "Rename the variable or the lambda argument to materialize it."
+        )
+
+    columns = scanner.free_columns
     if len(columns) != 1:
         used_with = f"{len(columns)} columns" if columns else "no columns"
         return None, (
@@ -528,9 +535,10 @@ def _template_variable(
     )
 
 
-def read_predicate(var: MaterializableVariable, value: Any) -> ast.Expr:
-    """The template variable's original WHERE terms, reading the stored column, with the value in place of
-    the placeholder. The value becomes a constant the way ReplaceVariables builds it for an inline run."""
+def read_predicate(var: MaterializableVariable, value: ast.Expr) -> ast.Expr:
+    """The template variable's original WHERE terms, reading the stored column, with `value` in place of
+    the placeholder. Build `value` with ReplaceVariables so lists, multi-select and relative dates
+    resolve as they do for an inline run."""
     if var.predicate_template is None:
         raise ValueError(f"Variable '{var.code_name}' has no predicate template")
     return _PlaceholderValueSubstituter(var.code_name, value).visit(var.predicate_template)
@@ -584,7 +592,33 @@ def _template_shape_rejection(
         )
     if ast_node.having is not None:
         return "HAVING with a variable used inside an expression is not supported for materialization."
+    select = ast_node.select or []
+    if any(_extract_aggregate_name(expr) is None and _contains_aggregate(expr) for expr in select):
+        return (
+            "An aggregate inside another expression in SELECT, like round(count() / 2), can't be re-aggregated, "
+            "so a variable used inside an expression can't be materialized with it. "
+            "Select the aggregate as its own column."
+        )
+    if not _group_by_keys_selected(ast_node):
+        return "Every GROUP BY column must also be in SELECT to materialize a variable used inside an expression."
     return None
+
+
+def _contains_aggregate(expr: ast.Expr) -> bool:
+    finder = _AggregateFinder()
+    finder.visit(expr)
+    return finder.found
+
+
+def _group_by_keys_selected(select_query: ast.SelectQuery) -> bool:
+    """Whether each GROUP BY key is a SELECT column, because the read re-groups by SELECT columns only."""
+    selected: set[str] = set()
+    for expr in select_query.select or []:
+        if isinstance(expr, ast.Alias):
+            selected.add(expr.alias)
+            expr = expr.expr
+        selected.add(expr.to_hogql())
+    return all(key.to_hogql() in selected for key in select_query.group_by or [])
 
 
 def _cte_join_rejection(
@@ -1202,6 +1236,7 @@ class _TemplateTermScanner(TraversingVisitor):
         self.placeholder_chains: list[list[str | int]] = []
         self.has_subquery = False
         self.has_or = False
+        self.lambda_arg_names: set[str] = set()
         self._lambda_args: list[set[str]] = []
 
     def visit_field(self, node: ast.Field) -> None:
@@ -1209,6 +1244,7 @@ class _TemplateTermScanner(TraversingVisitor):
             self.free_columns.add(tuple(str(part) for part in node.chain))
 
     def visit_lambda(self, node: ast.Lambda) -> None:
+        self.lambda_arg_names.update(node.args)
         self._lambda_args.append(set(node.args))
         self.visit(node.expr)
         self._lambda_args.pop()
@@ -1248,11 +1284,6 @@ def _is_template_term(term: ast.Expr, target: ast.Placeholder) -> bool:
     )
 
 
-def _free_column_chains(terms: list[ast.Expr]) -> set[tuple[str, ...]]:
-    """Field chains the terms read, leaving out lambda arguments."""
-    return _scan_template_terms(terms).free_columns
-
-
 class _FreeColumnRenamer(CloningVisitor):
     """Clones a template so it reads the materialized column (code_name) instead of the source column."""
 
@@ -1277,7 +1308,7 @@ class _FreeColumnRenamer(CloningVisitor):
 
 
 class _PlaceholderValueSubstituter(CloningVisitor):
-    def __init__(self, code_name: str, value: Any) -> None:
+    def __init__(self, code_name: str, value: ast.Expr) -> None:
         super().__init__()
         self._code_name = code_name
         self._value = value
@@ -1285,9 +1316,7 @@ class _PlaceholderValueSubstituter(CloningVisitor):
     def visit_placeholder(self, node: ast.Placeholder) -> ast.Expr:
         if node.chain != ["variables", self._code_name]:
             return super().visit_placeholder(node)
-        if isinstance(self._value, list):
-            return ast.Array(exprs=[ast.Constant(value=item) for item in self._value])
-        return ast.Constant(value=self._value)
+        return clone_expr(self._value)
 
 
 def _contains_placeholder(node: ast.Expr) -> bool:
@@ -1378,6 +1407,13 @@ class VariableInWhereFinder(TraversingVisitor):
         The transform removes whole top-level terms, so a term with a use of the variable that a direct
         `column <op> value` filter can't express is removed and rebuilt at read time instead.
         """
+        # A subquery's own WHERE would be visited as a nested context, so a template found there
+        # would hide that the outer term filters through the subquery. No transform can rebuild
+        # such a term at read time.
+        if _scan_template_terms([term]).has_subquery and self._contains_target_placeholder_anywhere(term):
+            self.seen_unmatched_in_where = True
+            return
+
         results_before = len(self.all_results)
         unmatched_before = self.seen_unmatched_in_where
         self.seen_unmatched_in_where = False
@@ -1472,6 +1508,11 @@ class VariableInWhereFinder(TraversingVisitor):
     def visit_placeholder(self, node: ast.Placeholder):
         if self.in_where and node.chain == self.target.chain:
             self.seen_unmatched_in_where = True
+
+    def _contains_target_placeholder_anywhere(self, node: ast.Expr) -> bool:
+        finder = VariablePlaceholderFinder()
+        finder.visit(node)
+        return any(p.chain == self.target.chain for p in finder.variable_placeholders)
 
     def _is_wrapped_target(self, node: Optional[ast.Expr]) -> bool:
         """Whether the node is the target placeholder, optionally inside single-argument calls."""
