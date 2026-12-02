@@ -6479,14 +6479,14 @@ Note: Ghost has no OpenAPI spec, so I read the Admin API pages listed in llms.tx
 
 ## Giphy — gaps
 
-Today (6): `categories`, `gifs_search`, `gifs_trending`, `stickers_search`, `stickers_trending`, `trending_search_terms`
+Today (10): `categories`, `channels_search`, `clips_search`, `clips_trending`, `emoji`, `gifs_search`, `gifs_trending`, `stickers_search`, `stickers_trending`, `trending_search_terms`
 
 Diffed against: <https://developers.giphy.com/docs/api/endpoint/>
 
-- [ ] `/v2/emoji` — full listable GIPHY emoji catalog — a stable, paginable table rather than a query-dependent result set (medium)
-- [ ] `/v1/clips/trending` — GIPHY Clips (GIFs with sound) is a headline content type with no coverage at all (medium)
-- [ ] `/v1/clips/search` — search side of the Clips corpus, mirroring the gifs/stickers search tables already synced (medium)
-- [ ] `/v1/channels/search` — lookup resolving the channel/user object attached to every GIF and sticker row (medium)
+- [x] `/v2/emoji` — full listable GIPHY emoji catalog — a stable, paginable table rather than a query-dependent result set (medium)
+- [x] `/v1/clips/trending` — GIPHY Clips (GIFs with sound) is a headline content type with no coverage at all (medium)
+- [x] `/v1/clips/search` — search side of the Clips corpus, mirroring the gifs/stickers search tables already synced (medium)
+- [x] `/v1/channels/search` — lookup resolving the channel/user object attached to every GIF and sticker row (medium)
 - [ ] `/v1/tags/related/{term}` — related-term expansion for search-term analysis alongside trending_search_terms (low)
 - [ ] `/v1/gifs/search/tags` — autocomplete tag suggestions per term (low)
 
@@ -8830,8 +8830,8 @@ Diffed against: <https://developers.lattice.com/reference>
 - [x] `GET /v1/user/{id}/tasks` — task records tied to goals and users, commonly wanted for follow-through analysis (medium)
 - [x] `GET /v1/tags` — lookup resolving tag ids that appear on goals, users and feedback (medium)
 - [x] `GET /v1/user/{id}/customAttributes (+ /v1/customAttribute/{id}, /v1/customAttributeValue/{id})` — custom HR attributes per user plus the lookup that decodes their ids - the main segmentation dimension (medium)
-- [ ] `GET /v1/question/{id} and /v1/questionRevision/{id}` — lookup resolving question ids carried on reviews and feedback (fetch-by-id only, no list endpoint) (low)
-- [ ] `GET /v1/competency/{id}` — competency lookup referenced by review questions and ratings (low)
+- [ ] `GET /v1/question/{id} and /v1/questionRevision/{id}` — lookup resolving question ids carried on reviews and feedback (fetch-by-id only, no list endpoint) (low) Skipped: no list endpoint, only get by id; the ids are only on review rows, so a table would rescan every review of every cycle on each sync.
+- [ ] `GET /v1/competency/{id}` — competency lookup referenced by review questions and ratings (low) Skipped: no list endpoint, only get by id; the ids are only on review and feedback rows, so a table would rescan both on each sync.
 
 Note: developers.lattice.com is a ReadMe site with no downloadable OpenAPI file; endpoint list and exact paths were read from the embedded reference nav data and confirmed per-page (e.g. api_reviewcycle_reviews resolves to "path":"/v1/reviewCycle/{id}/reviews"). A separate Lattice Talent API exists but its spec is not publicly fetchable.
 
