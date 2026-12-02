@@ -816,6 +816,7 @@ mod tests {
             ("short_bearer_token_in_a_json_header", r#"headers {"authorization": "Bearer abcdefgh"} sent"#, r#"headers {"authorization": "[REDACTED]"} sent"#),
             ("json_newline_after_scheme_slashes_kept", r#"{"msg":"see https://\nuser:pw@example.com/a"}"#, r#"{"msg":"see https://\nuser:pw@example.com/a"}"#),
             ("port_then_apostrophe_then_email_kept", "see http://a0a.example.com:0'someone@example.com done", "see http://a0a.example.com:0'someone@example.com done"),
+            ("short_bearer_token_in_an_authorization_parameter", "GET https://example.com/?authorization=Bearer%20OnlyLetters&page=2 failed", "GET https://example.com/?authorization=[REDACTED]&page=2 failed"),
             ("json_escaped_backslash_before_closing_quote", r#"{"url":"https://example.com/?token=ab\\","status":500}"#, r#"{"url":"https://example.com/?token=[REDACTED]\\","status":500}"#),
             ("credential_before_a_comma_joined_url", "hosts https://a.example.com/?token=fake,https://u:pw@b.example.com/?event=signup done", "hosts https://a.example.com/?token=[REDACTED],https://b.example.com/?event=signup done"),
             ("non_ascii_letter_before_key", "認証phx_fakeSecret123 done", "認証[REDACTED] done"),
