@@ -257,6 +257,7 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
             "investigation_agent_enabled": False,
             "investigation_gates_notifications": False,
             "investigation_inconclusive_action": "notify",
+            "managed_via": {},
         }
         assert response.status_code == status.HTTP_201_CREATED, response.content
         assert response.json() == expected_alert_json
