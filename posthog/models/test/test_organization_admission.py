@@ -1,10 +1,11 @@
+import time
 import uuid
 
 import pytest
 
 from django.db import OperationalError, connections
 
-from posthog.models import Organization, Team
+from posthog.models import Organization, Team, organization_admission
 from posthog.models.organization_admission import Admission, AdmissionUnavailable, OrganizationAdmission
 
 
@@ -27,9 +28,26 @@ class PrimaryFault:
         return execute(sql, params, many, context)
 
 
+class StuckRead:
+    def __init__(self) -> None:
+        self.stuck = True
+
+    def __call__(self, execute, sql, params, many, context):
+        if self.stuck and "posthog_organization" in sql:
+            self.stuck = False
+            return execute("SELECT pg_sleep(10)", None, many, context)
+        return execute(sql, params, many, context)
+
+
 def _team_in_organization(is_active: bool | None) -> Team:
     organization = Organization.objects.create(name="Admission test org", is_active=is_active)
     return Team.objects.create(organization=organization, name="Admission test team")
+
+
+def _loaded(clock: FakeClock | None = None, **kwargs) -> OrganizationAdmission:
+    admission = OrganizationAdmission(clock=clock or FakeClock(), **kwargs)
+    admission.refresh()
+    return admission
 
 
 @pytest.mark.django_db
@@ -43,7 +61,7 @@ def _team_in_organization(is_active: bool | None) -> Team:
 )
 def test_admission_by_team_and_organization(is_active: bool | None, expected: Admission) -> None:
     team = _team_in_organization(is_active)
-    admission = OrganizationAdmission(clock=FakeClock())
+    admission = _loaded()
 
     assert admission.check(team_id=team.id) == expected
     assert admission.check(organization_id=team.organization_id) == expected
@@ -53,9 +71,8 @@ def test_admission_by_team_and_organization(is_active: bool | None, expected: Ad
 @pytest.mark.django_db
 def test_a_deactivated_organization_without_teams_is_deactivated() -> None:
     organization = Organization.objects.create(name="Admission test org", is_active=False)
-    admission = OrganizationAdmission(clock=FakeClock())
 
-    assert admission.check(organization_id=organization.id) == Admission.DEACTIVATED
+    assert _loaded().check(organization_id=organization.id) == Admission.DEACTIVATED
 
 
 @pytest.mark.django_db
@@ -71,25 +88,19 @@ def test_a_deactivated_organization_without_teams_is_deactivated() -> None:
 )
 def test_tenant_outside_the_deactivated_set(tenant: dict, expected: Admission) -> None:
     _team_in_organization(is_active=False)
-    admission = OrganizationAdmission(clock=FakeClock())
 
-    assert admission.check(**tenant) == expected
+    assert _loaded().check(**tenant) == expected
 
 
 @pytest.mark.django_db
 def test_deactivation_takes_effect_at_the_next_refresh() -> None:
     team = _team_in_organization(is_active=True)
-    clock = FakeClock()
-    admission = OrganizationAdmission(clock=clock)
-    assert admission.check(team_id=team.id) == Admission.ADMITTED
+    admission = _loaded()
 
     Organization.objects.filter(id=team.organization_id).update(is_active=False)
-    clock.now += 29
-    with connections["default"].execute_wrapper(PrimaryFault(failures=100)):
-        assert admission.check(team_id=team.id) == Admission.ADMITTED
-        assert admission.check(team_id=987_654_321) == Admission.ADMITTED
+    assert admission.check(team_id=team.id) == Admission.ADMITTED
 
-    clock.now += 1
+    admission.refresh()
     assert admission.check(team_id=team.id) == Admission.DEACTIVATED
 
 
@@ -97,37 +108,53 @@ def test_deactivation_takes_effect_at_the_next_refresh() -> None:
 def test_a_set_older_than_two_refreshes_is_unavailable() -> None:
     team = _team_in_organization(is_active=False)
     clock = FakeClock()
-    admission = OrganizationAdmission(clock=clock)
-    assert admission.check(team_id=team.id) == Admission.DEACTIVATED
+    admission = _loaded(clock)
 
     clock.now += 59
-    assert admission.check_cached(team_id=team.id) == Admission.DEACTIVATED
+    assert admission.check(team_id=team.id) == Admission.DEACTIVATED
     clock.now += 1
     with pytest.raises(AdmissionUnavailable):
-        admission.check_cached(team_id=team.id)
+        admission.check(team_id=team.id)
+
+
+@pytest.mark.django_db
+def test_a_failed_refresh_keeps_the_last_set_until_it_expires() -> None:
+    team = _team_in_organization(is_active=False)
+    clock = FakeClock()
+    admission = _loaded(clock, replica="default")
+
+    clock.now += 30
+    with connections["default"].execute_wrapper(PrimaryFault(failures=100)):
+        with pytest.raises(OperationalError):
+            admission.refresh()
+    assert admission.check(team_id=team.id) == Admission.DEACTIVATED
+
+    clock.now += 30
+    with pytest.raises(AdmissionUnavailable):
+        admission.check(team_id=team.id)
+
+
+def test_an_unloaded_set_is_unavailable() -> None:
+    with pytest.raises(AdmissionUnavailable):
+        OrganizationAdmission(clock=FakeClock()).check(team_id=1)
 
 
 @pytest.mark.django_db
 def test_reads_the_replica_when_the_primary_fails() -> None:
     team = _team_in_organization(is_active=False)
-    admission = OrganizationAdmission(clock=FakeClock(), replica="default")
 
     with connections["default"].execute_wrapper(PrimaryFault(failures=1)):
-        assert admission.check(team_id=team.id) == Admission.DEACTIVATED
+        assert _loaded(replica="default").check(team_id=team.id) == Admission.DEACTIVATED
 
 
 @pytest.mark.django_db
-def test_raises_when_primary_and_replica_fail_and_waits_before_retrying() -> None:
+def test_a_stuck_primary_read_times_out_and_reads_the_replica(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(organization_admission, "READ_TIMEOUT_MILLISECONDS", 200)
     team = _team_in_organization(is_active=False)
-    clock = FakeClock()
-    admission = OrganizationAdmission(clock=clock, replica="default")
 
-    with connections["default"].execute_wrapper(PrimaryFault(failures=100)):
-        with pytest.raises(OperationalError):
-            admission.check(team_id=team.id)
-        clock.now += 29
-        with pytest.raises(AdmissionUnavailable):
-            admission.check(team_id=team.id)
+    started = time.monotonic()
+    with connections["default"].execute_wrapper(StuckRead()):
+        admission = _loaded(replica="default")
 
-    clock.now += 1
+    assert time.monotonic() - started < 5
     assert admission.check(team_id=team.id) == Admission.DEACTIVATED
