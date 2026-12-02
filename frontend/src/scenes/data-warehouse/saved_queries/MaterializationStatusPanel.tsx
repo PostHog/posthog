@@ -278,12 +278,14 @@ export function MaterializationStatusPanel({
                                             onUnpin={() => setPinDraft(false)}
                                         />
                                     ) : null}
-                                    {kind !== 'endpoint' && skipUnchangedBuildsEnabled && (
-                                        <SkipUnchangedBuildsSwitch
-                                            savedQueryId={savedQuery.id}
-                                            disabledReason={materializationAccessReason ?? undefined}
-                                        />
-                                    )}
+                                    {kind !== 'endpoint' &&
+                                        skipUnchangedBuildsEnabled &&
+                                        !savedQuery.managed_viewset_kind && (
+                                            <SkipUnchangedBuildsSwitch
+                                                savedQueryId={savedQuery.id}
+                                                disabledReason={materializationAccessReason ?? undefined}
+                                            />
+                                        )}
                                     {showRunActions && (
                                         <div className="flex flex-wrap items-center gap-2">
                                             <MaterializationRunActions viewId={viewId} kind={kind} />

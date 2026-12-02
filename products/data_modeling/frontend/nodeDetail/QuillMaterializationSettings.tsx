@@ -113,7 +113,7 @@ function MaterializedViewSettings({
                     {cadenceNote}
                 </Text>
             )}
-            {featureFlags[FEATURE_FLAGS.DATA_MODELING_SKIP_UNCHANGED_BUILDS] && (
+            {featureFlags[FEATURE_FLAGS.DATA_MODELING_SKIP_UNCHANGED_BUILDS] && !savedQuery.managed_viewset_kind && (
                 <QuillSkipUnchangedBuildsSwitch savedQueryId={savedQuery.id} disabledReason={accessReason} />
             )}
             <RefreshModeSettings savedQuery={savedQuery} disabledReason={refreshModeReason} />

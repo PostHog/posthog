@@ -467,18 +467,22 @@ def set_skip_unchanged_builds(node: Node, enabled: bool) -> None:
     node.save(update_fields=["properties"])
 
 
-def write_skip_unchanged_builds(team_id: int, node_id: UUID, enabled: bool) -> bool:
-    """Set the node's opt-in and return the value it had before.
+def write_skip_unchanged_builds(team_id: int, saved_query_id: UUID, enabled: bool) -> bool:
+    """Set the opt-in on every node of the saved query, and return whether any node changed.
 
-    The node row is locked and read again, so the write keeps what a run stored in the node's
-    properties after the caller read them.
+    A saved query can have nodes in several DAGs, and a DAG run reads the opt-in from its own node.
+    The rows are locked and read again, so the write keeps what a run stored in their properties
+    after the caller read them. Schedule writes lock a DAG before its nodes, so a caller that also
+    writes the schedule in the same transaction must do that first.
     """
+    changed = False
     with transaction.atomic():
-        node = Node.objects.select_for_update().get(team_id=team_id, pk=node_id)
-        previous = skips_unchanged_builds(node.properties)
-        if previous != enabled:
-            set_skip_unchanged_builds(node, enabled)
-    return previous
+        nodes = Node.objects.select_for_update().filter(team_id=team_id, saved_query_id=saved_query_id).order_by("id")
+        for node in nodes:
+            if skips_unchanged_builds(node.properties) != enabled:
+                set_skip_unchanged_builds(node, enabled)
+                changed = True
+    return changed
 
 
 @frozen

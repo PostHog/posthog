@@ -29,7 +29,7 @@ from products.data_modeling.backend.logic.node_suspension import (
     suspension_reset_at,
     suspension_state,
 )
-from products.data_modeling.backend.logic.unchanged_inputs import DATE_PARSING_WARNING
+from products.data_modeling.backend.logic.unchanged_inputs import DATE_PARSING_WARNING, skips_unchanged_builds
 from products.data_modeling.backend.models import (
     DAG,
     DataModelingJob,
@@ -1022,6 +1022,12 @@ class TestNodeViewSet(APIBaseTest):
         self.view_node.type = NodeType.MAT_VIEW
         self.view_node.properties = {"system": {"last_run_status": "Completed"}}
         self.view_node.save(update_fields=["type", "properties"])
+        node_in_another_dag = Node.objects.create(
+            team=self.team,
+            dag=DAG.objects.create(team=self.team, name="another_dag"),
+            saved_query=self.saved_query,
+            type=NodeType.MAT_VIEW,
+        )
         self.assertFalse(self._node_payload()["skip_unchanged_builds"])
 
         for enabled in (True, True, False):
@@ -1031,10 +1037,12 @@ class TestNodeViewSet(APIBaseTest):
             self.assertEqual(response.status_code, 200, response.json())
             self.assertEqual(response.json()["skip_unchanged_builds"], enabled)
             self.view_node.refresh_from_db()
+            node_in_another_dag.refresh_from_db()
             self.assertEqual(
                 self.view_node.properties["system"],
                 {"last_run_status": "Completed", **({"skip_unchanged_builds": True} if enabled else {})},
             )
+            self.assertEqual(skips_unchanged_builds(node_in_another_dag.properties), enabled)
 
         # A write that changes nothing logs nothing.
         self.assertEqual(
@@ -1808,17 +1816,31 @@ class TestNodeWatching(WarehouseAccessControlTestMixin):
         subscribed = NodeSubscription.objects.for_team(self.team.id).filter(user=self.viewer_user, subscribed=True)
         assert not subscribed.exists()
 
-    def test_a_view_the_caller_cannot_read_has_no_skip_eligibility_for_them(self):
+    @parameterized.expand([("the_view", "warehouse_view"), ("a_table_it_reads", "warehouse_table")])
+    def test_skip_eligibility_refuses_a_caller_who_cannot_read(self, _name, denied_resource):
+        table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name="orders",
+            format="Parquet",
+            credential=DataWarehouseCredential.objects.create(team=self.team, access_key="fake", access_secret="fake"),
+            url_pattern="https://example.com/orders/*.parquet",
+            columns={"id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "schema_valid": True}},
+        )
+        self.saved_query.query = {"query": "SELECT id FROM orders", "kind": "HogQLQuery"}
+        self.saved_query.save()
         self.view_node.type = NodeType.MAT_VIEW
         self.view_node.save(update_fields=["type"])
+        denied_id = self.saved_query.id if denied_resource == "warehouse_view" else table.id
         self._create_access_control(
-            self.viewer_user, resource="warehouse_view", resource_id=str(self.saved_query.id), access_level="none"
+            self.viewer_user, resource=denied_resource, resource_id=str(denied_id), access_level="none"
         )
         self.client.force_login(self.viewer_user)
 
-        response = self.client.get(self._url(self.view_node, "skip_unchanged_eligibility/"))
+        with patch("posthog.hogql.database.database._evaluate_warehouse_access_control_flag", return_value=True):
+            response = self.client.get(self._url(self.view_node, "skip_unchanged_eligibility/"))
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert "eligible" not in response.json()
 
     def test_a_metric_hidden_after_access_loss_can_still_be_unwatched(self):
         metric = Node.objects.create(

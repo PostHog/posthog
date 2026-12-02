@@ -7,11 +7,7 @@ import { lemonToast } from '@posthog/lemon-ui'
 import { ApiConfig, ApiError } from 'lib/api'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 
-import {
-    dataModelingNodesPartialUpdate,
-    dataModelingNodesRetrieve,
-    dataModelingNodesSkipUnchangedEligibilityRetrieve,
-} from 'products/data_modeling/frontend/generated/api'
+import * as api from 'products/data_modeling/frontend/generated/api'
 import {
     DataModelingNodesRetrieveLookup,
     NodeTypeEnumApi,
@@ -158,7 +154,7 @@ export const skipUnchangedBuildsLogic = kea<skipUnchangedBuildsLogicType>([
             null as NodeApi | null,
             {
                 loadNode: async (_: void, breakpoint) => {
-                    const node = await dataModelingNodesRetrieve(teamId(), props.savedQueryId, {
+                    const node = await api.dataModelingNodesRetrieve(teamId(), props.savedQueryId, {
                         lookup: DataModelingNodesRetrieveLookup.SavedQuery,
                     })
                     breakpoint()
@@ -170,7 +166,7 @@ export const skipUnchangedBuildsLogic = kea<skipUnchangedBuildsLogicType>([
             null as NodeSkipUnchangedEligibilityApi | null,
             {
                 loadEligibility: async (nodeId: string, breakpoint) => {
-                    const eligibility = await dataModelingNodesSkipUnchangedEligibilityRetrieve(teamId(), nodeId)
+                    const eligibility = await api.dataModelingNodesSkipUnchangedEligibilityRetrieve(teamId(), nodeId)
                     breakpoint()
                     return eligibility
                 },
@@ -236,7 +232,7 @@ export const skipUnchangedBuildsLogic = kea<skipUnchangedBuildsLogicType>([
             actions.saveStarted()
             const eligible = values.eligibility?.eligible ?? null
             try {
-                const saved = await dataModelingNodesPartialUpdate(teamId(), node.id, {
+                const saved = await api.dataModelingNodesPartialUpdate(teamId(), node.id, {
                     skip_unchanged_builds: enabled,
                 })
                 actions.saveFinished(saved)

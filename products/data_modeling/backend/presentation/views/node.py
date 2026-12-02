@@ -525,9 +525,11 @@ class NodeSerializer(serializers.ModelSerializer):
         with transaction.atomic():
             if description is not None:
                 write_node_description(instance.team_id, _description_target(instance), description)
+            node = self._update_node(instance, validated_data)
             if skip_unchanged is not None:
-                _write_skip_unchanged_builds(self.context["request"], instance, skip_unchanged)
-            return self._update_node(instance, validated_data)
+                # After the cadence write, which locks the DAG before the nodes this write locks.
+                _write_skip_unchanged_builds(self.context["request"], node, skip_unchanged)
+            return node
 
     def _update_node(self, instance: Node, validated_data: dict[str, Any]) -> Node:
         if not self.writes_cadence(validated_data):
@@ -583,13 +585,13 @@ def _write_cadence(
 
 def _write_skip_unchanged_builds(request: request.Request, node: Node, enabled: bool) -> None:
     """Write the opt-in, and record a change on the view's activity log."""
-    previous = write_skip_unchanged_builds(node.team_id, node.pk, enabled)
-    # The serializer saves the whole node after this, so it must hold the properties just written.
-    node.refresh_from_db(fields=["properties"])
-    if previous == enabled:
-        return
     saved_query = node.saved_query
     assert saved_query is not None
+    changed = write_skip_unchanged_builds(node.team_id, saved_query.id, enabled)
+    # The response reads the node the serializer saved before this write.
+    node.refresh_from_db(fields=["properties"])
+    if not changed:
+        return
     log_activity(
         organization_id=saved_query.team.organization_id,
         team_id=saved_query.team_id,
@@ -605,7 +607,7 @@ def _write_skip_unchanged_builds(request: request.Request, node: Node, enabled: 
                     type="DataWarehouseSavedQuery",
                     action="changed",
                     field="skip_unchanged_builds",
-                    before=previous,
+                    before=not enabled,
                     after=enabled,
                 )
             ],
@@ -843,6 +845,7 @@ class NodeViewSet(
         responses={
             200: NodeSkipUnchangedEligibilitySerializer,
             400: OpenApiResponse(description="The node is not a materialized view."),
+            403: OpenApiResponse(description="You can't read the view, or a table or view it reads from."),
         }
     )
     @action(methods=["GET"], detail=True)
@@ -856,6 +859,16 @@ class NodeViewSet(
         if node.type != NodeType.MAT_VIEW or node.saved_query is None:
             raise serializers.ValidationError(SKIP_UNCHANGED_NEEDS_A_MATERIALIZED_VIEW)
         self._require_node_read_access(node, message=SKIP_UNCHANGED_ELIGIBILITY_DENIED)
+        # A reason names tables the query reads, so the caller must be able to read all of them.
+        try:
+            assert_user_can_read_saved_query(node.saved_query, cast(User, request.user))
+        except serializers.ValidationError:
+            # The query does not resolve, so every run fails before it could skip.
+            return response.Response(
+                NodeSkipUnchangedEligibilitySerializer(
+                    {"eligible": False, "reason": "the query does not compile", "warnings": []}
+                ).data
+            )
         eligibility = skip_eligibility(self.team_id, node.saved_query.id, now=timezone.now())
         return response.Response(
             NodeSkipUnchangedEligibilitySerializer(
