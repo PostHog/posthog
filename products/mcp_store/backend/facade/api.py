@@ -161,7 +161,9 @@ def resolve_member_unlisted_tool_state(
 ) -> str:
     """Re-list an unknown tool and refuse it unless the server advertises it."""
     installation = MCPServerInstallation.objects.filter(id=installation_id, team_id=team_id).first()
-    tool = _registered_tool(installation, tool_name) if installation is not None else None
+    if installation is None:
+        return "do_not_use"
+    tool = _registered_tool(installation, tool_name)
     if tool is None or tool.removed_at is not None:
         return "do_not_use"
     if gateway_server_id is None:
