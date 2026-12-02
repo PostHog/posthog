@@ -682,3 +682,27 @@ export const AITraceEvent: Story = {
         ),
     },
 }
+
+export const MCPToolCall: Story = {
+    render: renderBasic as any,
+    args: {
+        item: makeItem(
+            {},
+            { event: '$mcp_tool_call' },
+            {
+                $mcp_tool_name: 'insight-query',
+                $mcp_is_error: false,
+                $mcp_duration_ms: 412,
+                $mcp_client_name: 'example-client',
+                $mcp_client_version: '1.4.0',
+                $mcp_llm_model: 'example-model',
+                $mcp_intent: 'Check weekly pageview trend for the dashboard',
+                $mcp_server_name: 'example-server',
+                $mcp_parameters: { query: { kind: 'TrendsQuery', series: [{ event: '$pageview' }] } },
+                $mcp_response: { results: [{ label: '$pageview', count: 1234 }] },
+                $lib: 'posthog-node',
+                $session_id: 'example-session',
+            }
+        ),
+    },
+}
