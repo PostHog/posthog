@@ -30,7 +30,7 @@ const STEP_CONTENT: Record<TransactionalEmailWizardStep, () => JSX.Element> = {
 
 export function TransactionalEmailWizard(): JSX.Element {
     useMountedLogic(transactionalEmailWizardLogic)
-    const { currentStep, currentStepErrors, isCreating } = useValues(transactionalEmailWizardLogic)
+    const { currentStep, currentStepErrors, isCreating, sendsFromTestSender } = useValues(transactionalEmailWizardLogic)
     const { setStep, nextStep, previousStep, createTransactionalEmail } = useActions(transactionalEmailWizardLogic)
     const StepContent = STEP_CONTENT[currentStep]
     const isFirstStep = currentStep === STEPS[0].step
@@ -80,7 +80,7 @@ export function TransactionalEmailWizard(): JSX.Element {
                         loading={isCreating}
                         data-attr="transactional-email-wizard-create"
                     >
-                        Create transactional email
+                        {sendsFromTestSender ? 'Save email' : 'Create transactional email'}
                     </LemonButton>
                 ) : (
                     <LemonButton

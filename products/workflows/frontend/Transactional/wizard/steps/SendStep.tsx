@@ -8,7 +8,7 @@ import { TransactionalEmailApiExample } from '../../../TemplateLibrary/Transacti
 import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
 
 export function SendStep(): JSX.Element {
-    const { draft, senders, variables } = useValues(transactionalEmailWizardLogic)
+    const { draft, senders, variables, sendsFromTestSender } = useValues(transactionalEmailWizardLogic)
     const from = senderFrom(draft.email)
     const sender = senders.find((candidate) => candidate.id === from.integrationId)
 
@@ -31,7 +31,9 @@ export function SendStep(): JSX.Element {
                     ) : null}
                 </dd>
                 <dt className="text-secondary">From</dt>
-                <dd className="m-0 truncate">{from.email || sender?.config?.email}</dd>
+                <dd className="m-0 truncate">
+                    {sendsFromTestSender ? 'PostHog test sender' : from.email || sender?.config?.email}
+                </dd>
                 <dt className="text-secondary">Subject</dt>
                 <dd className="m-0 truncate">{draft.email.subject}</dd>
                 <dt className="text-secondary">Variables</dt>
@@ -39,15 +41,28 @@ export function SendStep(): JSX.Element {
                     {variables.length ? variables.map((name) => <code key={name}>{name}</code>) : 'None'}
                 </dd>
             </dl>
-            <TransactionalEmailApiExample templateId="TEMPLATE_ID" variables={variables} />
-            <ul className="list-disc pl-6 m-0 flex flex-col gap-1 text-secondary">
-                <li>
-                    <code>TEMPLATE_ID</code> is filled in on the email's page once you create it.
-                </li>
-                <li>Transactional emails ignore marketing opt-outs, so don't use them for marketing.</li>
-                <li>Later edits save as a draft until you publish them.</li>
-                <li>An email created here stays transactional.</li>
-            </ul>
+            {sendsFromTestSender ? (
+                <div className="flex flex-col gap-1">
+                    <h3 className="m-0">Before you can send it from your code</h3>
+                    <ol className="list-decimal pl-6 m-0 flex flex-col gap-1">
+                        <li>Save the email. It opens on its own page.</li>
+                        <li>Set up a sending domain and verify it.</li>
+                        <li>On the email's API tab, select Make transactional. You then get the API call.</li>
+                    </ol>
+                </div>
+            ) : (
+                <>
+                    <TransactionalEmailApiExample templateId="TEMPLATE_ID" variables={variables} />
+                    <ul className="list-disc pl-6 m-0 flex flex-col gap-1 text-secondary">
+                        <li>
+                            <code>TEMPLATE_ID</code> is filled in on the email's page once you create it.
+                        </li>
+                        <li>Transactional emails ignore marketing opt-outs, so don't use them for marketing.</li>
+                        <li>Later edits save as a draft until you publish them.</li>
+                        <li>An email created here stays transactional.</li>
+                    </ul>
+                </>
+            )}
         </div>
     )
 }
