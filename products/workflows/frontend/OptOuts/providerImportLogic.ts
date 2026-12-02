@@ -4,12 +4,14 @@ import type { DeepPartial, DeepPartialMap, FieldName, ValidationErrorType } from
 import { loaders } from 'kea-loaders'
 import posthog from 'posthog-js'
 
-import api from 'lib/api'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { teamLogic } from 'scenes/teamLogic'
 
-import { integrationsEmailStatusRetrieve } from 'products/integrations/frontend/generated/api'
+import {
+    integrationsEmailStatusRetrieve,
+    integrationsEmailVerifyCreate,
+} from 'products/integrations/frontend/generated/api'
 import type { EmailDomainStatusApi } from 'products/integrations/frontend/generated/api.schemas'
 import {
     messagingProviderImportsCreate,
@@ -468,8 +470,7 @@ export const providerImportLogic = kea<providerImportLogicType>([
                                 // records a domain it already verified. A plain status read never does.
                                 if (refresh && !statuses[integrationId]?.verified) {
                                     try {
-                                        // nosemgrep: prefer-codegen-api-namespaced-integrations -- the generated integrationsEmailVerifyCreate returns void and demands a config body the endpoint ignores
-                                        await api.integrations.verifyEmail(integrationId)
+                                        await integrationsEmailVerifyCreate(teamId, integrationId)
                                     } catch {
                                         // The status read below still shows where the domain is.
                                     }
