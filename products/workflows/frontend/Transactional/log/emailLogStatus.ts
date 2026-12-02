@@ -75,7 +75,8 @@ const REASON_FILTER_OPTIONS: Partial<Record<EmailDeliveryStatusEnumApi, { value:
 export function emailReasonOptions(
     status: EmailDeliveryStatusEnumApi | null
 ): { value: string; label: string }[] | null {
-    return (status && REASON_FILTER_OPTIONS[status]) || null
+    // A shared link can carry any status, such as `constructor`, so only the map's own keys count.
+    return (status && Object.hasOwn(REASON_FILTER_OPTIONS, status) && REASON_FILTER_OPTIONS[status]) || null
 }
 
 export function emailReasonText(reason: string | null | undefined): string | null {

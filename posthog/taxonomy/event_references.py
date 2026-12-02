@@ -190,7 +190,14 @@ def _lookup_all(
 
 def _visible(found: Mapping[ResourceReferenceType, list[ReferencingResource]]) -> list[list[ReferencingResource]]:
     """The resources of each kind, in `_KINDS` order, that the request's user may view. One batched check."""
-    requests = [
+    # The lookups cover every environment of the project, and a check on an object does not check its
+    # environment, so a resource in an environment the user is denied must fail a check on the environment.
+    team_ids = sorted({resource.team_id for kind in _KINDS for resource in found[kind.type]})
+    team_requests = [
+        CheckRequest(resource=Resource(type=ResourceType.PROJECT, id=str(team_id)), action=Action.VIEW)
+        for team_id in team_ids
+    ]
+    resource_requests = [
         CheckRequest(
             resource=Resource(
                 type=kind.access_type,
@@ -204,8 +211,15 @@ def _visible(found: Mapping[ResourceReferenceType, list[ReferencingResource]]) -
         for kind in _KINDS
         for resource in found[kind.type]
     ]
-    allowed = iter(authorization.check(requests) if requests else [])
-    return [[resource for resource in found[kind.type] if next(allowed)] for kind in _KINDS]
+    if not resource_requests:
+        return [[] for _ in _KINDS]
+    results = authorization.check([*team_requests, *resource_requests])
+    visible_teams = {team_id for team_id, allowed in zip(team_ids, results) if allowed}
+    allowed = iter(results[len(team_requests) :])
+    return [
+        [resource for resource in found[kind.type] if next(allowed) and resource.team_id in visible_teams]
+        for kind in _KINDS
+    ]
 
 
 def find_event_references(

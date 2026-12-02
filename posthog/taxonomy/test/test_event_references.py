@@ -320,6 +320,14 @@ class TestEventReferences(APIBaseTest):
             resource_id=str(Insight.objects.get(short_id=hidden).id),
             access_level="none",
         )
+        denied_environment = Team.objects.create(organization=self.organization, project=self.team.project)
+        self.fixtures.insight(denied_environment, node=_events_node(EVENT))
+        AccessControl.objects.create(
+            team=denied_environment,
+            resource="project",
+            resource_id=str(denied_environment.id),
+            access_level="none",
+        )
         member = self._create_user("member@posthog.com", level=OrganizationMembership.Level.MEMBER)
         self.client.force_login(member)
 

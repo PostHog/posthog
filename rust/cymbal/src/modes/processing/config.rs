@@ -241,6 +241,11 @@ pub struct ProcessingConfig {
     #[envconfig(from = "CYMBAL_TEAM_HOT_WINDOW_SECS", default = "10")]
     pub team_hot_window_secs: u64,
 
+    // How long after its batch starts an overflow-lane call can wait for a team slot. Keep it below
+    // the consumer's Cymbal timeout, or a timed-out request comes back as one request per event.
+    #[envconfig(from = "CYMBAL_TEAM_DB_SLOTS_OVERFLOW_WAIT_MS", default = "10000")]
+    pub team_db_slots_overflow_wait_ms: u64,
+
     #[envconfig(from = "CYMBAL_MAIN_LANE_BUDGET_MODE", default = "off")]
     pub main_lane_budget_mode: String,
 
@@ -364,13 +369,21 @@ pub fn init_global_state(config: &ProcessingConfig) {
     BATCH_APPLY_CONCURRENCY.store(config.batch_apply_concurrency.max(1), Ordering::Relaxed);
 }
 
-/// Reads an `off | shadow` mode variable. Any other value stops startup.
-pub fn shadow_enabled(var: &str, value: &str) -> Result<bool, UnhandledError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheddingMode {
+    Shadow,
+    Enforce,
+}
+
+/// Reads an `off | shadow | enforce` mode variable, with `off` as `None`. Any other value stops
+/// startup.
+pub fn parse_shedding_mode(var: &str, value: &str) -> Result<Option<SheddingMode>, UnhandledError> {
     match value {
-        "off" => Ok(false),
-        "shadow" => Ok(true),
+        "off" => Ok(None),
+        "shadow" => Ok(Some(SheddingMode::Shadow)),
+        "enforce" => Ok(Some(SheddingMode::Enforce)),
         other => Err(UnhandledError::Other(format!(
-            "invalid {var}: {other} (expected off or shadow)"
+            "invalid {var}: {other} (expected off, shadow or enforce)"
         ))),
     }
 }

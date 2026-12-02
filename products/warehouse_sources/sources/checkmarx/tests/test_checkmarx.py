@@ -130,6 +130,8 @@ class TestCheckmarx:
             # Fan-out endpoints subtract their 7-day safety lookback from the watermark.
             ("scan_results", datetime(2026, 1, 15, 12, 30, tzinfo=UTC), "2026-01-08T12:30:00Z"),
             ("scan_results_summary", date(2026, 1, 15), "2026-01-08T00:00:00Z"),
+            ("api_security_risks", date(2026, 1, 15), "2026-01-08T00:00:00Z"),
+            ("audit_events", datetime(2026, 1, 15, 12, 30, 5, 123456, tzinfo=UTC), "2026-01-15T12:30:05Z"),
         ],
     )
     def test_build_incremental_value(self, endpoint: str, value: Any, expected: str) -> None:
@@ -280,6 +282,154 @@ class TestCheckmarx:
         assert result.requests[1].query == {}
         assert result.saved_states == []
 
+    @pytest.mark.parametrize(
+        ("endpoint", "path"),
+        [("project_tags", "/api/projects/tags"), ("application_tags", "/api/applications/tags")],
+    )
+    def test_tag_endpoints_flatten_tag_map_into_key_value_rows(self, endpoint: str, path: str) -> None:
+        tag_map = {"team": ["payments", "growth"], "pci": [""], "empty": []}
+        result = self._driver().run(endpoint, [self._token(), ScriptedResponse(json=tag_map)])
+
+        assert result.raised is None
+        assert result.paths[1:] == [path]
+        assert result.rows == [
+            {"key": "team", "value": "payments"},
+            {"key": "team", "value": "growth"},
+            {"key": "pci", "value": ""},
+            {"key": "empty", "value": ""},
+        ]
+
+    # ---- per-engine fan-out over scans ----
+
+    @staticmethod
+    def _engine_scans() -> list[dict[str, Any]]:
+        return [
+            {"id": "s-sast", "createdAt": "2026-02-01T00:00:00Z", "engines": ["sast", "sca"]},
+            {"id": "s-sca", "createdAt": "2026-02-02T00:00:00Z", "engines": ["sca"]},
+            {"id": "s-apisec", "createdAt": "2026-02-03T00:00:00Z", "engines": ["sast", "apisec"]},
+            # No engines list: kept, so a scan is never dropped on a missing field.
+            {"id": "s-unknown", "createdAt": "2026-02-04T00:00:00Z"},
+        ]
+
+    def test_sast_scan_metrics_requests_only_sast_scans_and_skips_404(self) -> None:
+        def handler(request: RecordedRequest) -> ScriptedResponse:
+            if request.path.endswith("/token"):
+                return self._token()
+            if request.path == "/api/scans":
+                return ScriptedResponse(json={"scans": self._engine_scans(), "totalCount": 4})
+            if request.path == "/api/sast-metadata/s-unknown/metrics":
+                return ScriptedResponse(status=404, json={"message": "not found"})
+            if request.path.startswith("/api/sast-metadata/"):
+                scan_id = request.path.split("/")[3]
+                return ScriptedResponse(json={"scanId": scan_id, "totalScannedLoc": 100})
+            raise AssertionError(f"Unexpected URL: {request.url}")
+
+        result = self._driver().run("sast_scan_metrics", handler)
+
+        assert result.raised is None
+        assert [path for path in result.paths if path.startswith("/api/sast-metadata/")] == [
+            "/api/sast-metadata/s-sast/metrics",
+            "/api/sast-metadata/s-apisec/metrics",
+            "/api/sast-metadata/s-unknown/metrics",
+        ]
+        assert result.rows == [
+            {
+                "scanId": "s-sast",
+                "totalScannedLoc": 100,
+                "scan_id": "s-sast",
+                "scan_created_at": "2026-02-01T00:00:00Z",
+            },
+            {
+                "scanId": "s-apisec",
+                "totalScannedLoc": 100,
+                "scan_id": "s-apisec",
+                "scan_created_at": "2026-02-03T00:00:00Z",
+            },
+        ]
+
+    def test_sast_scan_metadata_sends_scan_id_as_query_param(self) -> None:
+        def handler(request: RecordedRequest) -> ScriptedResponse:
+            if request.path.endswith("/token"):
+                return self._token()
+            if request.path == "/api/scans":
+                return ScriptedResponse(json={"scans": self._engine_scans()[:2], "totalCount": 2})
+            if request.path == "/api/sast-metadata":
+                scan_id = request.param("scan-ids")
+                return ScriptedResponse(
+                    json={"totalCount": 1, "scans": [{"scanId": scan_id, "loc": 10}], "missing": []}
+                )
+            raise AssertionError(f"Unexpected URL: {request.url}")
+
+        result = self._driver().run("sast_scan_metadata", handler)
+
+        assert result.raised is None
+        assert [request.param("scan-ids") for request in result.requests if request.path == "/api/sast-metadata"] == [
+            "s-sast"
+        ]
+        assert [(row["scan_id"], row["loc"]) for row in result.rows] == [("s-sast", 10)]
+
+    def _risks_handler(self, pages: list[list[dict[str, Any]]]) -> Callable[[RecordedRequest], ScriptedResponse]:
+        def handler(request: RecordedRequest) -> ScriptedResponse:
+            if request.path.endswith("/token"):
+                return self._token()
+            if request.path == "/api/scans":
+                return ScriptedResponse(json={"scans": self._engine_scans()[1:3], "totalCount": 2})
+            if request.path == "/api/apisec/static/api/risks/s-apisec":
+                page = int(request.param("page") or 0)
+                return ScriptedResponse(
+                    json={"entries": pages[page - 1], "has_next": page < len(pages), "total_pages": str(len(pages))}
+                )
+            raise AssertionError(f"Unexpected URL: {request.url}")
+
+        return handler
+
+    def test_api_security_risks_walks_pages_until_has_next_is_false(self) -> None:
+        pages = [[{"risk_id": "r1", "scan_id": "s-apisec"}], [{"risk_id": "r2", "scan_id": "s-apisec"}]]
+        result = self._driver().run("api_security_risks", self._risks_handler(pages))
+
+        assert result.raised is None
+        risk_requests = [request for request in result.requests if "/apisec/" in request.path]
+        # The sca-only scan is never requested.
+        assert [request.param("page") for request in risk_requests] == ["1", "2"]
+        assert risk_requests[0].param("per_page") == str(CHECKMARX_ENDPOINTS["api_security_risks"].page_size)
+        assert [row["risk_id"] for row in result.rows] == ["r1", "r2"]
+        assert result.saved_states == [CheckmarxResumeConfig(offset=2, parent_id="s-apisec")]
+
+    def test_api_security_risks_resumes_from_saved_page(self) -> None:
+        pages = [[{"risk_id": "r1", "scan_id": "s-apisec"}], [{"risk_id": "r2", "scan_id": "s-apisec"}]]
+        result = self._driver().run(
+            "api_security_risks",
+            self._risks_handler(pages),
+            resume_state=CheckmarxResumeConfig(offset=2, parent_id="s-apisec"),
+        )
+
+        assert result.raised is None
+        assert [request.param("page") for request in result.requests if "/apisec/" in request.path] == ["2"]
+        assert [row["risk_id"] for row in result.rows] == ["r2"]
+
+    # ---- audit events ----
+
+    @pytest.mark.parametrize("should_use_incremental_field", [True, False])
+    def test_audit_events_paginates_and_filters_on_start_date(self, should_use_incremental_field: bool) -> None:
+        page_size = CHECKMARX_ENDPOINTS["audit_events"].page_size
+        full_page = [{"eventID": f"e{i}"} for i in range(page_size)]
+        result = self._driver().run(
+            "audit_events",
+            [
+                self._token(),
+                ScriptedResponse(json={"events": full_page}),
+                ScriptedResponse(json={"events": [{"eventID": "last"}]}),
+            ],
+            should_use_incremental_field=should_use_incremental_field,
+            db_incremental_field_last_value=datetime(2026, 4, 1, tzinfo=UTC) if should_use_incremental_field else None,
+        )
+
+        assert result.raised is None
+        assert result.paths[1:] == ["/api/audit-events", "/api/audit-events"]
+        assert result.params("offset")[1:] == ["0", str(page_size)]
+        expected_start = "2026-04-01T00:00:00Z" if should_use_incremental_field else None
+        assert [request.param("startDate") for request in result.requests[1:]] == [expected_start, expected_start]
+
     # ---- fan-out over applications ----
 
     # ---- fan-out over projects ----
@@ -383,7 +533,7 @@ class TestCheckmarx:
 
         assert response.name == endpoint
         assert response.primary_keys == config.primary_keys
-        assert response.sort_mode == ("desc" if config.incremental_fields else "asc")
+        assert response.sort_mode == (config.incremental_sort_mode if config.incremental_fields else "asc")
         if config.partition_key is None:
             # The lookup tables carry no datetime column, so there is nothing to partition on.
             assert response.partition_keys is None
