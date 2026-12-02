@@ -71,6 +71,10 @@ def _unparsable_property_fingerprint(error: Exception, prop_dict: dict[str, Any]
     return ".".join(parts)
 
 
+# The errors that make parse_properties drop a criterion instead of failing the whole parse.
+PROPERTY_PARSE_ERRORS = (PropertyValidationError, ValidationError, TypeError)
+
+
 def parse_properties(properties: Optional[Any]) -> list[Property]:
     if isinstance(properties, list):
         _properties = []
@@ -81,7 +85,7 @@ def parse_properties(properties: Optional[Any]) -> list[Property]:
                 try:
                     new_prop = Property(**prop_params)
                     _properties.append(new_prop)
-                except (PropertyValidationError, ValidationError, TypeError) as e:
+                except PROPERTY_PARSE_ERRORS as e:
                     # PropertyValidationError covers every failure Property.__init__ itself
                     # raises; ValidationError covers validate_group_type_index's own DRF
                     # error, which Property.__init__ leaves unwrapped so it still reaches

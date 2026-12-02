@@ -3721,6 +3721,7 @@ email@example.org,
             ("delete_that_adds_reference", "delete", False, None),
             ("static_cohort_turned_dynamic", "reactivate_static", False, None),
             ("static_cohort_turned_dynamic_with_dynamic_cohort_leaf", "reactivate_static_dynamic_leaf", False, None),
+            ("static_cohort_turned_dynamic_by_a_multipart_put", "reactivate_static_multipart", False, None),
             ("restore", "restore", False, None),
             ("rename_resending_unchanged_criteria", "rename", False, 200),
             ("rename_resending_unchanged_legacy_groups", "rename_groups", False, 200),
@@ -3816,6 +3817,14 @@ email@example.org,
                 team=self.team, name="cohort A", is_static=True, filters=filters, created_by=self.user
             )
             response = self.client.patch(f"{cohorts_url}/{cohort_a.pk}", data={"is_static": False}, format="json")
+        elif save == "reactivate_static_multipart":
+            cohort_a = Cohort.objects.create(team=self.team, name="cohort A", is_static=True, created_by=self.user)
+            # DRF reads the is_static that this form leaves out as false.
+            response = self.client.put(
+                f"{cohorts_url}/{cohort_a.pk}",
+                data={"name": "cohort A", "filters": json.dumps(filters)},
+                format="multipart",
+            )
         elif save == "reactivate_static_dynamic_leaf":
             groups = [{"properties": [{"type": "dynamic-cohort", "key": "id", "value": private.pk}]}]
             cohort_a = Cohort.objects.create(
@@ -8945,7 +8954,13 @@ class TestCohortTypeIntegration(APIBaseTest):
             (
                 "rename_resending_the_same_criteria_regrouped",
                 "active",
-                {"name": "Renamed", "value": "@posthog.com", "regrouped": True},
+                {"name": "Renamed", "value": "@posthog.com", "regrouped": "AND"},
+                200,
+            ),
+            (
+                "rename_resending_the_same_criteria_in_an_or_group",
+                "active",
+                {"name": "Renamed", "value": "@posthog.com", "regrouped": "OR"},
                 200,
             ),
             (
@@ -8975,7 +8990,7 @@ class TestCohortTypeIntegration(APIBaseTest):
         if "value" in change:
             condition = {"type": "person", "key": "email", "operator": "icontains", "value": change["value"]}
             if change.get("regrouped"):
-                condition = {"type": "AND", "values": [condition]}
+                condition = {"type": change["regrouped"], "values": [condition]}
             payload["filters"] = {"properties": {"type": "AND", "values": [condition]}}
 
         response = self.client.patch(f"/api/projects/{self.team.id}/cohorts/{cohort_id}", payload, format="json")

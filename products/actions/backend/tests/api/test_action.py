@@ -24,11 +24,13 @@ from posthog.models.event import MAX_SELECTOR_LENGTH
 from posthog.models.organization import OrganizationMembership
 from posthog.test.warehouse_access import WAREHOUSE_ACCESS_CONTROL_FLAG, deny_warehouse_table_to_member
 
-from products.access_control.backend.facade.testing import create_access_control
+from products.access_control.backend.facade.contracts import PropertyAccessLevel
+from products.access_control.backend.facade.testing import create_access_control, create_property_access_control
 from products.actions.backend.models.action import Action
 from products.actions.backend.presentation.views.action import ActionSerializer, ActionStepJSONSerializer
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cohorts.backend.models.cohort import Cohort
+from products.event_definitions.backend.models import PropertyDefinition
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
@@ -1159,3 +1161,103 @@ class TestSelectorWarning(SimpleTestCase):
 
     def test_no_warning_without_selector(self) -> None:
         assert ActionStepJSONSerializer().get_selector_warning({}) is None
+
+
+class TestActionPropertyAccessControl(APIBaseTest):
+    SALARY = {"key": "salary", "type": "person", "value": 1, "operator": "exact"}
+    PLAN = {"key": "plan", "type": "person", "value": "pro", "operator": "exact"}
+
+    def setUp(self):
+        super().setUp()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        definition = PropertyDefinition.objects.create(
+            team=self.team, name="salary", property_type="String", type=PropertyDefinition.Type.PERSON
+        )
+        create_property_access_control(
+            team_id=self.team.pk, property_definition_id=definition.id, access_level=PropertyAccessLevel.NONE.value
+        )
+
+    @parameterized.expand(
+        [
+            ("hidden_person_property", [SALARY], 400),
+            ("sql_expression", [{"key": "1 = 1", "type": "hogql"}], 400),
+            ("readable_person_property", [PLAN], 201),
+        ]
+    )
+    def test_create_action_with_step_filters(self, _name, properties, expected):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/actions/",
+            {"name": "visits", "steps": [{"event": "$pageview", "properties": properties}]},
+            format="json",
+        )
+
+        assert response.status_code == expected, response.json()
+        if expected == 400:
+            assert response.json()["code"] == "restricted_property"
+
+    @parameterized.expand(
+        [
+            ("rename_keeping_the_steps", {"name": "renamed"}, 200),
+            ("resend_the_same_steps", {"steps": [{"event": "$pageview", "properties": [SALARY]}]}, 200),
+            (
+                "change_a_hidden_filter_value_from_one_to_true",
+                {"steps": [{"event": "$pageview", "properties": [{**SALARY, "value": True}]}]},
+                400,
+            ),
+            (
+                "editor_resends_the_steps_with_unused_matching_cleared",
+                {"name": "renamed", "steps": [{"event": "$pageview", "properties": [SALARY], "url_matching": None}]},
+                200,
+            ),
+            ("remove_the_hidden_property", {"steps": [{"event": "$pageview", "properties": [PLAN]}]}, 200),
+            (
+                "add_a_step_next_to_the_hidden_property",
+                {"steps": [{"event": "$pageview", "properties": [SALARY]}, {"event": "$identify"}]},
+                400,
+            ),
+        ]
+    )
+    def test_edit_action_that_already_uses_a_hidden_property(self, _name, data, expected):
+        action = Action.objects.create(
+            team=self.team, name="earners", steps_json=[{"event": "$pageview", "properties": [self.SALARY]}]
+        )
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/actions/{action.id}/", data, format="json")
+
+        assert response.status_code == expected, response.json()
+
+    def test_edit_clean_action_to_filter_on_a_cohort_with_hidden_criteria(self):
+        action = Action.objects.create(team=self.team, name="visits", steps_json=[{"event": "$pageview"}])
+        earners = Cohort.objects.create(
+            team=self.team,
+            name="earners",
+            filters={"properties": {"type": "AND", "values": [{"type": "AND", "values": [self.SALARY]}]}},
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/actions/{action.id}/",
+            {"steps": [{"event": "$pageview", "properties": [{"key": "id", "type": "cohort", "value": earners.pk}]}]},
+            format="json",
+        )
+
+        assert response.status_code == 400, response.json()
+        assert response.json()["code"] == "restricted_property"
+
+    def test_edit_clean_action_to_add_a_hidden_property(self):
+        action = Action.objects.create(team=self.team, name="visits", steps_json=[{"event": "$pageview"}])
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/actions/{action.id}/",
+            {"steps": [{"event": "$pageview", "properties": [self.SALARY]}]},
+            format="json",
+        )
+
+        assert response.status_code == 400, response.json()
+        assert "salary" in response.json()["detail"]
+        action.refresh_from_db()
+        assert action.steps_json == [{"event": "$pageview"}]

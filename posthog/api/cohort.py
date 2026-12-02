@@ -7,7 +7,7 @@ import uuid
 import hashlib
 import collections
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from typing import Annotated, Any, ClassVar, Literal, NoReturn, Optional, Union, cast
 
 from django.conf import settings
@@ -37,12 +37,13 @@ from posthog.schema import ActorsQuery, HogQLQuery, ProductKey
 
 from posthog.hogql import ast
 from posthog.hogql.compiler.bytecode import create_bytecode
-from posthog.hogql.constants import CSV_EXPORT_LIMIT, LimitContext
+from posthog.hogql.constants import CSV_EXPORT_LIMIT, FEATURE_FLAG_PROPERTY_PREFIX, LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.schema.flag_evaluations import FLAG_EVALUATIONS_COMPLETE_DAYS
 from posthog.hogql.errors import TableAccessDeniedError
 from posthog.hogql.printer import prepare_ast_for_printing
 from posthog.hogql.property import PERSON_METADATA_FIELDS, property_to_expr
+from posthog.hogql.restricted_properties import PERSON_PROPERTY_CONTAINERS, restricted_feature_flag_names
 from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.api.fields import LengthFirstListField
@@ -56,7 +57,9 @@ from posthog.api.services.flags_service import (
 )
 from posthog.api.shared import SearchMatchTypeSerializerMixin, SerializedPersonActorSerializer, UserBasicSerializer
 from posthog.api.utils import action, paging_params, parse_actor_property_filters, require_query_read_for_hogql_filters
+from posthog.clickhouse.events_json import UNPARSEABLE_PROPERTIES_KEY
 from posthog.clickhouse.query_tagging import Feature, tag_queries
+from posthog.constants import AUTOCAPTURE_EVENT
 from posthog.dataclasses import frozen
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
@@ -96,8 +99,9 @@ from posthog.models.activity_logging.activity_page import (
 from posthog.models.async_deletion import AsyncDeletion, DeletionType
 from posthog.models.flag_evaluations.sql import FLAG_EVALUATIONS_RETENTION_DAYS, FLAG_EVALUATIONS_SOURCE_EVENT
 from posthog.models.person.util import get_person_by_uuid, validate_person_uuids_exist
-from posthog.models.property.parse import expand_cohort_properties, parse_property_group_data
+from posthog.models.property.parse import PROPERTY_PARSE_ERRORS, expand_cohort_properties, parse_property_group_data
 from posthog.models.property.property import (
+    BEHAVIORAL_VALUE_ALIASES,
     SEMVER_OPERATORS,
     STRING_PREFIX_SUFFIX_OPERATORS,
     BehavioralPropertyType,
@@ -115,7 +119,15 @@ from posthog.storage.team_metadata_cache import load_cached_flag_settings
 from posthog.taxonomy.hidden_events import EVENTS_HIDDEN_IN_QUERY_BUILDERS, HIDDEN_EVENT_REASON
 from posthog.utils import format_query_params_absolute_url, safe_int, str_to_bool
 
+from products.access_control.backend.facade.api import (
+    get_restricted_properties_with_group_type_index_for_team,
+    property_key_overlaps_restriction,
+    split_restricted_property_names,
+)
+from products.access_control.backend.facade.contracts import RestrictedPropertyNames
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.actions.backend.facade.api import get_actions
+from products.actions.backend.facade.contracts import ActionStep
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -131,6 +143,7 @@ from products.cohorts.backend.cohort_enablement import (
     turn_realtime_on,
     turn_realtime_on_for_included_cohorts,
 )
+from products.cohorts.backend.facade.api import get_dynamic_cohort_criteria, legacy_groups_criteria
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
 from products.cohorts.backend.models.cohort import (
     COHORT_REALTIME_SWITCH_FIELDS,
@@ -594,7 +607,15 @@ def _single_value_operator_value(operator: str | None, value: Any) -> Any:
 
 
 _COMPUTED_FILTER_KEYS = frozenset({"bytecode", "bytecode_error", "conditionHash"})
+# The property types that name another cohort.
+COHORT_FILTER_TYPES = frozenset({"cohort", "static-cohort", "precalculated-cohort", "dynamic-cohort"})
 _FALSE_MEANS_ABSENT_KEYS = frozenset({"negation", "filterTestAccounts"})
+# Behavioral types whose window behavioral_date_range reads, where explicit_datetime replaces time_value and time_interval.
+_WINDOWED_BEHAVIORAL_VALUES = frozenset(
+    {"performed_event", "performed_event_first_time", "performed_event_multiple", "performed_event_sequence"}
+)
+# A minute window has no entry, because batch calculation and realtime read "m" differently.
+_EXPLICIT_DATETIME_UNITS = {"hour": "h", "day": "d", "week": "w", "month": "m", "year": "y"}
 
 
 def _canonical_criteria(node: Any) -> Any:
@@ -616,14 +637,29 @@ def _canonical_criteria(node: Any) -> Any:
         for key, value in node.items()
         if key not in _COMPUTED_FILTER_KEYS and not (key in _FALSE_MEANS_ABSENT_KEYS and value is False)
     }
-    values = canonical.get("values")
+    # Legacy rows store a cohort reference's ID as a string. Validation turns an incoming one into an integer.
     if (
-        canonical.get("type") in ("AND", "OR")
-        and isinstance(values, list)
-        and len(values) == 1
-        and isinstance(values[0], dict)
-        and values[0].get("type") in ("AND", "OR")
+        canonical.get("type") in COHORT_FILTER_TYPES
+        and isinstance(value := canonical.get("value"), str)
+        and value.isdigit()
     ):
+        canonical["value"] = int(value)
+    # The editor adds the explicit_datetime that a behavioral criterion's time_value and time_interval already imply.
+    time_value, time_interval = canonical.get("time_value"), canonical.get("time_interval")
+    unit = _EXPLICIT_DATETIME_UNITS.get(time_interval) if isinstance(time_interval, str) else None
+    if (
+        canonical.get("type") == "behavioral"
+        and BEHAVIORAL_VALUE_ALIASES.get(str(canonical.get("value")), canonical.get("value"))
+        in _WINDOWED_BEHAVIORAL_VALUES
+        and "explicit_datetime_to" not in canonical
+        and time_value
+        and unit is not None
+        and canonical.get("explicit_datetime") == f"-{time_value}{unit}"
+    ):
+        del canonical["explicit_datetime"]
+    values = canonical.get("values")
+    # A group with one child matches what the child matches, whatever the group's operator.
+    if canonical.get("type") in ("AND", "OR") and isinstance(values, list) and len(values) == 1:
         return values[0]
     return canonical
 
@@ -631,6 +667,11 @@ def _canonical_criteria(node: Any) -> Any:
 def _criteria_key(filters: Any) -> str:
     # JSON keeps 1 and 1.0 apart, which Python equality does not, and they compile to different criteria.
     return json.dumps(_canonical_criteria(filters), sort_keys=True, default=str)
+
+
+def _same_criteria(incoming: Any, stored: Any) -> bool:
+    """Whether saving `incoming` over the stored filters leaves the criteria unchanged."""
+    return _criteria_key(incoming) == _criteria_key(_coerce_stored_filter_values(stored))
 
 
 def _criteria_edit_queues_behavioral_run(cohort: Cohort, previous_filters: Any) -> bool:
@@ -688,7 +729,7 @@ def _save_keeps_realtime_criteria(cohort: Cohort, filters: Any, will_be_static: 
         cohort.cohort_type == CohortType.REALTIME
         and not cohort.is_static
         and not will_be_static
-        and _criteria_key(filters) == _criteria_key(_coerce_stored_filter_values(cohort.filters))
+        and _same_criteria(filters, cohort.filters)
     )
 
 
@@ -1195,6 +1236,30 @@ def _is_empty_filters(filters: object) -> bool:
     return isinstance(properties, dict) and isinstance(properties.get("values", []), list)
 
 
+def _has_unparseable_criterion(data: object) -> bool:
+    """Whether `data` holds a criterion that parsing drops.
+
+    parse_property_group_data skips a criterion it can't turn into a Property, but realtime cohorts compile
+    the raw criterion, so a check that reads only the parsed criteria would miss what it reads.
+    """
+    if isinstance(data, list):
+        return any(_has_unparseable_criterion(item) for item in data)
+    # An empty dict is the empty filter that static cohorts store.
+    if not isinstance(data, dict) or not data:
+        return False
+    if str(data.get("type", "")).upper() in ("AND", "OR") and "values" in data:
+        return _has_unparseable_criterion(data["values"])
+    try:
+        Property(**data)
+    except PROPERTY_PARSE_ERRORS:
+        return True
+    return data.get("type") == "behavioral" and _has_unparseable_criterion(data.get("event_filters"))
+
+
+def _filters_have_unparseable_criterion(filters: object) -> bool:
+    return isinstance(filters, dict) and _has_unparseable_criterion(filters.get("properties"))
+
+
 def _flat_properties(filters: object) -> list[Property]:
     # A static cohort saved before validate_filters checked the shape of empty filters can store any JSON.
     if not isinstance(filters, dict) or not cohort_filters_have_values(filters):
@@ -1202,13 +1267,26 @@ def _flat_properties(filters: object) -> list[Property]:
     return parse_property_group_data(filters["properties"]).flat
 
 
-def _hidden_event_references(properties: Iterable[Property]) -> Iterator[tuple[str, Property]]:
+@frozen
+class _BehavioralEventReference:
+    """An event or action that a behavioral criterion names, in its main step or its sequence step."""
+
+    event_type: str | None
+    event: Any
+    criterion: Property
+
+
+def _behavioral_event_references(properties: Iterable[Property]) -> Iterator[_BehavioralEventReference]:
     for prop in properties:
-        if prop.type != "behavioral":
-            continue
-        for event_type, event in ((prop.event_type, prop.key), (prop.seq_event_type, prop.seq_event)):
-            if event_type == "events" and event in EVENTS_HIDDEN_IN_QUERY_BUILDERS:
-                yield str(event), prop
+        if prop.type == "behavioral":
+            yield _BehavioralEventReference(event_type=prop.event_type, event=prop.key, criterion=prop)
+            yield _BehavioralEventReference(event_type=prop.seq_event_type, event=prop.seq_event, criterion=prop)
+
+
+def _hidden_event_references(properties: Iterable[Property]) -> Iterator[tuple[str, Property]]:
+    for reference in _behavioral_event_references(properties):
+        if reference.event_type == "events" and reference.event in EVENTS_HIDDEN_IN_QUERY_BUILDERS:
+            yield str(reference.event), reference.criterion
 
 
 # products/cohorts/frontend/criteria/flagCallCriterionProblem.ts copies the type, window and filter rules for the
@@ -1378,6 +1456,320 @@ def _added_unsupported_hidden_event_reference(
     if _another_criterions_sql_expression_blocks_swap(new_candidates, team):
         reason = _FLAG_CALL_SQL_EXPRESSION_REASON
     return HiddenEventRefusal(event=FLAG_EVALUATIONS_SOURCE_EVENT, reason=reason)
+
+
+# Filter types whose reads the check can map to property names, or that read no restrictable property.
+_CHECKED_FILTER_TYPES = frozenset({"person", "group", "event", "element", "behavioral", "person_metadata"}) | (
+    COHORT_FILTER_TYPES
+)
+
+
+def _expanded_properties(properties: Iterable[Property]) -> Iterator[Property]:
+    """Each property, followed by the event filters of each behavioral criterion, at any depth."""
+    for prop in properties:
+        yield prop
+        if prop.type == "behavioral" and prop.event_filters:
+            yield from _expanded_properties(parse_property_group_data(prop.event_filters).flat)
+
+
+def _restricted_event_property_names(restricted: RestrictedPropertyNames) -> set[str]:
+    # An event's $set and $set_once hold person properties.
+    names = set(restricted.event) | {
+        f"{container}.{name}" for container in PERSON_PROPERTY_CONTAINERS for name in restricted.person
+    }
+    # A $groupidentify event's $group_set holds group properties. The key does not name the group type.
+    # A restriction on any group type therefore counts.
+    names |= {f"$group_set.{name}" for name in restricted.group_property_names(None)}
+    # Native event JSON derives $active_feature_flags from the $feature_flags map.
+    if "$feature_flags" in restricted.event:
+        names.add("$active_feature_flags")
+    # An event's $feature_flags map holds the value of each $feature/<key> property under <key>.
+    # $active_feature_flags lists the keys of the flags that are on.
+    if flags := restricted_feature_flag_names(restricted.event):
+        names |= {f"$feature_flags.{flag}" for flag in flags} | {"$active_feature_flags"}
+    # Native event JSON stores the raw text of properties it could not parse under this key.
+    if restricted.event or restricted.person or restricted.group_property_names(None):
+        names.add(UNPARSEABLE_PROPERTIES_KEY)
+    return names
+
+
+def _unreadable_property_keys(properties: Iterable[Property], restricted: RestrictedPropertyNames) -> set[str]:
+    """Keys of the person, group, and event property filters in `properties` that a member with `restricted` cannot read."""
+    event_names = _restricted_event_property_names(restricted)
+    decoded_event_names = event_names | {re.sub("%2e", ".", name, flags=re.IGNORECASE) for name in event_names}
+    keys: set[str] = set()
+    for prop in _expanded_properties(properties):
+        if prop.type == "person":
+            names: Collection[str] = restricted.person
+        elif prop.type == "group":
+            names = restricted.group_property_names(prop.group_type_index)
+        elif prop.type == "element":
+            # Element filters read the element chain that autocapture events carry, and text also reads $el_text.
+            sources = ["$elements_chain", "$elements"] + (["$el_text"] if prop.key in ("text", "$el_text") else [])
+            if any(property_key_overlaps_restriction(source, event_names) for source in sources):
+                keys.add(str(prop.key))
+            continue
+        elif prop.type == "event":
+            key = str(prop.key)
+            # Native event JSON derives each $feature/<key> property from the $feature_flags map.
+            if key.startswith(FEATURE_FLAG_PROPERTY_PREFIX) and "$feature_flags" in restricted.event:
+                keys.add(key)
+                continue
+            # Native event JSON spells a dot inside a key as %2E. Both spellings read the same value.
+            decoded = re.sub("%2e", ".", key, flags=re.IGNORECASE)
+            if any(property_key_overlaps_restriction(spelling, decoded_event_names) for spelling in {key, decoded}):
+                keys.add(key)
+            continue
+        else:
+            continue
+        if property_key_overlaps_restriction(str(prop.key), names):
+            keys.add(str(prop.key))
+    return keys
+
+
+def _reads_unnamed_properties(prop: Property) -> bool:
+    # An empty key reads the whole properties object. A $virt_ key compiles to reads of other properties.
+    key = str(prop.key)
+    return prop.type in ("person", "group", "event") and (key == "" or key.startswith("$virt_"))
+
+
+def _uses_unchecked_filter(properties: Iterable[Property]) -> bool:
+    """Whether `properties` hold a filter that can read any property, such as a SQL expression."""
+    return any(
+        prop.type not in _CHECKED_FILTER_TYPES or _reads_unnamed_properties(prop)
+        for prop in _expanded_properties(properties)
+    )
+
+
+@frozen
+class _ReferencedDefinition:
+    """A cohort or action that cohort criteria reach, with the criteria it adds."""
+
+    resource: Literal["cohort", "action"]
+    pk: int
+    name: str | None
+    team_id: int
+    created_by_id: int | None
+    properties: list[Property]
+    unparseable: bool = False
+
+    def label(self, *, can_view: bool) -> str:
+        kind = self.resource.capitalize()
+        return f"{kind} '{self.name}' (ID {self.pk})" if can_view and self.name else f"{kind} with ID {self.pk}"
+
+
+def _action_step_properties(steps: Iterable[ActionStep]) -> list[Property]:
+    step_properties: list[Property] = []
+    for step in steps:
+        if step.properties:
+            step_properties.extend(parse_property_group_data(step.properties).flat)
+        # A step's URL condition reads the $current_url event property.
+        if step.url:
+            step_properties.append(Property(key="$current_url", type="event", value=step.url))
+        # On an autocapture step, the element conditions read the element chain, as element filters do.
+        # A step for any other event ignores them.
+        if step.event == AUTOCAPTURE_EVENT:
+            for element_key in ("text", "href", "selector", "tag_name"):
+                if (element_value := getattr(step, element_key)) is not None:
+                    step_properties.append(Property(key=element_key, type="element", value=element_value))
+    return step_properties
+
+
+def _referenced_criteria(properties: list[Property], team: Team) -> Iterator[_ReferencedDefinition]:
+    """Each action and dynamic cohort that `properties` uses, at any depth.
+
+    A cohort's criteria can match actions, and an action's steps can filter on cohorts, so both are walked together.
+    """
+    checked_cohorts: set[int] = set()
+    checked_actions: set[int] = set()
+    pending = list(properties)
+    while pending:
+        # A cohort stored before event filters were validated can name another cohort or an action inside them.
+        current, pending = list(_expanded_properties(pending)), []
+        cohort_ids = {
+            cohort_id
+            for prop in current
+            if prop.type in COHORT_FILTER_TYPES and (cohort_id := safe_int(prop.value)) is not None
+        } - checked_cohorts
+        checked_cohorts |= cohort_ids
+        # A delete request can carry criteria that include a deleted cohort. The check therefore covers deleted cohorts.
+        # A static cohort's members are a stored list. Its criteria never run again.
+        for included in get_dynamic_cohort_criteria(project_id=team.project_id, cohort_ids=cohort_ids):
+            cohort_properties = parse_property_group_data(included.properties).flat
+            pending.extend(cohort_properties)
+            yield _ReferencedDefinition(
+                resource="cohort",
+                pk=included.id,
+                name=included.name,
+                team_id=included.team_id,
+                created_by_id=included.created_by_id,
+                properties=cohort_properties,
+                unparseable=_filters_have_unparseable_criterion(included.filters),
+            )
+        action_ids = {
+            action_id
+            for reference in _behavioral_event_references(current)
+            if reference.event_type == "actions" and (action_id := safe_int(reference.event)) is not None
+        } - checked_actions
+        checked_actions |= action_ids
+        if action_ids:
+            for matched_action in get_actions(action_ids=action_ids, project_id=team.project_id):
+                step_properties = _action_step_properties(matched_action.steps)
+                pending.extend(step_properties)
+                yield _ReferencedDefinition(
+                    resource="action",
+                    pk=matched_action.id,
+                    name=matched_action.name,
+                    team_id=matched_action.team_id,
+                    created_by_id=matched_action.created_by_id,
+                    properties=step_properties,
+                    unparseable=_has_unparseable_criterion([step.properties for step in matched_action.steps]),
+                )
+
+
+def _own_criteria_refusal(
+    candidate: list[Property], stored_filters: object, restricted: RestrictedPropertyNames
+) -> str | None:
+    own_keys = _unreadable_property_keys(candidate, restricted)
+    if own_keys:
+        keys = ", ".join(sorted(own_keys))
+        if _unreadable_property_keys(_flat_properties(stored_filters), restricted):
+            return (
+                f"This cohort's criteria use properties you don't have access to ({keys}). "
+                "Ask someone with access to change its criteria."
+            )
+        return (
+            f"You don't have access to these properties, so cohort criteria can't use them: {keys}. "
+            "Remove them, or ask someone with access to add them."
+        )
+    if _uses_unchecked_filter(candidate):
+        return (
+            "Some properties are hidden from you, so cohort criteria can't use SQL expression filters or other "
+            "filters that can read any property. Remove that filter, or ask someone with access to add it."
+        )
+    return None
+
+
+def _referenced_criteria_refusal(
+    definition: _ReferencedDefinition,
+    restricted: RestrictedPropertyNames,
+    user: User,
+    can_read_resource: Callable[[str], bool],
+) -> str | None:
+    keys = _unreadable_property_keys(definition.properties, restricted)
+    if not keys and not definition.unparseable and not _uses_unchecked_filter(definition.properties):
+        return None
+    # The message names the definition and its properties only to a member who can view it.
+    can_view = can_read_resource(definition.resource) and authorization.check(
+        resource=Resource(
+            type=ResourceType(definition.resource),
+            id=str(definition.pk),
+            project_id=definition.team_id,
+            created_by_id=definition.created_by_id,
+        ),
+        action=Action.VIEW,
+        subject=Subject(user_id=user.pk),
+    )
+    if not can_view:
+        what = "a filter you don't have access to"
+    elif keys:
+        what = f"properties you don't have access to ({', '.join(sorted(keys))})"
+    elif definition.unparseable:
+        what = "a criterion that can't be checked for hidden properties"
+    else:
+        what = "a filter that can read any property, such as a SQL expression"
+    label = definition.label(can_view=can_view)
+    return f"{label} uses {what}, so this cohort can't use it. Remove that criterion, or ask someone with access to add it."
+
+
+def action_steps_refusal(
+    steps: Iterable[ActionStep],
+    *,
+    team: Team,
+    user: object,
+    can_read_resource: Callable[[str], bool] = lambda _resource: True,
+) -> str | None:
+    """Why `user` can't save these action steps, or None when they can read every property the steps reach.
+
+    A cohort that matches the action calculates it with no user, so a hidden property in a step would show
+    in the cohort's members. The function also refuses unchanged steps, so a caller that allows an unchanged
+    resave must skip the call.
+    """
+    restricted = _restricted_property_names(user, team)
+    if restricted is None:
+        return None
+    steps = list(steps)
+    properties = _action_step_properties(steps)
+    if keys := _unreadable_property_keys(properties, restricted):
+        return (
+            f"You don't have access to these properties, so action steps can't use them: {', '.join(sorted(keys))}. "
+            "Remove them, or ask someone with access to add them."
+        )
+    if _uses_unchecked_filter(properties):
+        return (
+            "Some properties are hidden from you, so action steps can't use SQL expression filters or other "
+            "filters that can read any property. Remove that filter, or ask someone with access to add it."
+        )
+    if _has_unparseable_criterion([step.properties for step in steps]):
+        return (
+            "Some properties are hidden from you, so action steps can't include a filter that can't be "
+            "checked for them. Fix or remove that filter, or ask someone with access to add it."
+        )
+    for definition in _referenced_criteria(properties, team):
+        if refusal := _referenced_criteria_refusal(definition, restricted, cast(User, user), can_read_resource):
+            return refusal
+    return None
+
+
+QUERY_COHORT_REFUSAL = (
+    "Some properties are hidden from you, so you can't create or restore a cohort built from a query. "
+    "Ask someone with access to do it."
+)
+
+
+def restricts_any_property(user: object, team: Team) -> bool:
+    """Whether property access control hides any property from `user` in `team`."""
+    return _restricted_property_names(user, team) is not None
+
+
+def _restricted_property_names(user: object, team: Team) -> RestrictedPropertyNames | None:
+    """The property names `user` cannot read, or None when nothing is hidden from them."""
+    if user is None or not getattr(user, "is_authenticated", False):
+        return None
+    restrictions = get_restricted_properties_with_group_type_index_for_team(user=cast(User, user), team_id=team.pk)
+    return split_restricted_property_names(restrictions) if restrictions else None
+
+
+def unreadable_criteria_refusal(
+    filters: object,
+    *,
+    stored_filters: object,
+    team: Team,
+    user: object,
+    can_read_resource: Callable[[str], bool] = lambda _resource: True,
+) -> str | None:
+    """Why `user` can't save these cohort filters, or None when they can read every property the filters reach.
+
+    The check covers the dynamic cohorts and actions the filters reach, at any depth. `stored_filters` changes only
+    the refusal message. The function also refuses unchanged criteria, so a caller that allows an unchanged resave
+    must skip the call.
+    A refusal names a referenced cohort or action only when `can_read_resource` allows the caller's token to read it.
+    """
+    restricted = _restricted_property_names(user, team)
+    if restricted is None:
+        return None
+    candidate = _flat_properties(filters)
+    if refusal := _own_criteria_refusal(candidate, stored_filters, restricted):
+        return refusal
+    if _filters_have_unparseable_criterion(filters):
+        return (
+            "Some properties are hidden from you, so cohort criteria can't include a criterion that can't be "
+            "checked for them. Fix or remove that criterion, or ask someone with access to add it."
+        )
+    for definition in _referenced_criteria(candidate, team):
+        if refusal := _referenced_criteria_refusal(definition, restricted, cast(User, user), can_read_resource):
+            return refusal
+    return None
 
 
 def _team_from_serializer_context(context: dict[str, Any]) -> Optional[Team]:
@@ -2329,7 +2721,8 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         if not (restoring or reactivating or "filters" in attrs or "groups" in attrs):
             return
         # Static criteria run once, when the cohort is created. The editor resends them on every save.
-        if instance is not None and self._cohort_will_be_static():
+        # DRF reads an is_static that a form leaves out as false, so a save that makes the cohort dynamic is checked.
+        if instance is not None and not reactivating and self._cohort_will_be_static():
             return
 
         team = _team_from_serializer_context(self.context)
@@ -2397,6 +2790,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         if parsed_csv is not None:
             attrs["_parsed_csv"] = parsed_csv
         self._validate_cohort_references(attrs)
+        self._validate_readable_properties(attrs)
         self._validate_warehouse_access(attrs)
         self._validate_no_new_hidden_event_criteria(attrs)
 
@@ -2409,6 +2803,74 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
                 self._validate_feature_flag_constraints(effective_filters, cohort_will_be_static=False)
 
         return attrs
+
+    def _validate_readable_properties(self, attrs: dict) -> None:
+        """Refuse criteria that filter on a person, group, or event property the member cannot read.
+
+        A member who can't read a property could otherwise list the persons whose hidden value matches.
+        The check covers the dynamic cohorts and actions the criteria reach, at any depth. A member can
+        still save criteria that already use such a property when the save leaves them unchanged, which
+        keeps a rename working. A member can also remove every such property. Any other change to those criteria is
+        refused. A SQL expression filter can read any property, so a member with any restriction can't
+        add one.
+        """
+        instance = self.instance
+        # Flipping a static cohort to dynamic, or restoring a deleted cohort, activates its saved definition.
+        reactivating = self._reactivates_static_cohort(attrs) or (
+            instance is not None and instance.deleted and attrs.get("deleted") is False
+        )
+        # A query can read any property, and the cohort it fills runs it with no user.
+        user = getattr(self.context.get("request"), "user", None)
+        team = _team_from_serializer_context(self.context)
+        new_query = attrs.get("query")
+        # A delete stores the query it sends, so a later restore would run it.
+        changes_query = bool(new_query) and (instance is None or new_query != instance.query)
+        # Restoring a cohort, or making it dynamic, can run its stored query again.
+        reruns_query = reactivating and bool(new_query or (instance is not None and instance.query))
+        if new_query and team is not None and restricts_any_property(user, team):
+            if changes_query or reruns_query:
+                raise ValidationError(detail=QUERY_COHORT_REFUSAL, code="restricted_property")
+            # update() refills a static cohort from any query a save sends. The editor resends the stored query on
+            # every save, so dropping it keeps a rename working without running the query again.
+            attrs.pop("query")
+        elif reruns_query and team is not None and restricts_any_property(user, team):
+            raise ValidationError(detail=QUERY_COHORT_REFUSAL, code="restricted_property")
+        # A delete that sends new criteria still writes them. A later restore calculates them.
+        if not (reactivating or "filters" in attrs or "groups" in attrs):
+            return
+        # Static criteria run once, when the cohort is created. The editor resends them on every save.
+        # DRF reads an is_static that a form leaves out as false, so a save that makes the cohort dynamic is checked.
+        if instance is not None and not reactivating and self._cohort_will_be_static():
+            return
+
+        candidate_filters = self._filters_that_run(attrs)
+        if not _flat_properties(candidate_filters) and not _filters_have_unparseable_criterion(candidate_filters):
+            return
+        # Passing no attrs reads the stored definition.
+        stored_filters = self._filters_that_run({})
+        if not reactivating and stored_filters is not None and _same_criteria(candidate_filters, stored_filters):
+            return
+
+        if team is None:
+            return
+        refusal = unreadable_criteria_refusal(
+            candidate_filters,
+            stored_filters=stored_filters,
+            team=team,
+            user=user,
+            can_read_resource=lambda resource: _token_can_read(self.context["request"], resource),
+        )
+        if refusal:
+            raise ValidationError(detail=refusal, code="restricted_property")
+
+    def _filters_that_run(self, attrs: dict) -> dict | None:
+        filters = self._effective_filters_after_update(attrs)
+        if filters is not None:
+            return filters
+        groups = attrs.get("groups", self.instance.groups if self.instance else None)
+        if not groups:
+            return None
+        return {"properties": legacy_groups_criteria(groups).properties}
 
     def _parse_csv_upload(self, attrs: dict) -> ParsedCsvIds | None:
         # Runs in validate() so that every CSV rejection, the size and row limits included, happens before
@@ -2648,8 +3110,8 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         request = self.context["request"]
         previous_filters = cohort.filters
         existing_has_criteria = cohort_filters_have_values(cohort.filters)
-        filters_changed = "filters" in validated_data and _criteria_key(validated_data.get("filters")) != _criteria_key(
-            _coerce_stored_filter_values(cohort.filters)
+        filters_changed = "filters" in validated_data and not _same_criteria(
+            validated_data.get("filters"), cohort.filters
         )
 
         parsed_csv = validated_data.pop("_parsed_csv", None)
