@@ -138,6 +138,37 @@ mod tests {
     }
 
     #[test]
+    fn scrubs_credentials_inside_escaped_json_fields() {
+        let buffer = Buffer::default();
+        let layer = tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(ScrubbingMakeWriter::new(buffer.clone()))
+            .json();
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, || {
+            let request_body = r#"{"authorization":"Bearer abcdefghijklmnopqrstuvwxyz"}"#;
+            tracing::warn!(request_body, "flags request");
+            let url = r#"https://user:pa"ss@example.com/a"#;
+            tracing::warn!(url, "fetch failed");
+            let url = r#"https://user:12"ab@example.com/a"#;
+            tracing::warn!(url, "fetch failed");
+        });
+        let output = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        let fields: Vec<serde_json::Value> = output
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).expect(line)["fields"].clone()
+            })
+            .collect();
+        assert_eq!(
+            fields[0]["request_body"], r#"{"authorization":"[REDACTED]"}"#,
+            "{output}"
+        );
+        assert_eq!(fields[1]["url"], "https://example.com/a", "{output}");
+        assert_eq!(fields[2]["url"], "https://example.com/a", "{output}");
+    }
+
+    #[test]
     fn scrubs_the_valid_text_around_an_invalid_byte() {
         let buffer = Buffer::default();
         let mut writer = ScrubbingMakeWriter::new(buffer.clone()).make_writer();
