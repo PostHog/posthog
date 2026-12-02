@@ -6,6 +6,7 @@ import type { ReplayObservationApi } from '../generated/api.schemas'
 import { configFromSnapshot } from '../replay_scanners/types'
 import { citedTextToPlainText, msToTimestamp } from '../utils/citations'
 import {
+    type ModelOutput,
     VERDICT_LABEL,
     confidenceLevel,
     isSummaryObservation,
@@ -38,7 +39,7 @@ function truncate(text: string | null, maxChars: number): string | null {
     return `${text.slice(0, highSurrogate ? maxChars - 1 : maxChars).trimEnd()}…`
 }
 
-function summaryLines(observation: ReplayObservationApi, output: Record<string, unknown>): string[] {
+function summaryLines(observation: ReplayObservationApi, output: ModelOutput): string[] {
     const lines: string[] = []
     const title = readTitle(observation)
     const summary = readSummary(observation)
@@ -58,7 +59,7 @@ function summaryLines(observation: ReplayObservationApi, output: Record<string, 
     return lines
 }
 
-function verdictLines(observation: ReplayObservationApi, output: Record<string, unknown>): string[] {
+function verdictLines(observation: ReplayObservationApi, output: ModelOutput): string[] {
     const lines: string[] = []
     const verdict = readVerdict(observation)
     if (verdict) {
@@ -80,8 +81,7 @@ function verdictLines(observation: ReplayObservationApi, output: Record<string, 
     return lines
 }
 
-function resultLines(observation: ReplayObservationApi): string[] {
-    const output = readModelOutput(observation) ?? {}
+function resultLines(observation: ReplayObservationApi, output: ModelOutput): string[] {
     return isSummaryObservation(observation) ? summaryLines(observation, output) : verdictLines(observation, output)
 }
 
@@ -95,7 +95,7 @@ export function buildObservationContext(observation: ReplayObservationApi): stri
         MAX_QUESTION_CHARS
     )
     const confidence = readConfidence(observation)
-    const lines = resultLines(observation)
+    const lines = resultLines(observation, output)
     const result = lines.length > 0 ? lines.join('\n').trim() : JSON.stringify(output, null, 2)
     const scan = [`Scanner: ${scannerLabel(observation)}`, ...(question ? [`Question: ${question}`] : []), '', result]
 

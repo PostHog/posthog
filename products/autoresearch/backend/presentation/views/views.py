@@ -903,7 +903,8 @@ class AutoresearchTrainingRunViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewS
             400: OpenApiResponse(
                 description=(
                     "Recipe failed validation (feature_sql does not read from {anchors}, model_class missing, "
-                    "a non-object model_params), the run is not running, or its iteration budget is used."
+                    "a non-object model_params), the run is not running, its iteration budget is used, or "
+                    "baseline_of_model is not the current champion or another iteration is already the baseline."
                 )
             ),
         },
@@ -913,7 +914,8 @@ class AutoresearchTrainingRunViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewS
             "same number updates that iteration. A new iteration_number is refused once the run's "
             "iteration_budget is used. The recipe is validated server-side: feature_sql must be a read-only "
             "SELECT from {anchors} keyed on person_id, and model_class must be set. The class allowlist "
-            "applies only at completion, to a run that uploaded no bundle."
+            "applies only at completion, to a run that uploaded no bundle. baseline_of_model marks the one "
+            "iteration that refits the current champion's recipe on this run's data."
         ),
     )
     @action(detail=True, methods=["post"], url_path="iterations")
@@ -1017,6 +1019,9 @@ class AutoresearchTrainingRunViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewS
                 reader_summary=data.get("reader_summary"),
                 headline=data.get("headline"),
                 next_steps=data.get("next_steps"),
+                verdict=data.get("verdict"),
+                verdict_reason=data.get("verdict_reason"),
+                verdict_next_run_in_days=data.get("verdict_next_run_in_days"),
             )
         except TrainingRunNotFound:
             raise NotFound("Training run not found.")

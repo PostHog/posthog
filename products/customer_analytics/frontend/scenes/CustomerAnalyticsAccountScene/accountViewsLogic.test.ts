@@ -6,6 +6,9 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 
 import { initKeaTests } from '~/test/init'
 
+import { connectionSelectorLogic } from 'products/data_warehouse/frontend/shared/logics/connectionSelectorLogic'
+import type { ExternalDataSourceConnectionOptionApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
+
 import { AccountsEvents } from '../../components/Accounts/constants'
 import {
     accountViewsCreate,
@@ -373,34 +376,53 @@ describe('accountViewsLogic tracking', () => {
         expect(logic.values.config?.pinned_properties).toEqual([])
     })
 
-    it('saves an SQL query tile config and reports only its length', async () => {
-        let sqlView: AccountViewApi = {
-            ...view,
-            content: createAccountViewContent([{ nodeId: 'sql', kind: 'sql_query', span: 12 }, ...components]),
-        }
-        jest.mocked(accountViewsList).mockResolvedValue([sqlView])
-        mockUpdate.mockImplementation(async (_, __, patch) => {
-            sqlView = { ...sqlView, content: patch.content ?? sqlView.content, version: 2 }
-            return sqlView
-        })
-        await expectLogic(logic, () => logic.actions.loadViews()).toFinishAllListeners()
-        const query = 'select * from invented_table where org_id = {account_external_id}'
-        await expectLogic(logic, () => {
-            logic.actions.openTileEditor(view.id, 'sql', 'Engagements', {
-                kind: 'sql_query',
-                config: {},
-                accountId: 'account-one',
+    it.each([
+        { connectionEngine: 'posthog_warehouse', connectionId: undefined },
+        { connectionEngine: 'clickhouse', connectionId: '11111111-1111-4111-8111-111111111111' },
+    ])(
+        'saves an SQL widget using $connectionEngine and reports only safe metadata',
+        async ({ connectionEngine, connectionId }) => {
+            let sqlView: AccountViewApi = {
+                ...view,
+                content: createAccountViewContent([{ nodeId: 'sql', kind: 'sql_query', span: 12 }, ...components]),
+            }
+            jest.mocked(accountViewsList).mockResolvedValue([sqlView])
+            mockUpdate.mockImplementation(async (_, __, patch) => {
+                sqlView = { ...sqlView, content: patch.content ?? sqlView.content, version: 2 }
+                return sqlView
             })
-            logic.actions.setTileEditorConfig({ query })
-        }).toFinishAllListeners()
-        await expectLogic(logic, () => logic.actions.saveTileEditor()).toFinishAllListeners()
-        expect(parseAccountViewContent(logic.values.views[0].content).map(({ config }) => config)).toEqual([
-            { query },
-            ...components.map(({ config }) => config),
-        ])
-        expect(capture).toHaveBeenCalledWith(AccountsEvents.SqlQueryTileConfigured, { query_length: query.length })
-        expect(JSON.stringify(capture.mock.calls)).not.toContain('invented_table')
-    })
+            await expectLogic(logic, () => logic.actions.loadViews()).toFinishAllListeners()
+            connectionSelectorLogic.mount()
+            connectionSelectorLogic.actions.loadConnectionOptionsSuccess([
+                {
+                    id: '11111111-1111-4111-8111-111111111111',
+                    engine: 'clickhouse',
+                    supports_hogql: true,
+                } as ExternalDataSourceConnectionOptionApi,
+            ])
+            const query = 'select * from invented_table where org_id = {account_external_id}'
+            const config = { query, ...(connectionId ? { connectionId } : {}) }
+            await expectLogic(logic, () => {
+                logic.actions.openTileEditor(view.id, 'sql', 'Engagements', {
+                    kind: 'sql_query',
+                    config: {},
+                    accountId: 'account-one',
+                })
+                logic.actions.setTileEditorConfig(config)
+            }).toFinishAllListeners()
+            await expectLogic(logic, () => logic.actions.saveTileEditor()).toFinishAllListeners()
+            expect(parseAccountViewContent(logic.values.views[0].content).map(({ config }) => config)).toEqual([
+                config,
+                ...components.map(({ config }) => config),
+            ])
+            expect(capture).toHaveBeenCalledWith(AccountsEvents.SqlQueryTileConfigured, {
+                query_length: query.length,
+                connection_engine: connectionEngine,
+            })
+            expect(JSON.stringify(capture.mock.calls)).not.toContain('invented_table')
+            expect(JSON.stringify(capture.mock.calls)).not.toContain('11111111-1111-4111-8111-111111111111')
+        }
+    )
 
     it('clears the SQL error once the query becomes valid', async () => {
         await expectLogic(logic, () => {

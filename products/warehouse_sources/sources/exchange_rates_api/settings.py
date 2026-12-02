@@ -16,7 +16,7 @@ class ExchangeRatesApiEndpointConfig:
     # currencies.
     primary_keys: list[str]
     incremental_fields: list[IncrementalField] = field(default_factory=list)
-    # Only set on the `timeseries` endpoint, which exposes a genuine server-side `start_date` filter.
+    # Only set on `timeseries` and `historical`, which filter by date on the server.
     supports_incremental: bool = False
     # `date` is the rate's value date — historical rates never change, so it's a stable partition key.
     partition_keys: list[str] | None = None
@@ -64,6 +64,22 @@ EXCHANGE_RATES_API_ENDPOINTS: dict[str, ExchangeRatesApiEndpointConfig] = {
         # so leave it off by default to avoid surprising free-tier request usage.
         should_sync_default=False,
         description="Daily historical rates per currency over a date range (max 365 days per request, chunked). Supports incremental sync on the value date.",
+    ),
+    # /{YYYY-MM-DD} gives end-of-day rates for one past date. Unlike timeseries it is on every plan, so
+    # it is the way to build a rate history on the free and basic plans. One request per day, walked
+    # from the start date to yesterday. Each request is a server-side date filter, so it supports
+    # incremental sync on the value date.
+    "historical": ExchangeRatesApiEndpointConfig(
+        name="historical",
+        primary_keys=["base", "currency", "date"],
+        incremental_fields=[_DATE_INCREMENTAL_FIELD],
+        supports_incremental=True,
+        partition_keys=["date"],
+        partition_mode="datetime",
+        partition_format="month",
+        # Opt-in: every day costs one request, and the free plan allows only 100 requests a month.
+        should_sync_default=False,
+        description="End-of-day rates per currency for each past day, one request per day and at most 25 days per sync. Use incremental sync: a full refresh reads only the last 7 days. On the free plan, sync once a day or less.",
     ),
 }
 

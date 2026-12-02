@@ -1,7 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { BlurTargetView } from 'expo-blur'
 import { useIsFocused, useRouter } from 'expo-router'
-import * as WebBrowser from 'expo-web-browser'
 import { type ReactElement, useEffect, useRef, useState } from 'react'
 import { View, type ViewInstance } from 'react-native'
 import Animated, { useAnimatedScrollHandler, useSharedValue } from 'react-native-reanimated'
@@ -13,6 +12,7 @@ import { useDataMode } from '@/demo/demoMode'
 import type { ChatSheetEntry } from '@/features/chat/chatSheetEvents'
 import { track } from '@/lib/analytics'
 import { isReportId } from '@/lib/ids'
+import { openInAppBrowser } from '@/lib/inAppBrowser'
 import type { ReportPriority, ReportView } from '@/model/types'
 import {
     DISMISSAL_REASON_OPTIONS,
@@ -174,7 +174,7 @@ function ReportElsewhere({ reportId, link }: { reportId: string; link: ReportLin
     // An in-app browser, because Linking.openURL can hand an associated link straight back to this app.
     const openWeb = (): void => {
         if (webUrl) {
-            WebBrowser.openBrowserAsync(webUrl).catch(() => undefined)
+            openInAppBrowser(webUrl).catch(() => undefined)
         }
     }
     return (
@@ -318,7 +318,7 @@ function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElemen
     const followReportProject = (): boolean => followLinkProject(link?.projectId)
     const openReportOnWeb = (): void => {
         if (report.webUrl) {
-            WebBrowser.openBrowserAsync(report.webUrl).catch(() => undefined)
+            openInAppBrowser(report.webUrl).catch(() => undefined)
         }
     }
     const openTaskChat = (entry: TaskChatEntry): void => {

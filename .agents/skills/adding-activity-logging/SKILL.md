@@ -95,7 +95,6 @@ FIELD_EXCLUSIONS = {"Thing": ["bookkeeping_field"]}
 Product configs must use exactly `products/<name>/backend/activity_log_config.py`; other names and locations will not load by convention.
 For a core model, put the config beside it so it inherits the model's owners. If the ownership rule lists explicit files, add the config to its `match` list.
 Installed product apps discover their config automatically.
-If the product narrows its `backend:contract-check` inputs, add `backend/activity_log_config.py` to those inputs in the product's `turbo.json`.
 For a core model, add an import and a `MODULES` entry in `posthog/models/activity_logging/activity_log_config_registry.py`.
 The registry is intentionally unowned so the model team can register its config without a review from the activity-log owners.
 A config module holds no imports: `activity_log.py` merges it at `django.setup()`.
@@ -106,7 +105,7 @@ Shared scopes and scopes without clear model ownership keep their tuning in `act
 ## Step 8 - Describer (optional)
 
 `defaultDescriber` renders "X created / updated / deleted <name>".
-Write `products/<name>/frontend/activityDescriber.tsx` and register it in `frontend/src/lib/components/ActivityLog/describers.tsx` when the default text does not say what changed in the user's words.
+Write `products/<name>/frontend/activityDescriber.tsx` and register it under `activityDescribers` in `products/<name>/manifest.tsx` when the default text does not say what changed in the user's words.
 Invoke `/writing-user-facing-copy` before you write the strings.
 
 ## Step 9 - Tests

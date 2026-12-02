@@ -6,7 +6,11 @@ destinations are `AlertDestination` rows that go with it.
 
 from typing import Final, Literal, Self
 
+import structlog
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from posthog.models import Team
+from posthog.permissions import posthog_feature_flag_enabled
 
 from products.alerts_platform.backend.facade.contracts import (
     NativeAlertLifecycle,
@@ -22,6 +26,8 @@ CHECK_INTERVAL_MINUTES: Final = 1
 # divides an hour keeps every gap between checks the same length.
 CHECK_INTERVALS: Final = (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60)
 MAX_ALERTS_PER_TEAM: Final = 20
+RAISED_CAP_FLAG: Final = "platform-alerts-source-metrics-raised-cap"
+RAISED_MAX_ALERTS_PER_TEAM: Final = 500
 MAX_QUERY_LENGTH: Final = 10_000
 
 # Words rather than symbols, because generated API clients build enum keys from the values.
@@ -65,6 +71,26 @@ class MetricsPlatformAlertConfig(BaseModel):
     condition: MetricsPlatformAlertCondition = Field(description="When a series is in breach.")
 
 
+logger = structlog.get_logger(__name__)
+
+
+def max_alerts_per_team(team_id: int) -> int:
+    try:
+        team = Team.objects.only("uuid", "organization_id").get(pk=team_id)
+        raised = posthog_feature_flag_enabled(
+            RAISED_CAP_FLAG,
+            str(team.uuid),
+            organization_id=team.organization_id,
+            team_id=team.pk,
+            # A create holds a transaction open while this runs, so it never waits on the flags API.
+            only_evaluate_locally=True,
+        )
+    except Exception:
+        logger.exception("metrics_alert_cap_flag_failed", team_id=team_id)
+        return MAX_ALERTS_PER_TEAM
+    return RAISED_MAX_ALERTS_PER_TEAM if raised else MAX_ALERTS_PER_TEAM
+
+
 def _validate_edit(edit: PlatformAlertConfigurationEdit) -> None:
     # The model holds every rule, so an edit adds none.
     return None
@@ -77,7 +103,7 @@ METRICS_ALERT_CONFIG: Final = SourceConfigSpec(
         check_interval_minutes=CHECK_INTERVAL_MINUTES,
         platform_destinations=True,
         check_intervals=dict.fromkeys(CHECK_INTERVALS),
-        max_per_team=MAX_ALERTS_PER_TEAM,
+        max_per_team=max_alerts_per_team,
     ),
     incident_event_ids=EVENT_IDS_BY_INCIDENT_ACTION,
     alert_url=alert_url,

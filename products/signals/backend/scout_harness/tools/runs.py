@@ -24,14 +24,14 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from django.db import connection
-from django.db.models import Q
+from django.db import connection, models
+from django.db.models import Count, Q
 from django.utils import timezone
 
 import structlog
 from croniter import CroniterError, croniter
 
-from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutRun
+from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutMessage, SignalScoutRun
 from products.signals.backend.scout_harness.limits import MAX_ENABLED_SCOUTS_PER_TEAM
 from products.tasks.backend.facade import api as tasks_facade
 
@@ -70,10 +70,10 @@ RUN_SUMMARY_FIELDS = (
     "task_run__error_message",
 )
 
-# The per-scout run window backing the inbox scout surfaces. 25 runs covers a day for an hourly
-# scout and a month for a daily one — the point being that both get enough history to judge, which
-# a single fleet-wide time window can't do.
-DEFAULT_RUNS_PER_SCOUT = 25
+# The per-scout run window backing the inbox scout surfaces. 100 runs covers four days for an hourly
+# scout and the whole staleness guard for a daily one — the point being that both get enough history
+# to judge, which a single fleet-wide time window can't do.
+DEFAULT_RUNS_PER_SCOUT = 100
 MAX_RUNS_PER_SCOUT = 100
 
 # The staleness guard, so a scout that stopped running doesn't render its last runs as current.
@@ -90,7 +90,7 @@ CRON_GAP_SAMPLES = 4
 
 # Part of every `runs_version`. Bump it when `_to_summary` changes its output, so a client that
 # holds a body in the old shape fetches the new one.
-RUNS_VERSION_SCHEMA = 2
+RUNS_VERSION_SCHEMA = 3
 
 # Runaway guard on the fan-out of the per-scout probe. Deliberately a limit on *scouts* rather than
 # on rows: capping rows after the per-scout ranking would drop the slowest scouts' history, which is
@@ -124,6 +124,24 @@ FLEET_FINDINGS_SUMMARY_REPORT_CAP = 50
 # `created_at`. The slack over the run cap keeps a run that completes after newer runs in the set.
 FLEET_FINDINGS_SUMMARY_CANDIDATE_RUNS = 2 * FLEET_FINDINGS_SUMMARY_RUN_CAP
 
+
+class RunStatusFilter(models.TextChoices):
+    """The run states `search_recent_runs` filters on, each covering the TaskRun statuses the inbox
+    shows under one label. A cancelled run reads as failed there, and a run that has not started as queued."""
+
+    COMPLETED = "completed", "Completed"
+    FAILED = "failed", "Failed or cancelled"
+    RUNNING = "running", "Running"
+    QUEUED = "queued", "Queued or not started"
+
+
+RUN_STATUS_FILTERS: dict[str, tuple[str, ...]] = {
+    RunStatusFilter.COMPLETED: (tasks_facade.TaskRunStatus.COMPLETED,),
+    RunStatusFilter.FAILED: (tasks_facade.TaskRunStatus.FAILED, tasks_facade.TaskRunStatus.CANCELLED),
+    RunStatusFilter.RUNNING: (tasks_facade.TaskRunStatus.IN_PROGRESS,),
+    RunStatusFilter.QUEUED: (tasks_facade.TaskRunStatus.QUEUED, tasks_facade.TaskRunStatus.NOT_STARTED),
+}
+
 # `failure_reason` is the concise, list-safe derived signal; `error` carries the full
 # `TaskRun.error_message`. Bound the derived reason so it stays cheap to scan in bulk.
 MAX_FAILURE_REASON_LENGTH = 500
@@ -154,6 +172,8 @@ class RunSummary:
     # note), deduped. Distinct from `emitted_report_ids`: edit can target any inbox report, so these are
     # generally not reports the run authored. Lets "which reports did this run edit?" be a column lookup.
     edited_report_ids: list[str] = field(default_factory=list)
+    # Messages this run sent through its scout's routes. Queued, dry-run and dropped messages are not sends.
+    sent_message_count: int = 0
     task_id: str | None = None
     task_run_id: str | None = None
     task_url: str | None = None
@@ -199,6 +219,8 @@ class RunDetail:
     # note), deduped. Distinct from `emitted_report_ids`: edit can target any inbox report, so these are
     # generally not reports the run authored. Lets "which reports did this run edit?" be a column lookup.
     edited_report_ids: list[str] = field(default_factory=list)
+    # Messages this run sent through its scout's routes. Queued, dry-run and dropped messages are not sends.
+    sent_message_count: int = 0
     task_id: str | None = None
     task_run_id: str | None = None
     task_url: str | None = None
@@ -230,8 +252,11 @@ def search_recent_runs(
     team_id: int,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
+    before_id: UUID | None = None,
     text: str | None = None,
     emitted: bool | None = None,
+    touched_report: bool | None = None,
+    status: str | None = None,
     skill_name: str | None = None,
     skill_version: int | None = None,
     limit: int = DEFAULT_RUN_SEARCH_LIMIT,
@@ -243,12 +268,15 @@ def search_recent_runs(
     bridge-row insert timestamp, which fires right after `MultiTurnSession.start`)
     — `created_at >= date_from` and `created_at < date_to`. Pass `date_to` to walk
     backwards past the result cap on subsequent calls (cursor-style iteration).
+    `before_id` turns that cursor into `(created_at, id)`: runs at exactly `date_to` with a
+    smaller id are kept too, so runs sharing a timestamp at a page boundary are not skipped.
     `text` is a case-insensitive substring match on the agent's end-of-run
     `summary` — the primary dedupe path for runs that didn't emit findings.
-    `emitted` filters on emit outcome: `True` keeps only runs that emitted at least
-    one finding *or* authored a report (`emitted_count > 0` or a non-empty
-    `emitted_report_ids`), `False` keeps only runs that emitted nothing on either
-    channel; omit it for both. `skill_name` is an exact-match filter that narrows the dump to
+    `emitted` filters on output: `True` keeps only runs that emitted at least one finding,
+    authored a report, or edited one, `False` keeps only runs that did none of those; omit it for
+    both. `touched_report` narrows to runs that authored or edited a report (`True`) or did
+    neither (`False`). `status` keeps one of the run states in `RUN_STATUS_FILTERS`.
+    `skill_name` is an exact-match filter that narrows the dump to
     a single scout — the primary scoping path for a specialist deduping against its
     own past work; pair it with `skill_version` to pin a specific version.
     `exclude_skill_names` drops those scouts' runs before the limit applies, so a caller's own
@@ -260,30 +288,36 @@ def search_recent_runs(
         .exclude(metadata__has_key="scout_trial")
         .select_related("task_run")
         .only(*RUN_SUMMARY_FIELDS)
-        .order_by("-created_at")
+        .order_by("-created_at", "-id")
     )
     if date_from is not None:
         qs = qs.filter(created_at__gte=date_from)
     if exclude_skill_names:
         qs = qs.exclude(skill_name__in=list(exclude_skill_names))
     if date_to is not None:
-        qs = qs.filter(created_at__lt=date_to)
+        if before_id is not None:
+            qs = qs.filter(Q(created_at__lt=date_to) | Q(created_at=date_to, id__lt=before_id))
+        else:
+            qs = qs.filter(created_at__lt=date_to)
     if text:
         qs = qs.filter(summary__icontains=text)
+    # Null and [] report lists both read as empty.
+    authored_a_report = ~Q(emitted_report_ids=[]) & ~Q(emitted_report_ids__isnull=True)
+    edited_a_report = ~Q(edited_report_ids=[]) & ~Q(edited_report_ids__isnull=True)
     if emitted is not None:
-        # A run "emitted" if it surfaced a weak finding (emitted_count) or authored a report
-        # (emitted_report_ids). Treat null/[] report lists as empty for the negative case.
-        emitted_a_report = ~Q(emitted_report_ids=[]) & ~Q(emitted_report_ids__isnull=True)
-        if emitted:
-            qs = qs.filter(Q(emitted_count__gt=0) | emitted_a_report)
-        else:
-            qs = qs.filter(emitted_count=0).filter(Q(emitted_report_ids=[]) | Q(emitted_report_ids__isnull=True))
+        produced_output = Q(emitted_count__gt=0) | authored_a_report | edited_a_report
+        qs = qs.filter(produced_output if emitted else ~produced_output)
+    if touched_report is not None:
+        touched = authored_a_report | edited_a_report
+        qs = qs.filter(touched if touched_report else ~touched)
+    if status is not None:
+        qs = qs.filter(task_run__status__in=RUN_STATUS_FILTERS[status])
     if skill_name:
         qs = qs.filter(skill_name=skill_name)
     if skill_version is not None:
         qs = qs.filter(skill_version=skill_version)
     qs = qs[:clamped_limit]
-    return _without_deleted_reports([_to_summary(row, team_id=team_id) for row in qs], team_id=team_id)
+    return _hydrate_summaries([_to_summary(row, team_id=team_id) for row in qs], team_id=team_id)
 
 
 def _schedule_gap_minutes(config: SignalScoutConfig) -> int:
@@ -465,7 +499,7 @@ def runs_by_id(*, team_id: int, run_ids: list[Any]) -> list[RunSummary]:
         .only(*RUN_SUMMARY_FIELDS)
         .order_by("-created_at")
     )
-    return _without_deleted_reports([_to_summary(row, team_id=team_id) for row in rows], team_id=team_id)
+    return _hydrate_summaries([_to_summary(row, team_id=team_id) for row in rows], team_id=team_id)
 
 
 def runs_version(*, team_id: int, run_ids: list[Any]) -> str:
@@ -476,7 +510,8 @@ def runs_version(*, team_id: int, run_ids: list[Any]) -> str:
     here takes only narrow columns. It covers every input of `_to_summary`: each write to the run
     row stamps `updated_at` (see `SignalScoutRun.save`), and the task run fields it reads move with
     the task run's status, completion stamp, or `updated_at`. A report deletion does not touch the
-    run row, so the deleted ids go into the version too.
+    run row, so the deleted ids go into the version too. Neither does a message send, which can
+    land after the run finished, so the sent counts go in as well.
     """
     versions: list[tuple[str, ...]] = []
     touched: set[str] = set()
@@ -494,7 +529,8 @@ def runs_version(*, team_id: int, run_ids: list[Any]) -> str:
         versions.append(tuple(str(part) for part in (run_id, updated_at, status, task_updated_at, completed_at)))
         touched.update(_touched_report_ids(emitted, edited))
     deleted = sorted(_deleted_report_ids(touched, team_id=team_id))
-    seed = json.dumps([RUNS_VERSION_SCHEMA, sorted(versions), deleted])
+    sent = sorted(_sent_message_counts(run_ids, team_id=team_id).items())
+    seed = json.dumps([RUNS_VERSION_SCHEMA, sorted(versions), deleted, sent])
     return hashlib.sha256(seed.encode()).hexdigest()
 
 
@@ -706,8 +742,33 @@ def _to_summary(row: SignalScoutRun, *, team_id: int) -> RunSummary:
 
 
 def _to_detail(row: SignalScoutRun, *, team_id: int) -> RunDetail:
-    summary = _without_deleted_reports([_to_summary(row, team_id=team_id)], team_id=team_id)[0]
+    summary = _hydrate_summaries([_to_summary(row, team_id=team_id)], team_id=team_id)[0]
     return RunDetail(**asdict(summary))
+
+
+def _hydrate_summaries(rows: list[RunSummary], *, team_id: int) -> list[RunSummary]:
+    """Fill in what `_to_summary` cannot read off the run row: deleted reports and sent messages."""
+    rows = _without_deleted_reports(rows, team_id=team_id)
+    sent = _sent_message_counts([row.run_id for row in rows], team_id=team_id)
+    if not sent:
+        return rows
+    return [replace(row, sent_message_count=sent.get(row.run_id, 0)) for row in rows]
+
+
+def _sent_message_counts(run_ids: Iterable[Any], *, team_id: int) -> dict[str, int]:
+    """How many messages each of these runs sent, keyed by run id. Runs that sent none are left out."""
+    ids = list(run_ids)
+    if not ids:
+        return {}
+    return {
+        str(run_id): count
+        for run_id, count in SignalScoutMessage.all_teams.filter(
+            team_id=team_id, run_id__in=ids, status=SignalScoutMessage.Status.SENT
+        )
+        .values("run_id")
+        .annotate(count=Count("id"))
+        .values_list("run_id", "count")
+    }
 
 
 def _without_deleted_reports(rows: list[RunSummary], *, team_id: int) -> list[RunSummary]:

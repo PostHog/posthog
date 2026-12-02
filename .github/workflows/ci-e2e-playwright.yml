@@ -731,7 +731,8 @@ jobs:
             - name: Set up Python
               uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
-                  python-version: 3.14.7
+                  # The PR head can pin a different Python than this workflow.
+                  python-version-file: pyproject.toml
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
 
             # Direct install: Tests run the explicit PR head, which may predate the local action.
@@ -739,7 +740,7 @@ jobs:
               id: setup-uv
               uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
               with:
-                  version: '0.13.4'
+                  version: '0.13.10'
                   enable-cache: true
                   cache-dependency-glob: uv.lock
                   save-cache: ${{ github.ref == 'refs/heads/master' }}
