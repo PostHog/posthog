@@ -1,8 +1,10 @@
 import uuid
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from functools import cached_property
 from typing import Any, Literal
+
+from django.utils import timezone
 
 import structlog
 from rest_framework.exceptions import ValidationError
@@ -36,6 +38,7 @@ from posthog.schema import (
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.errors import ExposedHogQLError
+from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.query_tagging import Product, get_query_tags, tag_queries, tags_context
@@ -72,11 +75,16 @@ from products.experiments.backend.health.checks.srm import (
     sample_ratio_test,
     segments_first_exposed_after,
 )
-from products.experiments.backend.health.checks.zero_exposures import reads_exposed_without_test_account_filter
+from products.experiments.backend.health.checks.zero_exposures import (
+    FLAG_CALLS_WINDOW_DAYS,
+    reads_exposed_without_test_account_filter,
+    reads_flag_calls_by_library,
+)
 from products.experiments.backend.health.context import (
     BillingLimits,
     ExposureSegment,
     ExposureTotals,
+    LibraryFlagCalls,
     flag_calls_readable,
     load_billing_limits,
     load_health_context,
@@ -123,6 +131,7 @@ from products.experiments.backend.warehouse_native_sources import (
     validate_warehouse_native_sources_for_runner,
 )
 from products.feature_flags.backend.facade.edits import parse_variants
+from products.feature_flags.backend.facade.flag_calls import FlagCalls
 
 logger = structlog.get_logger(__name__)
 
@@ -497,6 +506,10 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             segments = self._segments(exposure_params, segments_first_exposed_after(context))
             exposures = replace(exposures, segments=segments)
             context = replace(context, exposures=exposures)
+        # The test account cause of `zero_exposures` on a rule needs the calls that the rule answered.
+        if ExperimentHealthCheckKey.ZERO_EXPOSURES in runs and reads_flag_calls_by_library(context):
+            exposures = replace(exposures, flag_calls_by_library=self._flag_calls_by_library())
+            context = replace(context, exposures=exposures)
         if exposures.filters_test_accounts and (
             (ExperimentHealthCheckKey.ZERO_EXPOSURES in runs and reads_exposed_without_test_account_filter(context))
             or (
@@ -572,6 +585,64 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         # The cache keeps a failed count too, so a project that hits the timeout doesn't wait for it on every entry.
         safe_cache_set(cache_key, {"exposed": exposed}, HEALTH_QUERY_CACHE_SECONDS)
         return exposed
+
+    def _flag_calls_by_library(self) -> tuple[LibraryFlagCalls, ...] | None:
+        """The calls of the flag in the last days of the run, by SDK version. Only a rule-linked experiment reads them."""
+        rule = self._rule
+        start_date = self.experiment.start_date
+        if rule is None or rule.rule_id is None or start_date is None:
+            return None
+        window_end = min(timezone.now(), self.experiment.end_date or timezone.now())
+        window_start = max(start_date, window_end - timedelta(days=FLAG_CALLS_WINDOW_DAYS))
+        cache_key = self._health_query_cache_key(
+            "flag_calls_by_library", {"rule_id": rule.rule_id, "flag_key": self.feature_flag_key}
+        )
+        cached = get_safe_cache(cache_key)
+        if cached is not None:
+            return None if cached["calls"] is None else tuple(LibraryFlagCalls(**row) for row in cached["calls"])
+        flag_calls = FlagCalls.of(self.team)
+        query = parse_select(
+            """
+            SELECT
+                ifNull(toString(properties.$lib), '') AS library,
+                ifNull(toString(properties.$lib_version), '') AS version,
+                count() AS calls,
+                countIf(lower(ifNull(toString(properties.$feature_flag_rule_id), '')) = {rule_id}) AS rule_calls
+            FROM {table}
+            WHERE {only_calls}
+                AND {flag_key_field} = {flag_key}
+                AND timestamp >= {window_start} AND timestamp < {window_end}
+            GROUP BY library, version
+            ORDER BY calls DESC
+            LIMIT 10
+            """,
+            placeholders={
+                "table": ast.Field(chain=list(flag_calls.table)),
+                "only_calls": flag_calls.only_calls,
+                "flag_key_field": flag_calls.flag_key,
+                "flag_key": ast.Constant(value=self.feature_flag_key),
+                "rule_id": ast.Constant(value=rule.rule_id.lower()),
+                "window_start": ast.Constant(value=window_start),
+                "window_end": ast.Constant(value=window_end),
+            },
+        )
+        assert isinstance(query, ast.SelectQuery)
+        rows = self._run_health_query("ExperimentFlagCallsByLibraryQuery", query)
+        calls = (
+            None
+            if rows is None
+            else tuple(
+                LibraryFlagCalls(library=row[0], version=row[1], calls=int(row[2]), rule_calls=int(row[3]))
+                for row in rows
+            )
+        )
+        # The cache keeps a failed scan too, so a project that hits the timeout doesn't wait for it on every entry.
+        safe_cache_set(
+            cache_key,
+            {"calls": None if calls is None else [asdict(library) for library in calls]},
+            HEALTH_QUERY_CACHE_SECONDS,
+        )
+        return calls
 
     def _health_query_cache_key(self, name: str, inputs: dict[str, Any]) -> str:
         # A cache hit skips the masking of the query, so the key needs the reader's property access from the payload.
