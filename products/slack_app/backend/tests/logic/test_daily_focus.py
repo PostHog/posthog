@@ -195,7 +195,7 @@ def test_daily_focus_access_tells_a_relink_from_no_access(
     with (
         patch("posthoganalytics.feature_enabled", side_effect=lambda key, *a, **k: flags[key]),
         patch(f"{AGENT}.slack_mcp_installation_id", return_value="slack-installation" if slack_mcp else None),
-        patch(f"{AGENT}.slack_mcp_user_scopes", return_value=("search:read.public",)),
+        patch(f"{AGENT}.slack_link_connects_slack_mcp", return_value=True),
     ):
         assert daily_focus_access(workspace_integration, SLACK_USER_ID) is expected
 
