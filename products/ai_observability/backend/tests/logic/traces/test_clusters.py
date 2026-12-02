@@ -2,8 +2,7 @@ from datetime import timedelta
 
 from parameterized import parameterized
 
-from posthog.temporal.ai_observability.trace_clustering.constants import NOISE_CLUSTER_ID
-
+from products.ai_observability.backend.logic.clustering.constants import NOISE_CLUSTER_ID
 from products.ai_observability.backend.logic.traces.clusters import ClusterMemberships, TraceCluster
 
 from .rows import T0, cluster_json, make_cluster, make_cluster_run_row
