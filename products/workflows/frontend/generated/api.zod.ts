@@ -31,7 +31,7 @@ export const EmailInboxesCreateBody = /* @__PURE__ */ zod.object({
         .string()
         .max(emailInboxesCreateBodyNameMax)
         .optional()
-        .describe("A label for the inbox, such as 'Receipts'."),
+        .describe("A label for the inbox, such as 'Receipts'. It also starts the address, before a random suffix."),
 })
 
 export const hogFlowTemplatesCreateBodyNameMax = 400

@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 
 from posthog.test.base import APIBaseTest
@@ -36,12 +37,15 @@ class TestEmailInboxesApi(APIBaseTest):
         )
         self.base = f"/api/projects/{self.team.id}/email_inboxes"
 
-    def test_creates_an_inbox_on_the_inbound_domain(self) -> None:
-        response = self.client.post(self.base, {"name": "Invoices"})
+    @parameterized.expand(
+        [("named", "Invoices & Bills", r"invoices-bills-[0-9a-f]{16}"), ("unnamed", "", r"[0-9a-f]{32}")]
+    )
+    def test_creates_an_inbox_on_the_inbound_domain(self, _name: str, name: str, local_part: str) -> None:
+        response = self.client.post(self.base, {"name": name})
 
         assert response.status_code == 201, response.json()
         address = response.json()["address"]
-        assert address.endswith(f"@{DOMAIN}")
+        assert re.fullmatch(rf"{local_part}@{re.escape(DOMAIN)}", address)
         assert address in [inbox["address"] for inbox in self.client.get(self.base).json()]
 
     def test_lists_mail_without_a_body_and_reads_one_fenced_without_links(self) -> None:
@@ -75,8 +79,15 @@ class TestEmailInboxesApi(APIBaseTest):
 
         assert seen == ["at 12", "at 9"]
 
-    @parameterized.expand([("inbox", "{inbox}"), ("emails", "{inbox}/emails"), ("email", "{inbox}/emails/{email}")])
-    def test_hides_another_projects_inbox(self, _name: str, path: str) -> None:
+    @parameterized.expand(
+        [
+            ("inbox", "get", "{inbox}"),
+            ("emails", "get", "{inbox}/emails"),
+            ("email", "get", "{inbox}/emails/{email}"),
+            ("delete", "delete", "{inbox}"),
+        ]
+    )
+    def test_hides_another_projects_inbox(self, _name: str, method: str, path: str) -> None:
         other_team = Team.objects.create(organization=self.organization, name="Other")
         other_inbox = EmailInbox.objects.unscoped().create(team=other_team, local_part="theirs")
         other_email = ReceivedEmail.objects.unscoped().create(
@@ -87,9 +98,18 @@ class TestEmailInboxesApi(APIBaseTest):
             received_at=datetime(2026, 12, 2, 10, tzinfo=UTC),
         )
 
-        response = self.client.get(f"{self.base}/" + path.format(inbox=other_inbox.id, email=other_email.id))
+        url = f"{self.base}/" + path.format(inbox=other_inbox.id, email=other_email.id)
+        response = getattr(self.client, method)(url)
 
         assert response.status_code == 404
+        assert EmailInbox.objects.unscoped().filter(id=other_inbox.id).exists()
+
+    def test_deletes_an_inbox_with_its_mail(self) -> None:
+        response = self.client.delete(f"{self.base}/{self.inbox.id}")
+
+        assert response.status_code == 204
+        assert not ReceivedEmail.objects.unscoped().filter(inbox_id=self.inbox.id).exists()
+        assert self.client.get(f"{self.base}/{self.inbox.id}").status_code == 404
 
     def test_is_hidden_from_a_child_environment(self) -> None:
         environment = Team.objects.create(organization=self.organization, parent_team=self.team, name="Env")

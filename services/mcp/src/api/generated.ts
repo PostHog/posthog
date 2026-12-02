@@ -45215,7 +45215,7 @@ export namespace Schemas {
       /** ID of the inbox. */
       readonly id: string;
       /**
-         * A label for the inbox, such as 'Receipts'.
+         * A label for the inbox, such as 'Receipts'. It also starts the address, before a random suffix.
          * @maxLength 200
          */
       name?: string;

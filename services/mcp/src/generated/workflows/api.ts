@@ -37,7 +37,7 @@ export const EmailInboxesCreateBody = () => zod.object({
         .string()
         .max(emailInboxesCreateBodyNameMax)
         .optional()
-        .describe("A label for the inbox, such as 'Receipts'."),
+        .describe("A label for the inbox, such as 'Receipts'. It also starts the address, before a random suffix."),
 })
 
 /**
