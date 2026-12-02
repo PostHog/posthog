@@ -32,6 +32,7 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.billing import observation_credits_for_model, projected_monthly_credits
 from products.replay_vision.backend.consent import require_ai_consent
+from products.replay_vision.backend.core.scanners.stored_config import parse_experiment_config
 from products.replay_vision.backend.models.replay_observation import ReplayObservation, jsonb_typeof
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
@@ -39,7 +40,6 @@ from products.replay_vision.backend.models.replay_scanner import (
     ScannerModel,
     ScannerProvider,
     ScannerType,
-    config_experiment_scope,
 )
 from products.replay_vision.backend.models.replay_scanner_sweep_state import (
     ReplayScannerSweepState,
@@ -1190,7 +1190,10 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         team = self.context["get_team"]()
         config = attrs.get("scanner_config", getattr(self.instance, "scanner_config", None)) or {}
         enabled = attrs.get("enabled", self.instance.enabled if self.instance is not None else True)
-        if self.instance is not None and config_experiment_scope(config) == self.instance.experiment_scope():
+        if (
+            self.instance is not None
+            and parse_experiment_config(config).experiment_scope() == self.instance.experiment_scope()
+        ):
             # Unchanged scope (the restore already required experiment access on updates): the
             # linkage was checked when the scope was written. Only the launch can have moved since.
             experiment_id = config.get("experiment_id")
