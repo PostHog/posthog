@@ -67,7 +67,7 @@ export interface todayPlacesLogicActions {
         itemId: string,
         patch: Partial<TodayPlaceItem>
     ) => { placeId: string; itemId: string; patch: Partial<TodayPlaceItem> }
-    removeItem: (placeId: string, itemId: string) => { placeId: string; itemId: string }
+    removeItem: (placeId: string, itemId: string, silent?: boolean) => { placeId: string; itemId: string; silent?: boolean }
     moveItem: (
         fromPlaceId: string,
         itemId: string,
@@ -119,7 +119,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
         movePlace: (placeId: string, toIndex: number) => ({ placeId, toIndex }),
         addItem: (placeId: string, draft: TodayPlaceItemDraft, index?: number) => ({ placeId, draft, index }),
         updateItem: (placeId: string, itemId: string, patch: Partial<TodayPlaceItem>) => ({ placeId, itemId, patch }),
-        removeItem: (placeId: string, itemId: string) => ({ placeId, itemId }),
+        removeItem: (placeId: string, itemId: string, silent?: boolean) => ({ placeId, itemId, silent }),
         moveItem: (fromPlaceId: string, itemId: string, toPlaceId: string, index: number | undefined, copy: boolean) => ({
             fromPlaceId,
             itemId,
@@ -331,14 +331,14 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                 }))
             )
         },
-        removeItem: ({ placeId, itemId }) => {
+        removeItem: ({ placeId, itemId, silent }) => {
             const place = values.places.find((candidate) => candidate.id === placeId)
             actions.setPlaces(
                 replacePlace(values.places, placeId, (current) => ({
                     ...current,
                     items: current.items.filter((item) => item.id !== itemId),
                 })),
-                `Removed from ${place?.name ?? 'place'}`
+                silent ? undefined : `Removed from ${place?.name ?? 'place'}`
             )
         },
         moveItem: ({ fromPlaceId, itemId, toPlaceId, index, copy }) => {

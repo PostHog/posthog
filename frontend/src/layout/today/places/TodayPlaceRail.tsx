@@ -4,7 +4,6 @@ import { useRef, useState } from 'react'
 import { IconCopy, IconPencil, IconPlus, IconTrash } from '@posthog/icons'
 import {
     ContextMenu,
-    ContextMenuCheckboxItem,
     ContextMenuContent,
     ContextMenuGroup,
     ContextMenuItem,
@@ -26,6 +25,17 @@ import {
 import { todayPlacesLogic } from './todayPlacesLogic'
 
 const SPRING_OPEN_MS = 650
+
+function ToggleRow({ label, on, onClick }: { label: string; on: boolean; onClick: () => void }): JSX.Element {
+    return (
+        <ContextMenuItem onClick={onClick} className="[&>span]:w-full">
+            <span className="flex w-full items-center gap-3 text-left">
+                <span className="flex-1">{label}</span>
+                <span className={cn('text-xs', on ? 'text-foreground' : 'text-muted-foreground')}>{on ? 'On' : 'Off'}</span>
+            </span>
+        </ContextMenuItem>
+    )
+}
 
 interface RailDropSlot {
     index: number
@@ -49,6 +59,7 @@ export function TodayPlaceRail(): JSX.Element {
         setActivePlaceId,
     } = useActions(todayPlacesLogic)
     const [menuPlaceId, setMenuPlaceId] = useState<string | null>(null)
+    const [menuOpen, setMenuOpen] = useState(false)
     const [draggingId, setDraggingId] = useState<string | null>(null)
     const [slot, setSlot] = useState<RailDropSlot | null>(null)
     const [newTileHover, setNewTileHover] = useState(false)
@@ -170,6 +181,7 @@ export function TodayPlaceRail(): JSX.Element {
     return (
         <ContextMenu
             onOpenChange={(open) => {
+                setMenuOpen(open)
                 if (!open) {
                     window.setTimeout(() => setMenuPlaceId(null), 150)
                 }
@@ -212,8 +224,11 @@ export function TodayPlaceRail(): JSX.Element {
                             className={cn(
                                 'relative flex w-full justify-center transition-opacity duration-150',
                                 draggingId === place.id && 'opacity-30',
+                                menuOpen &&
+                                    menuPlaceId === place.id &&
+                                    '[&_[data-today-rail-hover]>span:first-child]:bg-[var(--fill-hover)] [&_[data-today-rail-hover]]:text-foreground',
                                 dropping &&
-                                    '[&_[data-today-rail-hover]>span:first-child]:bg-[var(--fill-selected)] [&_[data-today-rail-hover]>span:first-child]:ring-2 [&_[data-today-rail-hover]>span:first-child]:ring-[var(--ring)]'
+                                    '[&_[data-today-rail-hover]>span:first-child]:bg-[var(--fill-selected)] [&_[data-today-rail-hover]>span:first-child]:ring-2 [&_[data-today-rail-hover]>span:first-child]:ring-[var(--primary)]'
                             )}
                         >
                             <TodayRailTile
@@ -250,7 +265,7 @@ export function TodayPlaceRail(): JSX.Element {
                         'flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-md border border-dashed text-muted-foreground transition-colors [&_svg]:size-4',
                         'border-transparent hover:border-[var(--border)] hover:text-foreground',
                         'group-hover/rail:border-[var(--border)]',
-                        newTileHover && 'border-[var(--ring)] bg-[var(--fill-selected)] text-foreground'
+                        newTileHover && 'border-[var(--primary)] bg-[var(--fill-selected)] text-foreground'
                     )}
                 >
                     <IconPlus />
@@ -258,7 +273,7 @@ export function TodayPlaceRail(): JSX.Element {
                 {slot && (
                     <div
                         aria-hidden
-                        className="pointer-events-none absolute inset-x-3 h-0.5 rounded-full bg-[var(--ring)]"
+                        className="pointer-events-none absolute inset-x-2.5 z-10 h-0.5 rounded-full bg-[var(--primary)]"
                         style={{ top: slot.top }}
                     />
                 )}
@@ -278,24 +293,24 @@ export function TodayPlaceRail(): JSX.Element {
                             Duplicate
                         </ContextMenuItem>
                         <ContextMenuSeparator />
-                        <ContextMenuCheckboxItem
-                            checked={menuPlace.showPinned}
-                            onCheckedChange={(checked) => updatePlace(menuPlace.id, { showPinned: !!checked })}
-                        >
-                            Show Pinned
-                        </ContextMenuCheckboxItem>
-                        <ContextMenuCheckboxItem
-                            checked={menuPlace.showRecents}
-                            onCheckedChange={(checked) => updatePlace(menuPlace.id, { showRecents: !!checked })}
-                        >
-                            Show Recents
-                        </ContextMenuCheckboxItem>
-                        <ContextMenuCheckboxItem
-                            checked={!!menuPlace.allProducts}
-                            onCheckedChange={(checked) => updatePlace(menuPlace.id, { allProducts: !!checked })}
-                        >
-                            Include all products
-                        </ContextMenuCheckboxItem>
+                        <ContextMenuGroup>
+                            <ContextMenuLabel>Automatic sections</ContextMenuLabel>
+                            <ToggleRow
+                                label="Pinned"
+                                on={menuPlace.showPinned}
+                                onClick={() => updatePlace(menuPlace.id, { showPinned: !menuPlace.showPinned })}
+                            />
+                            <ToggleRow
+                                label="Recents"
+                                on={menuPlace.showRecents}
+                                onClick={() => updatePlace(menuPlace.id, { showRecents: !menuPlace.showRecents })}
+                            />
+                            <ToggleRow
+                                label="From all products"
+                                on={!!menuPlace.allProducts}
+                                onClick={() => updatePlace(menuPlace.id, { allProducts: !menuPlace.allProducts })}
+                            />
+                        </ContextMenuGroup>
                         <ContextMenuSeparator />
                         <ContextMenuItem variant="destructive" onClick={() => removePlace(menuPlace.id)}>
                             <IconTrash />

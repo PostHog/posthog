@@ -18,6 +18,7 @@ import {
     Tooltip,
     TooltipContent,
     TooltipTrigger,
+    cn,
 } from '@posthog/quill'
 
 import { getNavProductPages } from '~/layout/panel-layout/navbar/tabs/navProductItems'
@@ -34,6 +35,48 @@ import { FileSystemIconType } from '~/queries/schema/schema-general'
 
 import { todayHomeLogic } from '../home/todayHomeLogic'
 import { HomeObjectRow } from '../home/todayHomeObjects'
+
+function sidebarAnchor(): Element | null {
+    return document.querySelector('.TodayShell__sidebar')
+}
+
+function AddRow({
+    label,
+    meta,
+    icon,
+    added = false,
+    onClick,
+}: {
+    label: string
+    meta?: string
+    icon: JSX.Element
+    added?: boolean
+    onClick: () => void
+}): JSX.Element {
+    return (
+        <DropdownMenuItem
+            label={`${label} ${meta ?? ''}`}
+            disabled={added}
+            onClick={onClick}
+            className="[&>span]:w-full data-highlighted:border-transparent data-highlighted:ring-0"
+        >
+            <span className="flex w-full min-w-0 items-center gap-2 text-left">
+                <span className="flex size-4 shrink-0 items-center justify-center [&_svg]:size-4" aria-hidden>
+                    {icon}
+                </span>
+                <span className="min-w-0 flex-1 truncate">{label}</span>
+                {added ? (
+                    <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                        <IconCheck className="size-3" />
+                        Added
+                    </span>
+                ) : (
+                    meta && <span className="shrink-0 text-xs text-muted-foreground">{meta}</span>
+                )}
+            </span>
+        </DropdownMenuItem>
+    )
+}
 
 function inPlace(place: TodayPlace, draft: TodayPlaceItemDraft): boolean {
     return (
@@ -72,12 +115,16 @@ export function TodayPlaceHeaderActions(): JSX.Element | null {
         return null
     }
 
-    const pages = getNavProductPages().filter((page) => page.href)
+    const pages = getNavProductPages()
+        .filter((page) => page.href)
+        .sort((a, b) => productLink(a).label.localeCompare(productLink(b).label))
     const thisPage = currentPageDraft(location.pathname, location.search)
     const records: HomeObjectRow[] = [
         ...pinnedRows,
         ...matchingRecentRows.filter((row) => !pinnedRows.some((pin) => pin.href === row.href)),
-    ].slice(0, 30)
+    ]
+        .filter((row) => !thisPage || thisPage.kind !== 'link' || placePath(row.href) !== placePath(thisPage.href))
+        .slice(0, 30)
 
     const add = (draft: TodayPlaceItemDraft): void => addItem(place.id, draft)
 
@@ -104,96 +151,77 @@ export function TodayPlaceHeaderActions(): JSX.Element | null {
                     />
                     <TooltipContent>Add to {place.name}</TooltipContent>
                 </Tooltip>
-                <DropdownMenuContent align="end" className="w-80">
-                        <DropdownMenuInput
-                            autoFocus
-                            placeholder="Add a product, flag, ticket, insight..."
-                            aria-label="Search things to add"
-                        />
-                        <DropdownMenuEmpty>Nothing matches this search</DropdownMenuEmpty>
-                        <DropdownMenuList className="max-h-96">
-                            {thisPage && (
-                                <DropdownMenuGroup>
-                                    <DropdownMenuLabel>This page</DropdownMenuLabel>
-                                    <DropdownMenuItem
-                                        className="justify-start"
-                                        label={thisPage.kind === 'link' ? thisPage.label : ''}
-                                        disabled={inPlace(place, thisPage)}
-                                        onClick={() => add(thisPage)}
-                                    >
-                                        {thisPage.kind === 'link' &&
-                                            iconForType(thisPage.iconType as FileSystemIconType, thisPage.iconColor)}
-                                        <span className="truncate">{thisPage.kind === 'link' && thisPage.label}</span>
-                                        {inPlace(place, thisPage) && <IconCheck className="ms-auto" />}
-                                    </DropdownMenuItem>
-                                </DropdownMenuGroup>
+                <DropdownMenuContent
+                    side="right"
+                    align="start"
+                    sideOffset={8}
+                    alignOffset={0}
+                    anchor={sidebarAnchor}
+                    className="group/colorful-product-icons colorful-product-icons-true w-80"
+                >
+                    <DropdownMenuInput
+                        autoFocus
+                        placeholder="Search products, flags, insights..."
+                        aria-label="Search things to add"
+                    />
+                    <DropdownMenuEmpty>Nothing matches this search</DropdownMenuEmpty>
+                    <DropdownMenuList className="max-h-[26rem]">
+                        <DropdownMenuGroup>
+                            <AddRow
+                                label="New section"
+                                icon={<IconPlus />}
+                                onClick={() => add({ kind: 'section', label: '' })}
+                            />
+                            {thisPage?.kind === 'link' && (
+                                <AddRow
+                                    label={thisPage.label}
+                                    meta="This page"
+                                    icon={iconForType(thisPage.iconType as FileSystemIconType, thisPage.iconColor)}
+                                    added={inPlace(place, thisPage)}
+                                    onClick={() => add(thisPage)}
+                                />
                             )}
-                            {records.length > 0 && (
-                                <DropdownMenuGroup>
-                                    <DropdownMenuLabel>Pinned and recent</DropdownMenuLabel>
-                                    {records.map((row) => {
-                                        const draft: TodayPlaceItemDraft = {
-                                            kind: 'link',
-                                            href: row.href,
-                                            label: row.name,
-                                            type: row.type,
-                                        }
-                                        const added = inPlace(place, draft)
-                                        return (
-                                            <DropdownMenuItem
-                                        className="justify-start"
-                                                key={row.href}
-                                                label={`${row.name} ${row.typeCopy.label}`}
-                                                disabled={added}
-                                                onClick={() => add(draft)}
-                                            >
-                                                {row.icon}
-                                                <span className="min-w-0 flex-1 truncate">{row.name}</span>
-                                                {added ? (
-                                                    <IconCheck />
-                                                ) : (
-                                                    <span className="text-xs text-muted-foreground">
-                                                        {row.typeCopy.label}
-                                                    </span>
-                                                )}
-                                            </DropdownMenuItem>
-                                        )
-                                    })}
-                                </DropdownMenuGroup>
-                            )}
+                        </DropdownMenuGroup>
+                        <DropdownMenuSeparator />
+                        {records.length > 0 && (
                             <DropdownMenuGroup>
-                                <DropdownMenuLabel>Products</DropdownMenuLabel>
-                                {pages.map((page) => {
-                                    const draft = productLink(page)
-                                    const added = inPlace(place, draft)
+                                <DropdownMenuLabel>Pinned and recent</DropdownMenuLabel>
+                                {records.map((row) => {
+                                    const draft: TodayPlaceItemDraft = {
+                                        kind: 'link',
+                                        href: row.href,
+                                        label: row.name,
+                                        type: row.type,
+                                    }
                                     return (
-                                        <DropdownMenuItem
-                                        className="justify-start"
-                                            key={page.href}
-                                            label={draft.label}
-                                            disabled={added}
+                                        <AddRow
+                                            key={row.href}
+                                            label={row.name}
+                                            meta={row.typeCopy.label}
+                                            icon={row.icon}
+                                            added={inPlace(place, draft)}
                                             onClick={() => add(draft)}
-                                        >
-                                            {iconForType(draft.iconType as FileSystemIconType, draft.iconColor)}
-                                            <span className="min-w-0 flex-1 truncate">{draft.label}</span>
-                                            {added && <IconCheck />}
-                                        </DropdownMenuItem>
+                                        />
                                     )
                                 })}
                             </DropdownMenuGroup>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                                        className="justify-start"
-                                label="Section heading"
-                                onClick={() => {
-                                    add({ kind: 'section', label: 'New section' })
-                                    setEditMode(true)
-                                }}
-                            >
-                                <IconPlus />
-                                Section heading
-                            </DropdownMenuItem>
-                        </DropdownMenuList>
+                        )}
+                        <DropdownMenuGroup>
+                            <DropdownMenuLabel>Products</DropdownMenuLabel>
+                            {pages.map((page) => {
+                                const draft = productLink(page)
+                                return (
+                                    <AddRow
+                                        key={page.href}
+                                        label={draft.label}
+                                        icon={iconForType(draft.iconType as FileSystemIconType, draft.iconColor)}
+                                        added={inPlace(place, draft)}
+                                        onClick={() => add(draft)}
+                                    />
+                                )
+                            })}
+                        </DropdownMenuGroup>
+                    </DropdownMenuList>
                 </DropdownMenuContent>
             </DropdownMenu>
             </DropdownMenuFilterProvider>
@@ -202,11 +230,11 @@ export function TodayPlaceHeaderActions(): JSX.Element | null {
                     render={
                         <Button
                             size="icon"
-                            variant={editMode ? 'primary' : 'default'}
+                            variant="default"
                             aria-label={editMode ? 'Done editing' : `Edit ${place.name}`}
                             aria-pressed={editMode}
                             data-attr="today-place-edit-mode"
-                            className="size-7"
+                            className={cn('size-7', editMode && 'bg-[var(--fill-selected)] text-foreground')}
                             onClick={() => setEditMode(!editMode)}
                         >
                             <IconPencil />

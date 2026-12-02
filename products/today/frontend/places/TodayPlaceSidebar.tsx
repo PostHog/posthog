@@ -2,7 +2,7 @@ import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { useEffect, useMemo, useState } from 'react'
 
-import { IconCopy, IconPencil, IconPlus, IconTrash, IconX } from '@posthog/icons'
+import { IconArrowRight, IconCopy, IconDrag, IconPencil, IconPlus, IconPlusSquare, IconTrash, IconX } from '@posthog/icons'
 import {
     Button,
     ContextMenu,
@@ -47,6 +47,7 @@ import { TodayPinnedRecentSections } from '~/layout/today/TodayPinnedRecentSecti
 import { TodayRecentRow } from '~/layout/today/TodayRecentRow'
 
 import { todayHomeLogic } from '../home/todayHomeLogic'
+import { TodayPlaceSectionTitle } from './TodayPlaceSectionTitle'
 import { HomeObjectRow } from '../home/todayHomeObjects'
 
 const RECENTS_SHOWN = 8
@@ -94,7 +95,10 @@ function PlaceTargetsSub({
 }): JSX.Element {
     return (
         <ContextMenuSub>
-            <ContextMenuSubTrigger>{label}</ContextMenuSubTrigger>
+            <ContextMenuSubTrigger>
+                {label === 'Copy to' ? <IconCopy /> : <IconArrowRight />}
+                {label}
+            </ContextMenuSubTrigger>
             <ContextMenuSubContent>
                 {places
                     .filter((place) => place.id !== exclude)
@@ -110,7 +114,7 @@ function PlaceTargetsSub({
 }
 
 export function TodayPlaceSidebar(): JSX.Element | null {
-    const { activePlace: place, places, editMode, isCollapsed } = useValues(todayPlacesLogic)
+    const { activePlace: place, places, editMode, isCollapsed, editTarget } = useValues(todayPlacesLogic)
     const {
         addItem,
         moveItem,
@@ -120,6 +124,7 @@ export function TodayPlaceSidebar(): JSX.Element | null {
         toggleCollapsed,
         createPlace,
         updatePlace,
+        updateItem,
     } = useActions(todayPlacesLogic)
     const { pinnedRows, matchingRecentRows } = useValues(todayHomeLogic)
     const { loadRecents } = useActions(todayHomeLogic)
@@ -129,9 +134,10 @@ export function TodayPlaceSidebar(): JSX.Element | null {
         return () => window.clearTimeout(timer)
     }, [location.pathname, loadRecents])
     const [query, setQuery] = useState('')
-    const [dropTop, setDropTop] = useState<{ index: number; top: number } | null>(null)
+    const [dropTop, setDropTop] = useState<{ index: number; top: number; zone?: string } | null>(null)
     const [draggingId, setDraggingId] = useState<string | null>(null)
     const [menuTarget, setMenuTarget] = useState<MenuTarget>({ kind: 'empty' })
+    const [menuOpen, setMenuOpen] = useState(false)
 
     const search = query.trim().toLowerCase()
     const matches = (label: string): boolean => !search || label.toLowerCase().includes(search)
@@ -197,7 +203,12 @@ export function TodayPlaceSidebar(): JSX.Element | null {
         }
         event.preventDefault()
         event.dataTransfer.dropEffect = event.altKey ? 'copy' : 'move'
-        setDropTop(indexAt(event.clientY))
+        const zone = (event.target as HTMLElement).closest<HTMLElement>('[data-place-empty]')
+        setDropTop(
+            zone
+                ? { index: Number(zone.dataset.placeEmptyIndex), top: 0, zone: zone.dataset.placeEmpty }
+                : indexAt(event.clientY)
+        )
     }
 
     const onDrop = (event: React.DragEvent): void => {
@@ -205,7 +216,8 @@ export function TodayPlaceSidebar(): JSX.Element | null {
             return
         }
         event.preventDefault()
-        const { index } = indexAt(event.clientY)
+        const zone = (event.target as HTMLElement).closest<HTMLElement>('[data-place-empty]')
+        const index = zone ? Number(zone.dataset.placeEmptyIndex) : indexAt(event.clientY).index
         const drop = readPlaceDrop(event)
         setDropTop(null)
         setDraggingId(null)
@@ -241,7 +253,10 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                 onPointerDownCapture={stopRowMouseDown}
                 onDragStart={(event) => startItemDrag(event, item)}
                 onDragEnd={() => setDraggingId(null)}
-                className={cn('relative', draggingId === item.id && 'opacity-30')}
+                className={cn(
+                    'relative',
+                    draggingId === item.id && 'opacity-30'
+                )}
             >
                 <SidebarRow
                     value={`place:${item.id}`}
@@ -249,19 +264,24 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                     icon={placeItemIcon(item)}
                     meta={placeItemMeta(item)}
                     to={item.href}
-                    active={activeItemId === item.id}
+                    active={
+                        activeItemId === item.id ||
+                        (menuOpen && menuTarget.kind === 'item' && menuTarget.itemId === item.id)
+                    }
                     dataAttr={`place-sidebar-${item.type ? 'record' : 'product'}`}
                     action={
                         editMode ? (
-                            <Button
-                                size="icon"
-                                variant="default"
-                                aria-label={`Remove ${label}`}
-                                className="size-6 [&_svg]:size-3.5"
-                                onClick={() => removeItem(place.id, item.id)}
-                            >
-                                <IconX />
-                            </Button>
+                            <span className="flex items-center gap-0.5 text-muted-foreground">
+                                <IconDrag className="size-3.5 cursor-grab opacity-60" aria-hidden />
+                                <Button
+                                    size="icon"
+                                    aria-label={`Remove ${label}`}
+                                    className="size-6 text-muted-foreground hover:text-foreground [&_svg]:size-3"
+                                    onClick={() => removeItem(place.id, item.id)}
+                                >
+                                    <IconX />
+                                </Button>
+                            </span>
                         ) : null
                     }
                     actionVisible={editMode}
@@ -305,7 +325,7 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                 searchLabel={`Search ${place.name}`}
                 dataAttr="place-sidebar-search"
             >
-                <ContextMenu>
+                <ContextMenu onOpenChange={setMenuOpen}>
                     <ContextMenuTrigger
                         render={
                             <div
@@ -336,7 +356,7 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                         }
                     >
                         {place.items.length === 0 && !search && (
-                            <Empty className="mx-1 my-2 rounded-md border border-dashed border-[var(--border)] py-6">
+                            <Empty className="mx-1 my-1 w-auto min-h-0 flex-none gap-2 rounded-lg border border-dashed border-[var(--border)] px-4 py-6">
                                 <EmptyHeader>
                                     <EmptyTitle>{place.name} is empty</EmptyTitle>
                                     <EmptyDescription>
@@ -347,48 +367,80 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                         )}
                         {groups.map((group) =>
                             group.section ? (
-                                <div
-                                    key={group.section.id}
-                                    data-place-row-index={group.sectionIndex}
-                                    data-place-item={group.section.id}
-                                    draggable
-                onMouseDownCapture={stopRowMouseDown}
-                onPointerDownCapture={stopRowMouseDown}
-                                    onDragStart={(event) => group.section && startItemDrag(event, group.section)}
-                                    onDragEnd={() => setDraggingId(null)}
-                                    onDoubleClick={() =>
-                                        group.section && setEditTarget({ placeId: place.id, itemId: group.section.id })
-                                    }
-                                    className={cn('relative', draggingId === group.section.id && 'opacity-30')}
-                                >
-                                    <SidebarSection
-                                        label={group.section.label}
-                                        open={search !== '' || !isCollapsed(`${place.id}:${group.section.id}`)}
-                                        onToggle={() => group.section && toggleCollapsed(`${place.id}:${group.section.id}`)}
-                                        divider
-                                        dataAttr="place-sidebar-section"
-                                        actions={
-                                            editMode ? (
-                                                <Button
-                                                    size="icon"
-                                                    aria-label="Remove section"
-                                                    className="size-6 [&_svg]:size-3.5"
-                                                    onClick={() => group.section && removeItem(place.id, group.section.id)}
-                                                >
-                                                    <IconX />
-                                                </Button>
-                                            ) : null
-                                        }
-                                    >
-                                        {group.rows.map(renderLink)}
-                                        {group.rows.length === 0 && editMode && (
-                                            <div className="px-2 py-1 text-xs text-muted-foreground">
-                                                Drop items here
-                                            </div>
-                                        )}
-                                    </SidebarSection>
-                                    <TodayPlaceEditPopover placeId={place.id} itemId={group.section.id} />
-                                </div>
+                                (() => {
+                                    const section = group.section
+                                    const renaming = editTarget?.placeId === place.id && editTarget.itemId === section.id
+                                    const collapseKey = `${place.id}:${section.id}`
+                                    return (
+                                        <div
+                                            key={section.id}
+                                            data-place-row-index={group.sectionIndex}
+                                            data-place-item={section.id}
+                                            draggable={!renaming}
+                                            onMouseDownCapture={renaming ? undefined : stopRowMouseDown}
+                                            onPointerDownCapture={renaming ? undefined : stopRowMouseDown}
+                                            onDragStart={(event) => startItemDrag(event, section)}
+                                            onDragEnd={() => setDraggingId(null)}
+                                            onDoubleClick={() => setEditTarget({ placeId: place.id, itemId: section.id })}
+                                            className={cn('relative', draggingId === section.id && 'opacity-30')}
+                                        >
+                                            <SidebarSection
+                                                label={section.label}
+                                                open={renaming || search !== '' || !isCollapsed(collapseKey)}
+                                                onToggle={() => toggleCollapsed(collapseKey)}
+                                                divider
+                                                dataAttr="place-sidebar-section"
+                                                heading={
+                                                    renaming ? (
+                                                        <TodayPlaceSectionTitle
+                                                            initial={section.label}
+                                                            onCommit={(label) => {
+                                                                updateItem(place.id, section.id, { label })
+                                                                setEditTarget(null)
+                                                            }}
+                                                            onCancel={() => {
+                                                                if (!section.label) {
+                                                                    removeItem(place.id, section.id, true)
+                                                                }
+                                                                setEditTarget(null)
+                                                            }}
+                                                        />
+                                                    ) : null
+                                                }
+                                                actions={
+                                                    editMode && !renaming ? (
+                                                        <Button
+                                                            size="icon"
+                                                            aria-label="Remove section"
+                                                            className="size-6 [&_svg]:size-3.5"
+                                                            onClick={() => removeItem(place.id, section.id)}
+                                                        >
+                                                            <IconX />
+                                                        </Button>
+                                                    ) : null
+                                                }
+                                            >
+                                                {group.rows.map(renderLink)}
+                                                {group.rows.length === 0 && !search && (
+                                                    <div
+                                                        data-place-empty={section.id}
+                                                        data-place-empty-index={group.sectionIndex + 1}
+                                                        className={cn(
+                                                            'mx-1 my-0.5 rounded-md border border-dashed px-2 py-1.5 text-xs transition-colors duration-100',
+                                                            dropTop?.zone === section.id
+                                                                ? 'border-[var(--primary)] bg-[var(--fill-hover)] text-foreground'
+                                                                : 'border-[var(--border)] text-muted-foreground'
+                                                        )}
+                                                    >
+                                                        {dropTop?.zone === section.id
+                                                            ? `Drop to add to ${section.label || 'this section'}`
+                                                            : 'Drag items here'}
+                                                    </div>
+                                                )}
+                                            </SidebarSection>
+                                        </div>
+                                    )
+                                })()
                             ) : (
                                 group.rows.length > 0 && (
                                     <div key="lead" className="flex flex-col gap-px pb-2">
@@ -407,10 +459,10 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                             searching={search !== ''}
                             dataAttrPrefix="place"
                         />
-                        {dropTop && (
+                        {dropTop && !dropTop.zone && (
                             <div
                                 aria-hidden
-                                className="pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-[var(--ring)]"
+                                className="pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-[var(--primary)] before:absolute before:-start-1 before:-top-[3px] before:size-2 before:rounded-full before:border-2 before:border-[var(--primary)] before:bg-[var(--background)]"
                                 style={{ top: dropTop.top }}
                             />
                         )}
@@ -445,7 +497,7 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                                                 createPlace(draft)
                                             }}
                                         >
-                                            <IconCopy />
+                                            <IconPlusSquare />
                                             New place with this
                                         </ContextMenuItem>
                                     </>
@@ -472,14 +524,14 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                                     onPick={(placeId) => addItem(placeId, recordDraft(menuTarget.row))}
                                 />
                                 <ContextMenuItem onClick={() => createPlace(recordDraft(menuTarget.row))}>
-                                    <IconCopy />
+                                    <IconPlusSquare />
                                     New place with this
                                 </ContextMenuItem>
                             </>
                         ) : (
                             <>
                                 <ContextMenuItem
-                                    onClick={() => addItem(place.id, { kind: 'section', label: 'New section' })}
+                                    onClick={() => addItem(place.id, { kind: 'section', label: '' })}
                                 >
                                     <IconPlus />
                                     Add section
@@ -503,17 +555,12 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                 </ContextMenu>
             </SidebarSearchList>
             {editMode && (
-                <div className="flex items-center gap-2 border-t border-[var(--border)] px-3 py-2">
-                    <span className="flex-1 text-xs text-muted-foreground">Drag to reorder. Right-click for more.</span>
-                    <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => addItem(place.id, { kind: 'section', label: 'New section' })}
-                    >
+                <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] px-2 py-1.5">
+                    <Button size="sm" onClick={() => addItem(place.id, { kind: 'section', label: '' })}>
                         <IconPlus />
-                        Section
+                        New section
                     </Button>
-                    <Button size="sm" variant="primary" onClick={() => setEditMode(false)}>
+                    <Button size="sm" variant="outline" onClick={() => setEditMode(false)}>
                         Done
                     </Button>
                 </div>
