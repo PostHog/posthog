@@ -41,7 +41,11 @@ class ReceivedEmail(TeamScopedRootMixin, UUIDModel):
         constraints = [
             models.UniqueConstraint(fields=["inbox", "ses_message_id"], name="unique_received_email_ses_message"),
         ]
-        indexes = [models.Index(fields=["inbox", "-received_at"], name="received_email_inbox_time_idx")]
+        indexes = [
+            models.Index(fields=["inbox", "-received_at"], name="received_email_inbox_time_idx"),
+            # The daily cap counts a project's mail by created_at.
+            models.Index(fields=["team", "created_at"], name="received_email_team_time_idx"),
+        ]
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     inbox = models.ForeignKey(EmailInbox, on_delete=models.CASCADE, related_name="emails")

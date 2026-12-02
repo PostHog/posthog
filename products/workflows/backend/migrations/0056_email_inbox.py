@@ -114,6 +114,10 @@ class Migration(migrations.Migration):
             model_name="receivedemail",
             index=models.Index(fields=["inbox", "-received_at"], name="received_email_inbox_time_idx"),
         ),
+        migrations.AddIndex(
+            model_name="receivedemail",
+            index=models.Index(fields=["team", "created_at"], name="received_email_team_time_idx"),
+        ),
         migrations.AddConstraint(
             model_name="receivedemail",
             constraint=models.UniqueConstraint(
