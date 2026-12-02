@@ -743,6 +743,8 @@ class MCPToolSampleIntentsQueryRunner(HarnessLabelQueryRunner[MCPToolSampleInten
                     {token} AS h
                 FROM events
                 WHERE {where}
+                ORDER BY sort_ts DESC
+                LIMIT 5
             )
             ORDER BY sort_ts DESC
             LIMIT 5
