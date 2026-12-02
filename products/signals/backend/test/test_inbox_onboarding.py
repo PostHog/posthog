@@ -81,7 +81,7 @@ class TestInboxOnboarding(APIBaseTest):
         }
 
     @parameterized.expand([(False,), (True,)])
-    @patch("products.signals.backend.github_optional.feature_enabled_or_false", return_value=True)
+    @patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=True)
     def test_last_disconnect_requires_one_current_project_confirmation(self, scanner_only, _flag):
         def connect(name):
             return Integration.objects.create(
@@ -149,7 +149,7 @@ class TestInboxOnboarding(APIBaseTest):
             assert not _can_group_signals(self.team.id)
         assert pending_github_disconnect(self.team.id)
 
-    @patch("products.signals.backend.github_optional.feature_enabled_or_false", return_value=False)
+    @patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=False)
     def test_required_project_pauses_scouts_until_reconnect_without_a_confirmation(self, _flag):
         integration = Integration.objects.create(team=self.team, kind="github", integration_id="removed")
         IntegrationManager.github.oauth.delete(self.team.id, integration.id)
