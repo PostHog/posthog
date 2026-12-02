@@ -84,10 +84,6 @@ from products.tasks.backend.logic.services.sandbox_config import (
     MAX_SANDBOX_TTL_SECONDS,
 )
 from products.tasks.backend.logic.services.store_skills import disabled_store_skills_state, resolve_store_skills_state
-from products.tasks.backend.logic.services.workflow_tasks import (
-    WorkflowTaskSandboxEnvironmentInvalid,
-    validate_sandbox_environment,
-)
 from products.tasks.backend.logic.stream.redis_stream import get_task_run_stream_generation
 from products.tasks.backend.models import SandboxCustomImage, SandboxEnvironment, Task, TaskRun
 from products.tasks.backend.redis import run_uses_dedicated_stream
@@ -1154,6 +1150,12 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         else:
             sandbox_environment_name = sandbox_environment.name
             if profile is not None and profile.network.picked_environment_network_only:
+                # Imported here: workflow_tasks reaches this module back through the serializers.
+                from products.tasks.backend.logic.services.workflow_tasks import (
+                    WorkflowTaskSandboxEnvironmentInvalid,
+                    validate_sandbox_environment,
+                )
+
                 # A queued run meets the rule a fresh trigger does, so editing the environment cannot widen it.
                 try:
                     validate_sandbox_environment(task.team_id, sandbox_environment_id)
