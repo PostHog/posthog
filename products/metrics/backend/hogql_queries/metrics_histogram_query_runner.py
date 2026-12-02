@@ -9,7 +9,7 @@ upper bound, cell = observation count.
 import math
 import datetime as dt
 from datetime import datetime
-from typing import TYPE_CHECKING, Optional, cast
+from typing import TYPE_CHECKING
 
 from posthog.schema import (
     CachedMetricsHistogramQueryResponse,
@@ -26,13 +26,11 @@ from posthog.hogql.query import execute_hogql_query
 from posthog.clickhouse.client.connection import Workload
 from posthog.hogql_queries.query_runner import AnalyticsQueryRunner
 from posthog.permissions import dashboard_v2_enabled
-from posthog.shared_link_user import SharedLinkUser
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.metrics.backend.date_range import metrics_query_date_range
 from products.metrics.backend.facade.contracts import MetricFilter
 from products.metrics.backend.facade.enums import AttributeScope, FilterOp
-from products.metrics.backend.hogql_queries.metrics_query_runner import shared_link_creator
 from products.metrics.backend.hogql_queries.tail_refresh import TailRefreshMixin, compare_grid, merge_grid
 from products.metrics.backend.metric_query_runner import (
     _INTERVAL_LADDER,
@@ -88,21 +86,12 @@ class MetricsHistogramQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[Metrics
     query: MetricsHistogramQuery
     cached_response: CachedMetricsHistogramQueryResponse
 
+    shared_link_checks_creator_access = True
+
     def validate_query_runner_access(self, user: "User") -> bool:
         user_access_control = UserAccessControl(user=user, team=self.team)
         user_access_control.assert_access_level_for_resource("metrics", "viewer")
         return True
-
-    def validate_shared_link_access(self, user: SharedLinkUser) -> None:
-        creator = shared_link_creator(user)
-        if creator is not None:
-            self.validate_query_runner_access(creator)
-
-    def _enforce_share_creator_access(self) -> None:
-        # Shared-link renders skip validate_query_runner_access, so a share runs with its creator's metrics access.
-        creator = shared_link_creator(cast("Optional[User | SharedLinkUser]", self.user))
-        if creator is not None:
-            self.validate_query_runner_access(creator)
 
     def to_query(self) -> ast.SelectQuery | ast.SelectSetQuery:
         raise NotImplementedError(
@@ -110,7 +99,6 @@ class MetricsHistogramQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[Metrics
         )
 
     def _calculate(self) -> MetricsHistogramQueryResponse:
-        self._enforce_share_creator_access()
         date_range = metrics_query_date_range(self.team, self.query.dateRange)
         date_from = date_range.date_from()
         date_to = date_range.date_to()

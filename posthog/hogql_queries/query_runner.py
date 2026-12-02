@@ -2101,6 +2101,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     response: R
     cached_response: CR
     query_id: Optional[str]
+    shared_link_checks_creator_access: bool = False
 
     team: Team
     user: Optional[User]
@@ -2849,7 +2850,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                     # Abort early if the user doesn't have access to the query runner.
                     # We'll proceed as usual if there's no user connected to this request. For an
                     # anonymous principal (SharedLinkUser) the share link is its authorization, unless
-                    # the runner adds a check in validate_shared_link_access.
+                    # the runner opts into validate_shared_link_access checking the creator.
                     # We're capturing the error for analytics purposes, but we reraise the same one
                     if isinstance(user, SharedLinkUser):
                         self.validate_shared_link_access(user)
@@ -3682,8 +3683,15 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     def validate_shared_link_access(self, user: SharedLinkUser) -> None:
         """Runs before the cache is read for a share link, so it also gates cached results.
 
-        The share link is the authorization, so by default this passes. Raise `UserAccessControlError` to refuse.
+        The share link is the authorization, so by default this passes. A runner that sets
+        `shared_link_checks_creator_access` also requires the person who shared the link to pass
+        `validate_query_runner_access`. A share with no resolvable creator still passes.
         """
+        if not self.shared_link_checks_creator_access:
+            return
+        creator = user.creator()
+        if creator is not None:
+            self.validate_query_runner_access(creator)
 
     def validate_query_runner_access(self, user: User) -> bool:
         """

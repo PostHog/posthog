@@ -13,8 +13,6 @@ from datetime import datetime
 from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, Optional, cast
 
-from django.core.exceptions import ObjectDoesNotExist
-
 from posthog.schema import (
     CachedMetricsQueryResponse,
     DashboardFilter,
@@ -101,7 +99,6 @@ from products.metrics.backend.variables import (
 
 if TYPE_CHECKING:
     from posthog.models import User
-    from posthog.models.sharing_configuration import SharingConfiguration
 
 
 # `query executed` reports a tile answered wholly from stored buckets as `derived`, the value that the precompute
@@ -113,28 +110,6 @@ _EVENT_PROVENANCE = {
 }
 
 
-def shared_link_creator(user: "Optional[User | SharedLinkUser]") -> "User | None":
-    # An anonymous share viewer has no access of their own, and person-targeted flags never match them.
-    # The share runs with the access of the person who shared it, so it shows no more than they can see.
-    if isinstance(user, SharedLinkUser):
-        return _share_creator(user.sharing_configuration)
-    return None
-
-
-def _share_creator(sharing_configuration: "SharingConfiguration") -> "User | None":
-    try:
-        # shared_by has no database constraint, so it can point at a deleted user.
-        shared_by = sharing_configuration.shared_by
-    except ObjectDoesNotExist:
-        shared_by = None
-    if shared_by is not None:
-        return shared_by
-    for resource in (sharing_configuration.dashboard, sharing_configuration.insight):
-        if resource is not None and resource.created_by is not None:
-            return resource.created_by
-    return None
-
-
 class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResponse]):
     query: MetricsQuery
     cached_response: CachedMetricsQueryResponse
@@ -142,6 +117,8 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
     _tile_dashboard_id: int | None = None
     _provenance: MetricQueryProvenanceContract | None = None
     _shadow: MetricQueryShadowCheck | None = None
+    # An anonymous share viewer has no access of their own, so a share shows only what its creator can see.
+    shared_link_checks_creator_access = True
 
     def validate_query_runner_access(self, user: "User") -> bool:
         user_access_control = UserAccessControl(user=user, team=self.team)
@@ -159,11 +136,6 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
             raise UserAccessControlError("metrics", "viewer")
         return True
 
-    def validate_shared_link_access(self, user: SharedLinkUser) -> None:
-        creator = shared_link_creator(user)
-        if creator is not None:
-            self.validate_query_runner_access(creator)
-
     def query_status_labels(self) -> list[str] | None:
         # Retrieving an async result skips validate_query_runner_access, so the status carries the sources to check.
         resources = derived_metric_resources(clause.metricName for clause in self.query.clauses)
@@ -178,7 +150,7 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
         user = cast("Optional[User | SharedLinkUser]", self.user)
         if user is not None and not user.is_anonymous:
             return
-        creator = shared_link_creator(user)
+        creator = user.creator() if isinstance(user, SharedLinkUser) else None
         if creator is not None:
             # The creator's metrics RBAC and source access apply too, not only the Snuffle flag.
             self.validate_query_runner_access(creator)
