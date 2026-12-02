@@ -74,9 +74,9 @@ describe('ReplayTriggers mobile tab', () => {
         it('mentions screen names in the trigger group URL pattern hint', () => {
             renderTab({ v2Enabled: true, todayRailNav })
 
-            fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+            fireEvent.click(screen.getByText('Add'))
             const urlSection = screen.getByText('URL or screen name patterns (regex)').closest('div')?.parentElement
-            fireEvent.click(within(urlSection as HTMLElement).getByRole('button', { name: 'Add' }))
+            fireEvent.click(within(urlSection as HTMLElement).getByText('Add'))
 
             expect(screen.getByText(/CheckoutScreen/)).toBeInTheDocument()
         })
