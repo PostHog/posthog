@@ -45,7 +45,8 @@ def _layered(query: ast.SelectQuery) -> ast.SelectQuery | None:
         total_reads.update(reads)
     if max(total_reads.values(), default=0) < _MIN_SIBLING_READS_TO_LAYER:
         return None
-    if query.where is not None and _sibling_reads(query.where, names) != Counter():
+    layer_names = _unshadowed_layer_names(list(aliases), source_columns)
+    if _reads_block_layering(query, names, layer_names):
         return None
     depths = _alias_depths(aliases, names)
     if depths is None:
@@ -53,7 +54,6 @@ def _layered(query: ast.SelectQuery) -> ast.SelectQuery | None:
     layer_count = max(depths.values()) + 1
     if layer_count * (len(source_columns) + len(aliases)) > _MAX_LAYERED_COLUMNS:
         return None
-    layer_names = _unshadowed_layer_names(list(aliases), source_columns)
     qualifier = _SiblingAliasQualifier(layer_names, source_alias)
     layer = source
     for depth in range(layer_count):
@@ -124,6 +124,18 @@ def _unshadowed_layer_names(aliases: list[str], source_columns: list[str]) -> di
         taken.add(layer_name.casefold())
         layer_names[name] = layer_name
     return layer_names
+
+
+def _reads_block_layering(query: ast.SelectQuery, names: set[str], layer_names: dict[str, str]) -> bool:
+    if query.where is not None and _sibling_reads(query.where, names) != Counter():
+        return True
+    renamed = {name for name, layer_name in layer_names.items() if layer_name != name}
+    if not renamed:
+        return False
+    finder = _RenamedAliasPropertyReadFinder(renamed)
+    for expr in [*query.select, query.where]:
+        finder.visit(expr)
+    return finder.found
 
 
 def _reads_a_property(expr: ast.Expr) -> bool:
@@ -210,6 +222,22 @@ class _SiblingAliasReadFinder(TraversingVisitor):
 
     def visit_select_set_query(self, node: ast.SelectSetQuery) -> None:
         return None
+
+
+class _RenamedAliasPropertyReadFinder(TraversingVisitor):
+    def __init__(self, renamed: set[str]) -> None:
+        super().__init__()
+        self.renamed = renamed
+        self.found = False
+
+    def visit(self, node: ast.AST | None) -> None:
+        if isinstance(node, ast.Type):
+            return
+        super().visit(node)
+
+    def visit_field(self, node: ast.Field) -> None:
+        if len(node.chain) > 1 and node.chain[0] in self.renamed:
+            self.found = True
 
 
 class _SiblingAliasQualifier(CloningVisitor):

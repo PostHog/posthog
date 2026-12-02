@@ -1880,6 +1880,16 @@ def test_layered_select_aliases_keep_the_date_type_the_printer_inferred(date_ali
             "SELECT properties.flag AS a, coalesce(a, true) AS b, coalesce(a, false) AS c FROM s",
             'coalesce(CAST(json_extract_scalar("s"."properties", \'$["flag"]\') AS BOOLEAN), true)',
         ),
+        (
+            "SELECT other AS properties, length(properties) AS a, length(properties) AS b, "
+            "concat(properties.flag, '!') AS c FROM (SELECT properties, properties AS other FROM users) AS s",
+            'concat(CAST(json_extract_scalar("s"."other", \'$["flag"]\') AS VARCHAR)',
+        ),
+        (
+            "SELECT other AS properties, length(properties) AS a, length(properties) AS b "
+            "FROM (SELECT properties, properties AS other FROM users) AS s WHERE properties.flag = 'x'",
+            'WHERE (json_extract_scalar("s"."other", \'$["flag"]\') = \'x\')',
+        ),
     ],
 )
 def test_does_not_layer_select_alias_reads_inside_lambdas_or_over_properties(query: str, expected: str) -> None:
