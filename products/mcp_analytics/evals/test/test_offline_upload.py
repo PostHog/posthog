@@ -251,6 +251,27 @@ class TestUploadGradedRun(SimpleTestCase):
 
         self.assertEqual("failed", server.status)
 
+    def test_an_upload_whose_tags_are_refused_is_still_an_upload(self) -> None:
+        run = _run(_trial())
+        server = OfflineServer()
+        refused: list[str] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            if request.method == "PATCH":
+                refused.append(request.url.path)
+                return httpx.Response(403, json={"code": "permission_denied"})
+            return server.respond(request)
+
+        with (
+            patch.dict("os.environ", {KEY_ENV: "test-only-token"}, clear=True),
+            patch("httpx.AsyncClient", new=partial(httpx.AsyncClient, transport=httpx.MockTransport(respond))),
+        ):
+            url = upload_graded_run(run, _graded(run, Verdict(grader="judge", passed=True, score=1.0, rationale="ok")))
+
+        self.assertEqual(1, len(refused))
+        self.assertEqual("completed", server.status)
+        self.assertIsNotNone(url)
+
 
 class TestGradeCommandUpload(SimpleTestCase):
     def setUp(self) -> None:

@@ -5,6 +5,8 @@ Runs of the same scenario file share a suite key, so the scorer history of a sui
 and a candidate server next to each other.
 
 The upload sends each scenario's request, the agent's answer and its tool call inputs to project 2.
+The answer and the inputs can repeat what the server returned, so grade with ``--no-upload`` when
+the server's data may not go there.
 """
 
 import asyncio
@@ -33,7 +35,6 @@ SCORERS: dict[str, OfflineScorer] = {
     "judge": OfflineScorer(kind="boolean", version=UUID("01a23848-3d2b-7ecb-898a-56f6821fe61b")),
     "jev": OfflineScorer(kind="boolean", version=UUID("01a238aa-ff1b-7b13-a262-58d40226d766")),
 }
-UPLOAD_TIMEOUT_SECONDS = 60
 
 
 class UploadFailed(Exception):
@@ -47,8 +48,6 @@ def upload_graded_run(run: AgentRunReport, report: GradedReport) -> str | None:
     except (OfflineUploadError, ValueError) as rejected:
         # ValueError: the report holds something an experiment cannot, such as a start time with no timezone.
         raise UploadFailed(str(rejected)) from None
-    except TimeoutError:
-        raise UploadFailed(f"timed out after {UPLOAD_TIMEOUT_SECONDS} seconds") from None
 
 
 def _upload(run: AgentRunReport, report: GradedReport) -> str | None:
@@ -84,7 +83,9 @@ def _upload(run: AgentRunReport, report: GradedReport) -> str | None:
         await publisher.tag(upload)
         return url
 
-    return asyncio.run(asyncio.wait_for(publish(), timeout=UPLOAD_TIMEOUT_SECONDS))
+    # No deadline over the whole upload: each request has its own, and cancelling between them
+    # would leave an experiment that is neither complete nor failed.
+    return asyncio.run(publish())
 
 
 def _suite(run: AgentRunReport, report: GradedReport) -> OfflineEvalSuite:
