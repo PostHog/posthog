@@ -95,6 +95,11 @@ function hasLink(place: TodayPlace, draft: TodayPlaceItemDraft): boolean {
     )
 }
 
+function leadEnd(items: TodayPlaceItem[]): number {
+    const firstSection = items.findIndex((item) => item.kind === 'section')
+    return firstSection < 0 ? items.length : firstSection
+}
+
 function insertAt<T>(list: T[], value: T, index?: number): T[] {
     const at = index === undefined ? list.length : Math.max(0, Math.min(index, list.length))
     return [...list.slice(0, at), value, ...list.slice(at)]
@@ -312,7 +317,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             actions.setPlaces(
                 replacePlace(values.places, placeId, (current) => ({
                     ...current,
-                    items: insertAt(current.items, item, index),
+                    items: insertAt(current.items, item, index ?? leadEnd(current.items)),
                 })),
                 index === undefined && values.activePlaceId !== placeId ? `Added to ${place.name}` : undefined
             )
@@ -365,7 +370,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             }
             let next = replacePlace(values.places, toPlaceId, (place) => ({
                 ...place,
-                items: insertAt(place.items, withId(draft as TodayPlaceItemDraft), index),
+                items: insertAt(place.items, withId(draft as TodayPlaceItemDraft), index ?? leadEnd(place.items)),
             }))
             if (!copy) {
                 next = replacePlace(next, fromPlaceId, (place) => ({
@@ -375,9 +380,12 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             }
             actions.setPlaces(next, `${copy ? 'Copied' : 'Moved'} to ${to.name}`)
         },
-        resetPlaces: () => {
+        resetPlaces: (_, __, ___, previousState) => {
+            const previous = todayPlacesLogic.selectors.storedPlaces(previousState)
             actions.setActivePlaceId('home')
-            lemonToast.success('The rail is back to its defaults')
+            lemonToast.success('Rail reset to defaults', {
+                button: previous ? { label: 'Undo', action: () => actions.setPlaces(previous) } : undefined,
+            })
         },
         locationChanged: ({ pathname }) => {
             if (!values.placesEnabled) {

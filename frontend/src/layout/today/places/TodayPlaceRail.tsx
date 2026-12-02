@@ -26,6 +26,10 @@ import { todayPlacesLogic } from './todayPlacesLogic'
 
 const SPRING_OPEN_MS = 650
 
+function overNewTile(event: React.DragEvent): boolean {
+    return !!(event.target as HTMLElement).closest('[data-attr="today-rail-new-place"]')
+}
+
 function ToggleRow({ label, on, onClick }: { label: string; on: boolean; onClick: () => void }): JSX.Element {
     return (
         <ContextMenuItem onClick={onClick} className="[&>span]:w-full">
@@ -63,6 +67,7 @@ export function TodayPlaceRail(): JSX.Element {
     const [draggingId, setDraggingId] = useState<string | null>(null)
     const [slot, setSlot] = useState<RailDropSlot | null>(null)
     const [newTileHover, setNewTileHover] = useState(false)
+    const [railDragActive, setRailDragActive] = useState(false)
     const springRef = useRef<{ placeId: string; timer: number } | null>(null)
 
     const clearSpring = (): void => {
@@ -76,6 +81,7 @@ export function TodayPlaceRail(): JSX.Element {
         setSlot(null)
         setDraggingId(null)
         setNewTileHover(false)
+        setRailDragActive(false)
         setDropTargetPlaceId(null)
     }
 
@@ -110,11 +116,22 @@ export function TodayPlaceRail(): JSX.Element {
             return
         }
         event.preventDefault()
+        if (!railDragActive && !isPlaceReorder(event)) {
+            setRailDragActive(true)
+        }
         if (isPlaceReorder(event)) {
             event.dataTransfer.dropEffect = 'move'
             setSlot(slotFor(event.clientY))
             return
         }
+        if (overNewTile(event)) {
+            event.dataTransfer.dropEffect = 'copy'
+            clearSpring()
+            setDropTargetPlaceId(null)
+            setNewTileHover(true)
+            return
+        }
+        setNewTileHover(false)
         const placeId = tileUnder(event.clientY)
         event.dataTransfer.dropEffect = event.altKey ? 'copy' : 'move'
         setDropTargetPlaceId(placeId)
@@ -134,6 +151,10 @@ export function TodayPlaceRail(): JSX.Element {
     }
 
     const onListDrop = (event: React.DragEvent): void => {
+        if (!isPlaceReorder(event) && overNewTile(event)) {
+            onNewTileDrop(event)
+            return
+        }
         event.preventDefault()
         if (isPlaceReorder(event)) {
             const placeId = event.dataTransfer.getData(TODAY_PLACE_MIME)
@@ -190,7 +211,7 @@ export function TodayPlaceRail(): JSX.Element {
             <ContextMenuTrigger
                 render={
                     <div
-                        className="TodayPlaceRail relative flex min-h-0 w-full flex-1 flex-col items-center gap-3 overflow-y-auto overflow-x-hidden pb-4 [scrollbar-width:none]"
+                        className="TodayPlaceRail relative -my-4 flex min-h-0 w-full flex-1 flex-col items-center gap-3 overflow-y-auto overflow-x-hidden py-4 [scrollbar-width:none] [mask-image:linear-gradient(to_bottom,transparent,black_24px,black_calc(100%-24px),transparent)]"
                         onContextMenuCapture={(event) => {
                             const tile = (event.target as HTMLElement).closest<HTMLElement>('[data-place-tile]')
                             setMenuPlaceId(tile?.dataset.placeTile ?? null)
@@ -200,6 +221,7 @@ export function TodayPlaceRail(): JSX.Element {
                             if (!event.currentTarget.contains(event.relatedTarget as Node)) {
                                 clearSpring()
                                 setSlot(null)
+                                setRailDragActive(false)
                                 setDropTargetPlaceId(null)
                             }
                         }}
@@ -249,26 +271,27 @@ export function TodayPlaceRail(): JSX.Element {
                     title="New place. Drop anything here to make a place from it."
                     data-attr="today-rail-new-place"
                     onClick={() => createPlace(null)}
-                    onDragOver={(event) => {
-                        if (isPlaceDrag(event) && !isPlaceReorder(event)) {
-                            event.preventDefault()
-                            event.stopPropagation()
-                            event.dataTransfer.dropEffect = 'copy'
-                            clearSpring()
-                            setDropTargetPlaceId(null)
-                            setNewTileHover(true)
-                        }
-                    }}
-                    onDragLeave={() => setNewTileHover(false)}
-                    onDrop={onNewTileDrop}
-                    className={cn(
-                        'flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-md border border-dashed text-muted-foreground transition-colors [&_svg]:size-4',
-                        'border-transparent hover:border-[var(--border)] hover:text-foreground',
-                        'group-hover/rail:border-[var(--border)]',
-                        newTileHover && 'border-[var(--primary)] bg-[var(--fill-selected)] text-foreground'
-                    )}
+                    className="group/new flex w-full shrink-0 cursor-pointer flex-col items-center gap-1 outline-none"
                 >
-                    <IconPlus />
+                    <span
+                        className={cn(
+                            'flex size-10 items-center justify-center rounded-md border border-dashed text-muted-foreground transition-colors duration-150 [&_svg]:size-4',
+                            'border-transparent group-hover/new:border-[var(--border)] group-hover/new:text-foreground group-hover/rail:border-[var(--border)]',
+                            'group-focus-visible/new:ring-2 group-focus-visible/new:ring-[var(--ring)]',
+                            railDragActive && 'border-[var(--border)] text-foreground',
+                            newTileHover && 'border-[var(--primary)] bg-[var(--fill-selected)] text-foreground'
+                        )}
+                    >
+                        <IconPlus />
+                    </span>
+                    <span
+                        className={cn(
+                            'text-[10px] leading-3 font-medium transition-opacity duration-150',
+                            railDragActive || newTileHover ? 'text-foreground opacity-100' : 'opacity-0'
+                        )}
+                    >
+                        New place
+                    </span>
                 </button>
                 {slot && (
                     <div

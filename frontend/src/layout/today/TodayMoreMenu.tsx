@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { IconEllipsis } from '@posthog/icons'
+import { IconEllipsis, IconPlus, IconUndo } from '@posthog/icons'
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -59,9 +59,11 @@ export function TodayMoreMenu({ overflowPanes }: { overflowPanes: TodayRailPane[
                 {placesEnabled ? (
                     <>
                         <DropdownMenuItem data-attr="today-rail-new-place-menu" onClick={() => createPlace(null)}>
+                            <IconPlus />
                             New place
                         </DropdownMenuItem>
                         <DropdownMenuItem data-attr="today-rail-reset-places" onClick={() => resetPlaces()}>
+                            <IconUndo />
                             Reset rail to defaults
                         </DropdownMenuItem>
                     </>
