@@ -131,9 +131,13 @@ Kinesis keeps records for 24 hours unless you raise the retention of the stream,
             ),
         )
 
-    def _client(self, config: AmazonKinesisSourceConfig) -> KinesisClient:
+    def _client(self, config: AmazonKinesisSourceConfig, retries: bool = True) -> KinesisClient:
         return KinesisClient(
-            config.aws_access_key_id, config.aws_secret_access_key, config.aws_session_token, config.aws_region
+            config.aws_access_key_id,
+            config.aws_secret_access_key,
+            config.aws_session_token,
+            config.aws_region,
+            retries=retries,
         )
 
     def get_schemas(
@@ -145,7 +149,7 @@ Kinesis keeps records for 24 hours unless you raise the retention of the stream,
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        streams = list_streams(self._client(config))
+        streams = list_streams(self._client(config, retries=False))
         return [
             SourceSchema(
                 name=stream,

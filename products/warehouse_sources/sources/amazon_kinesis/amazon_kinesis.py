@@ -166,7 +166,15 @@ def _retry_wait(seconds: float) -> None:
 
 
 class KinesisClient:
-    def __init__(self, access_key_id: str, secret_access_key: str, session_token: str | None, region: str) -> None:
+    def __init__(
+        self,
+        access_key_id: str,
+        secret_access_key: str,
+        session_token: str | None,
+        region: str,
+        retries: bool = True,
+    ) -> None:
+        self._retries = retries
         region = region.strip()
         suffix = aws_dns_suffix(region)
         if suffix is None:
@@ -200,7 +208,15 @@ class KinesisClient:
         before_sleep=_before_retry_wait,
         reraise=True,
     )
+    def _call_with_retries(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
+        return self._send(operation, params)
+
     def call(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
+        if self._retries:
+            return self._call_with_retries(operation, params)
+        return self._send(operation, params)
+
+    def _send(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
         model = _service_model()
         operation_model = model.operation_model(operation)
         serialized = create_serializer(model.protocol, include_validation=False).serialize_to_request(
@@ -261,7 +277,7 @@ def validate_credentials(
     stream_name: str | None,
 ) -> tuple[bool, str | None]:
     try:
-        client = KinesisClient(access_key_id, secret_access_key, session_token, region)
+        client = KinesisClient(access_key_id, secret_access_key, session_token, region, retries=False)
     except ValueError:
         return False, INVALID_REGION_MESSAGE
     try:

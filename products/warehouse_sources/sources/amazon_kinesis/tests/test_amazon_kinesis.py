@@ -6,6 +6,7 @@ from typing import Any
 import time_machine
 from unittest import mock
 
+import requests
 from parameterized import parameterized
 
 from products.warehouse_sources.sources.amazon_kinesis._config import AmazonKinesisSourceConfig
@@ -25,6 +26,7 @@ from products.warehouse_sources.sources.amazon_kinesis.settings import (
     SEQUENCE_NUMBER_COLUMN,
     SHARD_ID_COLUMN,
     STREAM_NOT_FOUND_MESSAGE,
+    UNREACHABLE_MESSAGE,
     VALIDATION_ERROR_MESSAGES,
     VALUE_COLUMN,
 )
@@ -531,6 +533,13 @@ class TestValidateCredentials:
                 None,
                 [ScriptedResponse(json={"StreamNames": ["clicks"], "HasMoreStreams": False})],
                 (True, None),
+            ),
+            (
+                "unresolvable_region_fails_without_retrying",
+                "us-eest-1",
+                None,
+                [requests.ConnectionError("Name or service not known")],
+                (False, UNREACHABLE_MESSAGE),
             ),
         ]
     )
