@@ -537,10 +537,11 @@ def rewriting_series_values(
 
 
 def series_values_blocker(query: TrendsQuery) -> Blocker | None:
-    # The values returned are those of the first series. Several series, a comparison with the previous
-    # period and a breakdown each give the result more than one, so they are declined until a caller can
-    # say which one it wants.
-    if len(query.series) > 1:
+    # The values returned are those of the first series. Several series, several formulas, a comparison with
+    # the previous period and a breakdown each give the result more than one, so they are declined until a
+    # caller can say which one it wants.
+    formulas = (query.trendsFilter.formulaNodes or query.trendsFilter.formulas or []) if query.trendsFilter else []
+    if len(query.series) > 1 or len(formulas) > 1:
         return Blocker.MULTIPLE_SERIES
     if query.compareFilter and query.compareFilter.compare:
         return Blocker.COMPARE
