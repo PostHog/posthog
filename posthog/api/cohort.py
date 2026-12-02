@@ -156,7 +156,7 @@ from products.cohorts.backend.models.util import (
     validate_actors_query_for_cohort,
 )
 from products.cohorts.backend.models.validation import CohortTypeValidationSerializer
-from products.cohorts.backend.parity.eligibility import behavioral_history_over_limit
+from products.cohorts.backend.parity.eligibility import behavioral_history_over_limit, structural_exclusion
 from products.cohorts.backend.parity.tzdates import day_of_instant, resolve_zoneinfo
 from products.cohorts.backend.realtime_state import (
     CohortHistoryBuildPhase,
@@ -646,6 +646,7 @@ def _criteria_edit_queues_behavioral_run(cohort: Cohort, previous_filters: Any) 
         current.behavioral != previous.behavioral
         or (stored_behavioral is not None and current.behavioral != stored_behavioral)
         or "behavioral" in current.composition_repair_kinds(previous, cohort.filters)
+        or (structural_exclusion(previous_filters) is not None and structural_exclusion(cohort.filters) is None)
     )
 
 
