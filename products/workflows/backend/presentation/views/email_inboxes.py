@@ -17,7 +17,10 @@ from products.workflows.backend.facade.contracts import EmailInboxNotFound, Emai
 class EmailInboxSerializer(serializers.Serializer):
     id = serializers.UUIDField(read_only=True, help_text="ID of the inbox.")
     name = serializers.CharField(
-        max_length=200, required=False, allow_blank=True, help_text="A label for the inbox, such as 'Receipts'."
+        max_length=200,
+        required=False,
+        allow_blank=True,
+        help_text="A label for the inbox, such as 'Receipts'. It also starts the address, before a random suffix.",
     )
     address = serializers.CharField(read_only=True, help_text="The email address that delivers mail to this inbox.")
     created_at = serializers.DateTimeField(read_only=True, help_text="When the inbox was created.")

@@ -1,12 +1,24 @@
 """Writes to email inboxes. The facade maps their results to contract types."""
 
+import secrets
 from uuid import UUID
 
+from django.utils.text import slugify
+
 from products.workflows.backend.models import EmailInbox
+from products.workflows.backend.models.email_inbox import generate_local_part
 
 
 def create_inbox(*, team_id: int, name: str, created_by_id: int | None) -> EmailInbox:
-    return EmailInbox.objects.create(team_id=team_id, name=name, created_by_id=created_by_id)
+    return EmailInbox.objects.create(
+        team_id=team_id, name=name, local_part=_local_part(name), created_by_id=created_by_id
+    )
+
+
+def _local_part(name: str) -> str:
+    # The name makes the address readable. The random suffix keeps it unguessable, since the address is what lets mail in.
+    slug = slugify(name)[:40].strip("-")
+    return f"{slug}-{secrets.token_hex(6)}" if slug else generate_local_part()
 
 
 def delete_inbox(*, team_id: int, inbox_id: UUID) -> bool:

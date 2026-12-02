@@ -2,7 +2,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
         "name": {
-            "description": "A label for the inbox, such as 'Receipts'.",
+            "description": "A label for the inbox, such as 'Receipts'. It also starts the address, before a random suffix.",
             "maxLength": 200,
             "type": "string"
         }

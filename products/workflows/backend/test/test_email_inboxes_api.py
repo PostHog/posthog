@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 
 from posthog.test.base import APIBaseTest
@@ -36,12 +37,15 @@ class TestEmailInboxesApi(APIBaseTest):
         )
         self.base = f"/api/projects/{self.team.id}/email_inboxes"
 
-    def test_creates_an_inbox_on_the_inbound_domain(self) -> None:
-        response = self.client.post(self.base, {"name": "Invoices"})
+    @parameterized.expand(
+        [("named", "Invoices & Bills", r"invoices-bills-[0-9a-f]{12}"), ("unnamed", "", r"[0-9a-f]{32}")]
+    )
+    def test_creates_an_inbox_on_the_inbound_domain(self, _name: str, name: str, local_part: str) -> None:
+        response = self.client.post(self.base, {"name": name})
 
         assert response.status_code == 201, response.json()
         address = response.json()["address"]
-        assert address.endswith(f"@{DOMAIN}")
+        assert re.fullmatch(rf"{local_part}@{re.escape(DOMAIN)}", address)
         assert address in [inbox["address"] for inbox in self.client.get(self.base).json()]
 
     def test_lists_mail_without_a_body_and_reads_one_fenced_without_links(self) -> None:
