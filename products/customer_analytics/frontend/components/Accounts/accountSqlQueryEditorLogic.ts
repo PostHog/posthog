@@ -29,6 +29,7 @@ import type { AccountSidebarPropertyData } from '../../scenes/CustomerAnalyticsA
 import {
     ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME,
     createAccountSqlVisualizationNode,
+    areCustomPropertyPlaceholdersEnabled,
     createCustomPropertyPlaceholders,
     getAccountSqlQuery,
     getAccountSqlQueryConnectionError,
@@ -257,10 +258,12 @@ export const accountSqlQueryEditorLogic: LogicWrapper<accountSqlQueryEditorLogic
                         description: 'The current account',
                         previewValue: values.account?.external_id ?? '',
                     },
-                    ...createCustomPropertyPlaceholders(
-                        values.availableDefinitions?.customProperties ?? [],
-                        values.propertyData?.customValues ?? []
-                    ),
+                    ...(areCustomPropertyPlaceholdersEnabled()
+                        ? createCustomPropertyPlaceholders(
+                              values.availableDefinitions?.customProperties ?? [],
+                              values.propertyData?.customValues ?? []
+                          )
+                        : []),
                 ])
             },
             loadAccountSuccess: () => actions.refreshPlaceholders(),

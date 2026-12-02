@@ -1,3 +1,5 @@
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { parseSelectAst } from 'lib/monaco/hogqlParser'
 import type { SQLEditorPlaceholder } from 'scenes/data-warehouse/editor/sqlEditorPlaceholders'
 
@@ -163,9 +165,20 @@ export async function getAccountSqlQueryConfigError(config: AccountViewTileConfi
     if (!query.trim()) {
         return 'Enter a SQL query'
     }
-    return (await parseAccountSqlQueryPlaceholderNames(query))
-        ? undefined
-        : `Enter a valid SQL query that uses ${ACCOUNT_SQL_QUERY_PLACEHOLDER} to filter results to the current account. You can also use custom property placeholders, such as {custom_arr}. Other placeholders, table functions, and query tags are not supported.`
+    const names = await parseAccountSqlQueryPlaceholderNames(query)
+    const customPropertyPlaceholdersEnabled = areCustomPropertyPlaceholdersEnabled()
+    if (names && (customPropertyPlaceholdersEnabled || names.size === 1)) {
+        return undefined
+    }
+    return customPropertyPlaceholdersEnabled
+        ? `Enter a valid SQL query that uses ${ACCOUNT_SQL_QUERY_PLACEHOLDER} to filter results to the current account. You can also use custom property placeholders, such as {custom_arr}. Other placeholders, table functions, and query tags are not supported.`
+        : `Enter a valid SQL query that uses ${ACCOUNT_SQL_QUERY_PLACEHOLDER} to filter results to the current account. Other placeholders, table functions, and query tags are not supported.`
+}
+
+export function areCustomPropertyPlaceholdersEnabled(): boolean {
+    return !!featureFlagLogic.findMounted()?.values.featureFlags[
+        FEATURE_FLAGS.CUSTOMER_ANALYTICS_SQL_CUSTOM_PROPERTY_PLACEHOLDERS
+    ]
 }
 
 export async function createAccountSqlQueryNode(

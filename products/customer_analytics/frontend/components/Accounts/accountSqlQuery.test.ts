@@ -1,4 +1,8 @@
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+
 import { NodeKind } from '~/queries/schema/schema-general'
+import { initKeaTests } from '~/test/init'
 
 import type { CustomPropertyDefinitionApi, CustomPropertyValueApi } from '../../generated/api.schemas'
 import {
@@ -10,6 +14,14 @@ import {
 import cases from './accountSqlQuery.test.json'
 
 describe('createAccountSqlQueryNode', () => {
+    beforeEach(() => {
+        initKeaTests()
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([], {
+            [FEATURE_FLAGS.CUSTOMER_ANALYTICS_SQL_CUSTOM_PROPERTY_PLACEHOLDERS]: true,
+        })
+    })
+
     const connectionId = '11111111-1111-4111-8111-111111111111'
     const scopedQuery = 'select * from example_engagements where org_id = {account_external_id}'
 
@@ -42,6 +54,16 @@ describe('createAccountSqlQueryNode', () => {
 
     it.each(cases)('validates the editor config for $name with the parsed filter', async ({ query, valid }) => {
         expect(await getAccountSqlQueryConfigError({ query })).toEqual(valid ? undefined : expect.any(String))
+    })
+
+    it('rejects custom property placeholders in the editor config while their flag is off', async () => {
+        featureFlagLogic.actions.setFeatureFlags([], {})
+        const query = 'select * from deals where org_id = {account_external_id}'
+
+        expect(await getAccountSqlQueryConfigError({ query })).toBeUndefined()
+        expect(await getAccountSqlQueryConfigError({ query: `${query} and arr > {custom_arr}` })).toEqual(
+            expect.any(String)
+        )
     })
     it.each(cases.filter(({ valid }) => valid))('runs $name with the current account value', async ({ query }) => {
         const result = await createAccountSqlQueryNode(query, "org-'123", undefined, { custom_arr: 1200 })
