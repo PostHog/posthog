@@ -67,7 +67,6 @@ function batchTarget(request: QueryRequest, index: number): QueryBatchRequestApi
     }
 }
 
-// The query batch endpoint's limits on a property filter's values.
 const MAX_PROPERTY_VALUES = 100
 const MAX_VALUE_LENGTH = 1000
 

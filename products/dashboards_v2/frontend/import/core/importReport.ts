@@ -1,12 +1,14 @@
-import type { Dashboard, TilePlace, Tile } from '../dashboard/document/dashboardTypes'
-import type { TimeRange } from '../filters/time/timeRangeSchema'
-import type { ChartConfig, ChartTarget } from '../panels/chart/chartSpec'
-import { barSpec } from '../panels/chart/viz/bar/barSpec'
-import { lineSpec } from '../panels/chart/viz/line/lineSpec'
-import { metricSpec } from '../panels/chart/viz/metric/metricSpec'
-import type { ContentPanel, SavedPanel } from '../panels/core/panelSchema'
-import { markdownSpec } from '../panels/markdown/markdownSpec'
-import type { PanelQuery } from '../query/querySchema'
+import { slugify } from 'lib/utils/strings'
+
+import { type Dashboard, GRID, type TilePlace, type Tile } from '../../dashboard/document/dashboardTypes'
+import type { TimeRange } from '../../filters/time/timeRangeSchema'
+import type { ChartConfig, ChartTarget } from '../../panels/chart/chartSpec'
+import { barSpec } from '../../panels/chart/viz/bar/barSpec'
+import { lineSpec } from '../../panels/chart/viz/line/lineSpec'
+import { metricSpec } from '../../panels/chart/viz/metric/metricSpec'
+import type { ContentPanel, SavedPanel } from '../../panels/core/panelSchema'
+import { markdownSpec } from '../../panels/markdown/markdownSpec'
+import type { PanelQuery } from '../../query/querySchema'
 
 export type ImportSource = 'grafana' | 'grafana-v2' | 'newrelic'
 
@@ -115,11 +117,7 @@ export function idMaker(prefix: string): (title: string) => string {
     const used = new Set<string>()
     const next = new Map<string, number>()
     return (title) => {
-        const base = `${prefix}-${title
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/^-+|-+$/g, '')
-            .slice(0, 40)}`.replace(/-$/, '')
+        const base = `${prefix}-${slugify(title.replace(/[^a-z0-9]+/gi, ' ')).slice(0, 40)}`.replace(/-+$/, '')
         let id = base
         let n = next.get(base) ?? 2
         while (used.has(id)) {
@@ -220,6 +218,26 @@ export function importedTile(id: string, place: TilePlace, panel: Tile['panel'])
         return { id, place, panel }
     }
     const w = Math.max(place.w, min.minW)
-    const x = Math.min(place.x, 24 - w)
+    const x = Math.min(place.x, GRID.columns - w)
     return { id, place: { x, y: place.y, w, h: Math.max(place.h, min.minH) }, panel }
 }
+
+/** A record lookup that ignores inherited names such as `constructor`, since keys come from untrusted exports. */
+export const own = <T>(record: Record<string, T>, key: string): T | undefined =>
+    Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined
+
+/** Parsed export JSON. The importers read it without a schema, so each field is checked where it's used. */
+export type Json = any // eslint-disable-line @typescript-eslint/no-explicit-any
+
+/** A whole number from an export field, or the fallback when it's missing, not a number, or not positive when asked. */
+export function int(value: unknown, fallback: number, { positive = false }: { positive?: boolean } = {}): number {
+    const n = Number(value)
+    if (!Number.isFinite(n) || (positive && n <= 0)) {
+        return fallback
+    }
+    return Math.round(n)
+}
+
+/** The report line for a chart type boards can't draw yet, shown as the nearest one they can. */
+export const shownAs = (chart: string, as: 'bars' | 'lines' | 'a number'): string =>
+    `There is no ${chart} yet, so it shows as ${as}.`

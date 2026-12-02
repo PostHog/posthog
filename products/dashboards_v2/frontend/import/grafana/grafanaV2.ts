@@ -1,10 +1,10 @@
+import { type Json, own } from '../core/importReport'
+
 /**
  * Grafana 12's v2 schema (`elements` + `layout`) in the classic shape, so one converter reads both. Ported from Dash's
  * importer (`fromV2` in `packages/templates/src/grafana.ts`). A tab becomes a row marked `__tab`, which the converter
  * turns into a board tab. Rows inside a row read as "Parent › Child", since a board section holds no rows of its own.
  */
-
-type Json = any // eslint-disable-line @typescript-eslint/no-explicit-any
 
 interface GridPos {
     x: number
@@ -25,12 +25,21 @@ const VARIABLE_TYPES: Record<string, string> = {
 }
 
 // Grafana's auto grid fits columns to the screen. This assumes a 1600px wide board, in 30px rows with 8px gaps.
+export const GRAFANA_COLUMNS = 24
+
 const AUTO_GRID_COLUMN_PX: Record<string, number> = { narrow: 192, standard: 320, wide: 480 }
 const AUTO_GRID_ROW_PX: Record<string, number> = { short: 168, standard: 320, tall: 512 }
 
 /** The plugin a v2 query or viz config names: `group` in v2beta1, `kind` in v2alpha1, where beta's `kind` is a fixed tag. */
 const plugin = (config: Json): string | undefined =>
     config?.group ?? (config?.kind && !['DataQuery', 'VizConfig'].includes(config.kind) ? config.kind : undefined)
+
+function autoGridPx(mode: unknown, custom: unknown, sizes: Record<string, number>): number {
+    if (mode === 'custom') {
+        return Number(custom) || 320
+    }
+    return own(sizes, String(mode)) ?? 320
+}
 
 export function fromV2(d: Json, warnings: string[]): Json {
     const datasource = (query: Json, alphaDatasource?: Json): Json => {
@@ -43,7 +52,7 @@ export function fromV2(d: Json, warnings: string[]): Json {
         }
     }
     const panel = (name: string, gridPos: GridPos, item?: Json): Json => {
-        const element = d.elements?.[name]
+        const element = d.elements ? own<Json>(d.elements, name) : undefined
         if (!element) {
             return undefined
         }
@@ -83,7 +92,7 @@ export function fromV2(d: Json, warnings: string[]): Json {
             title: title || (tab ? 'Tab' : 'Row'),
             collapsed,
             ...(tab ? { __tab: tab } : {}),
-            gridPos: { x: 0, y, w: 24, h: 1 },
+            gridPos: { x: 0, y, w: GRAFANA_COLUMNS, h: 1 },
         })
         inRow = true
     }
@@ -149,20 +158,14 @@ export function fromV2(d: Json, warnings: string[]): Json {
             return y
         }
         if (layout?.kind === 'AutoGridLayout') {
-            const columnPx =
-                spec.columnWidthMode === 'custom'
-                    ? Number(spec.columnWidth) || 320
-                    : (AUTO_GRID_COLUMN_PX[spec.columnWidthMode] ?? 320)
-            const rowPx =
-                spec.rowHeightMode === 'custom'
-                    ? Number(spec.rowHeight) || 320
-                    : (AUTO_GRID_ROW_PX[spec.rowHeightMode] ?? 320)
+            const columnPx = autoGridPx(spec.columnWidthMode, spec.columnWidth, AUTO_GRID_COLUMN_PX)
+            const rowPx = autoGridPx(spec.rowHeightMode, spec.rowHeight, AUTO_GRID_ROW_PX)
             const columns = Math.min(
                 Math.max(Number(spec.maxColumnCount) || 3, 1),
                 Math.max(1, Math.floor(1600 / columnPx)),
-                24
+                GRAFANA_COLUMNS
             )
-            const w = Math.floor(24 / columns)
+            const w = Math.floor(GRAFANA_COLUMNS / columns)
             const h = Math.max(2, Math.round((rowPx + 8) / 38))
             ;(spec.items ?? []).forEach((item: Json, n: number) => {
                 const converted = panel(
@@ -187,7 +190,7 @@ export function fromV2(d: Json, warnings: string[]): Json {
         const spec = variable.spec ?? {}
         return {
             ...spec,
-            type: VARIABLE_TYPES[variable.kind] ?? variable.kind,
+            type: own(VARIABLE_TYPES, variable.kind) ?? variable.kind,
             ...(variable.kind === 'QueryVariable'
                 ? { query: spec.query?.spec ?? spec.definition, datasource: datasource(spec.query) }
                 : {}),
