@@ -526,9 +526,21 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 ),
                 # A skipped workflow holds nothing back, so this round is green at 300s.
                 *_round("green2", ("CI", "completed", "success", 0, 300), ("Docs", "completed", "skipped", 0, 60)),
+                # A bot workflow that skips on a review two hours later did no CI work, so this stays 300s.
+                *_round("bot1", ("CI", "completed", "success", 0, 300), ("Bot", "completed", "skipped", 7200, 1)),
+                # Only no-op runs: no CI work went green, so this round is not a sample.
+                *_round("noop1", ("Labeler", "completed", "success", 0, 5), ("Docs", "completed", "skipped", 0, 1)),
                 # Green at 900s, then a re-fire failed an hour later: a later failure can neither
                 # stretch nor void a round that already went green.
                 *_round("flip1", ("CI", "completed", "success", 0, 900), ("CI", "completed", "failure", 3600, 300)),
+                # A pass in seconds still counts when the same workflow did real work on the push, so
+                # the failed re-fire leaves this round green at 300s.
+                *_round(
+                    "quick1",
+                    ("CI", "completed", "success", 0, 300),
+                    ("Fast", "completed", "success", 0, 5),
+                    ("Fast", "completed", "failure", 3600, 300),
+                ),
                 *_round("red1", ("CI", "completed", "success", 0, 300), ("Lint", "completed", "failure", 0, 300)),
                 *_round("pend1", ("CI", "in_progress", None, 0, 0)),
                 # Cancelled reaches no verdict, so this round never went green.
@@ -553,10 +565,10 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
 
         overview = api.get_repo_overview(team=self.team)
         observed = [b.p50_seconds for b in overview.time_to_green_series if b.p50_seconds is not None]
-        # Oldest first: late1's own wall, then the median of the round walls {2400, 300, 900}.
-        assert observed == [pytest.approx(7500.0), pytest.approx(900.0)]
-        # The window aggregate pools every round the series shows: median over {300, 900, 2400, 7500}.
-        assert overview.median_time_to_green_seconds == pytest.approx(1650.0)
+        # Oldest first: late1's own wall, then the median of the round walls {2400, 300, 300, 900, 300}.
+        assert observed == [pytest.approx(7500.0), pytest.approx(300.0)]
+        # The window aggregate pools every round the series shows: median over {300, 300, 300, 900, 2400, 7500}.
+        assert overview.median_time_to_green_seconds == pytest.approx(600.0)
         assert overview.median_time_to_green_seconds_prev is None
 
     @parameterized.expand(
