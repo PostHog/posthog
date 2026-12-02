@@ -41,17 +41,22 @@ static USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
 
 static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?P<lead>{PARAMETER_START}|^|[^A-Za-z0-9_%])(?P<name>(?:[A-Za-z0-9_.-]|{NAME_ESCAPE}){{1,49}})(?P<separator>{QUOTE}(?:[=:]|%3[Dd]){QUOTE})(?P<scheme>(?i:bearer|basic|token|digest)\s+)?"
+        r"(?P<lead>{PARAMETER_START}|^|[^A-Za-z0-9_%]){}",
+        assignment_pattern()
     ))
     .expect("the assignment pattern is valid")
 });
 
 static ASSIGNMENT_AT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"^(?P<name>(?:[A-Za-z0-9_.-]|{NAME_ESCAPE}){{1,49}}){QUOTE}(?:[=:]|%3[Dd])"
-    ))
-    .expect("the anchored assignment pattern is valid")
+    Regex::new(&format!("^{}", assignment_pattern()))
+        .expect("the anchored assignment pattern is valid")
 });
+
+fn assignment_pattern() -> String {
+    format!(
+        r"(?P<name>(?:[A-Za-z0-9_.-]|{NAME_ESCAPE}){{1,49}})(?P<separator>{QUOTE}(?:[=:]|%3[Dd]){QUOTE})(?P<scheme>(?i:bearer|basic|token|digest)\s+)?"
+    )
+}
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?-u:\b)(?i:bearer)(?:\s+|%20|\+)").expect("the bearer pattern is valid")
 });
