@@ -5222,8 +5222,9 @@ class TestCoalesceGroup:
             # Queued before the producer recorded the subset, so every id counts as external.
             {"destination_ids": ["dest-1"]},
             {"latest_attempt": 1},
+            {"metadata": {"projections": ["identity", "scd2"]}},
         ],
-        ids=["cdc", "scd2_companion", "external_destinations", "unknown_subset", "redelivery"],
+        ids=["cdc", "scd2_companion", "external_destinations", "unknown_subset", "redelivery", "history_projection"],
     )
     def test_batches_the_sink_loads_one_at_a_time(self, overrides: dict[str, Any]):
         batches = [

@@ -135,6 +135,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     GROUP_TABLE_HANDLES,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    IDENTITY_PROJECTION,
     ExportSignalMessage,
     SyncTypeLiteral,
 )
@@ -1576,6 +1577,14 @@ def _compact_during_rebuild(
     DELTA_COMPACT_DURING_REBUILD_TOTAL.labels(outcome=outcome).inc()
 
 
+def _refuse_unsupported_projections(export_signal: ExportSignalMessage) -> None:
+    if export_signal.projections != [IDENTITY_PROJECTION]:
+        raise ValueError(
+            f"Batch {export_signal.batch_index} of run {export_signal.run_uuid} asks for projections "
+            f"{export_signal.projections}, and this loader writes only {[IDENTITY_PROJECTION]}"
+        )
+
+
 def _process_message_reported(
     message: Any,
     export_signal: "ExportSignalMessage",
@@ -1606,6 +1615,8 @@ def _process_message_reported(
     )
 
     try:
+        _refuse_unsupported_projections(export_signal)
+
         # Build the helper early so the idempotency check can use it as a
         # delta-history fallback when the Redis dedup flag is missing — the case
         # where the writer crashed between `DeltaWriter.write` committing and

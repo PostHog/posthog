@@ -49,9 +49,35 @@ def _delta_helper(committed: bool | Exception | None) -> MagicMock | None:
 
 
 class TestGetIdempotencyKey:
-    def test_key_format(self):
-        key = get_idempotency_key(team_id=1, schema_id="schema-abc", run_uuid="run-123", batch_index=5)
-        assert key == "warehouse_pipelines:processed:1:schema-abc:run-123:5"
+    @parameterized.expand(
+        [
+            # The table keeps the keys written before projections existed, so a deploy mid-run writes nothing twice.
+            ("warehouse_identity", None, "identity", "warehouse_pipelines:processed:1:schema-abc:run-123:5"),
+            (
+                "destination_identity",
+                "dest-1",
+                "identity",
+                "warehouse_pipelines:processed:1:schema-abc:run-123:5:dest-1",
+            ),
+            ("warehouse_history", None, "scd2", "warehouse_pipelines:processed:1:schema-abc:run-123:5:scd2"),
+            (
+                "destination_history",
+                "dest-1",
+                "scd2",
+                "warehouse_pipelines:processed:1:schema-abc:run-123:5:dest-1:scd2",
+            ),
+        ]
+    )
+    def test_key_format(self, _name: str, destination_id: str | None, projection: str, expected: str):
+        key = get_idempotency_key(
+            team_id=1,
+            schema_id="schema-abc",
+            run_uuid="run-123",
+            batch_index=5,
+            destination_id=destination_id,
+            projection=projection,
+        )
+        assert key == expected
 
 
 class TestIsBatchAlreadyProcessed:

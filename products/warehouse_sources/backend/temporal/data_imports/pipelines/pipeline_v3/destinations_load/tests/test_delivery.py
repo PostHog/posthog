@@ -193,6 +193,17 @@ class TestDelivery(DeliveryTestCase):
         assert sorted(self._writes()) == ["warehouse a", "warehouse b"]
         assert self._recorded_egress() == {"warehouse a": 2048, "warehouse b": 512}
 
+    def test_a_history_only_batch_leaves_external_destinations_alone(self) -> None:
+        # The destination's table holds the identity rows; history rows merged there by key would replace them.
+        a = self._destination("warehouse a")
+
+        written = delivery.deliver_batch_to_destinations(
+            dataclasses.replace(self._signal([str(a.id)]), projections=["scd2"])
+        )
+
+        assert written == 0
+        assert self._writes() == []
+
     def test_a_batch_delivered_again_bills_its_egress_once(self) -> None:
         a = self._destination("warehouse a")
         RecordingWriter.bytes_written = {"warehouse a": 2048}

@@ -52,7 +52,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     is_batch_already_processed,
     mark_batch_as_processed,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    IDENTITY_PROJECTION,
+    ExportSignalMessage,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -202,6 +205,10 @@ def deliver_batch_to_destinations(
     connection a caller's transaction is running in, which is what the load consumer already
     does once per message before it gets this far.
     """
+    # External destinations take the table as the source has it. Other projections stay in the warehouse.
+    if IDENTITY_PROJECTION not in export_signal.projections:
+        return 0
+
     if destinations is not None:
         pending = list(destinations)
     else:

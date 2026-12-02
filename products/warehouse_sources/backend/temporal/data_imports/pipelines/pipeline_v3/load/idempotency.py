@@ -13,6 +13,7 @@ from posthog.temporal.common.errors import NonReportableError
 
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.table import DeltaTableRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.writer import DeltaWriter
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import IDENTITY_PROJECTION
 
 logger = structlog.get_logger(__name__)
 
@@ -62,17 +63,25 @@ def get_redis_client():
 
 
 def get_idempotency_key(
-    team_id: int, schema_id: str, run_uuid: str, batch_index: int, destination_id: str | None = None
+    team_id: int,
+    schema_id: str,
+    run_uuid: str,
+    batch_index: int,
+    destination_id: str | None = None,
+    projection: str = IDENTITY_PROJECTION,
 ) -> str:
-    """Generate a unique idempotency key for a batch at one destination.
+    """Generate a unique idempotency key for a batch at one destination and projection.
 
     The PostHog warehouse keeps the unsuffixed key it has always used, so keys written
     before this change still match after a deploy. Every other destination gets its own,
     which is what lets a retry skip the destinations that already took the batch instead
-    of re-writing all of them.
+    of re-writing all of them. The identity projection keeps those keys; any other projection
+    is suffixed, so a retry skips each (destination, projection) pair that already landed.
     """
-    base = f"{IDEMPOTENCY_KEY_PREFIX}:{team_id}:{schema_id}:{run_uuid}:{batch_index}"
-    return base if destination_id is None else f"{base}:{destination_id}"
+    key = f"{IDEMPOTENCY_KEY_PREFIX}:{team_id}:{schema_id}:{run_uuid}:{batch_index}"
+    if destination_id is not None:
+        key = f"{key}:{destination_id}"
+    return key if projection == IDENTITY_PROJECTION else f"{key}:{projection}"
 
 
 def is_batch_already_processed(
@@ -84,6 +93,7 @@ def is_batch_already_processed(
     destination_id: str | None = None,
     *,
     is_first_attempt: bool = False,
+    projection: str = IDENTITY_PROJECTION,
 ) -> bool:
     """Check if a batch has already been processed.
 
@@ -106,7 +116,7 @@ def is_batch_already_processed(
     """
     with get_redis_client() as redis_client:
         if redis_client is not None:
-            key = get_idempotency_key(team_id, schema_id, run_uuid, batch_index, destination_id)
+            key = get_idempotency_key(team_id, schema_id, run_uuid, batch_index, destination_id, projection)
             if redis_client.exists(key) == 1:
                 return True
             if is_first_attempt:
@@ -137,9 +147,14 @@ def is_batch_already_processed(
 
 
 def mark_batch_as_processed(
-    team_id: int, schema_id: str, run_uuid: str, batch_index: int, destination_id: str | None = None
+    team_id: int,
+    schema_id: str,
+    run_uuid: str,
+    batch_index: int,
+    destination_id: str | None = None,
+    projection: str = IDENTITY_PROJECTION,
 ) -> None:
-    """Mark a batch as processed at one destination."""
+    """Mark a batch as processed at one destination and projection."""
     with get_redis_client() as redis_client:
         if redis_client is None:
             logger.warning(
@@ -151,5 +166,5 @@ def mark_batch_as_processed(
             )
             return
 
-        key = get_idempotency_key(team_id, schema_id, run_uuid, batch_index, destination_id)
+        key = get_idempotency_key(team_id, schema_id, run_uuid, batch_index, destination_id, projection)
         redis_client.set(key, "1", ex=IDEMPOTENCY_TTL_SECONDS)
