@@ -49,7 +49,7 @@ async function recordScan(
     return run
         .api()
         .then((api) =>
-            api.post(`/api/projects/${projectId}/wizard/scans/`, body, z.unknown(), { timeoutMs: SCAN_TIMEOUT_MS })
+            api.post(`/api/projects/${projectId}/wizard/discovery/`, body, z.unknown(), { timeoutMs: SCAN_TIMEOUT_MS })
         )
         .then(
             () => true,

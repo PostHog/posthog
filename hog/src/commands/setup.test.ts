@@ -186,7 +186,7 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                         },
                     }
                 }
-                if (url.endsWith('/api/projects/42/wizard/scans/')) {
+                if (url.endsWith('/api/projects/42/wizard/discovery/')) {
                     return { status: state.scanStatus, body: state.scanStatus === 201 ? { created: true } : {} }
                 }
                 if (url.endsWith('/api/projects/42/product_enablement/')) {
@@ -511,7 +511,7 @@ describe('hog setup', () => {
             'Tools in this app whose data PostHog can import. Open a link to connect one:\n  Stripe: https://us.posthog.com/project/42/data-warehouse/new-source?kind=Stripe'
         )
         const urls = finished.requests.map((request) => request.url)
-        expect(urls).not.toContainEqual('https://us.posthog.com/api/projects/42/wizard/scans/')
+        expect(urls).not.toContainEqual('https://us.posthog.com/api/projects/42/wizard/discovery/')
         expect(urls.filter((url) => url.includes('/connect_link/'))).toEqual([])
     })
 
@@ -607,7 +607,7 @@ describe('hog setup', () => {
         expect(result.done.map((step: { step: string }) => step.step)).toContain('sources')
         expect(result.context.sources).toEqual(sources)
         expect(finished.stdout).not.toContain('sk_live_example_secret')
-        const scans = finished.requests.filter((request) => request.url.endsWith('/api/projects/42/wizard/scans/'))
+        const scans = finished.requests.filter((request) => request.url.endsWith('/api/projects/42/wizard/discovery/'))
         expect(JSON.stringify(scans)).not.toContain('sk_live_example_secret')
         const events = telemetryEvents(finished)
         const detected = events.find((event) => event.event === 'wizard: warehouse sources detected')
@@ -627,7 +627,7 @@ describe('hog setup', () => {
             expect(scans).toEqual([
                 {
                     method: 'POST',
-                    url: 'https://us.posthog.com/api/projects/42/wizard/scans/',
+                    url: 'https://us.posthog.com/api/projects/42/wizard/discovery/',
                     body: {
                         session_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
                         program: 'hog-setup',
