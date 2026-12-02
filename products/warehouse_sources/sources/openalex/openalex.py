@@ -279,6 +279,25 @@ def _probe(session: requests.Session, path: str, params: dict[str, str]) -> Opti
         return None
 
 
+PERSONAL_KEY_REQUIRED_MESSAGE = (
+    "This table needs a personal OpenAlex API key, because organization keys can't read collections. "
+    "Create a personal key at openalex.org/settings/api and reconnect."
+)
+
+
+def collections_access_error(api_key: str) -> Optional[str]:
+    """The reason the key can't read the collections routes, or None.
+
+    Only a 401 or 403 is a denial. A network error or a 5xx says nothing about the key, so the table
+    stays selectable and the sync reports the real problem.
+    """
+    session = make_tracked_session(redact_values=(api_key,))
+    response = _probe(session, "/collections", {"per_page": "1", "api_key": api_key})
+    if response is not None and response.status_code in (401, 403):
+        return PERSONAL_KEY_REQUIRED_MESSAGE
+    return None
+
+
 def validate_credentials(api_key: str, filters: dict[str, Optional[str]]) -> tuple[bool, Optional[str]]:
     """Probe the API key, then each configured filter expression.
 

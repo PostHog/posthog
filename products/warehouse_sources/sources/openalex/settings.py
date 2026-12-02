@@ -39,6 +39,9 @@ class OpenAlexEndpointConfig:
     # Read by the shared fan-out helper. No fan-out endpoint has a server-side time filter.
     incremental_fields: list[Any] = field(default_factory=list)
     default_incremental_field: Optional[str] = None
+    # OpenAlex serves these routes only to a personal API key, and they can hold the key owner's
+    # private lists, so the table is off by default and its access is checked per table.
+    needs_personal_key: bool = False
 
 
 OPENALEX_ENDPOINTS: dict[str, OpenAlexEndpointConfig] = {
@@ -96,6 +99,7 @@ OPENALEX_ENDPOINTS: dict[str, OpenAlexEndpointConfig] = {
         path="/collections",
         # The collections list caps `per_page` at 100.
         page_size=100,
+        needs_personal_key=True,
     ),
     # Member rows carry only the member `id` and `added_at`. A member id is unique only inside
     # its collection, so the key includes the collection.
@@ -105,6 +109,7 @@ OPENALEX_ENDPOINTS: dict[str, OpenAlexEndpointConfig] = {
         primary_keys=("collection_id", "id"),
         partition_key="added_at",
         page_size=1000,
+        needs_personal_key=True,
         fanout=DependentEndpointConfig(
             parent_name="collections",
             resolve_param="collection_id",

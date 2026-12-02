@@ -333,6 +333,25 @@ class TestCollectionMembers:
             {"id": "W1", "added_at": "2026-01-03T00:00:00", "collection_id": f"{COLLECTION_URL}col_B"},
         ]
 
+    def test_a_checkpoint_saved_by_a_failed_walk_resumes_after_the_finished_collection(self) -> None:
+        def failing_network(request: Any) -> ScriptedResponse:
+            if request.path == "/collections/col_B/members":
+                return ScriptedResponse(status=400, json={"code": "invalid_cursor"})
+            return _collection_members_network(request)
+
+        driver = SourceDriver(OpenalexSource(), OpenalexSourceConfig(api_key="key"))
+        failed = driver.run("collection_members", failing_network)
+        assert failed.raised is not None
+        assert failed.final_state is not None
+
+        resumed = driver.run("collection_members", _collection_members_network, resume_state=failed.final_state)
+
+        assert resumed.raised is None
+        assert "/collections/col_A/members" not in resumed.paths
+        assert resumed.rows == [
+            {"id": "W1", "added_at": "2026-01-03T00:00:00", "collection_id": f"{COLLECTION_URL}col_B"},
+        ]
+
     @pytest.mark.parametrize(
         "fanout_state,expected_requests",
         [
