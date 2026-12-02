@@ -5943,6 +5943,21 @@ class TestHogFlowAPI(APIBaseTest):
         assert "confirm_token" not in response.json()
         mock_count.assert_not_called()
 
+    def test_user_blast_radius_refuses_a_cohort_that_has_not_calculated(self):
+        cohort = self._make_cohort()
+
+        with patch("products.workflows.backend.services.blast_radius.get_person_audience_count_v2") as mock_count:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/user_blast_radius",
+                {"filters": {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}]}},
+                format="json",
+            )
+
+        assert response.status_code == 400, response.json()
+        assert "until it has calculated who's in it" in response.json()["detail"]
+        assert "confirm_token" not in response.json()
+        mock_count.assert_not_called()
+
     def test_user_blast_radius_personal_api_key_with_person_read_scope_allowed(self):
         key = generate_random_token_personal()
         PersonalAPIKey.objects.create(
