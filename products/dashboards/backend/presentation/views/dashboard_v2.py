@@ -132,7 +132,11 @@ class QueryBatchQuerySerializer(serializers.Serializer):
     variables = _JSONObjectField(
         required=False,
         allow_null=True,
-        help_text="SQL variable values by variable ID, as `/query` takes in `variables_override`.",
+        help_text=(
+            "Dashboard variables by name, as `{name: {values: [...], all?: true}}`. PromQL fills in `$name`, SQL reads `{variables.name}` as a value, and a query "
+            "node sets each SQL variable it declares with that `code_name`. Entries keyed by SQL variable ID, as "
+            "`/query` takes in `variables_override`, pass through as they are."
+        ),
     )
     interval = serializers.CharField(
         required=False,
