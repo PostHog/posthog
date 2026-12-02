@@ -38,6 +38,7 @@ from products.context_layer.backend.dreams import DREAM_AI_STAGE
 from products.context_layer.backend.facade import api as context_layer_facade
 from products.context_layer.backend.models import ContextLayerConfig
 from products.context_layer.backend.task_profiles import DREAM
+from products.tasks.backend.facade.profiles import GithubAccess
 
 logger = structlog.get_logger(__name__)
 
@@ -203,6 +204,8 @@ async def dispatch_dream_run(input: DispatchDreamRunInput) -> DispatchDreamRunOu
                 model="gpt-5.6-sol",
                 reasoning_effort="high",
                 initial_permission_mode="full-access",
+                # The dream reads activity anyone can write into and has no repository work, so it gets no GitHub credential.
+                github_access=GithubAccess.NONE,
             ),
             step_name="context-layer-dream",
             profile=DREAM,
