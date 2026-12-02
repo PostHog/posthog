@@ -29,8 +29,7 @@ class Command(BaseCommand):
         org_ids_str = options.get("org_ids")
         organization_ids = [oid.strip() for oid in (org_ids_str or "").split(",") if oid.strip()] or None
 
-        # The task's already-reported lookup cannot see emissions that are not ingested yet, so it does not
-        # stop two dispatches seconds apart. This atomic claim does. It is never released on success.
+        # Stops a second whole run for the date while the first is still emitting. Never released on success.
         if not dry_run and not cache.add(
             usage_report_dispatch_lock_key(date), "1", timeout=USAGE_REPORT_DISPATCH_LOCK_TIMEOUT_SECONDS
         ):

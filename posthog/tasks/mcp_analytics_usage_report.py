@@ -342,7 +342,6 @@ def send_mcp_analytics_usage_reports(
 
     try:
         # Runs on every run type: a redelivered scheduled run carries no date and would emit twice.
-        # Only the region that hosts the internal project can read reports back, so elsewhere it skips nothing.
         internal_team_id = internal_reporting_team_id()
         organizations_to_skip = (
             get_organizations_already_reported(period.start, internal_team_id) if internal_team_id else set()
@@ -382,8 +381,7 @@ def send_mcp_analytics_usage_reports(
     failed_org_ids: list[str] = []
 
     for org_id, report in org_reports.items():
-        # The lookup above sees no EU emissions and none still being ingested, so a redelivered or retried run
-        # would queue them again. The claim stops that in both regions.
+        # The lookup misses EU reports and ones not yet ingested, so redelivered and retried runs need this claim.
         claim_key = f"mcp-analytics-usage-report:{period.start.date().isoformat()}:{org_id}"
         if not cache.add(claim_key, "1", timeout=DISPATCH_CLAIM_TIMEOUT_SECONDS):
             continue
