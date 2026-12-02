@@ -2,18 +2,17 @@ import { Node } from '@xyflow/react'
 import { useActions, useValues } from 'kea'
 
 import { IconArrowRight } from '@posthog/icons'
-import { LemonSegmentedButton, LemonSelect, LemonSlider, Link } from '@posthog/lemon-ui'
+import { LemonSegmentedButton, LemonSelect, LemonSlider } from '@posthog/lemon-ui'
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { LemonRadio } from 'lib/lemon-ui/LemonRadio'
 
-import { conversionGoalEvents } from '../../overview/workflowOverviewSummary'
 import { workflowLogic } from '../../workflowLogic'
 import { pathColor } from '../editor/tile-canvas/tileCanvasModel'
 import { hogFlowEditorLogic } from '../hogFlowEditorLogic'
 import { HogFlowAction } from '../types'
 import { abTestArmLabel } from '../workflowBranches'
-import { getDurationText } from './stepDelayLogic'
+import { ConversionGoalEditor } from './components/ConversionGoalEditor'
 
 type ABTestAction = Extract<HogFlowAction, { type: 'ab_test' }>
 
@@ -23,24 +22,12 @@ export function StepABTestConfiguration({ node }: { node: Node<ABTestAction> }):
     const action = node.data
     const [control, challenger] = action.config.arms
     const { workflow, actionValidationErrorsById } = useValues(workflowLogic)
-    const { setWorkflowAction, setSelectedNodeId } = useActions(hogFlowEditorLogic)
+    const { setWorkflowAction } = useActions(hogFlowEditorLogic)
 
     const issues = actionValidationErrorsById[action.id]?.schema?.issues ?? []
     const armsError = issues.find((issue) => issue.path[1] === 'arms')?.message
-    const metricIssue = issues.find((issue) => issue.path[1] === 'metric')?.message
-
-    const goalEvents = conversionGoalEvents(workflow.conversion)
-    const hasGoal = goalEvents.length > 0 || (workflow.conversion?.filters?.length ?? 0) > 0
-    const goalWindow = workflow.conversion?.window ? getDurationText(workflow.conversion.window) : null
-    const goalLabel = [goalEvents.length ? goalEvents.join(', ') : 'A property change', goalWindow]
-        .filter(Boolean)
-        .join(' within ')
-    const triggerId = workflow.actions.find((a) => a.type === 'trigger')?.id ?? null
-    const metricError =
-        metricIssue ??
-        (action.config.metric === 'conversion' && !hasGoal
-            ? 'This workflow has no conversion goal. Set one on the trigger step, or pick link clicks.'
-            : undefined)
+    const metricError = issues.find((issue) => issue.path[1] === 'metric')?.message
+    const goalError = issues.find((issue) => issue.path[1] === 'goal')?.message
 
     const firstStepName = (index: number): string => {
         if (index === 1 && challenger.holdout) {
@@ -126,35 +113,38 @@ export function StepABTestConfiguration({ node }: { node: Node<ABTestAction> }):
                 label="Winning metric"
                 error={metricError}
                 help={
-                    <>
-                        {action.config.metric === 'conversion'
-                            ? 'Share of people in each arm who reach the goal.'
-                            : 'Share of people in each arm who click a link in an email on their branch within 24h.'}
-                        {!hasGoal && !metricError && (
-                            <>
-                                {' '}
-                                No goal yet?{' '}
-                                <Link onClick={() => setSelectedNodeId(triggerId)}>Set one on the trigger step</Link>
-                            </>
-                        )}
-                    </>
+                    action.config.metric === 'conversion'
+                        ? 'Share of people in each arm who reach the goal below. It starts as a copy of the workflow goal, and changes here only affect this test.'
+                        : 'Share of people in each arm who click a link in an email on their branch within 24h.'
                 }
             >
                 <LemonSelect
                     size="small"
                     value={action.config.metric}
-                    onChange={(metric) => setConfig({ metric })}
+                    onChange={(metric) =>
+                        setConfig(
+                            metric === 'conversion'
+                                ? { metric, goal: action.config.goal ?? workflow.conversion ?? null }
+                                : { metric }
+                        )
+                    }
                     options={[
-                        {
-                            value: 'conversion',
-                            label: hasGoal ? `Conversion goal: ${goalLabel}` : 'Conversion goal',
-                            disabledReason: hasGoal ? undefined : 'Set a conversion goal on the trigger step first.',
-                        },
+                        { value: 'conversion', label: 'Conversion goal' },
                         { value: 'clicks', label: 'Link clicks' },
                     ]}
                     data-attr="workflow-ab-test-metric"
                 />
             </LemonField.Pure>
+
+            {action.config.metric === 'conversion' && (
+                <LemonField.Pure label="Goal" error={goalError}>
+                    <ConversionGoalEditor
+                        conversion={action.config.goal}
+                        onChange={(goal) => setConfig({ goal })}
+                        pageKey={`ab-test-goal-${action.id}`}
+                    />
+                </LemonField.Pure>
+            )}
 
             <LemonField.Pure label="How it's judged">
                 <div className="flex flex-col gap-1 rounded border bg-surface-secondary p-3 text-xs text-secondary">

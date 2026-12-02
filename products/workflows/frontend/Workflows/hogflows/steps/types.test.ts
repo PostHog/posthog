@@ -235,7 +235,23 @@ describe('HogFlowActionSchema', () => {
         expect(result.error?.issues.map((issue) => issue.message)).toEqual(['Choose at least one day'])
     })
 
-    it('places an a/b test weight error on the arm that causes it', () => {
+    it.each([
+        [
+            'a weight error on the arm that causes it',
+            [100, 0],
+            'clicks',
+            [
+                ['config.arms.0.weight', 'Each arm needs at least 1%'],
+                ['config.arms.1.weight', 'Each arm needs at least 1%'],
+            ],
+        ],
+        [
+            'a missing goal under the goal',
+            [50, 50],
+            'conversion',
+            [['config.goal', 'Add an event or a property to the goal']],
+        ],
+    ])('places %s', (_name, [control, challenger], metric, expected) => {
         const result = HogFlowActionSchema.safeParse({
             id: 'ab_node',
             name: 'A/B test',
@@ -243,17 +259,14 @@ describe('HogFlowActionSchema', () => {
             description: '',
             config: {
                 arms: [
-                    { key: 'control', weight: 100 },
-                    { key: 'challenger', weight: 0 },
+                    { key: 'control', weight: control },
+                    { key: 'challenger', weight: challenger },
                 ],
-                metric: 'clicks',
+                metric,
             },
         })
         expect(result.error?.issues.map(({ path, message }) => [path.join('.'), message])).toEqual(
-            expect.arrayContaining([
-                ['config.arms.0.weight', 'Each arm needs at least 1%'],
-                ['config.arms.1.weight', 'Each arm needs at least 1%'],
-            ])
+            expect.arrayContaining(expected)
         )
     })
 })
