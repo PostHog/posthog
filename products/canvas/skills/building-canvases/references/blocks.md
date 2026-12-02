@@ -19,7 +19,7 @@ Blocks that are already in the source show as JSX with a `blockId` prop, for exa
 2. To add a block yourself, import it from `./blocks/<Name>` and give it a new unique `blockId` such as `b-` plus six letters or digits. Use only blocks whose file is in `src/blocks/`. For a block that is not there, build your own component with `useCanvasFilters()`; do not write block files or `runtime.tsx` from memory.
 3. All blocks share the canvas filters through `useCanvasFilters()` and `setCanvasFilters()` in `src/blocks/runtime.tsx`. When you build your own chart or number, read `useCanvasFilters()` too, so the date range and property filters apply to it.
 4. A block file is yours to change. Keep its exported name and its props, because the canvas editor reads them to edit the block.
-5. `src/blocks/library.json` records which library version each block file is a copy of. Do not edit it. While a block file is unchanged, the canvas editor updates it to the newest library version; after you change a file, the desktop leaves it alone.
+5. `src/blocks/library.json` records which library version each block file is a copy of. Do not edit it. While a block file is unchanged, the canvas editor updates it to the newest library version; after you change a file, the canvas editor leaves it alone.
 6. Blocks call `ph.query` and `ph.state` with the user scope. Keep `inlineQueries: true` and `"user"` in `capabilities.posthog.state`.
 7. An `Insight` block loads a saved insight with `ph.loadInsight`. Put each `shortId` it uses in `capabilities.posthog.insights`. The canvas editor adds them when a person saves, but a publish of your own must list them.
 
