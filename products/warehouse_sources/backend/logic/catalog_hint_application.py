@@ -8,6 +8,7 @@ before semantic enrichment, so the LLM describes only the columns that the code 
 from datetime import datetime
 from uuid import UUID
 
+from django.db import transaction
 from django.utils import timezone
 
 import structlog
@@ -85,7 +86,7 @@ def apply_hints(team_id: int, schema_id: UUID) -> AppliedHints:
         ),
     }
     now = timezone.now()
-    applied = 0
+    applied = dropped = 0
     for hint in hints:
         # The sync stores each source column in snake case, and a curated source renames some columns
         # (Stripe's `created` is `created_at`), so map the name to the one the synced table uses.
@@ -95,14 +96,10 @@ def apply_hints(team_id: int, schema_id: UUID) -> AppliedHints:
             column_synced=column_name == "" or column_name in synced_columns,
             existing_source=existing_sources.get(column_name),
         )
-        if outcome.status == WarehouseCatalogHintStatus.APPLIED and not _write(team_id, table, column_name, hint):
-            # A curated or user-written description landed after the snapshot above.
-            outcome = HintOutcome(
-                status=WarehouseCatalogHintStatus.DROPPED, drop_reason=WarehouseCatalogHintDropReason.OUTRANKED
-            )
-        _record(hint, outcome, now)
-        applied += outcome.status == WarehouseCatalogHintStatus.APPLIED
-    result = AppliedHints(applied=applied, dropped=len(hints) - applied)
+        settled = _settle(team_id, table, column_name, hint, outcome, now)
+        applied += settled == WarehouseCatalogHintStatus.APPLIED
+        dropped += settled == WarehouseCatalogHintStatus.DROPPED
+    result = AppliedHints(applied=applied, dropped=dropped)
     logger.info(
         "warehouse_catalog_hints.applied",
         team_id=team_id,
@@ -111,6 +108,41 @@ def apply_hints(team_id: int, schema_id: UUID) -> AppliedHints:
         dropped=result.dropped,
     )
     return result
+
+
+def _settle(
+    team_id: int,
+    table: DataWarehouseTable,
+    column_name: str,
+    hint: WarehouseCatalogHint,
+    outcome: HintOutcome,
+    now: datetime,
+) -> WarehouseCatalogHintStatus | None:
+    """Write the description and the hint's status together, or do nothing when the hint changed since it was read.
+
+    Two syncs of one table can run at the same time. Without the lock and the version check, the slower one could
+    write the old text over a re-sent hint that the faster one already applied, and no later sync would fix it.
+    """
+    with transaction.atomic():
+        current = (
+            WarehouseCatalogHint.objects.for_team(team_id)
+            .select_for_update()
+            .filter(id=hint.id, updated_at=hint.updated_at)
+            .first()
+        )
+        if current is None:
+            return None
+        if outcome.status == WarehouseCatalogHintStatus.APPLIED and not _write(team_id, table, column_name, hint):
+            # A curated or user-written description landed after the caller read the existing ones.
+            outcome = HintOutcome(
+                status=WarehouseCatalogHintStatus.DROPPED, drop_reason=WarehouseCatalogHintDropReason.OUTRANKED
+            )
+        drop_reason = outcome.drop_reason or ""
+        if current.status != outcome.status or current.drop_reason != drop_reason:
+            WarehouseCatalogHint.objects.for_team(team_id).filter(id=hint.id).update(
+                status=outcome.status, drop_reason=drop_reason, updated_at=now
+            )
+    return outcome.status
 
 
 def _write(team_id: int, table: DataWarehouseTable, column_name: str, hint: WarehouseCatalogHint) -> bool:
@@ -139,14 +171,3 @@ def _curated_sources(schema: ExternalDataSchema, hogql_by_raw: dict[str, str]) -
     if curated.get("description"):
         sources[""] = canonical
     return sources
-
-
-def _record(hint: WarehouseCatalogHint, outcome: HintOutcome, now: datetime) -> None:
-    drop_reason = outcome.drop_reason or ""
-    if hint.status == outcome.status and hint.drop_reason == drop_reason:
-        return
-    # The read above is the version this run applied. A hint re-sent since then has a newer updated_at,
-    # so it stays pending and the next sync applies its new text.
-    WarehouseCatalogHint.objects.for_team(hint.team_id, canonical=True).filter(
-        id=hint.id, updated_at=hint.updated_at
-    ).update(status=outcome.status, drop_reason=drop_reason, updated_at=now)

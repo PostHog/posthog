@@ -812,7 +812,6 @@ def test_catalog_hints_apply_before_enrichment_without_ai_approval(
             table_name=schema.name,
             column_name="email",
             description="The customer's billing email.",
-            code_path="app/models.py",
             status=hint_status,
         )
 

@@ -29,8 +29,8 @@ class WarehouseCatalogHint(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFi
     status = models.CharField(
         max_length=16,
         choices=WarehouseCatalogHintStatus.choices,
-        default=WarehouseCatalogHintStatus.PENDING,
-        db_default=WarehouseCatalogHintStatus.PENDING,
+        default=WarehouseCatalogHintStatus.PENDING.value,
+        db_default=WarehouseCatalogHintStatus.PENDING.value,
     )
     drop_reason = models.CharField(
         max_length=32, choices=WarehouseCatalogHintDropReason.choices, blank=True, default="", db_default=""

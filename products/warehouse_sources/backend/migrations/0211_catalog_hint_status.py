@@ -2,8 +2,6 @@
 
 from django.db import migrations, models
 
-import products.warehouse_sources.backend.facade.types
-
 
 class Migration(migrations.Migration):
     dependencies = [
@@ -37,8 +35,8 @@ class Migration(migrations.Migration):
                     ("applied", "Applied"),
                     ("dropped", "Dropped"),
                 ],
-                db_default=products.warehouse_sources.backend.facade.types.WarehouseCatalogHintStatus["PENDING"],
-                default=products.warehouse_sources.backend.facade.types.WarehouseCatalogHintStatus["PENDING"],
+                db_default="pending",
+                default="pending",
                 max_length=16,
             ),
         ),
