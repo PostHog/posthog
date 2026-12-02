@@ -134,6 +134,21 @@ describe("useRegisterGatewayServer", () => {
     expect(queryClient.getQueryState(toolsKey)?.isInvalidated).toBe(true);
   });
 
+  it("finds a teammate's registration that lists only its origin", async () => {
+    mocks.getServers.mockResolvedValue([
+      gatewayServer({
+        id: "srv-other",
+        url: "https://mcp.linear.app",
+        your_connection: null,
+      }),
+      gatewayServer({ url: "https://mcp.linear.app" }),
+    ]);
+
+    const outcome = await register();
+
+    expect(outcome.created?.id).toBe("srv-1");
+  });
+
   it("still registers the server when the tool listing fails, and says so", async () => {
     mocks.getServers.mockResolvedValue([gatewayServer()]);
     mocks.refreshTools.mockRejectedValue(new Error("upstream down"));

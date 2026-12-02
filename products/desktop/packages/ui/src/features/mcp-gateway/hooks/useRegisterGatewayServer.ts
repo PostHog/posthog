@@ -17,6 +17,30 @@ function normalizeUrl(url: string): string {
   return url.trim().replace(/\/+$/, "");
 }
 
+function urlOrigin(url: string): string | null {
+  try {
+    return new URL(url.trim()).origin;
+  } catch {
+    return null;
+  }
+}
+
+/** A registration someone else made lists only its origin to members, so the
+ * caller's own connection on that origin identifies it instead. */
+function findRegisteredServer(
+  servers: McpGatewayServer[],
+  url: string,
+): McpGatewayServer | null {
+  const target = normalizeUrl(url);
+  const exact = servers.find((server) => normalizeUrl(server.url) === target);
+  if (exact) return exact;
+  const origin = urlOrigin(url);
+  const connected = servers.filter(
+    (server) => server.url === origin && server.your_connection,
+  );
+  return connected.length === 1 ? connected[0] : null;
+}
+
 interface RegisterGatewayServerResult {
   /** The gateway registration for the just-added server, when resolvable. */
   created: McpGatewayServer | null;
@@ -54,9 +78,7 @@ export function useRegisterGatewayServer() {
       // the gateway keys servers by (team, url).
       const servers = await client.getMcpGatewayServers();
       queryClient.setQueryData(gatewayKeys.servers, servers);
-      const target = normalizeUrl(vars.request.url);
-      const created =
-        servers.find((server) => normalizeUrl(server.url) === target) ?? null;
+      const created = findRegisteredServer(servers, vars.request.url);
       // Registering stores the credential but discovers no tools, and this
       // flow lands the user straight on the server's detail page — list them
       // now so that page isn't empty. A failure here is not a failed install;
