@@ -218,6 +218,16 @@ const slackTemplate = (
     name,
     type: 'destination',
     inputs_schema: [
+        {
+            key: 'slack_workspace',
+            type: 'integration',
+            integration: 'slack',
+            label: 'Slack workspace',
+            requiredScopes: 'chat:write',
+            secret: false,
+            hidden: false,
+            required: true,
+        },
         { key: inputKey, type: 'string', label: inputLabel, required: true, description },
         { key: 'text', type: 'string', secret: false, hidden: false, ...message },
     ],
@@ -279,6 +289,7 @@ const channelTemplate = {
 }
 
 let savedWorkflows: Record<string, unknown>[] = []
+let publishRequests: Record<string, unknown>[] = []
 let servedWorkflow: HogFlow
 
 const gate = (): { answered: Promise<number>; answer: (status: number) => void } => {
@@ -293,16 +304,20 @@ const slackStepMocks = ({
     teamMemberTemplateStatuses = [],
     discardAnswered,
     reloadAnswered,
+    slackWorkspaceConnected = false,
 }: {
     slackSteps?: HogFlow['actions']
     draftSlackSteps?: HogFlow['actions']
     teamMemberTemplateStatuses?: (number | Promise<number>)[]
     discardAnswered?: Promise<number>
     reloadAnswered?: Promise<number>
+    slackWorkspaceConnected?: boolean
 } = {}): Parameters<typeof useMocks>[0] => {
     servedWorkflow = slackStepWorkflow(slackSteps, draftSlackSteps)
     const saves: Record<string, unknown>[] = []
     savedWorkflows = saves
+    const publishes: Record<string, unknown>[] = []
+    publishRequests = publishes
     let teamMemberTemplateRequests = 0
     let workflowRequests = 0
     return {
@@ -331,6 +346,16 @@ const slackStepMocks = ({
                     : [status, { detail: 'Service unavailable' }]
             },
             '/api/environments/:team_id/messaging_categories/': { results: [], count: 0, next: null },
+            ...(slackWorkspaceConnected
+                ? {
+                      '/api/environments/:team_id/integrations/': {
+                          results: [{ id: 7, kind: 'slack', display_name: 'Acme', config: {}, errors: '' }],
+                      },
+                      '/api/projects/:team_id/integrations/': {
+                          results: [{ id: 7, kind: 'slack', display_name: 'Acme', config: {}, errors: '' }],
+                      },
+                  }
+                : {}),
         },
         patch: {
             '/api/environments/:team_id/hog_flows/:id/': async ({ request }) => {
@@ -340,6 +365,19 @@ const slackStepMocks = ({
             },
         },
         post: {
+            '/api/environments/:team_id/hog_flows/:id/publish/': async ({ request }) => {
+                const body = (await request.json()) as Record<string, unknown>
+                publishes.push(body)
+                return [
+                    200,
+                    {
+                        confirm_token: 'publish-token',
+                        draft_updated_at: servedWorkflow.draft_updated_at,
+                        impact: null,
+                        in_flight_runs: null,
+                    },
+                ]
+            },
             '/api/environments/:team_id/hog_flows/:id/discard_draft/': async () => {
                 await discardAnswered
                 servedWorkflow = { ...servedWorkflow, draft: null, draft_updated_at: null } as HogFlow
@@ -457,10 +495,56 @@ describe('HogFlowEditorPanelBuildDetail', () => {
             {
                 config: {
                     template_id: 'template-posthog-slack-dm-team-member',
-                    inputs: { text: { value: 'Ticket needs you' } },
+                    inputs: { slack_workspace: { value: 7 }, text: { value: 'Ticket needs you' } },
                 },
             },
         ])
+    }, 20000)
+
+    it('refuses to publish while a Slack step is switching', async () => {
+        const switchTemplate = gate()
+        useMocks(
+            slackStepMocks({
+                draftSlackSteps: [channelStep()],
+                teamMemberTemplateStatuses: [switchTemplate.answered],
+            })
+        )
+        await renderChannelStep()
+
+        fireEvent.click(screen.getByText('Team member'))
+        act(() => logic.actions.publishDraft())
+        await jest.advanceTimersByTimeAsync(100)
+
+        expect(await screen.findByText('Wait for the Slack step to finish switching')).toBeInTheDocument()
+        expect(publishRequests).toEqual([])
+        switchTemplate.answer(200)
+    }, 20000)
+
+    it('refuses to confirm a publish when a Slack step switched while the dialog was open', async () => {
+        const switchTemplate = gate()
+        useMocks(
+            slackStepMocks({
+                draftSlackSteps: [channelStep()],
+                teamMemberTemplateStatuses: [switchTemplate.answered],
+                slackWorkspaceConnected: true,
+            })
+        )
+        await renderChannelStep()
+
+        act(() => logic.actions.publishDraft())
+        await jest.advanceTimersByTimeAsync(100)
+        const dialog = await screen.findByRole('dialog')
+        expect(within(dialog).getByText('Publish staged changes?')).toBeInTheDocument()
+        fireEvent.click(screen.getByText('Team member'))
+        switchTemplate.answer(200)
+        await screen.findByText(/Email address or PostHog user ID of the person to message/, {}, { timeout: 5000 })
+        fireEvent.click(within(dialog).getByText('Publish'))
+        await jest.advanceTimersByTimeAsync(100)
+
+        expect(await screen.findByText('Save your changes first, then publish again.')).toBeInTheDocument()
+        expect(publishRequests).toEqual([{ confirm: false }])
+        await jest.advanceTimersByTimeAsync(1000)
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     }, 20000)
 
     it('refuses at once to switch a Slack step that saves its result to a variable, and saves nothing', async () => {

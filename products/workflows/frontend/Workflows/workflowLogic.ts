@@ -3767,7 +3767,8 @@ export interface workflowLogicMeta {
         publishDisabledReason: (
             hasStagedDraft: boolean,
             hasUnsavedChanges: boolean,
-            draftActionPending: 'discard' | 'publish' | null
+            draftActionPending: 'discard' | 'publish' | null,
+            slackSwitchIdByActionId: Record<string, string>
         ) => string | undefined
         discardDisabledReason: (
             hasStagedDraft: boolean,
@@ -4989,14 +4990,18 @@ export const workflowLogic = kea<workflowLogicType>([
         ],
 
         publishDisabledReason: [
-            (s) => [s.hasStagedDraft, s.hasUnsavedChanges, s.draftActionPending],
+            (s) => [s.hasStagedDraft, s.hasUnsavedChanges, s.draftActionPending, s.slackSwitchIdByActionId],
             (
                 hasStagedDraft: boolean,
                 hasUnsavedChanges: boolean,
-                draftActionPending: 'publish' | 'discard' | null
+                draftActionPending: 'publish' | 'discard' | null,
+                slackSwitchIdByActionId: Record<string, string>
             ): string | undefined => {
                 if (draftActionPending === 'discard') {
                     return 'Discarding is in progress'
+                }
+                if (Object.keys(slackSwitchIdByActionId).length > 0) {
+                    return 'Wait for the Slack step to finish switching'
                 }
                 // Publish promotes the staged draft, so edits still sitting in the form would not
                 // go out. Auto-save clears this a few seconds after the user stops typing.
@@ -5217,6 +5222,10 @@ export const workflowLogic = kea<workflowLogicType>([
             // draftActionPending also guards the dialog's close-animation window, where a fast
             // double-click on the confirm button dispatches twice.
             if (!props.id || props.id === 'new' || values.draftActionPending) {
+                return
+            }
+            if (values.publishDisabledReason) {
+                lemonToast.warning(`${values.publishDisabledReason}, then publish again.`)
                 return
             }
             actions.setDraftActionPending('publish')
