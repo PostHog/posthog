@@ -51,10 +51,8 @@ FINGERPRINTS_PER_EXAMPLE = 100
 FRAMES_PER_EXCEPTION = 30
 EXCEPTIONS_QUERY_TIMEOUT_SECONDS = 15
 
-# Cymbal fetches the script URL only when no symbol set exists for the frame's chunk ID, and then stores the
-# failure of that fetch. For a frame with a chunk ID, these reasons mean that the CLI injected the build but
-# nobody uploaded its source map. An uploaded map that does not parse reports an invalid source map too, so
-# that reason is not in this set.
+# Cymbal fetches the script URL only when the frame's chunk ID has no uploaded source map, so on a frame with a chunk ID
+# these failures mean a missing upload. A broken upload also reports an invalid map, so that reason stays out.
 _URL_FETCH_REASONS = {
     MissingSymbolsReason.NO_SOURCE_MAP_LINKED,
     MissingSymbolsReason.FILE_NOT_REACHABLE,
