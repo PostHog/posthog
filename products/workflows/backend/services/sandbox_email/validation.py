@@ -1,5 +1,4 @@
 import re
-from collections.abc import Iterator
 from typing import Any
 
 from django.conf import settings
@@ -148,34 +147,5 @@ def _compile(value: dict[str, Any], *, is_dwh_source: bool) -> dict[str, Any]:
             sendable, input_deps, function_type="destination", is_dwh_source=is_dwh_source, in_workflow=True
         )
     except Exception as error:
-        raise ValidationError({"config": _template_error(sendable, error, is_dwh_source=is_dwh_source)})
+        raise ValidationError({"config": f"Invalid template: {error}"})
     return {"bytecode": bytecode, "input_deps": sorted(input_deps), "bytecode_contract": RUNTIME_CONTRACT}
-
-
-def _template_error(value: dict[str, Any], error: Exception, *, is_dwh_source: bool) -> str:
-    problems = [
-        f"'{path}': {problem}"
-        for path, text in _string_fields(value)
-        if (problem := _compile_error(text, is_dwh_source=is_dwh_source))
-    ]
-    if not problems:
-        return f"Invalid template: {error}"
-    return f"Invalid template in {'; '.join(problems)}"
-
-
-def _compile_error(text: str, *, is_dwh_source: bool) -> str | None:
-    try:
-        generate_template_bytecode(
-            text, set(), function_type="destination", is_dwh_source=is_dwh_source, in_workflow=True
-        )
-    except Exception as error:
-        return str(error)
-    return None
-
-
-def _string_fields(value: dict[str, Any], prefix: str = "") -> Iterator[tuple[str, str]]:
-    for key, field in value.items():
-        if isinstance(field, dict):
-            yield from _string_fields(field, f"{prefix}{key}.")
-        elif isinstance(field, str):
-            yield f"{prefix}{key}", field
