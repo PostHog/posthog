@@ -599,6 +599,12 @@ const AssistantTrendsGroupNode = z.object({
     math_group_type_index: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4)]).optional(),
     math_hogql: z.string().describe('Custom HogQL aggregation. When set, `math` must be `hogql`.').optional(),
     math_multiplier: z.coerce.number().optional(),
+    math_percentile: z.coerce
+        .number()
+        .describe(
+            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+        )
+        .optional(),
     math_property: z.string().optional(),
     math_property_type: z.string().optional(),
     name: z.string().describe('Display name for the combined series.').optional(),

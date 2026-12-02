@@ -72,6 +72,14 @@ describe('ActionFilterGroup - Combining and Splitting Events', () => {
             })
         })
 
+        it('preserves the percentile of a custom percentile series', () => {
+            const group = seriesNodeToGroupNode(
+                eventNode('$pageview', { math: 'custom_percentile', math_property: 'load_time', math_percentile: 80 })
+            )
+
+            expect(group).toMatchObject({ math: 'custom_percentile', math_percentile: 80 })
+        })
+
         it('handles action nodes', () => {
             const node = { kind: NodeKind.ActionsNode, id: 123, name: 'User Signup' } as AnyEntityNode
 

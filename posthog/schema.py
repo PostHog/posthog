@@ -11581,6 +11581,13 @@ class AssistantTrendsGroupNode(BaseModel):
         description="Custom HogQL aggregation. When set, `math` must be `hogql`.",
     )
     math_multiplier: float | None = None
+    math_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Percentile from 0 to 100, used by the `custom_percentile` and"
+            " `custom_percentile_count_per_actor` math types."
+        ),
+    )
     math_property: str | None = None
     math_property_type: str | None = None
     name: str | None = Field(default=None, description="Display name for the combined series.")
