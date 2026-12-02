@@ -115815,7 +115815,7 @@ export namespace Schemas {
       /** Bucket start, aligned to time_to_green_series_granularity (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
-         * Median wall-clock seconds from a PR push round's first run start until every workflow on that head SHA first completed as success or neutral, over rounds started in this bucket (merge-queue gates and partially-attributed fork rounds excluded). A skipped run, or one that finishes in seconds without failing, sets neither end. Null when the bucket had no fully green round (a gap, not instant CI).
+         * Median wall-clock seconds from a PR push round's first run start until every workflow on that head SHA first completed as success or neutral, over rounds started in this bucket (merge-queue gates and partially-attributed fork rounds excluded). A workflow whose runs on the push all skipped, or finished in seconds without failing, is left out. Null when the bucket had no fully green round (a gap, not instant CI).
          * @nullable
          */
       p50_seconds: number | null;
