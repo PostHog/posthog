@@ -19,7 +19,7 @@ import { contentHash, SymbolDataType } from '@/error-tracking/container'
 import { NO_HERMES_CHUNK_IDS_DRY_RUN_WARNING } from '@/error-tracking/run'
 import { deriveBaseName } from '@/error-tracking/symbols'
 import { Worker } from '@/error-tracking/worker'
-import { runHog, TEST_CREDENTIALS } from '@/testing'
+import { type HogRun, runHog, TEST_CREDENTIALS } from '@/testing'
 
 import { GIT_REPO, SMALL_MAPPING } from '../../../test/parity/fixtures'
 import { HERMES_BUILD } from '../../../test/parity/hermes-fixtures'
@@ -32,6 +32,18 @@ function project(files: Record<string, string>): string {
         writeFileSync(join(folder, path), contents)
     }
     return folder
+}
+
+const TELEMETRY = 'https://us.i.posthog.com/batch/'
+const TelemetryBatch = z.object({
+    batch: z.array(z.looseObject({ event: z.string(), properties: z.looseObject({}) })),
+})
+
+function exception(result: HogRun): Record<string, unknown> | undefined {
+    return result.requests
+        .filter((request) => request.url === TELEMETRY)
+        .flatMap((request) => TelemetryBatch.parse(request.body).batch)
+        .find((event) => event.event === '$exception')?.properties
 }
 
 const UploadOutput = z.looseObject({
@@ -776,7 +788,11 @@ describe('hog error-tracking upload', () => {
             env: { ...TEST_CREDENTIALS, CLAUDECODE: '1' },
             cwd: folder,
             useDisk: true,
+            telemetryToken: 'phc_test',
             respond: (url) => {
+                if (url === TELEMETRY) {
+                    return { status: 200, body: {} }
+                }
                 if (url.endsWith('/bulk_check_upload')) {
                     return { status: 200, body: { chunk_ids_to_upload: ['map-1'] } }
                 }
@@ -789,10 +805,17 @@ describe('hog error-tracking upload', () => {
 
         expect(result.exitCode).toBe(EXIT_FAILURE)
         expect(result.error()).toMatchObject({
-            code: 'upload_failed',
+            code: 'upload_start_failed',
+            http_status: status,
             message: `PostHog didn't start the upload: PostHog answered ${status} for /api/projects/7/error_tracking/symbol_sets/bulk_start_upload${ending}`,
         })
         expect(result.stderr + result.stdout).not.toContain('BODY_SECRET')
+        expect(exception(result)).toMatchObject({
+            $exception_fingerprint: `hog:error-tracking upload:upload_start_failed:${status}`,
+            error_code: 'upload_start_failed',
+            http_status: status,
+        })
+        expect(JSON.stringify(exception(result))).not.toContain('BODY_SECRET')
     })
 
     function dsymWithBadChecksum(): Buffer {
@@ -907,7 +930,11 @@ describe('hog error-tracking upload', () => {
                 env: { ...TEST_CREDENTIALS, CLAUDECODE: '1' },
                 cwd: folder,
                 useDisk: true,
+                telemetryToken: 'phc_test',
                 respond: (url) => {
+                    if (url === TELEMETRY) {
+                        return { status: 200, body: {} }
+                    }
                     if (url.startsWith('https://storage.example.com/')) {
                         return { status: 403, body: storageError }
                     }
@@ -923,16 +950,77 @@ describe('hog error-tracking upload', () => {
 
             expect(result.exitCode).toBe(EXIT_FAILURE)
             expect(result.error()).toMatchObject({
-                code: 'upload_failed',
+                code: 'storage_upload_failed',
+                http_status: 403,
                 message: expect.stringContaining(
                     `Object storage answered 403 for https://storage.example.com/symbolsets/chunk (${summary}).`
                 ),
             })
+            expect(exception(result)).toMatchObject({
+                $exception_fingerprint: 'hog:error-tracking upload:storage_upload_failed:403',
+                error_code: 'storage_upload_failed',
+                http_status: 403,
+            })
+            for (const secret of ['ASIAEXAMPLEKEYID', 'SESSIONTOKEN', 'SIGNATURE', 'storage.example.com']) {
+                expect(JSON.stringify(exception(result))).not.toContain(secret)
+            }
             for (const secret of ['ASIAEXAMPLEKEYID', 'SESSIONTOKEN', 'SIGNATURE']) {
                 expect(result.stderr + result.stdout).not.toContain(secret)
             }
         }
     )
+
+    test('object storage that never answers fails as storage_unreachable, with no HTTP status', async () => {
+        const folder = project({
+            'posthog.json': JSON.stringify({ errorTracking: { sources: [{ path: 'build', mapId: 'map-1' }] } }),
+            'build/mapping.txt': SMALL_MAPPING,
+        })
+
+        const result = await runHog(['et', 'upload'], {
+            env: { ...TEST_CREDENTIALS, CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+            telemetryToken: 'phc_test',
+            respond: (url) => {
+                if (url === TELEMETRY) {
+                    return { status: 200, body: {} }
+                }
+                if (url.startsWith('https://storage.example.com/')) {
+                    throw Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' })
+                }
+                if (url.endsWith('/bulk_check_upload')) {
+                    return { status: 200, body: { chunk_ids_to_upload: ['map-1'] } }
+                }
+                if (url.endsWith('/bulk_start_upload')) {
+                    return {
+                        status: 200,
+                        body: {
+                            id_map: {
+                                'map-1': {
+                                    presigned_put_url:
+                                        'https://storage.example.com/symbolsets/chunk?X-Amz-Signature=SIGNATURE',
+                                    symbol_set_id: 'set-1',
+                                },
+                            },
+                        },
+                    }
+                }
+                return { status: 404, body: { detail: 'Not found.' } }
+            },
+        })
+
+        expect(result.exitCode).toBe(EXIT_FAILURE)
+        expect(result.error()).toMatchObject({
+            code: 'storage_unreachable',
+            message: "hog couldn't upload a symbol set: Connection reset",
+        })
+        expect(result.error()).not.toHaveProperty('http_status')
+        expect(exception(result)).toMatchObject({
+            $exception_fingerprint: 'hog:error-tracking upload:storage_unreachable',
+            error_code: 'storage_unreachable',
+            http_status: null,
+        })
+    })
 
     test.each([
         ['...dSYM', 'linux', 'symbol_set'],

@@ -603,9 +603,12 @@ function stackFrames(error: unknown): Record<string, unknown>[] {
 }
 
 // Messages and hints can hold paths, setting values and API response text, so like posthog-cli the
-// event carries only the error code, its HTTP details and, for a bug, the stack.
+// event carries only the error code, its HTTP details and, for a bug, the stack. A failure that isn't
+// an ApiError, like a symbol set that object storage refused, puts its status in `details.http_status`.
 function captureFailure(telemetry: Telemetry, command: string | undefined, error: HogError, cause: unknown): void {
-    const status = error instanceof ApiError ? error.status : undefined
+    const detailStatus = error.details?.http_status
+    const status =
+        error instanceof ApiError ? error.status : typeof detailStatus === 'number' ? detailStatus : undefined
     const bug = !(cause instanceof HogError)
     telemetry.capture('$exception', {
         $exception_list: [

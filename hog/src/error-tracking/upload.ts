@@ -82,6 +82,16 @@ class ApiFailure extends HogError {
 
 class ReleaseIdMismatch extends Error {}
 
+// Object storage answered, but not with a success. It never leaves `store`, which wraps it.
+class StorageFailure extends Error {
+    constructor(
+        readonly status: number,
+        message: string
+    ) {
+        super(message)
+    }
+}
+
 // A sliding window of request times over the last minute, like posthog-cli's throttler.
 class Throttle {
     private readonly times: number[] = []
@@ -362,7 +372,7 @@ export class SymbolSetClient {
                 })
             )
         } catch (error) {
-            throw wrapFailure(
+            throw uploadFailure(
                 'upload_not_finished',
                 "PostHog didn't confirm the upload, so the symbol sets aren't attached",
                 error,
@@ -413,16 +423,17 @@ export class SymbolSetClient {
                 primaryTransportErrors = 0
             }
             if (!response.ok) {
-                throw new HogError('upload_failed', await storageFailure(response, target))
+                throw new StorageFailure(response.status, await storageFailure(response, target))
             }
             if (useFallback && primaryTransportErrors >= 2 && fallbackTransportErrors === 0 && !this.preferFallback) {
                 this.preferFallback = true
                 this.onFallback()
             }
         }).catch((error) => {
-            throw new HogError(
-                'upload_failed',
-                `hog couldn't upload a symbol set: ${describe(error)}`,
+            throw uploadFailure(
+                error instanceof StorageFailure ? 'storage_upload_failed' : 'storage_unreachable',
+                "hog couldn't upload a symbol set",
+                error,
                 'Check your network connection and run the upload again.'
             )
         })
@@ -480,8 +491,22 @@ function storageErrorSummary(body: string): string | undefined {
     return fields.length > 0 ? fields.join(' ') : undefined
 }
 
-function describe(error: unknown): string {
-    return error instanceof Error ? error.message : String(error)
+// Like wrapFailure, but keeps the HTTP status PostHog or object storage answered with in `details`, so
+// telemetry can tell failures apart by code and status alone. Their messages can hold paths and URLs.
+function uploadFailure(code: string, context: string, cause: unknown, hint?: string): HogError {
+    const failure = wrapFailure(code, context, cause, hint)
+    const status = cause instanceof ApiFailure || cause instanceof StorageFailure ? cause.status : undefined
+    if (failure.code !== code || status === undefined) {
+        return failure
+    }
+    return new HogError(
+        code,
+        failure.message,
+        failure.hint,
+        failure.exitCode,
+        { ...failure.details, http_status: status },
+        failure.serverDetail
+    )
 }
 
 function startFailure(error: unknown): Error {
@@ -495,7 +520,7 @@ function startFailure(error: unknown): Error {
             'Pass --force to replace it, or --skip-on-conflict to keep the existing one.'
         )
     }
-    return wrapFailure('upload_failed', "PostHog didn't start the upload", error)
+    return uploadFailure('upload_start_failed', "PostHog didn't start the upload", error)
 }
 
 // Like posthog-cli's thread pool: after the first failure no new item starts, and the call returns
