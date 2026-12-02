@@ -318,7 +318,7 @@ procs:
             bin/wait-for-docker && \
             python manage.py run_replay_vision_highlight_rank_consumer --health-port 8092 --metrics-port 8093
         capability: embedding_service
-        ready_pattern: 'replay_vision.watch_rank_consumer.started'
+        ready_pattern: 'replay_vision.highlight_rank_consumer.started'
         groups:
             layer: Product services
             tech: Python
