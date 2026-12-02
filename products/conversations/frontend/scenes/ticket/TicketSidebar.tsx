@@ -1,5 +1,3 @@
-import { useActions, useValues } from 'kea'
-
 import { IconChevronDown, IconEllipsis, IconTrash } from '@posthog/icons'
 import { LemonButton, LemonCard, LemonMenu, LemonSelect, LemonTag, Link, Spinner } from '@posthog/lemon-ui'
 
@@ -10,7 +8,6 @@ import { LemonCalendarSelectInput } from 'lib/lemon-ui/LemonCalendar/LemonCalend
 import { cn } from 'lib/utils/css-classes'
 import { newInternalTab } from 'lib/utils/newInternalTab'
 import { urls } from 'scenes/urls'
-import { userLogic } from 'scenes/userLogic'
 
 import { PersonDisplay } from 'products/persons/frontend/components/PersonDisplay'
 
@@ -22,8 +19,8 @@ import { SupportTicketSidebarWidgets } from '../../components/SupportTicketSideb
 import { TicketTags } from '../../components/TicketTags'
 import { type TicketPriority, type TicketStatus, priorityOptions, statusOptionsWithoutAll } from '../../types'
 import { QuillTicketSidebar } from './QuillTicketSidebar'
-import { supportTicketSceneLogic } from './supportTicketSceneLogic'
 import { personDistinctIdForTicket, ticketPerson } from './ticketPerson'
+import { useTicketSidebar } from './useTicketSidebar'
 
 export interface TicketSidebarProps {
     ticketId: string
@@ -34,7 +31,6 @@ export interface TicketSidebarProps {
 
 /** The ticket's customer, its details and settings, then the widgets. Under `today-rail-nav` it renders the quill sidebar. */
 export function TicketSidebar({ ticketId, sendDisabledReason, className }: TicketSidebarProps): JSX.Element {
-    const logic = supportTicketSceneLogic({ id: ticketId })
     const {
         ticket,
         status,
@@ -45,9 +41,14 @@ export function TicketSidebar({ ticketId, sendDisabledReason, className }: Ticke
         ticketUpdating,
         ticketDeleting,
         deleteDisabledReason,
-    } = useValues(logic)
-    const { setStatus, setPriority, setAssignee, setTags, setSnoozedUntil, deleteTicket } = useActions(logic)
-    const { user } = useValues(userLogic)
+        setStatus,
+        setPriority,
+        setAssignee,
+        setTags,
+        setSnoozedUntil,
+        deleteTicket,
+        user,
+    } = useTicketSidebar(ticketId)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     if (todayRailNav) {

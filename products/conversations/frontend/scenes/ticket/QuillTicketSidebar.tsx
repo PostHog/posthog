@@ -1,4 +1,4 @@
-import { useActions, useValues } from 'kea'
+import { useValues } from 'kea'
 import { type CSSProperties, useRef } from 'react'
 
 import { IconCopy, IconEllipsis, IconExternal, IconTrash } from '@posthog/icons'
@@ -34,7 +34,6 @@ import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { cn } from 'lib/utils/css-classes'
 import { newInternalTab } from 'lib/utils/newInternalTab'
 import { urls } from 'scenes/urls'
-import { userLogic } from 'scenes/userLogic'
 
 import { asDisplay } from 'products/persons/frontend/person-utils'
 
@@ -46,9 +45,9 @@ import { getSlaState } from '../../components/SlaDisplay/SlaDisplay'
 import { SupportTicketSidebarWidgets } from '../../components/SupportTicketSidebarWidgets/SupportTicketSidebarWidgets'
 import { type TicketPriority, type TicketStatus, priorityOptions, statusOptionsWithoutAll } from '../../types'
 import { QuillTicketSnooze } from './QuillTicketSnooze'
-import { supportTicketSceneLogic } from './supportTicketSceneLogic'
 import { personDistinctIdForTicket, ticketPerson } from './ticketPerson'
 import type { TicketSidebarProps } from './TicketSidebar'
+import { useTicketSidebar } from './useTicketSidebar'
 
 // Most agents widen the conversation, so the sidebar starts narrow and the conversation takes the rest.
 const SIDEBAR_DEFAULT_WIDTH = 380
@@ -73,25 +72,14 @@ function DetailRow({ label, children }: { label: string; children: React.ReactNo
 }
 
 export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: TicketSidebarProps): JSX.Element {
-    const logic = supportTicketSceneLogic({ id: ticketId })
-    const {
-        ticket,
-        status,
-        priority,
-        assignee,
-        tags,
-        snoozedUntil,
-        ticketUpdating,
-        ticketDeleting,
-        deleteDisabledReason,
-    } = useValues(logic)
-    const { setStatus, setPriority, setAssignee, setTags, setSnoozedUntil, deleteTicket } = useActions(logic)
-    const { user } = useValues(userLogic)
+    const sidebar = useTicketSidebar(ticketId)
+    const { ticket, user } = sidebar
 
     const person = ticket ? ticketPerson(ticket) : null
     const personName = ticket && person ? asDisplay(person) : null
     const personEmail = typeof person?.properties?.email === 'string' ? person.properties.email : undefined
-    const assignedToMe = assignee?.type === 'user' && user?.id != null && String(assignee.id) === String(user.id)
+    const assignedToMe =
+        sidebar.assignee?.type === 'user' && user?.id != null && String(sidebar.assignee.id) === String(user.id)
     const isEmail = ticket?.channel_source === 'email'
     const externalIds = [
         { label: 'Zendesk ID', value: ticket?.zendesk_ticket_id ? `#${ticket.zendesk_ticket_id}` : null },
@@ -183,7 +171,7 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
                         <CardHeader>
                             <CardTitle className="flex items-center gap-2">
                                 Ticket info
-                                {ticketUpdating ? <Spinner className="size-3 text-muted-foreground" /> : null}
+                                {sidebar.ticketUpdating ? <Spinner className="size-3 text-muted-foreground" /> : null}
                             </CardTitle>
                             <CardAction>
                                 <DropdownMenu>
@@ -203,10 +191,10 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
                                         <DropdownMenuItem
                                             variant="destructive"
                                             disabledReason={
-                                                deleteDisabledReason ??
-                                                (ticketDeleting ? 'Deleting ticket…' : undefined)
+                                                sidebar.deleteDisabledReason ??
+                                                (sidebar.ticketDeleting ? 'Deleting ticket…' : undefined)
                                             }
-                                            onClick={() => deleteTicket()}
+                                            onClick={() => sidebar.deleteTicket()}
                                             data-attr="ticket-delete"
                                         >
                                             <IconTrash />
@@ -313,8 +301,8 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
                                 <DetailRow label="Status">
                                     <Select
                                         items={statusOptionsWithoutAll}
-                                        value={status}
-                                        onValueChange={(value) => value && setStatus(value as TicketStatus)}
+                                        value={sidebar.status}
+                                        onValueChange={(value) => value && sidebar.setStatus(value as TicketStatus)}
                                     >
                                         <SelectTrigger
                                             size="sm"
@@ -336,8 +324,8 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
                                 <DetailRow label="Priority">
                                     <Select
                                         items={priorityOptions}
-                                        value={priority ?? null}
-                                        onValueChange={(value) => value && setPriority(value as TicketPriority)}
+                                        value={sidebar.priority ?? null}
+                                        onValueChange={(value) => value && sidebar.setPriority(value as TicketPriority)}
                                     >
                                         <SelectTrigger
                                             size="sm"
@@ -362,7 +350,7 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
                                             <Button
                                                 variant="link"
                                                 size="sm"
-                                                onClick={() => setAssignee({ type: 'user', id: user.id })}
+                                                onClick={() => sidebar.setAssignee({ type: 'user', id: user.id })}
                                                 disabledReason={sendDisabledReason}
                                                 data-attr="ticket-assign-to-me"
                                             >
@@ -370,8 +358,8 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
                                             </Button>
                                         ) : null}
                                         <QuillAssigneeSelect
-                                            assignee={assignee}
-                                            onChange={setAssignee}
+                                            assignee={sidebar.assignee}
+                                            onChange={sidebar.setAssignee}
                                             disabledReason={sendDisabledReason}
                                         />
                                     </div>
@@ -386,9 +374,9 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
                                 ) : null}
                                 <DetailRow label="Snooze">
                                     <QuillTicketSnooze
-                                        snoozedUntil={snoozedUntil}
-                                        onSnooze={setSnoozedUntil}
-                                        onHold={() => setStatus('on_hold')}
+                                        snoozedUntil={sidebar.snoozedUntil}
+                                        onSnooze={sidebar.setSnoozedUntil}
+                                        onHold={() => sidebar.setStatus('on_hold')}
                                         disabledReason={sendDisabledReason}
                                     />
                                 </DetailRow>
@@ -398,10 +386,10 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
                                     </Text>
                                     <dd className="m-0">
                                         <ObjectTags
-                                            tags={tags}
+                                            tags={sidebar.tags}
                                             {...(sendDisabledReason
                                                 ? { staticOnly: true as const }
-                                                : { onChange: setTags, saving: false })}
+                                                : { onChange: sidebar.setTags, saving: false })}
                                             data-attr="ticket-tags"
                                             wrap
                                         />
