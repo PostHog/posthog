@@ -1,5 +1,7 @@
 from django.test import SimpleTestCase
 
+from parameterized import parameterized
+
 from posthog import redis
 from posthog.models.person.team_delete_batch_slots import (
     QUEUE_KEY,
@@ -81,3 +83,45 @@ class TestTeamDeletePersonsBatchSlots(SimpleTestCase):
         with self.assertRaises(BatchSlotWaitTimeout):
             waiter.acquire()
         assert redis.get_client().zcard(QUEUE_KEY) == 0
+
+    @parameterized.expand(
+        [
+            ("no_slot_is_held", 1, 0, True),
+            ("every_slot_is_held", 1, 1, False),
+            ("one_slot_of_two_is_held", 2, 1, True),
+            ("the_cap_is_zero", 0, 0, False),
+        ]
+    )
+    def test_has_free_slot_reports_whether_a_new_caller_would_get_a_slot(
+        self, _name: str, max_concurrent: int, held: int, expected: bool
+    ) -> None:
+        for _ in range(held):
+            TeamDeletePersonsBatchSlots(max_concurrent=lambda: held).acquire()
+
+        slots = TeamDeletePersonsBatchSlots(max_concurrent=lambda: max_concurrent)
+
+        assert slots.has_free_slot() is expected
+        assert redis.get_client().zcard(QUEUE_KEY) == 0
+
+    def test_has_free_slot_is_false_while_an_earlier_caller_waits_for_the_free_slot(self) -> None:
+        holder = TeamDeletePersonsBatchSlots(max_concurrent=lambda: 1)
+        held = holder.acquire()
+        assert held is not None
+        seen: list[bool] = []
+
+        def holder_releases_and_a_new_caller_checks(seconds: float) -> None:
+            holder.release(held)
+            seen.append(TeamDeletePersonsBatchSlots(max_concurrent=lambda: 1).has_free_slot())
+
+        waiter = TeamDeletePersonsBatchSlots(max_concurrent=lambda: 1, sleep=holder_releases_and_a_new_caller_checks)
+
+        assert waiter.acquire() is not None
+        assert seen == [False]
+
+    def test_has_free_slot_ignores_a_slot_past_its_ttl(self) -> None:
+        start = 1_000.0
+        TeamDeletePersonsBatchSlots(max_concurrent=lambda: 1, clock=lambda: start).acquire()
+
+        later = TeamDeletePersonsBatchSlots(max_concurrent=lambda: 1, clock=lambda: start + SLOT_TTL_SECONDS + 1)
+
+        assert later.has_free_slot() is True

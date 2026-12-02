@@ -1,4 +1,5 @@
 import uuid as uuid_lib
+import random
 from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -40,12 +41,19 @@ GAVE_UP_LOGGED_DISTINCT_IDS = 1000
 RETRY_BACKOFF_SECONDS = 60
 RETRY_BACKOFF_MAX_SECONDS = 600
 # A deferred chunk retries until it gets a slot and never reaches the give-up log, so past this many deferrals,
-# about an hour of backoff, each deferral logs an error that names the starved persons.
+# 40 to 55 minutes of backoff, each deferral logs an error that names the starved persons.
 SLOT_DEFERRALS_BEFORE_ERROR = 8
 
 
 def _retry_countdown(retries: int) -> int:
     return min(RETRY_BACKOFF_SECONDS * 2**retries, RETRY_BACKOFF_MAX_SECONDS)
+
+
+def _deferral_countdown(slot_deferrals: int) -> int:
+    # The chunks of one large delete are deferred in the same moment. Without the spread they all come back
+    # in the same moment too, find the same few slots taken, and leave the slots idle until the next round.
+    backoff = _retry_countdown(slot_deferrals)
+    return random.randint(backoff // 2, backoff)
 
 
 def _log_if_giving_up(
@@ -242,7 +250,7 @@ def delete_persons_async(
                 "unmatched_distinct_ids": [],
                 "slot_deferrals": slot_deferrals + 1,
             },
-            countdown=_retry_countdown(slot_deferrals),
+            countdown=_deferral_countdown(slot_deferrals),
             max_retries=max_retries + 1,
         )
     # Deferred persons go with the failure retry, so they share its budget and are named in its give-up log.

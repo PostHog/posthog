@@ -13,6 +13,7 @@ from posthog.models.person import Person
 from posthog.models.person.bulk_delete import PersonDeletionFailure, PersonDeletionStep, PersonProfileDeletionResult
 from posthog.tasks.delete_persons import (
     MAX_DELETION_RETRIES,
+    RETRY_BACKOFF_MAX_SECONDS,
     SLOT_DEFERRALS_BEFORE_ERROR,
     PersonDeletionIncomplete,
     delete_persons_async,
@@ -203,6 +204,19 @@ class TestDeletePersonsAsync(SimpleTestCase):
             [],
             1,
         )
+
+    def test_deferred_chunks_do_not_all_come_back_at_the_same_moment(self) -> None:
+        deferred = PersonProfileDeletionResult(deleted_count=0, deferred=[uuid4()])
+        countdowns = []
+
+        for _ in range(40):
+            with patch.object(delete_persons_async, "retry", side_effect=Retry("retry")) as retry:
+                with self.assertRaises(Retry):
+                    self._run(deferred, slot_deferrals=SLOT_DEFERRALS_BEFORE_ERROR - 1)
+            countdowns.append(retry.call_args.kwargs["countdown"])
+
+        assert all(RETRY_BACKOFF_MAX_SECONDS // 2 <= countdown <= RETRY_BACKOFF_MAX_SECONDS for countdown in countdowns)
+        assert len(set(countdowns)) > 1
 
     @parameterized.expand(
         [

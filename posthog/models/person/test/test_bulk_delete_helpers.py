@@ -832,16 +832,58 @@ class QueuedDeletionBatchSlotTests(BaseTest):
                 organization_id=self.organization.id,
             )
 
-    def test_a_batch_that_finds_every_slot_held_runs_no_step_and_is_deferred(self):
+    @parameterized.expand([("every_slot_is_held", 1), ("the_cap_is_zero", 0)])
+    def test_a_chunk_with_no_free_slot_is_deferred_before_its_reads_and_without_a_wait(self, _name: str, cap: int):
         p = create_person(team=self.team, distinct_ids=["a"], properties={})
-        TeamDeletePersonsBatchSlots(max_concurrent=lambda: 1).acquire()
+        if cap:
+            TeamDeletePersonsBatchSlots(max_concurrent=lambda: cap).acquire()
+        acquire_total = "posthog_person_deletion_batch_slot_acquire_total"
+        before = {label: _sample(acquire_total, result=label) for label in ("no_free_slot", "timeout")}
 
-        with patch("posthog.models.person.bulk_delete.queue_person_training_deletion") as training:
+        with (
+            override_instance_config("TEAM_DELETE_PERSONS_MAX_CONCURRENT_BATCHES", cap),
+            patch("posthog.models.person.bulk_delete.queue_person_training_deletion") as training,
+            patch(
+                "posthog.models.person.bulk_delete._fetch_persons_by_uuids_via_personhog",
+                side_effect=AssertionError("the chunk read its persons"),
+            ),
+        ):
             result = self._delete_from_the_queue(p)
 
         training.assert_not_called()
         assert (result.deleted_count, result.failures, result.deferred) == (0, [], [p.uuid])
         assert get_active_fake()._persons_by_uuid[(self.team.pk, str(p.uuid))].is_deleted is False
+        assert {label: _sample(acquire_total, result=label) - before[label] for label in before} == {
+            "no_free_slot": 1,
+            "timeout": 0,
+        }
+
+    def test_a_chunk_deferred_before_its_reads_still_queues_its_unmatched_distinct_ids(self):
+        p = create_person(team=self.team, distinct_ids=["a"], properties={})
+        TeamDeletePersonsBatchSlots(max_concurrent=lambda: 1).acquire()
+
+        with patch("posthog.models.person.bulk_delete.queue_person_training_deletion") as training:
+            result = process_queued_person_deletion(
+                self.team.pk,
+                [str(p.uuid)],
+                delete_profile=True,
+                delete_recordings=False,
+                actor=self.user,
+                was_impersonated=False,
+                organization_id=self.organization.id,
+                unmatched_distinct_ids=["ghost"],
+            )
+
+        assert result.deferred == [p.uuid]
+        assert [call.args for call in training.call_args_list] == [(self.team.pk, ["ghost"])]
+
+    def test_a_slot_store_failure_at_the_check_does_not_stop_the_delete(self):
+        p = create_person(team=self.team, distinct_ids=["a"], properties={})
+
+        with patch.object(TeamDeletePersonsBatchSlots, "has_free_slot", side_effect=RedisError("down")):
+            result = self._delete_from_the_queue(p)
+
+        assert (result.deleted_count, result.deferred) == (1, [])
 
     @parameterized.expand([("timeout", BatchSlotWaitTimeout("no free slot")), ("redis_error", RedisError("down"))])
     def test_a_slot_that_cannot_be_taken_defers_its_batch_and_every_later_person_without_waiting_again(

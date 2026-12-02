@@ -97,7 +97,8 @@ PERSON_DELETION_BATCH_SLOT_WAIT_SECONDS = Histogram(
     buckets=(0.1, 0.5, 1, 2, 5, 10, float("inf")),
 )
 
-# result: "acquired", "timeout" when the cap stayed full, "redis_error" when the slot store was unreachable.
+# result: "acquired", "timeout" when the cap stayed full for the whole wait, "redis_error" when the slot store
+# was unreachable, "no_free_slot" when the attempt found no free slot before its reads and did not wait.
 PERSON_DELETION_BATCH_SLOT_ACQUIRE_COUNTER = Counter(
     "posthog_person_deletion_batch_slot_acquire_total",
     "Attempts by a queued person deletion batch to take a persons batch slot, by result.",
@@ -120,7 +121,8 @@ PERSON_DELETION_SLOT_STARVED_COUNTER = Counter(
 )
 
 # The wait holds a Celery worker, so it stays short. A task that finds no free slot hands its persons back to
-# the queue for a later attempt instead of waiting for the slot.
+# the queue for a later attempt instead of waiting for the slot. An attempt checks for a free slot before its
+# reads, so only an attempt that lost a free slot to another caller during its reads reaches this wait.
 QUEUED_DELETION_SLOT_WAIT_SECONDS = 10
 
 
@@ -417,9 +419,10 @@ def process_queued_person_deletion(
     steps would need.
 
     With ``delete_profile``, each batch takes a persons batch slot before its first step, because
-    its tombstones add read load on the persons writer. When no slot comes free in time, the
-    attempt stops. That batch and every person after it are returned as ``deferred``, and no step
-    ran for them, so a later attempt does not repeat a step.
+    its tombstones add read load on the persons writer. An attempt that finds no free slot at its
+    start returns every requested person as ``deferred`` before it reads them. When a later batch
+    gets no slot in time, the attempt stops. That batch and every person after it are returned as
+    ``deferred``, and no step ran for them, so a later attempt does not repeat a step.
 
     ``run_id`` is the task id, which Celery keeps across retries and redeliveries of the chunk.
     """
@@ -436,17 +439,25 @@ def process_queued_person_deletion(
     failures: builtins.list[PersonDeletionFailure] = []
     requested = [uuid_lib.UUID(u) for u in person_uuids]
 
-    try:
-        persons = personhog_call(
-            "resolve_persons_for_queued_deletion",
-            lambda: _fetch_persons_by_uuids_via_personhog(team_id, person_uuids, distinct_id_limit=0),
-            caller_tag="persons/deletion-resolve",
-        )
-    except Exception as exc:
-        _record_step_failure(
-            failures, step=PersonDeletionStep.RESOLVE_PERSONS, team_id=team_id, exc=exc, person_uuids=requested
-        )
-        persons = []
+    deferred: builtins.list[uuid_lib.UUID] = []
+    persons: builtins.list[Person] = []
+    # A large delete queues many more chunks than there are slots, and the workers are shared with other tasks.
+    # The check lets a chunk that cannot run now go back to the queue before it reads from personhog or waits.
+    if options.delete_profile and requested and not _persons_batch_slot_may_be_free():
+        PERSON_DELETION_BATCH_SLOT_ACQUIRE_COUNTER.labels(result="no_free_slot").inc()
+        deferred = requested
+        logger.info("person_deletion.deferred", team_id=team_id, person_count=len(deferred), before_reads=True)
+    else:
+        try:
+            persons = personhog_call(
+                "resolve_persons_for_queued_deletion",
+                lambda: _fetch_persons_by_uuids_via_personhog(team_id, person_uuids, distinct_id_limit=0),
+                caller_tag="persons/deletion-resolve",
+            )
+        except Exception as exc:
+            _record_step_failure(
+                failures, step=PersonDeletionStep.RESOLVE_PERSONS, team_id=team_id, exc=exc, person_uuids=requested
+            )
 
     def _fetch_distinct_ids(person_id: int) -> builtins.list[DistinctIdForPerson]:
         return personhog_call(
@@ -458,7 +469,6 @@ def process_queued_person_deletion(
         )
 
     deleted_count = 0
-    deferred: builtins.list[uuid_lib.UUID] = []
     batch: builtins.list[Person] = []
     batch_distinct_id_count = 0
     unvisited = iter(persons)
@@ -520,16 +530,28 @@ class _BatchSlotUnavailable(Exception):
     """No persons batch slot was taken, so no step of the batch ran and the batch can wait for a later attempt."""
 
 
+def _queued_deletion_slots() -> TeamDeletePersonsBatchSlots:
+    return TeamDeletePersonsBatchSlots(
+        lambda: get_instance_setting("TEAM_DELETE_PERSONS_MAX_CONCURRENT_BATCHES"),
+        max_wait_seconds=QUEUED_DELETION_SLOT_WAIT_SECONDS,
+    )
+
+
+def _persons_batch_slot_may_be_free() -> bool:
+    try:
+        return _queued_deletion_slots().has_free_slot()
+    except RedisError:
+        # The attempt goes on to take the slot, and that step reports the slot store failure.
+        return True
+
+
 @contextmanager
 def _persons_batch_slot(*, needed: bool) -> Iterator[None]:
     """Hold one of the persons batch slots that team deletions share, or raise _BatchSlotUnavailable."""
     if not needed:
         yield
         return
-    slots = TeamDeletePersonsBatchSlots(
-        lambda: get_instance_setting("TEAM_DELETE_PERSONS_MAX_CONCURRENT_BATCHES"),
-        max_wait_seconds=QUEUED_DELETION_SLOT_WAIT_SECONDS,
-    )
+    slots = _queued_deletion_slots()
     wait_started = time.monotonic()
     try:
         with PERSON_DELETION_BATCH_SLOT_JOBS.labels(state="waiting").track_inprogress():

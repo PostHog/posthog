@@ -103,6 +103,22 @@ class TeamDeletePersonsBatchSlots:
             self._sleep(POLL_SECONDS)
         return slot_id
 
+    def has_free_slot(self) -> bool:
+        """Report whether a caller that asks now would get a slot at once. The answer reserves nothing.
+
+        A caller that must not wait uses it to skip the work that comes before ``acquire`` when every slot
+        is taken, when other callers already wait for the free slots, or when the cap is 0.
+        """
+        max_concurrent = self._read_max_concurrent()
+        if max_concurrent == 0:
+            return False
+        now = self._clock()
+        pipeline = self._redis.pipeline()
+        pipeline.zcount(SLOTS_KEY, f"({now}", "+inf")
+        pipeline.zcount(WAITERS_KEY, f"({now}", "+inf")
+        held, waiting = pipeline.execute()
+        return max_concurrent - held > waiting
+
     @contextmanager
     def hold(self, slot_id: str) -> Iterator[None]:
         """Renew the slot while the block runs, and release the slot when the block ends."""
@@ -142,9 +158,13 @@ class TeamDeletePersonsBatchSlots:
         pipeline.zrem(WAITERS_KEY, slot_id)
         pipeline.execute()
 
-    def _try_acquire(self, slot_id: str) -> bool:
+    def _read_max_concurrent(self) -> int:
         max_concurrent = max(0, self._max_concurrent())
         MAX_CONCURRENT_BATCHES_GAUGE.set(max_concurrent)
+        return max_concurrent
+
+    def _try_acquire(self, slot_id: str) -> bool:
+        max_concurrent = self._read_max_concurrent()
         now = self._clock()
         acquired = self._redis.eval(
             _ACQUIRE_SCRIPT,
