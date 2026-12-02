@@ -2,7 +2,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.utils import timezone
 
@@ -13,6 +13,7 @@ from rest_framework.exceptions import ValidationError
 from posthog.models.activity_logging.activity_log import ActivityLog
 
 from products.experiments.backend.experiment_service import ExperimentService
+from products.experiments.backend.health.registry import EXPERIMENT_HEALTH_CHECKS
 from products.experiments.backend.health.skips import NOT_ON_FLAG_RULE
 from products.experiments.backend.metric_calculation.config import ExperimentCalculationSettings
 from products.experiments.backend.models.experiment import (
@@ -414,16 +415,31 @@ class TestRuleLinkedLaunch(RuleLinkedExperimentTestCase):
         assert experiment.feature_flag_rule_snapshot == snapshot
         assert (flag.filters, flag.version, flag.active) == stored
 
-    def test_health_reports_every_check_as_not_checked(self) -> None:
+    def test_health_runs_only_the_checks_that_read_no_flag(self) -> None:
         experiment = self._launched()
 
         response = self.client.get(f"{self.url}{experiment.id}/health/")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        assert response.json()["findings"] == []
-        assert {(check["status"], check["reason"]) for check in response.json()["checks"]} == {
-            ("not_checked", NOT_ON_FLAG_RULE)
-        }
+        assert [finding["check"] for finding in response.json()["findings"]] == ["no_metric"]
+        statuses = {check["key"]: (check["status"], check["reason"]) for check in response.json()["checks"]}
+        for check in EXPERIMENT_HEALTH_CHECKS:
+            if check.runs_on_flag_rule:
+                assert statuses[check.key][0] != "not_checked", statuses[check.key]
+            else:
+                assert statuses[check.key] == ("not_checked", NOT_ON_FLAG_RULE)
+
+    @patch("products.experiments.backend.experiment_service.report_user_action")
+    def test_launch_reports_the_findings_of_the_checks_that_read_no_flag(
+        self, mock_report_user_action: MagicMock
+    ) -> None:
+        with self.captureOnCommitCallbacks(execute=True):
+            self._launched()
+
+        [launched] = [
+            call.args[2] for call in mock_report_user_action.call_args_list if call.args[1] == "experiment launched"
+        ]
+        assert launched["health_finding_codes"] == ["no_metric"]
 
 
 class TestRuleLinkedRefusals(RuleLinkedExperimentTestCase):
