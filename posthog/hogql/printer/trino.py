@@ -5098,10 +5098,12 @@ class TrinoPrinter(PostgresPrinter):
         container_type = self._resolve_type(container)
         printed_container = self.visit(container)
         printed_key = self.visit(key)
+        if isinstance(container_type, ast.MapType):
+            return self._map_read(container, container_type, f"element_at({printed_container}, {printed_key})")
         if not isinstance(container_type, ast.ArrayType):
             return f"element_at({printed_container}, {printed_key})"
         is_literal_index = isinstance(key, ast.Constant) and isinstance(key.value, int)
-        item_type = self._array_read_item_type(container, container_type)
+        item_type = self._read_item_type(container, container_type.item_type)
         default = _array_read_default(item_type) if item_type is not None else None
         if default is None:
             if not is_literal_index:
@@ -5109,17 +5111,23 @@ class TrinoPrinter(PostgresPrinter):
             return f"element_at({printed_container}, {printed_key})"
         return self._array_read_with_default(printed_container, printed_key, default, literal_index=is_literal_index)
 
-    def _array_read_item_type(self, container: ast.Expr, container_type: ast.ArrayType) -> ast.ConstantType | None:
+    def _map_read(self, container: ast.Expr, container_type: ast.MapType, read: str) -> str:
+        value_type = self._read_item_type(container, container_type.value_type)
+        default = _array_read_default(value_type) if value_type is not None else None
+        return read if default is None else f"coalesce({read}, {default})"
+
+    def _read_item_type(self, container: ast.Expr, item_type: ast.ConstantType | None) -> ast.ConstantType | None:
         while isinstance(container, ast.Alias):
             container = container.expr
         if self._reads_stored_column(container):
-            return container_type.item_type
-        item_type: ast.ConstantType | None = container_type.item_type
+            return item_type
         values: Sequence[ast.Expr] | None = None
         if isinstance(container, ast.Call) and container.name.lower() == "grouparray" and len(container.args) == 1:
             argument_type = self._resolve_type(container.args[0])
             item_type = replace(argument_type, nullable=False) if argument_type is not None else None
             values = container.args
+        elif isinstance(container, ast.Call) and container.name.lower() == "map":
+            values = container.args[1::2]
         elif isinstance(container, ast.Array):
             values = container.exprs
         if not isinstance(item_type, _RESOLVER_UNSAFE_ITEM_TYPES):

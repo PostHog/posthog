@@ -437,6 +437,17 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("groupArray(empty(user_id))[1]", "cardinality(__hogql_array_read[1])), FALSE, element_at("),
         ("[toDate(created_at)][3]", "cardinality(__hogql_array_read[1])), DATE '1970-01-01', element_at("),
         ("[length(user_id) + 1][3]", "cardinality(__hogql_array_read[1])), TINYINT '0', element_at("),
+        ("map('a', 1)['b']", "SELECT coalesce(element_at(map(ARRAY['a'], ARRAY[1]), 'b'), TINYINT '0')"),
+        (
+            "map('a', user_id)['b']",
+            "SELECT coalesce(element_at(map(ARRAY['a'], ARRAY[\"users\".\"user_id\"]), 'b'), '')",
+        ),
+        (
+            "map('a', [1])[user_id]",
+            'SELECT coalesce(element_at(map(ARRAY[\'a\'], ARRAY[ARRAY[1]]), "users"."user_id"), ARRAY[])',
+        ),
+        ("map('a', toNullable(1))['b']", "SELECT element_at(map(ARRAY['a'], ARRAY[1]), 'b')"),
+        ("map('a', now() - created_at)['b']", "SELECT element_at(map(ARRAY['a'], ARRAY[(now() - "),
         ("[today() - toDate(created_at)][1]", "SELECT element_at(ARRAY[(CURRENT_DATE - "),
         ("[if(id > 0, now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[CASE WHEN"),
         ("[greatest(now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[greatest("),
