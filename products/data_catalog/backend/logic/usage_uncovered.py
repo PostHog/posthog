@@ -15,6 +15,8 @@ from datetime import datetime
 from typing import Any, TypeVar
 from uuid import UUID
 
+from django.core.exceptions import ValidationError as InvalidFieldValue
+
 import structlog
 from anthropic import AsyncAnthropic
 from pydantic import BaseModel, ValidationError
@@ -32,7 +34,7 @@ from posthog.sync import database_sync_to_async
 
 from ..facade.contracts import ProposedMetric, UncoveredGroup
 from ..facade.enums import ShapeOutcome
-from ..models.metric import METRIC_NAME_MAX_LENGTH
+from ..models import Metric
 from .agent_sessions import stored_conversations
 from .measure_fingerprint import MeasureExtractionError, MeasureFingerprint, extract_measures
 from .metric_fingerprint import CatalogIndex
@@ -612,19 +614,22 @@ def _parses(sql: str) -> bool:
 def camel_case_name(name: str) -> str:
     """The name in camelCase, so that two spellings of one name, such as ``user_signups`` and ``User Signups``, match.
 
-    A word in capitals only, such as ``MRR``, counts as one word. A metric name starts with a letter, so a number at the
-    start moves to the end, together with the word after it: ``30_day_retention`` becomes ``retention30Day``. Returns an
-    empty string when no letter starts a word.
+    A word in capitals only, such as ``MRR``, counts as one word. A metric name starts with a letter, so each word at the
+    start that starts with a digit moves to the end. A number takes the word after it along: ``30_day_retention`` becomes
+    ``retention30Day``. Returns an empty string when no letter starts a word.
     """
     words = [word for word in re.split(r"[^A-Za-z0-9]+", name) if word]
-    start = next((index for index, word in enumerate(words) if word[0].isalpha()), len(words))
-    numbers, rest = words[:start], words[start:]
-    if not rest:
+    if not any(word[0].isalpha() for word in words):
         return ""
-    if numbers and numbers[-1].isdigit() and len(rest) > 1:
-        numbers.append(rest.pop(0))
-    camel = rest[0].lower() if rest[0].isupper() else rest[0][0].lower() + rest[0][1:]
-    for word in rest[1:] + numbers:
+    moved: list[str] = []
+    while words[0][0].isdigit():
+        number = words.pop(0)
+        moved.append(number)
+        # The last word that starts with a letter stays, because the name needs it at the start.
+        if number.isdigit() and words[0][0].isalpha() and any(word[0].isalpha() for word in words[1:]):
+            moved.append(words.pop(0))
+    camel = words[0].lower() if words[0].isupper() else words[0][0].lower() + words[0][1:]
+    for word in words[1:] + moved:
         # Without the underscore, `7_30` and `730` would give one name.
         separator = "_" if camel[-1].isdigit() and word[0].isdigit() else ""
         camel += separator + word[0].upper() + word[1:]
@@ -640,9 +645,11 @@ def parse_draft_reply(text: str) -> ProposalDraft | None:
     if not reply.keep:
         return None
     name = camel_case_name(reply.name)
-    # A noise verdict is final, and a missing name says nothing about the measure, so the measure gets another draft.
-    if not name or len(name) > METRIC_NAME_MAX_LENGTH:
-        raise DraftReplyUnreadable("The reply keeps the measure without a name that a metric can have.")
+    try:
+        Metric._meta.get_field("name").clean(name, None)
+    except InvalidFieldValue as error:
+        # A noise verdict is final, and an unusable name says nothing about the measure, so it gets another draft.
+        raise DraftReplyUnreadable("The reply keeps the measure without a name that a metric can have.") from error
     # The new metric form shows the definition, so a definition that does not parse is dropped and the name stays.
     return ProposalDraft(
         name=name,

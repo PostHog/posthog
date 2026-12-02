@@ -252,6 +252,9 @@ class TestCamelCaseName(SimpleTestCase):
             ("a_leading_number_before_one_word", "2024_revenue", "revenue2024"),
             ("a_leading_word_that_starts_with_a_number", "1st_purchase_revenue", "purchaseRevenue1st"),
             ("two_numbers_in_a_row_stay_apart", "30_60_day_retention", "retention30_60Day"),
+            ("a_word_with_a_number_behind_the_unit", "30 day 12mo churn", "churn30Day12mo"),
+            ("another_word_with_a_number_behind_the_unit", "7 day 24h active users", "activeUsers7Day24h"),
+            ("only_one_word_that_starts_with_a_letter", "30 day 12mo", "day12mo30"),
             ("no_letters", "_42_", ""),
         ]
     )
