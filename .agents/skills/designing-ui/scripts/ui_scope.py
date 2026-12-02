@@ -54,6 +54,8 @@ UI_RULES = (
 SEMGREP_WORKFLOW = ".github/workflows/ci-security.yaml"
 APP_ROUTER = "frontend/src/scenes/App.tsx"
 LARGE_CHANGESET = 200
+# The scene skeleton, from frontend/src/layout/scenes/components/. See references/page-structure.md.
+SKELETON_PARTS = ("SceneContent", "SceneTitleSection", "SceneSection", "SceneDivider")
 STYLE_SUFFIXES = (".scss", ".css")
 
 
@@ -83,6 +85,8 @@ class Scope:
     lint: list[LintFinding] = field(default_factory=list)
     lint_note: str = "skipped (--no-lint)"
     story_note: str = ""
+    # Skeleton part -> files in scope that render it. Filled for a screen scope only.
+    skeleton: dict[str, list[str]] | None = None
 
 
 def git(root: Path, *args: str) -> str:
@@ -251,7 +255,21 @@ def scope_screen(root: Path, target: str) -> Scope:
         scope.stories = [entry]
     else:
         scope.stories = stories_importing(root, [entry]) or page_stories(root, Path(entry))
+    scope.skeleton = skeleton_use(root, [f.path for f in scope.files])
     return scope
+
+
+def skeleton_use(root: Path, paths: list[str]) -> dict[str, list[str]]:
+    """Which files render each part of the scene skeleton."""
+    use: dict[str, list[str]] = {part: [] for part in SKELETON_PARTS}
+    for path in paths:
+        if not path.endswith(".tsx") or is_story(path):
+            continue
+        text = (root / path).read_text(errors="ignore")
+        for part in SKELETON_PARTS:
+            if re.search(rf"<{part}[\s/>]", text):
+                use[part].append(path)
+    return use
 
 
 def scope_component(root: Path, target: str) -> Scope:
@@ -376,6 +394,11 @@ def print_text(scope: Scope) -> None:
         print(f"\nUsed by the files above, outside the scope ({len(scope.used_outside_scope)}):")
         for path in scope.used_outside_scope:
             print(f"  {path}")
+    if scope.skeleton is not None:
+        print("\nPage skeleton (references/page-structure.md):")
+        for part, paths in scope.skeleton.items():
+            names = ", ".join(Path(p).name for p in paths)
+            print(f"  {part}: {names or 'not used'}")
     print(f"\nLint, ui-* rules ({scope.lint_note}): {len(scope.lint)}")
     for finding in scope.lint:
         print(f"  {finding.path}:{finding.line}  {finding.rule}")
