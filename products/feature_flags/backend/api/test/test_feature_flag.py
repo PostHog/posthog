@@ -15,6 +15,7 @@ from posthog.test.base import (
 )
 from unittest.mock import ANY, MagicMock, patch
 
+from django.conf import settings
 from django.core.cache import cache
 from django.db import IntegrityError, connection
 from django.test import SimpleTestCase, override_settings
@@ -60,7 +61,7 @@ from posthog.test.persons import (
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
-from products.access_control.backend.facade.testing import create_property_access_control
+from products.access_control.backend.facade.testing import create_access_control, create_property_access_control
 from products.access_control.backend.models.access_control import AccessControl
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
 from products.cohorts.backend.models.cohort import Cohort, CohortType
@@ -86,6 +87,7 @@ from products.feature_flags.backend.encrypted_flag_payloads import (
     flag_payload_codec,
     get_decrypted_flag_payload,
 )
+from products.feature_flags.backend.facade.api import create_flag
 from products.feature_flags.backend.flag_status import FeatureFlagStatus
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, FeatureFlagDashboards
 from products.feature_flags.backend.models.team_feature_flags_config import TeamFeatureFlagsConfig
@@ -5319,7 +5321,9 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         flag.refresh_from_db()
         self.assertEqual(flag.version, 7)
 
-    @parameterized.expand([("disable",), ("archive",), ("delete",), ("delete_archived",), ("rename_archived",)])
+    @parameterized.expand(
+        [("disable",), ("archive",), ("delete",), ("delete_archived",), ("rename_archived",), ("restore_archived",)]
+    )
     def test_restrictive_writes_succeed_with_stored_deleted_cohort(self, action: str) -> None:
         archived = action.endswith("_archived")
         flag = FeatureFlag.objects.create(
@@ -5329,10 +5333,13 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             filters=self._cohort_condition_filters(self._unusable_cohort_id("deleted")),
             active=not archived,
             archived=archived,
+            deleted=action == "restore_archived",
         )
         url = f"/api/projects/{self.team.id}/feature_flags/{flag.id}/"
         if action.startswith("delete"):
             response = self.client.patch(url, {"deleted": True}, format="json")
+        elif action == "restore_archived":
+            response = self.client.patch(url, {"deleted": False}, format="json")
         elif action == "rename_archived":
             response = self.client.patch(url, {"name": "Renamed"}, format="json")
         else:
@@ -5360,6 +5367,202 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
         flag.refresh_from_db()
         self.assertFalse(flag.deleted)
+
+    def _cohort_hidden_from_member(self, *, deleted: bool = False, hidden: bool = True) -> Cohort:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        # A cohort's creator keeps access, so another member creates the targeted cohort.
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Private cohort",
+            deleted=deleted,
+            groups=[{"properties": [{"key": "email", "value": "x@example.com", "type": "person"}]}],
+            created_by=self._create_user("cohort-owner@example.com"),
+        )
+        if hidden:
+            create_access_control(
+                team_id=self.team.id,
+                resource="cohort",
+                resource_id=str(cohort.pk),
+                access_level="none",
+                organization_member_id=self.organization_membership.id,
+            )
+        return cohort
+
+    @parameterized.expand(
+        [
+            ("create", "create", True, 400),
+            ("add_group", "add_group", True, 400),
+            ("edit_cohort_group", "edit_cohort_group", True, 400),
+            ("restore", "restore", True, 400),
+            ("restore_resending_filters", "restore_resending_filters", True, 400),
+            ("rename", "rename", True, 200),
+            ("resend_filters_from_get", "resend_filters_from_get", True, 200),
+            ("resend_legacy_filters_from_get", "resend_legacy_filters_from_get", True, 200),
+            ("resend_legacy_filters_from_get_unenforced", "resend_legacy_filters_from_get", True, 200, False),
+            (
+                "resend_legacy_filters_with_encrypted_payloads",
+                "resend_legacy_filters_with_encrypted_payloads",
+                True,
+                200,
+            ),
+            ("resend_without_display_keys", "resend_without_display_keys", True, 200),
+            ("restore_archived", "restore_archived", True, 400),
+            ("edit_other_group", "edit_other_group", True, 200),
+            ("viewable_create", "create", False, 201),
+            ("viewable_edit_cohort_group", "edit_cohort_group", False, 200),
+            ("viewable_restore", "restore", False, 200),
+        ]
+    )
+    def test_targeting_a_cohort_requires_view_access(
+        self, _name: str, save: str, hidden: bool, expected_status: int, filters_rules_enforced: bool = True
+    ) -> None:
+        cohort = self._cohort_hidden_from_member(hidden=hidden)
+        cohort_condition = {"key": "id", "type": "cohort", "value": cohort.pk}
+        email_condition = {"key": "email", "type": "person", "value": "@example.com", "operator": "icontains"}
+        cohort_group = {"properties": [cohort_condition, email_condition], "rollout_percentage": 100}
+        if save.startswith("resend_legacy"):
+            # Validation turns the "min" alias into "gte" and can drop the unknown key, so the resent group
+            # differs from the stored one.
+            age_condition = {"key": "age", "type": "person", "value": 18, "operator": "min"}
+            cohort_group = {**cohort_group, "properties": [cohort_condition, age_condition], "legacy_key": "x"}
+        if save == "resend_without_display_keys":
+            cohort_group = {
+                **cohort_group,
+                "properties": [{**cohort_condition, "label": "Customers"}, email_condition],
+                "sort_key": "group-a",
+            }
+        other_group = {"properties": [email_condition], "rollout_percentage": 50}
+        stored_filters: dict[str, Any] = {"groups": [cohort_group, other_group]}
+        encrypted = save == "resend_legacy_filters_with_encrypted_payloads"
+        if encrypted:
+            stored_filters["payloads"] = {"true": "not-a-valid-fernet-token"}
+        url = f"/api/projects/{self.team.id}/feature_flags/"
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="cohort-flag",
+            filters=stored_filters,
+            has_encrypted_payloads=encrypted,
+            is_remote_configuration=encrypted,
+            deleted=save.startswith("restore"),
+            archived=save == "restore_archived",
+            active=save != "restore_archived",
+        )
+        flag_url = f"{url}{flag.id}/"
+
+        if save == "create":
+            response = self.client.post(url, {"key": "new-flag", "filters": {"groups": [cohort_group]}}, format="json")
+        elif save == "add_group":
+            whole_cohort = {"properties": [cohort_condition], "rollout_percentage": 100}
+            filters = {"groups": [cohort_group, other_group, whole_cohort]}
+            response = self.client.patch(flag_url, {"filters": filters}, format="json")
+        elif save == "edit_cohort_group":
+            filters = {"groups": [{**cohort_group, "properties": [cohort_condition]}, other_group]}
+            response = self.client.patch(flag_url, {"filters": filters}, format="json")
+        elif save in ("restore", "restore_archived"):
+            response = self.client.patch(flag_url, {"deleted": False}, format="json")
+        elif save == "restore_resending_filters":
+            response = self.client.patch(flag_url, {"deleted": False, "filters": flag.filters}, format="json")
+        elif save == "rename":
+            response = self.client.patch(flag_url, {"name": "Renamed"}, format="json")
+        elif save.startswith("resend"):
+            filters = self.client.get(flag_url).json()["filters"]
+            if save == "resend_without_display_keys":
+                for group in filters["groups"]:
+                    group.pop("sort_key", None)
+                    for prop in group["properties"]:
+                        prop.pop("label", None)
+            with override_settings(
+                FEATURE_FLAG_FILTERS_ENFORCED_RULES=settings.FEATURE_FLAG_FILTERS_ENFORCED_RULES
+                if filters_rules_enforced
+                else set()
+            ):
+                response = self.client.patch(flag_url, {"name": "Renamed", "filters": filters}, format="json")
+        else:
+            filters = {"groups": [cohort_group, {**other_group, "rollout_percentage": 75}]}
+            response = self.client.patch(flag_url, {"filters": filters}, format="json")
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        if expected_status == 400:
+            self.assertLessEqual(
+                {
+                    "code": "cohort_access_denied",
+                    "detail": f"You don't have access to cohort with id {cohort.pk}. Choose another cohort or remove this condition.",
+                    "attr": "filters",
+                }.items(),
+                response.json().items(),
+            )
+            self.assertNotIn("Private cohort", response.content.decode())
+
+    @parameterized.expand([("unchanged_group",), ("dependency",)])
+    def test_event_based_cohort_error_hides_name_of_cohort_the_member_cannot_view(self, reached_through: str) -> None:
+        hidden = self._cohort_hidden_from_member()
+        hidden.filters = {
+            "properties": {
+                "type": "AND",
+                "values": [
+                    {
+                        "key": "$pageview",
+                        "event_type": "events",
+                        "time_value": 2,
+                        "time_interval": "week",
+                        "value": "performed_event_first_time",
+                        "type": "behavioral",
+                    }
+                ],
+            }
+        }
+        hidden.save()
+        url = f"/api/projects/{self.team.id}/feature_flags/"
+        if reached_through == "dependency":
+            outer = Cohort.objects.create(
+                team=self.team,
+                name="Outer cohort",
+                groups=[{"properties": [{"key": "id", "value": hidden.pk, "type": "cohort"}]}],
+                created_by=self.user,
+            )
+            response = self.client.post(
+                url, {"key": "new-flag", "filters": self._cohort_condition_filters(outer.pk)}, format="json"
+            )
+        else:
+            filters = self._cohort_condition_filters(hidden.pk)
+            flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="cohort-flag", filters=filters)
+            response = self.client.patch(f"{url}{flag.id}/", {"name": "Renamed", "filters": filters}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+        self.assertEqual(
+            response.json()["detail"],
+            f"Cohort with id {hidden.pk} has an event-based condition on '$pageview' (performed_event_first_time) and cannot be used in feature flags.",
+        )
+
+    def test_system_write_targets_a_cohort_without_a_view_check(self) -> None:
+        cohort = self._cohort_hidden_from_member()
+
+        flag = create_flag(
+            {"key": "system-flag", "filters": self._cohort_condition_filters(cohort.pk)}, team=self.team, user=None
+        )
+
+        self.assertEqual(flag.filters["groups"][0]["properties"][0]["value"], cohort.pk)
+
+    def test_deleted_cohort_error_hides_name_of_cohort_the_member_cannot_view(self) -> None:
+        cohort = self._cohort_hidden_from_member(deleted=True)
+        filters = self._cohort_condition_filters(cohort.pk)
+        flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="cohort-flag", filters=filters)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
+            {"name": "Renamed", "filters": filters},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+        self.assertEqual(
+            response.json()["detail"],
+            f"Cohort with id {cohort.pk} has been deleted. Restore the cohort, choose another cohort, or remove this condition.",
+        )
 
     def test_validation_payloads(self):
         self._create_flag_with_properties(
