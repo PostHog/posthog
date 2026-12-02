@@ -108,11 +108,10 @@ def merge_command(args: argparse.Namespace) -> None:
     if args.durations:
         expected = test_files_in_durations(Path(args.durations))
         summary["coverage"] = round(len(expected & merger.units_by_test_file.keys()) / max(len(expected), 1), 4)
-        if summary["coverage"] < args.min_coverage:
-            sys.stdout.write(json.dumps(summary) + "\n")
-            raise SystemExit(f"the records cover {summary['coverage']:.1%} of the timed test files")
     merger.write(Path(args.output))
     sys.stdout.write(json.dumps(summary) + "\n")
+    if summary.get("coverage", 1.0) < args.min_coverage:
+        raise SystemExit(f"the records cover {summary['coverage']:.1%} of the timed test files")
 
 
 def main() -> None:
@@ -121,7 +120,9 @@ def main() -> None:
     merge = commands.add_parser("merge", help="Merge per-process records into one map")
     merge.add_argument("--input", required=True, help="Directory that holds the per-process records")
     merge.add_argument("--output", required=True, help="Path of the merged map (.json.gz)")
-    merge.add_argument("--durations", help="A .test_durations file; refuse a map that misses too many of its files")
+    merge.add_argument(
+        "--durations", help="A .test_durations file; exit nonzero after writing a map that misses too many of its files"
+    )
     merge.add_argument("--min-coverage", type=float, default=0.95, help="Share of timed test files the map must hold")
     merge.set_defaults(handler=merge_command)
     args = parser.parse_args()

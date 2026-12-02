@@ -28,7 +28,17 @@ if TYPE_CHECKING:
 REPO_ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_DIR_ENV = "RUNTIME_TEST_MAP_DIR"
 GLOBAL_FIXTURE_SCOPES = frozenset({"session", "package"})
-EXCLUDED_PATH_PARTS = ("/.venv/", "/site-packages/", "/node_modules/", "/.flox/", "/__pycache__/", "/.git/")
+EXCLUDED_PATH_PARTS = (
+    "/.venv/",
+    "/site-packages/",
+    "/node_modules/",
+    "/.flox/",
+    "/__pycache__/",
+    "/.git/",
+    "/.hypothesis/",
+    "/.pytest_cache/",
+    "/pytest-cache-files-",
+)
 PYTHON_SUFFIXES = (".py", ".pyc")
 LISTING_EVENTS = frozenset({"os.listdir", "os.scandir"})
 IMPORT_MACHINERY = "<frozen importlib._bootstrap_external>"
