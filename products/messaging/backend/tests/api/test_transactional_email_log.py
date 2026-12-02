@@ -19,7 +19,6 @@ from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.client.limit import DEFAULT_APP_ORG_CONCURRENT_QUERIES, app_org_concurrency_slot
-from posthog.clickhouse.query_tagging import get_query_tags
 from posthog.constants import AvailableFeature
 from posthog.errors import wrap_clickhouse_query_error
 from posthog.models import Element, Organization, OrganizationMembership, Team
@@ -530,6 +529,8 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
                 access_level="viewer",
                 organization_member_id=self.organization_membership.id,
             )
+        # The log's pages no longer sit behind a flag, so the list must say true with every flag off.
+        _flag.return_value = False
 
         response = self.client.get(url, headers={"authorization": f"Bearer {key}"})
         detail = self.client.get(self._url(f"{message_id}/"), headers={"authorization": f"Bearer {key}"})
@@ -552,18 +553,13 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         message_id = self._send(10, "jane@example.com", [("sent", 1, "")])
         url = self._record_person_emails({"a send": (10, message_id, self.workflow_id)})
 
-        workflow_reads = 0
-
-        def fail_the_workflow_reads_after_the_names(execute, sql, params, many, context):
-            nonlocal workflow_reads
-            if '"posthog_hogflow"' in sql:
-                workflow_reads += 1
-                # The list reads the workflows' names before it looks up the reader's access to them.
-                if workflow_reads > 1:
-                    raise OperationalError("server closed the connection unexpectedly")
+        def fail_the_workflow_reads_but_the_names(execute, sql, params, many, context):
+            # The rows show the workflows' names whether or not the field loads, so only the other reads fail.
+            if '"posthog_hogflow"' in sql and '"posthog_hogflow"."name"' not in sql:
+                raise OperationalError("server closed the connection unexpectedly")
             return execute(sql, params, many, context)
 
-        with connection.execute_wrapper(fail_the_workflow_reads_after_the_names):
+        with connection.execute_wrapper(fail_the_workflow_reads_but_the_names):
             response = self.client.get(url)
 
         assert response.status_code == status.HTTP_200_OK, response.json()
@@ -574,14 +570,20 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         url = self._record_person_emails({"a send": (10, message_id, self.workflow_id)})
         timeout = wrap_clickhouse_query_error(ServerException("Timeout exceeded", code=159))
 
-        def time_out_the_membership_read(query, *args, **kwargs):
-            if get_query_tags().query_type == "transactional_email_log_membership":
+        def time_out_the_email_status_reads(query, *args, **kwargs):
+            if "email_status" in query:
                 raise timeout
             return sync_execute(query, *args, **kwargs)
 
-        with patch(
-            "products.messaging.backend.services.transactional_email_log.sync_execute",
-            side_effect=time_out_the_membership_read,
+        with (
+            patch(
+                "products.messaging.backend.services.transactional_email_log.sync_execute",
+                side_effect=time_out_the_email_status_reads,
+            ),
+            patch(
+                "products.messaging.backend.services.transactional_email_status.sync_execute",
+                side_effect=time_out_the_email_status_reads,
+            ),
         ):
             response = self.client.get(url)
 
