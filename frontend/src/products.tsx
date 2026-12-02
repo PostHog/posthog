@@ -3553,7 +3553,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconType: 'transactional',
         iconColor: ['var(--color-product-workflows-light)', 'var(--color-product-workflows-dark)'],
         sceneKey: 'Transactional',
-        flag: FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API,
         sceneKeys: [
             'Workflows',
             'Workflow',
