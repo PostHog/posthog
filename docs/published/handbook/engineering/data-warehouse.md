@@ -65,7 +65,8 @@ Picking a cadence at or above the minimum materializes it.
 ## Model runs that skip unchanged sources
 
 A scheduled run of a materialized model can end without a build when nothing the model reads has changed since its last build.
-The `data-modeling-skip-unchanged-builds` flag rolls this out, and every run builds while the flag is off.
+A model does this only when it opts in, with `properties.system.skip_unchanged_builds` set on its node.
+The `data-modeling-skip-unchanged-builds` flag rolls the feature out, and every run builds while the flag is off.
 
 A build records what it read before it reads it: a hash of the compiled ClickHouse query, and one version for each table the query reads.
 The next scheduled run compares the same values and skips the build when they match.
@@ -84,7 +85,6 @@ Only runs started by a cadence schedule skip.
 A run that a person or a product starts always builds.
 A model builds at least once every seven days, even when nothing it reads has changed.
 That limit also bounds the one known gap: ClickHouse fills in the year of a date string that has none from the current date, so a model that parses such strings can change with no source change.
-A node with `properties.system.always_rebuild` set never skips.
 
 ## Model materialization usage
 

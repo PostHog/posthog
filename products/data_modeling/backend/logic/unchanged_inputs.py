@@ -60,7 +60,7 @@ MAX_SNAPSHOT_AGE = timedelta(days=7)
 
 _SNAPSHOT_VERSION = 1
 _SYSTEM_KEY = "system"
-_ALWAYS_REBUILD_KEY = "always_rebuild"
+_SKIP_UNCHANGED_BUILDS_KEY = "skip_unchanged_builds"
 _WAREHOUSE_ORIGIN = "warehouse"
 
 # ClickHouse functions whose result changes between two runs over the same data: the clock, random
@@ -422,18 +422,18 @@ def last_clickhouse_run(team_id: int, saved_query_id: UUID | str) -> LastRun | N
     )
 
 
-def is_always_rebuild(properties: Mapping[str, Any] | None) -> bool:
-    """Whether the node opts out, so that every scheduled run builds it."""
-    return bool((properties or {}).get(_SYSTEM_KEY, {}).get(_ALWAYS_REBUILD_KEY, False))
+def skips_unchanged_builds(properties: Mapping[str, Any] | None) -> bool:
+    """Whether the node opts in. Without the opt-in, every scheduled run builds the model."""
+    return bool((properties or {}).get(_SYSTEM_KEY, {}).get(_SKIP_UNCHANGED_BUILDS_KEY, False))
 
 
-def set_always_rebuild(node: Node, always_rebuild: bool) -> None:
+def set_skip_unchanged_builds(node: Node, enabled: bool) -> None:
     properties = node.properties or {}
     system = properties.setdefault(_SYSTEM_KEY, {})
-    if always_rebuild:
-        system[_ALWAYS_REBUILD_KEY] = True
+    if enabled:
+        system[_SKIP_UNCHANGED_BUILDS_KEY] = True
     else:
-        system.pop(_ALWAYS_REBUILD_KEY, None)
+        system.pop(_SKIP_UNCHANGED_BUILDS_KEY, None)
     node.properties = properties
     node.save(update_fields=["properties"])
 
@@ -487,12 +487,23 @@ def nodes_reading_untracked_tables(edges: Collection[LineageEdge]) -> set[UUID]:
 
 
 def skip_candidate_node_ids(team: Team, dag_id: UUID | str) -> list[str]:
-    """The nodes of a DAG worth checking before a scheduled build.
+    """The nodes of a DAG that check their inputs before a scheduled build.
 
-    This is a cheap filter in front of `capture_inputs`, which decides. It drops the nodes the DAG
-    already shows can never skip, so that their runs do not pay for a check.
+    A model is a candidate only when it opts in. The lineage filter then drops the ones the DAG
+    already shows can never skip, so that their runs do not pay for a check. `capture_inputs`
+    decides for the rest.
     """
     if not is_skip_unchanged_builds_enabled(team):
+        return []
+    # An endpoint's query is rebuilt from its version before each run, which this check does not do.
+    opted_in = [
+        node.id
+        for node in Node.objects.filter(team_id=team.pk, dag_id=dag_id, type=NodeType.MAT_VIEW)
+        .exclude(saved_query__deleted=True)
+        .only("id", "properties")
+        if skips_unchanged_builds(node.properties)
+    ]
+    if not opted_in:
         return []
     reads_untracked_table = nodes_reading_untracked_tables(
         [
@@ -507,12 +518,4 @@ def skip_candidate_node_ids(team: Team, dag_id: UUID | str) -> list[str]:
             ).values_list("source_id", "target_id", "source__type", "source__properties")
         ]
     )
-    # An endpoint's query is rebuilt from its version before each run, which this check does not do.
-    models = Node.objects.filter(team_id=team.pk, dag_id=dag_id, type=NodeType.MAT_VIEW).exclude(
-        saved_query__deleted=True
-    )
-    return [
-        str(node.id)
-        for node in models.only("id", "properties")
-        if node.id not in reads_untracked_table and not is_always_rebuild(node.properties)
-    ]
+    return [str(node_id) for node_id in opted_in if node_id not in reads_untracked_table]

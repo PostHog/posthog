@@ -33,6 +33,7 @@ from products.data_modeling.backend.facade.models import (
     Node,
     NodeType,
 )
+from products.data_modeling.backend.logic.unchanged_inputs import set_skip_unchanged_builds
 from products.data_modeling.backend.temporal.activities import (
     GetDAGStructureInputs,
     NotifyDAGMaterializationFailuresInputs,
@@ -167,6 +168,8 @@ class TestGetDagStructureActivity:
         self, activity_environment, ateam, dag_nodes, dag_edges, adag, skip_unchanged_builds: bool
     ):
         _, _, model_b, model_c = dag_nodes
+        for node in (model_b, model_c):
+            await database_sync_to_async(set_skip_unchanged_builds)(node, True)
         inputs = GetDAGStructureInputs(
             team_id=ateam.pk, dag_id=str(adag.id), skip_unchanged_builds=skip_unchanged_builds
         )

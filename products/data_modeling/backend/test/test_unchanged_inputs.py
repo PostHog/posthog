@@ -21,7 +21,7 @@ from products.data_modeling.backend.logic.unchanged_inputs import (
     LastRun,
     capture_inputs,
     decide,
-    set_always_rebuild,
+    set_skip_unchanged_builds,
     skip_candidate_node_ids,
 )
 from products.data_modeling.backend.models import DataModelingJob, DataModelingJobStatus
@@ -348,16 +348,17 @@ class TestCaptureInputs(BaseTest):
 
         assert isinstance(self._capture(model), InputSnapshot)
 
-    def test_only_models_that_read_imports_alone_and_did_not_opt_out_are_checked(self) -> None:
+    def test_only_models_that_opt_in_and_read_imports_alone_are_checked(self) -> None:
         dag = DAG.objects.create(team=self.team, name="skip-candidates")
         import_table = table_node(self.team, dag, "orders_raw", {"origin": "warehouse"})
         events_table = table_node(self.team, dag, "events", {"origin": "posthog"})
 
-        def model_node(name: str, source: Node, node_type: str = NodeType.MAT_VIEW) -> Node:
+        def model_node(name: str, source: Node, node_type: str = NodeType.MAT_VIEW, opts_in: bool = True) -> Node:
             node = Node.objects.create(
                 team=self.team, dag=dag, saved_query=self._model(name, "SELECT 1"), type=node_type
             )
             Edge.objects.create(team=self.team, dag=dag, source=source, target=node)
+            set_skip_unchanged_builds(node, opts_in)
             return node
 
         over_import = model_node("over_import", import_table)
@@ -365,7 +366,7 @@ class TestCaptureInputs(BaseTest):
         events_view = model_node("events_view", events_table, NodeType.VIEW)
         model_node("over_view_of_view_of_events", model_node("view_of_events_view", events_view, NodeType.VIEW))
         model_node("endpoint_over_import", import_table, NodeType.ENDPOINT)
-        set_always_rebuild(model_node("opted_out", import_table), True)
+        model_node("did_not_opt_in", import_table, opts_in=False)
 
         with patch(FLAG, return_value=True):
             assert sorted(skip_candidate_node_ids(self.team, dag.id)) == sorted(
