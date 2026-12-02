@@ -265,6 +265,7 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
                     ORGANIZATION_DEACTIVATED_FAILURE.errorKind
                 )
             )
+            await this.invocationResultsService.emailStatusService.flush()
             await this.cyclotronJobQueue.dequeueInvocations(ended.map(({ invocation }) => invocation))
         }
 

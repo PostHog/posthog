@@ -947,7 +947,6 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             })
 
             await expect(worker.processBatch([invocation])).rejects.toThrow('dequeue failed')
-            await worker['invocationResultsService'].flush()
 
             expect(
                 mockProducerObserver
