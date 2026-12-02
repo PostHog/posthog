@@ -696,7 +696,8 @@ export const MCPToolCall: Story = {
                 $mcp_client_name: 'example-client',
                 $mcp_client_version: '1.4.0',
                 $mcp_llm_model: 'example-model',
-                $mcp_intent: 'Check weekly pageview trend for the dashboard',
+                $mcp_intent:
+                    'Check the weekly pageview trend for the marketing dashboard, then compare it with the previous quarter to see whether the launch moved it',
                 $mcp_server_name: 'example-server',
                 $mcp_parameters: { query: { kind: 'TrendsQuery', series: [{ event: '$pageview' }] } },
                 $mcp_response: { results: [{ label: '$pageview', count: 1234 }] },
