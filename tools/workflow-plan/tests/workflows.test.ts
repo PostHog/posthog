@@ -2248,6 +2248,9 @@ describe('run-ci label removal', () => {
             workflow(file).jobs.changes?.steps?.filter((step) => String(step.run ?? '').includes(`labels/${label}`))
         )
         expect(removalSteps(file, label)).toHaveLength(1)
+        expect(
+            [...workflowFiles, DEPOT_BACKEND].filter((other) => removalSteps(other, label).length > 0)
+        ).toEqual([file])
     })
 
     it.each(
