@@ -9,6 +9,7 @@ from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 
 from posthog.admin.authorization import DELETION_AUTHORIZED_GROUP
+from posthog.admin.console.organization_sign_in_panels import PLATFORM_FEATURES
 from posthog.admin.console.panels import Fact, Gate, Operation, Panel, ReasonForm, Tone
 from posthog.admin.console.registry import console
 from posthog.event_usage import get_request_analytics_properties, report_user_action
@@ -165,9 +166,9 @@ def _other_environments(team: Team) -> str:
     return f" It also deletes the project's other environments: {', '.join(others)}." if others else ""
 
 
-# Staff access alone must not start an irreversible deletion, so only these groups may. Support starts deletions
-# that customers ask for. Organization deletion keeps the ClickHouse Team group alone.
-DELETION_GATE = Gate.group("Support Team", DELETION_AUTHORIZED_GROUP, "Platform Features Team")
+# Staff access alone must not start an irreversible deletion, so only these groups may. Platform features staff
+# start the deletions that customers ask for. Organization deletion keeps the ClickHouse Team group alone.
+DELETION_GATE = Gate.group(DELETION_AUTHORIZED_GROUP, cast(str, PLATFORM_FEATURES.staff_group))
 
 
 @console.register_panel

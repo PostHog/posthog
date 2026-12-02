@@ -2182,7 +2182,6 @@ class TestAdminConsoleProjectDeletion(BaseTest):
 
     @parameterized.expand(
         [
-            ("support", "Support Team"),
             ("clickhouse", DELETION_AUTHORIZED_GROUP),
             ("platform_features", "Platform Features Team"),
         ]
