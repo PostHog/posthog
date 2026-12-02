@@ -10,12 +10,12 @@ import { StepSchemaErrors } from './components/StepSchemaErrors'
 import { SurveyResponseWaitConfiguration } from './components/SurveyResponseWaitConfiguration'
 import { SandboxSenderChoiceProvider } from './email/SandboxSenderChoiceProvider'
 import { StepFunctionNode } from './hogFunctionStepLogic'
-import { slackRecipientMode, switchSlackStep } from './slackRecipientMode'
+import { slackRecipientMode } from './slackRecipientMode'
 import { SHOW_SURVEY_TEMPLATE_ID } from './surveyResponseWait'
 
 export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }): JSX.Element {
     const { actionValidationErrorsById } = useValues(workflowLogic)
-    const { partialSetWorkflowActionConfig, setWorkflowAction } = useActions(workflowLogic)
+    const { partialSetWorkflowActionConfig, switchSlackRecipientMode } = useActions(workflowLogic)
 
     const templateId = node.data.config.template_id
     const validationResult = actionValidationErrorsById[node.id]
@@ -48,7 +48,7 @@ export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }):
                         if (mode === slackMode) {
                             return
                         }
-                        setWorkflowAction(node.id, switchSlackStep(node.data, mode))
+                        switchSlackRecipientMode(node.id, mode)
                     }}
                 />
             )}

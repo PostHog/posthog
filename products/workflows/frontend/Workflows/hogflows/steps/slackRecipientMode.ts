@@ -1,4 +1,8 @@
+import { escapeRegex } from 'lib/utils/actions'
+
 import { CyclotronJobInputType } from '~/types'
+
+import type { HogFlowAction } from '../types'
 
 export const SLACK_CHANNEL_TEMPLATE_ID = 'template-slack'
 export const SLACK_TEAM_MEMBER_TEMPLATE_ID = 'template-posthog-slack-dm-team-member'
@@ -7,7 +11,7 @@ export type SlackRecipientMode = 'channel' | 'team_member'
 
 const SHARED_INPUT_KEYS = ['slack_workspace', 'text']
 
-const TEMPLATE_ID_BY_MODE: Record<SlackRecipientMode, string> = {
+export const TEMPLATE_ID_BY_MODE: Record<SlackRecipientMode, string> = {
     channel: SLACK_CHANNEL_TEMPLATE_ID,
     team_member: SLACK_TEAM_MEMBER_TEMPLATE_ID,
 }
@@ -41,4 +45,16 @@ export function switchSlackStep<T extends SlackStep>(step: T, mode: SlackRecipie
         },
         output_variable: null,
     }
+}
+
+export function stepReadingOutputOf(steps: HogFlowAction[], stepId: string): { name: string; key: string } | null {
+    const output = steps.find((step) => step.id === stepId)?.output_variable
+    const keys = [output ?? []].flat().map((mapping) => mapping.key)
+    for (const step of steps.filter((step) => step.id !== stepId)) {
+        const key = keys.find((key) => new RegExp(`\\bvariables\\.${escapeRegex(key)}\\b`).test(JSON.stringify(step)))
+        if (key) {
+            return { name: step.name, key }
+        }
+    }
+    return null
 }

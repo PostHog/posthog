@@ -2,11 +2,8 @@ import { waitFor } from '@testing-library/react'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
-import api from 'lib/api'
-
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
-import { HogFunctionTemplateType } from '~/types'
 
 import { workflowLogic } from './workflowLogic'
 
@@ -131,10 +128,10 @@ describe('workflowLogic load errors', () => {
     })
 
     it('keeps both templates when two steps switch to templates the list leaves out', async () => {
-        const answers: Record<string, (template: HogFunctionTemplateType) => void> = {}
-        jest.spyOn(api.hogFunctions, 'getTemplate').mockImplementation(
-            (id: string) => new Promise((resolve) => (answers[id] = resolve))
-        )
+        let answerSlackDm: () => void = () => {}
+        const slackDmAnswered = new Promise<void>((resolve) => (answerSlackDm = resolve))
+        let answerPush: () => void = () => {}
+        const pushAnswered = new Promise<void>((resolve) => (answerPush = resolve))
         useMocks({
             get: {
                 '/api/environments/:team_id/hog_flows/:id/': {
@@ -145,6 +142,21 @@ describe('workflowLogic load errors', () => {
                 '/api/projects/:team_id/hog_function_templates/': {
                     results: [{ id: 'template-slack', name: 'Slack' }],
                     count: 3,
+                },
+                '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': async () => {
+                    await slackDmAnswered
+                    return [200, { id: 'template-posthog-slack-dm-team-member', name: 'Message team member on Slack' }]
+                },
+                '/api/projects/:team_id/hog_function_templates/template-native-push/': async () => {
+                    await pushAnswered
+                    return [
+                        200,
+                        {
+                            id: 'template-native-push',
+                            name: 'Push notification',
+                            inputs_schema: [{ key: 'title', type: 'string', label: 'Title', required: true }],
+                        },
+                    ]
                 },
             },
             patch: {
@@ -166,10 +178,8 @@ describe('workflowLogic load errors', () => {
             ...second,
             config: { template_id: 'template-native-push', inputs: {} },
         } as typeof second)
-        await waitFor(() => expect(Object.keys(answers)).toHaveLength(2))
-        for (const [id, answer] of Object.entries(answers)) {
-            answer({ id, name: id } as HogFunctionTemplateType)
-        }
+        answerPush()
+        answerSlackDm()
 
         await waitFor(() =>
             expect(templateIds(logic)).toEqual([
@@ -178,6 +188,9 @@ describe('workflowLogic load errors', () => {
                 'template-slack',
             ])
         )
+        expect(logic.values.hogFunctionTemplateLoading('template-posthog-slack-dm-team-member')).toBe(false)
+        expect(logic.values.actionValidationErrorsById.first?.errors?._template_id).toBeUndefined()
+        expect(logic.values.actionValidationErrorsById.second?.errors).toHaveProperty('title')
     })
 
     it('keeps a step loading while its template is on the way, and checks a step whose template arrived', async () => {
@@ -337,12 +350,46 @@ describe('workflowLogic load errors', () => {
         )
     })
 
+    it('shows a step whose template does not exist as not found while a second template list request is still open', async () => {
+        let answerFirstCatalog: () => void = () => {}
+        const firstCatalogAnswered = new Promise<void>((resolve) => (answerFirstCatalog = resolve))
+        let catalogRequests = 0
+        useMocks({
+            get: {
+                '/api/environments/:team_id/hog_flows/:id/': {
+                    id: 'gone-workflow',
+                    name: 'Gone',
+                    actions: [functionStep('gone', 'template-gone')],
+                },
+                '/api/projects/:team_id/hog_function_templates/': async () => {
+                    catalogRequests += 1
+                    if (catalogRequests > 1) {
+                        return new Promise(() => {})
+                    }
+                    await firstCatalogAnswered
+                    return [200, { results: [{ id: 'template-slack', name: 'Slack' }], count: 2 }]
+                },
+                '/api/projects/:team_id/hog_function_templates/template-gone/': () => [404, { detail: 'Not found.' }],
+            },
+        })
+        initKeaTests()
+        const logic = workflowLogic({ id: 'gone-workflow' })
+        logic.mount()
+        await expectLogic(logic, () => void logic.values.hogFunctionTemplatesById).toDispatchActions([
+            'loadWorkflowSuccess',
+            'loadHogFunctionTemplatesById',
+        ])
+        answerFirstCatalog()
+
+        await waitFor(() =>
+            expect(logic.values.actionValidationErrorsById.gone?.errors?._template_id).toEqual('Template not found')
+        )
+        expect(logic.values.hogFunctionTemplateLoading('template-gone')).toBe(false)
+    })
+
     it('keeps a step template that loaded when another step template fails to load', async () => {
         let answerWorkflow: () => void = () => {}
         const workflowAnswered = new Promise<void>((resolve) => (answerWorkflow = resolve))
-        let catalogRequests = 0
-        let answerSecondCatalog: () => void = () => {}
-        const secondCatalogAnswered = new Promise<void>((resolve) => (answerSecondCatalog = resolve))
         let answerSlackDm: () => void = () => {}
         const slackDmAnswered = new Promise<void>((resolve) => (answerSlackDm = resolve))
         useMocks({
@@ -368,12 +415,9 @@ describe('workflowLogic load errors', () => {
                         },
                     ]
                 },
-                '/api/projects/:team_id/hog_function_templates/': async () => {
-                    catalogRequests += 1
-                    if (catalogRequests > 1) {
-                        await secondCatalogAnswered
-                    }
-                    return [200, { results: [{ id: 'template-slack', name: 'Slack' }], count: 3 }]
+                '/api/projects/:team_id/hog_function_templates/': {
+                    results: [{ id: 'template-slack', name: 'Slack' }],
+                    count: 3,
                 },
                 '/api/projects/:team_id/hog_function_templates/template-native-push/': {
                     id: 'template-native-push',
@@ -392,17 +436,12 @@ describe('workflowLogic load errors', () => {
         answerWorkflow()
 
         await waitFor(() => expect(templateIds(logic)).toEqual(['template-native-push', 'template-slack']))
-        expect(logic.values.hogFunctionTemplateIdsLoading).toEqual(['template-posthog-slack-dm-team-member'])
+        expect(logic.values.hogFunctionTemplateLoading('template-posthog-slack-dm-team-member')).toBe(true)
         answerSlackDm()
-
-        await waitFor(() => expect(logic.values.hogFunctionTemplateIdsLoading).toEqual([]))
-        expect(logic.values.hogFunctionTemplateLoading('template-native-push')).toBe(true)
-        answerSecondCatalog()
 
         await waitFor(() =>
             expect(logic.values.hogFunctionTemplateLoading('template-posthog-slack-dm-team-member')).toBe(false)
         )
-        expect(logic.values.hogFunctionTemplateLoading('template-native-push')).toBe(false)
         expect(templateIds(logic)).toEqual(['template-native-push', 'template-slack'])
     })
 })

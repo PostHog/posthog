@@ -1,8 +1,10 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { BindLogic, Provider } from 'kea'
 import { expectLogic } from 'kea-test-utils'
+
+import { lemonToast } from '@posthog/lemon-ui'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -125,7 +127,27 @@ async function renderEmailStep(): Promise<ReturnType<typeof render>> {
 const SLACK_WORKFLOW_ID = 'wf-slack-step'
 const SLACK_NODE_ID = 'slack_step'
 
-const slackStepWorkflow = (): HogFlow => ({
+const REPLY_NODE_ID = 'slack_reply'
+
+const slackReplyStep = (): HogFlow['actions'][number] =>
+    ({
+        id: REPLY_NODE_ID,
+        type: 'function',
+        name: 'Reply in thread',
+        description: '',
+        created_at: 0,
+        updated_at: 0,
+        config: {
+            template_id: 'template-slack',
+            inputs: {
+                channel: { value: 'C123' },
+                thread_ts: { value: '{variables.slack_ts}' },
+                text: { value: 'Following up' },
+            },
+        },
+    }) as HogFlow['actions'][number]
+
+const slackStepWorkflow = (withReply = false): HogFlow => ({
     ...transactionalEmailWorkflow(null),
     id: SLACK_WORKFLOW_ID,
     actions: [
@@ -143,12 +165,19 @@ const slackStepWorkflow = (): HogFlow => ({
             },
             output_variable: { key: 'slack_ts', result_path: 'ts' },
         } as HogFlow['actions'][number],
+        ...(withReply ? [slackReplyStep()] : []),
         transactionalEmailWorkflow(null).actions[2],
     ],
-    edges: [
-        { from: 'trigger_node', to: SLACK_NODE_ID, type: 'continue' },
-        { from: SLACK_NODE_ID, to: 'exit_node', type: 'continue' },
-    ],
+    edges: withReply
+        ? [
+              { from: 'trigger_node', to: SLACK_NODE_ID, type: 'continue' },
+              { from: SLACK_NODE_ID, to: REPLY_NODE_ID, type: 'continue' },
+              { from: REPLY_NODE_ID, to: 'exit_node', type: 'continue' },
+          ]
+        : [
+              { from: 'trigger_node', to: SLACK_NODE_ID, type: 'continue' },
+              { from: SLACK_NODE_ID, to: 'exit_node', type: 'continue' },
+          ],
 })
 
 const slackTemplate = (
@@ -156,38 +185,60 @@ const slackTemplate = (
     name: string,
     inputLabel: string,
     inputKey: string,
-    description?: string
+    description: string | undefined,
+    message: Record<string, unknown>
 ): Record<string, unknown> => ({
     id,
     name,
     type: 'destination',
-    inputs_schema: [{ key: inputKey, type: 'string', label: inputLabel, required: true, description }],
+    inputs_schema: [
+        { key: inputKey, type: 'string', label: inputLabel, required: true, description },
+        { key: 'text', type: 'string', secret: false, hidden: false, ...message },
+    ],
 })
 
 const TEAM_MEMBER_DESCRIPTION =
     'Email address or PostHog user ID of the person to message. They must be a member of this project. You can use variables, for example {variables.ticket_assignee.user.email} after a Get ticket step. If the value is empty, the step finishes without sending.'
 
-const slackStepMocks = (): Parameters<typeof useMocks>[0] => ({
+let savedWorkflows: Record<string, unknown>[] = []
+
+const slackStepMocks = ({
+    withReply = false,
+    teamMemberTemplateStatus = 200,
+}: { withReply?: boolean; teamMemberTemplateStatus?: number } = {}): Parameters<typeof useMocks>[0] => ({
     get: {
-        '/api/environments/:team_id/hog_flows/:id/': slackStepWorkflow(),
+        '/api/environments/:team_id/hog_flows/:id/': slackStepWorkflow(withReply),
         '/api/projects/:team_id/hog_function_templates/': {
-            results: [slackTemplate('template-slack', 'Slack', 'Channel to post to', 'channel')],
+            results: [
+                slackTemplate('template-slack', 'Slack', 'Channel to post to', 'channel', undefined, {
+                    label: 'Plain text message',
+                    required: false,
+                }),
+            ],
             count: 2,
         },
-        '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': slackTemplate(
-            'template-posthog-slack-dm-team-member',
-            'Message team member on Slack',
-            'Team member',
-            'recipient',
-            TEAM_MEMBER_DESCRIPTION
-        ),
+        '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': () =>
+            teamMemberTemplateStatus === 200
+                ? [
+                      200,
+                      slackTemplate(
+                          'template-posthog-slack-dm-team-member',
+                          'Message team member on Slack',
+                          'Team member',
+                          'recipient',
+                          TEAM_MEMBER_DESCRIPTION,
+                          { label: 'Message', required: true }
+                      ),
+                  ]
+                : [teamMemberTemplateStatus, { detail: 'Service unavailable' }],
         '/api/environments/:team_id/messaging_categories/': { results: [], count: 0, next: null },
     },
     patch: {
-        '/api/environments/:team_id/hog_flows/:id/': async ({ request }) => [
-            200,
-            { ...slackStepWorkflow(), ...((await request.json()) as Partial<HogFlow>) },
-        ],
+        '/api/environments/:team_id/hog_flows/:id/': async ({ request }) => {
+            const body = (await request.json()) as Record<string, unknown>
+            savedWorkflows.push(body)
+            return [200, { ...slackStepWorkflow(withReply), ...body }]
+        },
     },
 })
 
@@ -218,9 +269,15 @@ function renderSlackStep(): ReturnType<typeof render> {
 let logic: ReturnType<typeof workflowLogic.build>
 
 describe('HogFlowEditorPanelBuildDetail', () => {
+    beforeEach(() => {
+        savedWorkflows = []
+    })
+
     afterEach(() => {
         cleanup()
         logic?.unmount()
+        jest.useRealTimers()
+        jest.restoreAllMocks()
     })
 
     it.each([
@@ -277,5 +334,73 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         expect(screen.queryByText('slack_ts')).not.toBeInTheDocument()
         expect(screen.queryByDisplayValue('ts')).not.toBeInTheDocument()
         expect(screen.getAllByText('Variable')).toHaveLength(1)
+    }, 20000)
+
+    const slackStepSaved = (): Record<string, unknown> | undefined =>
+        (savedWorkflows[0]?.actions as Record<string, unknown>[] | undefined)?.find(
+            (action) => action.id === SLACK_NODE_ID
+        )
+
+    it('saves a Slack step switched to a team member as a team member step that keeps its message', async () => {
+        useMocks(slackStepMocks())
+        renderSlackStep()
+        await screen.findByText(/Channel to post to/, {}, { timeout: 5000 })
+        jest.useFakeTimers()
+
+        fireEvent.click(screen.getByText('Team member'))
+        await screen.findByText(/Email address or PostHog user ID of the person to message/, {}, { timeout: 5000 })
+        await jest.advanceTimersByTimeAsync(3500)
+
+        await waitFor(() => expect(savedWorkflows).toHaveLength(1))
+        expect(savedWorkflows[0]).toMatchObject({ stage_draft: true })
+        expect(slackStepSaved()).toMatchObject({
+            config: {
+                template_id: 'template-posthog-slack-dm-team-member',
+                inputs: { text: { value: 'Ticket needs you' } },
+            },
+            output_variable: null,
+        })
+    }, 20000)
+
+    it('leaves a Slack step and its draft untouched when the team member template fails to load', async () => {
+        const toastError = jest.spyOn(lemonToast, 'error')
+        useMocks(slackStepMocks({ teamMemberTemplateStatus: 503 }))
+        renderSlackStep()
+        await screen.findByText(/Channel to post to/, {}, { timeout: 5000 })
+        jest.useFakeTimers()
+
+        fireEvent.click(screen.getByText('Team member'))
+        await waitFor(() =>
+            expect(toastError).toHaveBeenCalledWith(
+                expect.stringContaining("Couldn't switch this step to a team member")
+            )
+        )
+        await jest.advanceTimersByTimeAsync(3500)
+
+        expect(savedWorkflows).toEqual([])
+        expect(screen.getByText(/Channel to post to/)).toBeInTheDocument()
+        expect(logic.values.workflow.actions.find((action) => action.id === SLACK_NODE_ID)).toMatchObject({
+            config: { template_id: 'template-slack', inputs: { channel: { value: 'C123' } } },
+            output_variable: { key: 'slack_ts', result_path: 'ts' },
+        })
+    }, 20000)
+
+    it('keeps a Slack step on its channel while a later step replies in the thread it starts', async () => {
+        const toastError = jest.spyOn(lemonToast, 'error')
+        useMocks(slackStepMocks({ withReply: true }))
+        renderSlackStep()
+        await screen.findByText(/Channel to post to/, {}, { timeout: 5000 })
+        jest.useFakeTimers()
+
+        fireEvent.click(screen.getByText('Team member'))
+        await jest.advanceTimersByTimeAsync(3500)
+
+        expect(toastError).toHaveBeenCalledWith(expect.stringContaining('"Reply in thread" uses {variables.slack_ts}'))
+        expect(savedWorkflows).toEqual([])
+        expect(screen.getByText(/Channel to post to/)).toBeInTheDocument()
+        expect(logic.values.workflow.actions.find((action) => action.id === SLACK_NODE_ID)).toMatchObject({
+            config: { template_id: 'template-slack' },
+            output_variable: { key: 'slack_ts', result_path: 'ts' },
+        })
     }, 20000)
 })

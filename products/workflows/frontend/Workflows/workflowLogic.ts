@@ -108,6 +108,12 @@ import {
     needsSandboxSender,
     sandboxSenderAllowed,
 } from './hogflows/steps/email/emailStepVariants'
+import {
+    SlackRecipientMode,
+    TEMPLATE_ID_BY_MODE,
+    stepReadingOutputOf,
+    switchSlackStep,
+} from './hogflows/steps/slackRecipientMode'
 import { getTemplatingError } from './hogflows/steps/templatingError'
 import { HogFlowActionSchema, isFunctionAction, isTriggerFunction } from './hogflows/steps/types'
 import {
@@ -549,7 +555,7 @@ export interface workflowLogicValues {
     hasStagedDraft: boolean
     hasUnsavedChanges: boolean
     hogFunctionTemplateIdsLoading: string[]
-    hogFunctionTemplateListLoadsInFlight: number
+    hogFunctionTemplateListLoading: boolean
     hogFunctionTemplateLoading: (templateId: string) => boolean
     hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>
     hogFunctionTemplatesByIdLoading: boolean
@@ -683,6 +689,13 @@ export interface workflowLogicActions {
     }
     loadHogFunctionTemplateOnce: (templateId: string) => {
         templateId: string
+    }
+    switchSlackRecipientMode: (
+        actionId: string,
+        mode: SlackRecipientMode
+    ) => {
+        actionId: string
+        mode: SlackRecipientMode
     }
     loadHogFunctionTemplatesById: () => any
     loadHogFunctionTemplatesByIdFailure: (
@@ -3535,7 +3548,7 @@ export interface workflowLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
         hogFunctionTemplateLoading: (
-            hogFunctionTemplateListLoadsInFlight: number,
+            hogFunctionTemplateListLoading: boolean,
             hogFunctionTemplateIdsLoading: string[]
         ) => (templateId: string) => boolean
         aiEmailDraftStatus: (
@@ -3868,6 +3881,7 @@ export const workflowLogic = kea<workflowLogicType>([
     })),
     actions({
         loadHogFunctionTemplateOnce: (templateId: string) => ({ templateId }),
+        switchSlackRecipientMode: (actionId: string, mode: SlackRecipientMode) => ({ actionId, mode }),
         hogFunctionTemplateLookupFailed: (templateIds: string[]) => ({ templateIds }),
         partialSetWorkflowActionConfig: (actionId: string, config: Partial<HogFlowAction['config']>) => ({
             actionId,
@@ -4318,12 +4332,12 @@ export const workflowLogic = kea<workflowLogicType>([
         },
     })),
     reducers({
-        hogFunctionTemplateListLoadsInFlight: [
-            0,
+        hogFunctionTemplateListLoading: [
+            false,
             {
-                loadHogFunctionTemplatesById: (count) => count + 1,
-                loadHogFunctionTemplatesByIdSuccess: (count) => Math.max(0, count - 1),
-                loadHogFunctionTemplatesByIdFailure: (count) => Math.max(0, count - 1),
+                loadHogFunctionTemplatesById: () => true,
+                loadHogFunctionTemplatesByIdSuccess: () => false,
+                loadHogFunctionTemplatesByIdFailure: () => false,
             },
         ],
         hogFunctionTemplateIdsLoading: [
@@ -4545,10 +4559,10 @@ export const workflowLogic = kea<workflowLogicType>([
     }),
     selectors({
         hogFunctionTemplateLoading: [
-            (s) => [s.hogFunctionTemplateListLoadsInFlight, s.hogFunctionTemplateIdsLoading],
-            (listLoadsInFlight: number, idsLoading: string[]) =>
+            (s) => [s.hogFunctionTemplateListLoading, s.hogFunctionTemplateIdsLoading],
+            (listLoading: boolean, idsLoading: string[]) =>
                 (templateId: string): boolean =>
-                    listLoadsInFlight > 0 || idsLoading.includes(templateId),
+                    listLoading || idsLoading.includes(templateId),
         ],
         aiEmailDraftStatus: [
             (s) => [s.aiEmailDraftLoading, s.aiEmailDraftApplied, s.aiEmailDraft],
@@ -5017,7 +5031,7 @@ export const workflowLogic = kea<workflowLogicType>([
             },
         ],
     }),
-    listeners(({ actions, values, props, cache, selectors }) => ({
+    listeners(({ actions, asyncActions, values, props, cache, selectors }) => ({
         setScheduleStartsAtFromPicker: ({ pickerDate }) => {
             if (!pickerDate) {
                 actions.setScheduleStartsAt(null)
@@ -5778,6 +5792,29 @@ export const workflowLogic = kea<workflowLogicType>([
                 !values.hogFunctionTemplateIdsLoading.includes(templateId)
             ) {
                 actions.loadMissingHogFunctionTemplates([templateId])
+            }
+        },
+        switchSlackRecipientMode: async ({ actionId, mode }) => {
+            const reader = stepReadingOutputOf(values.workflow.actions, actionId)
+            if (reader) {
+                lemonToast.error(
+                    `"${reader.name}" uses {variables.${reader.key}} from this step. Remove it there before you switch.`
+                )
+                return
+            }
+            const templateId = TEMPLATE_ID_BY_MODE[mode]
+            if (!values.hogFunctionTemplatesById[templateId]) {
+                await asyncActions.loadMissingHogFunctionTemplates([templateId])
+            }
+            const step = values.workflow.actions.find((action) => action.id === actionId)
+            if (!values.hogFunctionTemplatesById[templateId]) {
+                lemonToast.error(
+                    `Couldn't switch this step to a ${mode === 'channel' ? 'channel' : 'team member'}. Try again.`
+                )
+                return
+            }
+            if (step && isFunctionAction(step)) {
+                actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
             }
         },
         setWorkflowAction: async ({ actionId, action }) => {
