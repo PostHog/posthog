@@ -556,8 +556,8 @@ Re-audited 2026-11-19 against: <https://www.alphavantage.co/documentation/>
 - [x] `EARNINGS_CALL_TRANSCRIPT (GET /query?function=EARNINGS_CALL_TRANSCRIPT)` - speaker turns with sentiment for a configured fiscal quarter (medium)
 - [x] `HISTORICAL_OPTIONS (GET /query?function=HISTORICAL_OPTIONS)` - `previous_session_options` holds one trading session and replaces all rows on each sync (medium)
 - [x] `INFLATION, NONFARM_PAYROLL, RETAIL_SALES, DURABLES, REAL_GDP_PER_CAPITA (GET /query?function=...)` - five US economic series (medium)
-- [ ] `CONGRESS_TRADES (GET /query?function=CONGRESS_TRADES)` — stock trades disclosed by US legislators (low)
-- [ ] `INDEX_DATA and INDEX_CATALOG (GET /query?function=INDEX_DATA)` — index level history and the index catalog (low)
+- [x] `CONGRESS_TRADES (GET /query?function=CONGRESS_TRADES)` — stock trades disclosed by US legislators (low)
+- [x] `INDEX_DATA and INDEX_CATALOG (GET /query?function=INDEX_DATA)` — index level history and the index catalog (low)
 
 Note (2026-11-19): Listed all function= names on the documentation page. Skipped what the earlier note already names (intraday, adjusted weekly and monthly, FX, crypto, commodities, technical indicators) and ephemeral feeds (top gainers, market status, bulk quotes). All calls use the single /query endpoint with a function parameter, and the free tier has tight rate limits.
 
