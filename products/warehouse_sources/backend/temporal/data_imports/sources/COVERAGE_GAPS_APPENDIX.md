@@ -11996,9 +11996,9 @@ Note: Single-page reference; v1 covers catalog/shops/products/orders/uploads/web
 
 Re-audited 2026-11-19 against: <https://developers.printify.com/>
 
-- [ ] `Order support requests (GET /v1/shops/{shop_id}/orders/{order_id}/support-requests)` — Refund, reprint and address-change requests per order, to measure fulfilment problems on orders we already sync (medium)
-- [ ] `Blueprint size guide (GET /v1/catalog/blueprints/{blueprint_id}/size_guide.json)` — Size charts per blueprint in the catalog table we already sync (low)
-- [ ] `Product personalization options (GET /v1/shops/{shop_id}/products/{product_id}/personalization_options.json)` — Personalization fields per synced product (low)
+- [x] `Order support requests (GET /v1/shops/{shop_id}/orders/{order_id}/support-requests)` — Refund, reprint and address-change requests per order, to measure fulfilment problems on orders we already sync (medium)
+- [x] `Blueprint size guide (GET /v1/catalog/blueprints/{blueprint_id}/size_guide.json)` — Size charts per blueprint in the catalog table we already sync (low)
+- [x] `Product personalization options (GET /v1/shops/{shop_id}/products/{product_id}/personalization_options.json)` — Personalization fields per synced product (low)
 
 Note (2026-11-19): Parsed the single-page reference for GET routes. Catalog, shops, products, orders, uploads, webhooks, variants, shipping and gpsr are already synced. All gaps are fan-outs under a parent. Support requests fan out per order and may return 404 when an order has none. Mockup selection and personalization preview tasks are excluded as ephemeral or per-task.
 
