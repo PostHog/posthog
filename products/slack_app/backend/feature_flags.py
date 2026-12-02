@@ -58,9 +58,7 @@ SLACK_APP_FORKING_FLAG = "slack-app-forking"
 SLACK_APP_ONBOARDING_FLAG = "slack-app-onboarding"
 SLACK_APP_LINK_SEARCH_SCOPES_FLAG = "slack-app-link-search-scopes"
 SLACK_APP_CONNECT_TOOL_FROM_CHAT_FLAG = "slack-app-connect-tool-from-chat"
-SLACK_APP_DAILY_WORK_FOCUS_FLAG = "slack-app-daily-work-focus"
 SLACK_APP_SLACK_MCP_FLAG = "slack-app-slack-mcp"
-SLACK_APP_DAILY_SUMMARY_FLAG = "slack-app-daily-summary"
 SLACK_APP_DAILY_FOCUS_AGENT_FLAG = "slack-app-daily-focus-agent"
 SLACK_APP_FRUSTRATION_GIF_FLAG = "slack-app-frustration-gif"
 SLACK_APP_WEB_SETTINGS_FLAG = "slack-app-web-settings"
@@ -247,15 +245,6 @@ def is_slack_app_connect_tool_from_chat_enabled(integration: IntegrationRecord, 
     )
 
 
-def is_slack_app_daily_work_focus_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
-    return _workspace_flag_enabled(
-        SLACK_APP_DAILY_WORK_FOCUS_FLAG,
-        integration,
-        failure_log_key="slack_app_daily_work_focus_feature_flag_check_failed",
-        distinct_id=distinct_id,
-    )
-
-
 def is_slack_app_web_settings_enabled(integration: IntegrationRecord) -> bool:
     """Gate for the settings that people change on the web: channel settings apply only while it is on. The
     decision is about the workspace's organization, not about one person, so no distinct ID is passed.
@@ -304,23 +293,13 @@ def is_slack_app_channel_context_enabled(integration: IntegrationRecord) -> bool
     )
 
 
-def is_slack_app_daily_focus_agent_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
-    """The daily work focus runs as an agent that reads Slack through the person's Slack MCP, instead of the search,
-    classifiers and channel index."""
+def is_slack_app_daily_focus_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
+    """The work focus DM, after the account link and then every workday, written by an agent that reads Slack through
+    the person's Slack MCP."""
     return _workspace_flag_enabled(
         SLACK_APP_DAILY_FOCUS_AGENT_FLAG,
         integration,
         failure_log_key="slack_app_daily_focus_agent_feature_flag_check_failed",
-        distinct_id=distinct_id,
-    )
-
-
-def is_slack_app_daily_summary_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
-    """The daily work focus also tells the person what moved in the channels they share with the bot."""
-    return _workspace_flag_enabled(
-        SLACK_APP_DAILY_SUMMARY_FLAG,
-        integration,
-        failure_log_key="slack_app_daily_summary_feature_flag_check_failed",
         distinct_id=distinct_id,
     )
 

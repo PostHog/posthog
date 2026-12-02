@@ -42,7 +42,8 @@ export function CodeEmailTabs({ codeEmail }: { codeEmail: CodeEmailApi }): JSX.E
                 activeKey={!impact && tab === 'impact' ? 'metrics' : tab}
                 onChange={setTab}
                 tabs={[
-                    impact && impactTab(codeEmail.hog_flow_id),
+                    impact &&
+                        impactTab(codeEmail.hog_flow_id, { sensitive: codeEmail.sensitive ? 'by-default' : 'none' }),
                     {
                         key: 'metrics',
                         label: 'Metrics',
