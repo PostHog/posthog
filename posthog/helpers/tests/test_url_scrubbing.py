@@ -560,6 +560,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 '{"url":"https://example.com","owner":"alice@example.org"}',
             ),
             (
+                "bearer_search_of_joined_words_kept",
+                "GET https://example.com/search?q=bearer+corporate-bond+fixed_rate done",
+                "GET https://example.com/search?q=bearer+corporate-bond+fixed_rate done",
+            ),
+            (
                 "bearer_word_in_url_kept",
                 "GET https://example.com/search?q=bearer+bond done",
                 "GET https://example.com/search?q=bearer+bond done",

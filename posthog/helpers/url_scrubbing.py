@@ -10,6 +10,7 @@ from django.utils.datastructures import MultiValueDict
 REDACTED = "[REDACTED]"
 
 _Text = TypeVar("_Text")
+_Key = TypeVar("_Key")
 
 CREDENTIAL_QUERY_PARAMS = frozenset(
     {
@@ -86,7 +87,7 @@ _AUTHORIZATION_BEARER = re.compile(
 )
 _BEARER_TOKEN_IN_URL = re.compile(rf"(?=[Bb]){_START}(?i:bearer)(?:\s|%20|\+)+({_body('A-Za-z0-9._~/=-', _ESCAPE)}+)")
 _DIGIT = re.compile(r"[0-9]")
-_TOKEN_PUNCTUATION = re.compile(r"[._~/=-]")
+_TOKEN_PUNCTUATION = re.compile(r"[.~+/=]")
 _PERCENT_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
 _NESTED_USER_INFO = re.compile(
     r"(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})(?:[^/\\?#&\s',]|,(?![A-Za-z_][A-Za-z0-9_.-]*=))*@"
@@ -161,7 +162,7 @@ def _redact_prose(text: str) -> str:
 def scrub_log_event(
     _logger: object, _method_name: str, event_dict: MutableMapping[str, Any], kept: frozenset[str] = frozenset()
 ) -> MutableMapping[str, Any]:
-    suffixes: dict[Any, int] = {}
+    suffixes: dict[object, int] = {}
     for key in list(event_dict):
         if key == "exc_info" or key in kept:
             continue
@@ -213,7 +214,7 @@ def _scrub_readable_value(value: object, depth: int) -> object:
         keys = [(key, _scrub_log_value(key, 0), item) for key, item in pairs]
         kept = {key for key, scrubbed_key, _ in keys if scrubbed_key is key or scrubbed_key == key}
         scrubbed_dict: dict[object, object] = {}
-        suffixes: dict[Any, int] = {}
+        suffixes: dict[object, int] = {}
         for key, scrubbed_key, item in keys:
             if key not in kept:
                 scrubbed_key = _unique_key(scrubbed_key, lambda name: name in scrubbed_dict or name in kept, suffixes)
@@ -249,7 +250,7 @@ def _rebuilt(kind: type, items: dict[object, object]) -> object:
     return rebuilt if same_values else items
 
 
-def _pairs(mapping: dict) -> list[tuple[Any, Any]]:
+def _pairs(mapping: dict[object, object]) -> list[tuple[object, object]]:
     return list(mapping.lists() if isinstance(mapping, MultiValueDict) else mapping.items())
 
 
@@ -271,7 +272,7 @@ def _parsed_like(value: ParseResult | SplitResult, url: str) -> object:
         return ScrubbedValue(url, url)
 
 
-def _unique_key(key: Any, taken: Callable[[Any], bool], suffixes: dict[Any, int]) -> Any:
+def _unique_key(key: _Key, taken: Callable[[object], bool], suffixes: dict[object, int]) -> _Key | str:
     if not taken(key):
         return key
     suffix = suffixes.get(key, 1)
