@@ -1,6 +1,7 @@
 import { createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
 import { mockFetch } from '~/tests/helpers/mocks/request.mock'
 
+import { PoolClient } from 'pg'
 import { register } from 'prom-client'
 
 import { closeHub, createHub } from '~/common/utils/db/hub'
@@ -16,6 +17,7 @@ import {
     createHogFunction,
     insertHogFunction,
 } from '../_tests/fixtures'
+import { createOrganizationAdmission } from '../services/organization-admission'
 import { CyclotronJobInvocationHogFunction, HogFunctionInvocationGlobalsWithInputs, HogFunctionType } from '../types'
 import { CdpCyclotronWorker } from './cdp-cyclotron-worker.consumer'
 
@@ -85,6 +87,25 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         await closeHub(hub)
     })
 
+    const lockOrganizationTable = async (idleTimeout: string): Promise<PoolClient> => {
+        const lockHolder = await hub.postgres.connect(PostgresUse.COMMON_WRITE)
+        await lockHolder.query('BEGIN')
+        await lockHolder.query(`SET LOCAL idle_in_transaction_session_timeout = '${idleTimeout}'`)
+        await lockHolder.query('LOCK TABLE posthog_organization IN ACCESS EXCLUSIVE MODE')
+        return lockHolder
+    }
+
+    const isAlive = (lockHolder: PoolClient): Promise<boolean> =>
+        lockHolder.query('SELECT 1').then(
+            () => true,
+            () => false
+        )
+
+    const releaseLock = async (lockHolder: PoolClient): Promise<void> => {
+        await lockHolder.query('ROLLBACK').catch(() => undefined)
+        lockHolder.release(true)
+    }
+
     it('keeps delivering on a one-connection pool while the team query of the count waits on the lock', async () => {
         const fn = await insertFetchFunction()
         const uncached = await insertFetchFunction()
@@ -96,25 +117,25 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
             createCdpConsumerDeps(onePoolHub),
             createMockJobQueue()
         )
-        const lockHolder = await hub.postgres.connect(PostgresUse.COMMON_WRITE)
-        await lockHolder.query('BEGIN')
-        await lockHolder.query("SET LOCAL idle_in_transaction_session_timeout = '8s'")
-        await lockHolder.query('LOCK TABLE posthog_organization IN ACCESS EXCLUSIVE MODE')
+        worker.organizationAdmission = createOrganizationAdmission('shadow', onePoolHub.postgres, 60_000)
+        const lockHolder = await lockOrganizationTable('30s')
 
         const results = []
+        let lockHeldAfterDelivery = false
         try {
             results.push(...(await worker.processInvocations([queuedFor(fn)])))
             await waitForTeamQueryOnLock()
             for (const hogFunction of [fn, uncached]) {
                 results.push(...(await worker.processInvocations([queuedFor(hogFunction)])))
             }
+            lockHeldAfterDelivery = await isAlive(lockHolder)
         } finally {
-            await lockHolder.query('ROLLBACK').catch(() => undefined)
-            lockHolder.release(true)
+            await releaseLock(lockHolder)
             await worker.organizationAdmission.settled()
             await closeHub(onePoolHub)
         }
 
+        expect(lockHeldAfterDelivery).toBe(true)
         expect(results.map((x) => [x.invocation.functionId, x.finished, x.error])).toEqual([
             [fn.id, true, undefined],
             [fn.id, true, undefined],
@@ -124,34 +145,27 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
     })
 
-    it('ends a team query of the count that waits on the lock past its statement timeout', async () => {
-        const fn = await insertFetchFunction()
+    it('ends a team query of the count that waits on the lock past its statement timeout, and counts again later', async () => {
+        const admission = createOrganizationAdmission('shadow', hub.postgres, 200)
         const countBefore = await deactivatedWorkCount()
-        const worker = new CdpCyclotronWorker(
-            { ...hub, HOG_INVOCATION_RESULTS_ENABLED: true, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
-            createCdpConsumerDeps(hub),
-            createMockJobQueue()
-        )
-        const lockHolder = await hub.postgres.connect(PostgresUse.COMMON_WRITE)
-        await lockHolder.query('BEGIN')
-        await lockHolder.query("SET LOCAL idle_in_transaction_session_timeout = '15s'")
-        await lockHolder.query('LOCK TABLE posthog_organization IN ACCESS EXCLUSIVE MODE')
+        const lockHolder = await lockOrganizationTable('15s')
 
         let lockHeldWhenSettled = false
         try {
-            await worker.processInvocations([queuedFor(fn)])
+            admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
             await waitForTeamQueryOnLock()
-            await worker.organizationAdmission.settled()
-            lockHeldWhenSettled = await lockHolder.query('SELECT 1').then(
-                () => true,
-                () => false
-            )
+            await admission.settled()
+            lockHeldWhenSettled = await isAlive(lockHolder)
         } finally {
-            await lockHolder.query('ROLLBACK').catch(() => undefined)
-            lockHolder.release(true)
+            await releaseLock(lockHolder)
         }
+        const countWhileLocked = (await deactivatedWorkCount()) - countBefore
+
+        admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
+        await admission.settled()
 
         expect(lockHeldWhenSettled).toBe(true)
-        expect((await deactivatedWorkCount()) - countBefore).toEqual(0)
+        expect(countWhileLocked).toEqual(0)
+        expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
     })
 })

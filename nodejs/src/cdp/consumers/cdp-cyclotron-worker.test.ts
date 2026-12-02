@@ -21,6 +21,7 @@ import {
     createHogFunction,
     insertHogFunction,
 } from '../_tests/fixtures'
+import { createOrganizationAdmission } from '../services/organization-admission'
 import { compileHog } from '../templates/compiler'
 import { CyclotronJobInvocationHogFunction, HogFunctionInvocationGlobalsWithInputs, HogFunctionType } from '../types'
 import { destinationE2eLagMsSummary } from '../utils'
@@ -710,6 +711,17 @@ describe('CdpCyclotronWorker', () => {
                 [activeFn.id, true, undefined],
             ])
             expect((await deactivatedWorkCount()) - countBefore).toEqual(2)
+        })
+
+        it('counts the valid team ids of a batch that also holds an out-of-range one', async () => {
+            await setOrganizationActive(false)
+            const admission = createOrganizationAdmission('shadow', hub.postgres)
+            const countBefore = await deactivatedWorkCount()
+
+            admission.count([2_147_483_648, team.id], (teamId) => teamId, 'hog_function_dispatch')
+            await admission.settled()
+
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
         })
 
         it.each<[string, { id?: string; enabled?: boolean }, string]>([

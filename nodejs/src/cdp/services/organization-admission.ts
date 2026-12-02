@@ -3,6 +3,7 @@ import { Counter } from 'prom-client'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { LazyLoader } from '~/common/utils/lazy-loader'
 import { logger } from '~/common/utils/logger'
+import { isValidTeamId } from '~/common/utils/team-manager'
 import { Team } from '~/types'
 
 export type DeactivatedOrganizationsMode = 'off' | 'shadow'
@@ -31,11 +32,16 @@ export function parseDeactivatedOrganizationsMode(value: string): DeactivatedOrg
 
 const SHADOW_LOOKUP_TIMEOUT_MS = 5_000
 
-export function createOrganizationAdmission(modeValue: string, postgres: PostgresRouter): OrganizationAdmission {
+export function createOrganizationAdmission(
+    modeValue: string,
+    postgres: PostgresRouter,
+    lookupTimeoutMs = SHADOW_LOOKUP_TIMEOUT_MS
+): OrganizationAdmission {
     const mode = parseDeactivatedOrganizationsMode(modeValue)
     return new OrganizationAdmission(
         mode,
-        mode === 'shadow' ? postgres.withConnectionTimeout(SHADOW_LOOKUP_TIMEOUT_MS) : postgres
+        mode === 'shadow' ? postgres.withConnectionTimeout(SHADOW_LOOKUP_TIMEOUT_MS) : postgres,
+        lookupTimeoutMs
     )
 }
 
@@ -45,7 +51,8 @@ export class OrganizationAdmission {
 
     constructor(
         public readonly mode: DeactivatedOrganizationsMode,
-        private postgres: PostgresRouter
+        private postgres: PostgresRouter,
+        private lookupTimeoutMs = SHADOW_LOOKUP_TIMEOUT_MS
     ) {
         this.organizationActive = new LazyLoader({
             name: 'OrganizationAdmission',
@@ -69,7 +76,9 @@ export class OrganizationAdmission {
             deactivatedOrganizationCountSkipped.labels({ stage }).inc(items.length)
             return
         }
-        const counting = this.countLoaded(items.map(teamIdOf), stage).finally(() => this.inFlight.delete(stage))
+        const counting = this.countLoaded(items.map(teamIdOf).filter(isValidTeamId), stage).finally(() =>
+            this.inFlight.delete(stage)
+        )
         this.inFlight.set(stage, counting)
     }
 
@@ -95,7 +104,7 @@ export class OrganizationAdmission {
             async (tx) => {
                 await this.postgres.query(
                     tx,
-                    `SET LOCAL statement_timeout = ${SHADOW_LOOKUP_TIMEOUT_MS}`,
+                    `SET LOCAL statement_timeout = ${this.lookupTimeoutMs}`,
                     undefined,
                     'fetch-organization-active'
                 )
