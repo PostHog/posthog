@@ -83,6 +83,9 @@ Reads that start together with the same key share one preflight: the first one c
 A read served that way carries `web_analytics_session_restriction_preflight_cached: true`.
 Each count also stores the team's sessions per day for a day.
 When that estimate puts a range under half of the 2M minimum, the read skips the preflight, declines, and carries `web_analytics_session_restriction_preflight_skipped: "small_range"` and no counts.
+A count without event filters also stores the team's web sessions per day.
+When that estimate puts a read without event filters over 15M matching sessions, one and a half times the 10M cap, the read skips the preflight the same way and carries `"matching_over_cap"`.
+A read with an event filter always counts, because the filter can bring it under the cap.
 
 **Conversion goals on the overview** run ahead of this ladder as two independent reads: the goal-less overview (which climbs the ladder above for visitors) plus a scan of goal events only (`web_overview_conversion_goal_query`). The joined shape grouped every pageview session in range to count the goal, so its memory scaled with traffic; the split scales with conversions. Visitors therefore equal the goal-less visitors card, and a session with a goal event but no pageview or screenview no longer counts as a visitor. Legacy sessions v1 and queries with session or cohort filters keep the joined shape.
 

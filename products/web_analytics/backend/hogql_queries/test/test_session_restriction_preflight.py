@@ -14,12 +14,16 @@ from posthog import redis
 from products.web_analytics.backend.hogql_queries.session_restriction_preflight import (
     SessionCounts,
     cached_sessions_per_day,
+    cached_web_sessions_per_day,
     counts_cache_key,
     hash_filters,
     lookup_session_counts,
+    matching_certainly_over_cap,
     range_too_small_to_restrict,
     sessions_per_day_from_counts,
     store_sessions_per_day,
+    store_web_sessions_per_day,
+    web_sessions_per_day_from_counts,
 )
 
 KEY = counts_cache_key(
@@ -63,6 +67,33 @@ class TestSessionRestrictionPreflight(SimpleTestCase):
         self, _name: str, sessions_per_day: Optional[float], days: int, periods: int, expected: bool
     ) -> None:
         assert range_too_small_to_restrict(sessions_per_day, days, periods, min_sessions_in_range=2_000_000) is expected
+
+    @parameterized.expand(
+        [
+            ("no_estimate_yet", None, 90, 1, False),
+            ("far_over_the_cap", 280_000, 90, 1, True),
+            ("over_the_cap_but_inside_the_margin", 150_000, 90, 1, False),
+            ("compare_period_doubles_the_range", 150_000, 90, 2, True),
+            ("short_range_of_a_large_team", 280_000, 30, 1, False),
+        ]
+    )
+    def test_matching_certainly_over_cap(
+        self, _name: str, web_sessions_per_day: Optional[float], days: int, periods: int, expected: bool
+    ) -> None:
+        assert (
+            matching_certainly_over_cap(web_sessions_per_day, days, periods, max_matching_sessions=10_000_000)
+            is expected
+        )
+
+    def test_a_stored_web_estimate_reproduces_the_count_it_came_from(self) -> None:
+        store_web_sessions_per_day(1, web_sessions_per_day_from_counts(matching=25_200_000, days=90, periods=1))
+
+        estimate = cached_web_sessions_per_day(1)
+
+        assert estimate == 280_000
+        assert cached_web_sessions_per_day(2) is None
+        assert matching_certainly_over_cap(estimate, 90, 1, max_matching_sessions=10_000_000)
+        assert not matching_certainly_over_cap(estimate, 30, 1, max_matching_sessions=10_000_000)
 
     def test_a_stored_estimate_reproduces_the_count_it_came_from(self) -> None:
         store_sessions_per_day(1, "raw_sessions", sessions_per_day_from_counts(in_range=2_600_000, days=7, periods=2))

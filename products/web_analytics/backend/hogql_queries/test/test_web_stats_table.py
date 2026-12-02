@@ -1,5 +1,6 @@
 import math
 from collections import defaultdict
+from contextlib import ExitStack
 from typing import Any, Optional
 
 import unittest
@@ -3306,21 +3307,40 @@ class TestWebStatsTableNoJoinFastPath(ClickhouseTestMixin, APIBaseTest):
         assert first[1]
         assert (first[0], second, other_filter[0]) == (False, (True, first[1]), False)
 
-    def test_session_restriction_skips_the_preflight_once_the_team_is_known_to_be_small(self):
+    @parameterized.expand(
+        [
+            # The estimates come from the first read's count. An event filter can bring a read under the cap, so
+            # a filtered read still counts, and no filter makes a small range large.
+            ("small_range", {}, "small_range", "small_range"),
+            (
+                "matching_over_cap",
+                {"SESSION_RESTRICTION_MIN_SESSIONS_IN_RANGE": 0, "SESSION_ID_SET_MAX_MATCHING_SESSIONS": 0},
+                "matching_over_cap",
+                None,
+            ),
+        ]
+    )
+    def test_session_restriction_skips_the_preflight_from_cached_estimates(
+        self, _name: str, thresholds: dict[str, int], unfiltered_skip: Optional[str], filtered_skip: Optional[str]
+    ):
         self._create_channel_sessions()
         self._create_server_only_sessions(10)
+        host_filter = EventPropertyFilter(key="$host", value="example.com", operator=PropertyOperator.EXACT)
+        runner_module = "products.web_analytics.backend.hogql_queries.web_analytics_query_runner"
 
-        skipped = []
-        for _ in range(2):
+        reads = []
+        for properties in ([], [], [host_filter]):
             reset_query_tags()
-            with (
-                time_machine.travel(self.QUERY_TIMESTAMP, tick=False),
-                patch.object(WebStatsTableQueryRunner, "_session_restriction_flag_enabled", True),
-            ):
-                runner = self._make_runner(breakdownBy=WebStatsBreakdown.INITIAL_CHANNEL_TYPE, includeBounceRate=False)
-                runner.calculate()
+            with ExitStack() as stack:
+                stack.enter_context(time_machine.travel(self.QUERY_TIMESTAMP, tick=False))
+                stack.enter_context(patch.object(WebStatsTableQueryRunner, "_session_restriction_flag_enabled", True))
+                for name, value in thresholds.items():
+                    stack.enter_context(patch(f"{runner_module}.{name}", value))
+                self._make_runner(
+                    breakdownBy=WebStatsBreakdown.INITIAL_CHANNEL_TYPE, includeBounceRate=False, properties=properties
+                ).calculate()
             tags = get_query_tags()
-            skipped.append(
+            reads.append(
                 (
                     tags.web_analytics_session_restriction_preflight_skipped,
                     tags.web_analytics_session_restriction_sessions_in_range is not None,
@@ -3328,7 +3348,10 @@ class TestWebStatsTableNoJoinFastPath(ClickhouseTestMixin, APIBaseTest):
                 )
             )
 
-        assert skipped == [(None, True, False), ("small_range", False, False)]
+        counted, skipped, filtered = reads
+        assert counted == (None, True, False)
+        assert skipped == (unfiltered_skip, False, False)
+        assert filtered[:2] == (filtered_skip, filtered_skip is None)
 
     def test_session_restriction_preflight_counts_only_the_compared_periods(self):
         self._create_channel_sessions()

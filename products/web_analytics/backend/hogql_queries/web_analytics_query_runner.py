@@ -85,12 +85,16 @@ from products.web_analytics.backend.hogql_queries.metrics import (
 from products.web_analytics.backend.hogql_queries.session_restriction_preflight import (
     SessionCounts,
     cached_sessions_per_day,
+    cached_web_sessions_per_day,
     counts_cache_key,
     hash_filters,
     lookup_session_counts,
+    matching_certainly_over_cap,
     range_too_small_to_restrict,
     sessions_per_day_from_counts,
     store_sessions_per_day,
+    store_web_sessions_per_day,
+    web_sessions_per_day_from_counts,
 )
 from products.web_analytics.backend.hogql_queries.traffic_type import get_traffic_category_expr, get_traffic_type_expr
 from products.web_analytics.backend.hogql_queries.web_lazy_precompute_common import (
@@ -571,13 +575,23 @@ WHERE and(
         ):
             tag_queries(web_analytics_session_restriction_preflight_skipped="small_range")
             return False
+        # A session or person filter does not narrow the count, because the preflight keeps event filters only.
+        event_filters = self._events_evaluable_property_filters()
+        if not event_filters and matching_certainly_over_cap(
+            cached_web_sessions_per_day(self.team.pk),
+            days,
+            len(periods),
+            max_matching_sessions=SESSION_ID_SET_MAX_MATCHING_SESSIONS,
+        ):
+            tag_queries(web_analytics_session_restriction_preflight_skipped="matching_over_cap")
+            return False
 
         lookup = lookup_session_counts(
             counts_cache_key(
                 team_id=self.team.pk,
                 sessions_table=sessions_table,
                 periods=[(p.date_from().date().isoformat(), p.date_to().date().isoformat()) for p in periods],
-                filters_hash=hash_filters(self._events_evaluable_property_filters()),
+                filters_hash=hash_filters(event_filters),
             ),
             self._count_restriction_sessions,
         )
@@ -587,6 +601,10 @@ WHERE and(
             store_sessions_per_day(
                 self.team.pk, sessions_table, sessions_per_day_from_counts(lookup.counts.in_range, days, len(periods))
             )
+            if not event_filters:
+                store_web_sessions_per_day(
+                    self.team.pk, web_sessions_per_day_from_counts(lookup.counts.matching, days, len(periods))
+                )
         tag_queries(
             web_analytics_session_restriction_matching_sessions=lookup.counts.matching,
             web_analytics_session_restriction_sessions_in_range=lookup.counts.in_range,

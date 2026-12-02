@@ -67,26 +67,59 @@ def counts_cache_key(*, team_id: int, sessions_table: str, periods: list[tuple[s
     return f"web_analytics:session_restriction:counts:{team_id}:{sessions_table}:{period_part}:{filters_hash}"
 
 
+def matching_certainly_over_cap(
+    web_sessions_per_day: Optional[float], days: int, periods: int, *, max_matching_sessions: int
+) -> bool:
+    if web_sessions_per_day is None:
+        return False
+    # One and a half times the cap. The margin covers a team whose daily web sessions fell since the estimate was
+    # stored, so a range near the cap still gets a real count.
+    return web_sessions_per_day * days * periods > max_matching_sessions * 1.5
+
+
+def web_sessions_per_day_from_counts(matching: int, days: int, periods: int) -> float:
+    return matching / (days * periods)
+
+
 def _sessions_per_day_key(team_id: int, sessions_table: str) -> str:
     return f"web_analytics:session_restriction:sessions_per_day:{team_id}:{sessions_table}"
 
 
-def cached_sessions_per_day(team_id: int, sessions_table: str) -> Optional[float]:
+# The events side counts the matching sessions, so this estimate does not depend on the sessions table.
+def _web_sessions_per_day_key(team_id: int) -> str:
+    return f"web_analytics:session_restriction:web_sessions_per_day:{team_id}"
+
+
+def _read_estimate(key: str, team_id: int) -> Optional[float]:
     try:
-        raw = redis.get_client().get(_sessions_per_day_key(team_id, sessions_table))
+        raw = redis.get_client().get(key)
         return float(raw) if raw is not None else None
     except Exception:
         logger.exception("web_analytics_session_restriction_size_estimate_read_failed", team_id=team_id)
         return None
 
 
-def store_sessions_per_day(team_id: int, sessions_table: str, sessions_per_day: float) -> None:
+def _write_estimate(key: str, team_id: int, value: float) -> None:
     try:
-        redis.get_client().set(
-            _sessions_per_day_key(team_id, sessions_table), repr(sessions_per_day), ex=SESSIONS_PER_DAY_TTL_SECONDS
-        )
+        redis.get_client().set(key, repr(value), ex=SESSIONS_PER_DAY_TTL_SECONDS)
     except Exception:
         logger.exception("web_analytics_session_restriction_size_estimate_write_failed", team_id=team_id)
+
+
+def cached_sessions_per_day(team_id: int, sessions_table: str) -> Optional[float]:
+    return _read_estimate(_sessions_per_day_key(team_id, sessions_table), team_id)
+
+
+def store_sessions_per_day(team_id: int, sessions_table: str, sessions_per_day: float) -> None:
+    _write_estimate(_sessions_per_day_key(team_id, sessions_table), team_id, sessions_per_day)
+
+
+def cached_web_sessions_per_day(team_id: int) -> Optional[float]:
+    return _read_estimate(_web_sessions_per_day_key(team_id), team_id)
+
+
+def store_web_sessions_per_day(team_id: int, web_sessions_per_day: float) -> None:
+    _write_estimate(_web_sessions_per_day_key(team_id), team_id, web_sessions_per_day)
 
 
 def _decode(raw: Any) -> Optional[SessionCounts]:
