@@ -42,6 +42,9 @@ WORKFLOWS_SES_EVENTS_SNS_TOPIC_ARNS: list[str] = [
     arn.strip() for arn in os.getenv("WORKFLOWS_SES_EVENTS_SNS_TOPIC_ARNS", "").split(",") if arn.strip()
 ]
 
+# The domain email inboxes receive at. Its MX points at SES, whose receipt rule publishes each mail to SNS.
+WORKFLOWS_INBOUND_EMAIL_DOMAIN = os.getenv("WORKFLOWS_INBOUND_EMAIL_DOMAIN", "us.mail.posthog.com").strip().lower()
+
 # Automatic per-workflow email pause. The detector sweeps every workflow's spam-complaint and
 # hard-bounce rates and pauses the ones that breach a threshold, because all workflow email shares
 # one SES account and one bad workflow drags deliverability down for every customer.
