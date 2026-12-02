@@ -72,7 +72,7 @@ FULL_RUN_PATTERNS = (
     "pyproject.toml",
     "uv.lock",
     "posthog/conftest.py",
-    # Its pytest_ignore_collect hook runs for every products/*/dags target.
+    # Its pytest_configure decides which products/*/dags subtrees a dags run ignores.
     "products/conftest.py",
     "posthog/test/",
 )

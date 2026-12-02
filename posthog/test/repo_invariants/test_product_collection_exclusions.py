@@ -11,7 +11,7 @@ PRODUCTS = REPO_ROOT / "products"
 @cache
 def _products_conftest():
     # CI runs a product from products/<name>/ with `--rootdir ../..`, and pytest then imports the
-    # conftest through a path with `..` parts. Load it the same way, so that the hook must normalize it.
+    # conftest through a path with `..` parts. Load it the same way, so that the module must normalize it.
     path = PRODUCTS / "signals" / ".." / ".." / "products" / "conftest.py"
     spec = importlib.util.spec_from_file_location("products_conftest_under_test", path)
     assert spec is not None and spec.loader is not None
@@ -21,22 +21,19 @@ def _products_conftest():
 
 
 @pytest.mark.parametrize(
-    "relative,ignored",
+    "target,subtree,ignored",
     [
-        ("growth/dags", True),
-        ("signals/backend/emission", True),
-        ("signals/eval", True),
-        ("stamphog/packages", True),
-        ("warehouse_sources/sources", True),
-        # A dags/ folder below the product's top level is product code.
-        ("growth/backend/dags", False),
-        ("signals/backend", False),
-        ("signals/backend/test", False),
-        # pytest reaches a path inside an excluded subtree only when a caller names it.
-        ("warehouse_sources/sources/ably", False),
+        # A product run over its whole folder.
+        ("signals", "signals/backend/emission", True),
+        ("signals", "signals/dags", True),
+        # The jobs that run a subtree name it, or a path inside it, and keep it in their split plan.
+        ("growth/dags", "growth/dags", False),
+        ("signals/backend/emission", "signals/backend/emission", False),
+        ("stamphog/packages/pr-approval-agent", "stamphog/packages", False),
+        ("warehouse_sources/sources/ably", "warehouse_sources/sources", False),
     ],
 )
-def test_product_runs_skip_only_the_subtrees_other_jobs_run(relative: str, ignored: bool) -> None:
-    hook = _products_conftest().pytest_ignore_collect
+def test_product_runs_ignore_only_the_subtrees_they_do_not_name(target: str, subtree: str, ignored: bool) -> None:
+    ignores = _products_conftest()._subtrees_to_ignore([PRODUCTS / target])
 
-    assert bool(hook(PRODUCTS / relative)) is ignored
+    assert ((PRODUCTS / subtree) in ignores) is ignored
