@@ -25,6 +25,7 @@ export {
     AutocompleteItem,
     AutocompleteLabel,
     AutocompleteList,
+    AutocompleteRow,
     AutocompleteSeparator,
     AutocompleteStatus,
     AutocompleteTrigger,
@@ -375,6 +376,7 @@ export { Tabs, TabsContent, TabsList, TabsTrigger } from './tabs'
 export { Text, textVariants } from './text'
 export { Textarea } from './textarea'
 export { Toggle, toggleVariants } from './toggle'
+export { Toolbar, ToolbarButton, ToolbarGroup, ToolbarSeparator, type ToolbarButtonProps } from './toolbar'
 export { ToggleGroup, ToggleGroupItem } from './toggle-group'
 export { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, createTooltipHandle } from './tooltip'
 export { ThemeProvider, useTheme, type Theme } from './theme-provider'

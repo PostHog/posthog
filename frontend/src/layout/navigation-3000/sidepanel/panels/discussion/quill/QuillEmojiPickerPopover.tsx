@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { IconEmojiAdd } from '@posthog/icons'
 import { Popover, PopoverContent, PopoverTrigger } from '@posthog/quill'
 
-import { EmojiPickerPanel } from 'lib/components/EmojiPicker/EmojiPickerPanel'
+import { QuillEmojiPickerPanel } from 'lib/components/EmojiPicker/QuillEmojiPickerPanel'
 
 interface QuillEmojiPickerPopoverProps {
     onSelect: (emoji: string) => void
@@ -20,7 +20,7 @@ export function QuillEmojiPickerPopover({ onSelect, trigger }: QuillEmojiPickerP
                 <IconEmojiAdd />
             </PopoverTrigger>
             <PopoverContent align="end" className="w-auto p-0">
-                <EmojiPickerPanel
+                <QuillEmojiPickerPanel
                     onEmojiSelect={(emoji) => {
                         onSelect(emoji)
                         setOpen(false)

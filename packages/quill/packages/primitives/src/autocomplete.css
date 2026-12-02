@@ -122,6 +122,10 @@
         width: 100%;
     }
 
+    .quill-autocomplete__row .quill-autocomplete__item {
+        width: auto;
+    }
+
     .quill-autocomplete__item[data-disabled] {
         pointer-events: none;
         opacity: 0.5;

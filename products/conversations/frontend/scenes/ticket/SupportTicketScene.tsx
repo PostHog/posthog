@@ -5,6 +5,7 @@ import { useMemo, useRef } from 'react'
 import { IconChevronDown, IconEllipsis, IconTrash } from '@posthog/icons'
 import { LemonButton, LemonCard, LemonMenu, LemonModal, LemonSelect, LemonTag, Link, Spinner } from '@posthog/lemon-ui'
 
+import { QuillResizer } from 'lib/components/QuillResizer/QuillResizer'
 import { TZLabel } from 'lib/components/TZLabel'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { dayjs } from 'lib/dayjs'
@@ -13,6 +14,7 @@ import { Resizer } from 'lib/lemon-ui/Resizer/Resizer'
 import { ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { getAccessControlDisabledReason, accessLevelSatisfied } from 'lib/utils/accessControlUtils'
+import { cn } from 'lib/utils/css-classes'
 import { getCurrentTeamId } from 'lib/utils/getAppContext'
 import { newInternalTab } from 'lib/utils/newInternalTab'
 import { SceneExport } from 'scenes/sceneTypes'
@@ -57,6 +59,26 @@ import { reportTimelineExtras } from './ThreadReports'
 // (the ticket row carries them through on navigation). Rebuild the list URL from
 // them so the back arrow returns to the view the user came from rather than the
 // unfiltered ticket list.
+
+/** The scene's column classes. Quill runs the thread edge to edge, under the menu bar, with no card around it. */
+interface TicketLayout {
+    scene?: string
+    columns?: string
+    thread: string
+    sidebar: string
+}
+const LEMON_LAYOUT: TicketLayout = {
+    scene: 'pb-4',
+    thread: '@min-[48rem]/main-content:pr-2',
+    sidebar: '@min-[48rem]/main-content:pl-2',
+}
+const QUILL_LAYOUT: TicketLayout = {
+    // Cancels the scene's side padding and the gap under the menu bar.
+    columns: '-mx-4 -mt-4 gap-y-0',
+    thread: 'border-b border-border @min-[48rem]/main-content:border-b-0',
+    sidebar: 'p-4',
+}
+
 export function ticketListBackTo(searchParams: Record<string, any>, name: string = 'Ticket list'): Breadcrumb {
     return {
         name,
@@ -179,6 +201,8 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
     const { featureFlags } = useValues(featureFlagLogic)
     const ticketsTitle = useTodayPeopleTitle('support')
     const simplifiedReplies = !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_SIMPLIFIED_REPLIES]
+    const todayRailNav = !!featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV]
+    const layout = todayRailNav ? QUILL_LAYOUT : LEMON_LAYOUT
     // Widget tickets stay images only until the widget can render file links.
     const canAttachFiles = !!ticket && ticket.channel_source !== 'widget'
     const { currentTeam } = useValues(teamLogic)
@@ -268,7 +292,7 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
     }
 
     return (
-        <SceneContent className="flex-1 min-h-0 pb-4">
+        <SceneContent className={cn('flex-1 min-h-0', layout.scene)}>
             <SupportTicketSceneMenuBar ticketId={ticketId} />
             <SceneTitleSection
                 nameAction={<TodayScenePinButton />}
@@ -296,10 +320,18 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
 
             {/* Overflow clipping is only safe side-by-side, where the thread has a bounded height.
                 Stacked, the thread is content-sized; clipping here would collapse it. */}
-            <div className="flex flex-col gap-y-4 @min-[48rem]/main-content:flex-row @min-[48rem]/main-content:flex-1 @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:overflow-hidden">
+            <div
+                className={cn(
+                    'flex flex-col gap-y-4 @min-[48rem]/main-content:flex-row @min-[48rem]/main-content:flex-1 @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:overflow-hidden',
+                    layout.columns
+                )}
+            >
                 <div
                     style={{ width: chatPanelWidth(desiredSize) }}
-                    className="relative shrink-0 max-w-full min-h-80  @min-[48rem]/main-content:pr-2 @min-[48rem]/main-content:max-w-[calc(100%-300px)] @min-[48rem]/main-content:h-full @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:flex @min-[48rem]/main-content:flex-col"
+                    className={cn(
+                        'relative shrink-0 max-w-full min-h-80 @min-[48rem]/main-content:max-w-[calc(100%-300px)] @min-[48rem]/main-content:h-full @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:flex @min-[48rem]/main-content:flex-col',
+                        layout.thread
+                    )}
                     ref={chatPanelRef}
                 >
                     {/* Main conversation area */}
@@ -371,13 +403,27 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
                         aiDraftApplying={aiDraftApplying}
                         onApplyAiDraft={applyAiDraft}
                     />
-                    <div className="hidden @min-[48rem]/main-content:block">
-                        <Resizer {...resizerLogicProps} className="z-20" />
-                    </div>
+                    {todayRailNav ? (
+                        <QuillResizer
+                            resizerProps={resizerLogicProps}
+                            aria-label="Resize conversation"
+                            className="absolute inset-y-0 right-0 z-20 hidden @min-[48rem]/main-content:flex"
+                            data-attr="ticket-conversation-resize-handle"
+                        />
+                    ) : (
+                        <div className="hidden @min-[48rem]/main-content:block">
+                            <Resizer {...resizerLogicProps} className="z-20" />
+                        </div>
+                    )}
                 </div>
 
                 {/* Sidebar with all metadata */}
-                <div className="space-y-4 flex-1 min-w-[300px] @min-[48rem]/main-content:h-full @min-[48rem]/main-content:pl-2 @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:overflow-y-auto">
+                <div
+                    className={cn(
+                        'space-y-4 flex-1 min-w-[300px] @min-[48rem]/main-content:h-full @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:overflow-y-auto',
+                        layout.sidebar
+                    )}
+                >
                     <LemonCard hoverEffect={false} className="p-3">
                         {/* Customer */}
                         {ticket?.distinct_id && (

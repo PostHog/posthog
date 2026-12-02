@@ -46,7 +46,7 @@ export function QuillTicketMessageList({
         }
         if (messages.length === 0) {
             return (
-                <Empty className="h-full">
+                <Empty className="flex-1">
                     <EmptyHeader>
                         <EmptyMedia variant="icon">
                             <IconChat />
@@ -82,14 +82,18 @@ export function QuillTicketMessageList({
                 ref={containerRef}
                 onScroll={handleScroll}
                 data-attr="message-list-scroll"
-                className="min-h-0 flex-1 overflow-y-auto scroll-py-4 px-1 py-3"
+                className="quill-scroll-fade min-h-0 flex-1 overflow-y-auto px-1"
             >
-                {olderMessagesLoading && (
-                    <div className="flex justify-center py-2">
-                        <Spinner />
-                    </div>
-                )}
-                {renderBody()}
+                {/* The fades stick inside the scroller's padding, so the space above and below the thread is
+                    padding on this wrapper instead, which lets the fades sit on the scroller's edges. */}
+                <div className="flex min-h-full flex-col py-3">
+                    {olderMessagesLoading && (
+                        <div className="flex justify-center py-2">
+                            <Spinner />
+                        </div>
+                    )}
+                    {renderBody()}
+                </div>
             </div>
             {/* Over the bottom of the thread, not in the scroll flow, so it stays put while the reader is up in
                 history. The strip ignores the pointer so only the button takes clicks. */}

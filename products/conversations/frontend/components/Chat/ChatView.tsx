@@ -62,8 +62,6 @@ export interface ChatViewProps {
     isPrivate?: boolean
     /** Called when private checkbox changes */
     onPrivateChange?: (isPrivate: boolean) => void
-    /** Extra actions rendered next to the send button in MessageInput */
-    extraActions?: React.ReactNode
     /** Non-message thread entries, placed by their own timestamp (e.g. team-only agent findings) */
     threadExtras?: TimelineExtra[]
     /** Blocks sending customer-facing messages (private notes stay available) */
@@ -137,7 +135,6 @@ export function ChatView({
     isPrivate,
     threadExtras,
     onPrivateChange,
-    extraActions,
     replyDisabledReason,
     sendDisabledReason,
     draftMode,
@@ -209,7 +206,6 @@ export function ChatView({
             onDraftChange={onDraftChange}
             isPrivate={isPrivate}
             onPrivateChange={onPrivateChange}
-            extraActions={extraActions}
             replyDisabledReason={replyDisabledReason}
             sendDisabledReason={sendDisabledReason}
             draftMode={draftMode}
@@ -237,12 +233,16 @@ export function ChatView({
             <Card
                 size="sm"
                 flush
-                className={cn('flex flex-col overflow-hidden', fillParent && 'h-full min-h-0 flex-1')}
+                className={cn(
+                    'flex flex-col overflow-hidden',
+                    // Filling a scene, the thread is the page itself, so it drops the card frame.
+                    fillParent && 'h-full min-h-0 flex-1 rounded-none border-0 pt-0 shadow-none'
+                )}
                 style={fillParent ? undefined : { minHeight: listMinHeight, maxHeight: listMaxHeight }}
             >
                 {header}
                 <QuillTicketMessageList {...threadProps} emptyMessage="No messages yet" />
-                <div className="shrink-0 border-t border-border p-3">{composer}</div>
+                <div className={cn('shrink-0 p-3', fillParent ? 'pt-0' : 'border-t border-border')}>{composer}</div>
             </Card>
         )
     }

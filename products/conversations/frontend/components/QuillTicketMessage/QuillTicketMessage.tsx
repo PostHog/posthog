@@ -16,6 +16,7 @@ import {
 
 import { QuillPersonAvatar } from 'lib/components/QuillPersonAvatar/QuillPersonAvatar'
 import { TZLabel } from 'lib/components/TZLabel'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { copyChatMessage } from '../Chat/copyChatMessage'
 import type { MessageProps } from '../Chat/Message'
@@ -71,12 +72,14 @@ export function QuillTicketMessage({
                     IP, so only PostHog-hosted images render inline. */}
                 <ThreadItemBody className="min-w-0 [&_img]:max-h-64 [&_.SupportEditor__image]:max-h-64">
                     {message.richContent ? (
-                        <SupportRichContentPreview
-                            content={message.richContent as JSONContent}
-                            className="text-sm"
-                            fallbackContent={message.content}
-                            fallbackDisableImages={message.fromExternalImport}
-                        />
+                        <QuillSurfaceContext.Provider value={true}>
+                            <SupportRichContentPreview
+                                content={message.richContent as JSONContent}
+                                className="text-sm"
+                                fallbackContent={message.content}
+                                fallbackDisableImages={message.fromExternalImport}
+                            />
+                        </QuillSurfaceContext.Provider>
                     ) : (
                         <SupportMarkdown className="text-sm" disableImages literalHtml={!message.fromGithub}>
                             {message.content}
