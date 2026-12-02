@@ -41,7 +41,8 @@ def list_emails(
 ) -> list[ReceivedEmailRecord]:
     emails = ReceivedEmail.objects.filter(team_id=team_id, inbox=_inbox(team_id, inbox_id)).order_by("-received_at")
     if received_after is not None:
-        emails = emails.filter(received_at__gt=received_after)
+        # Oldest first, so a poller that advances received_after past each page skips nothing.
+        emails = emails.filter(received_at__gt=received_after).order_by("received_at")
     return [_email_record(email, content="") for email in emails.defer("text_body")[:limit]]
 
 
@@ -50,10 +51,12 @@ def get_email(*, team_id: int, inbox_id: UUID, email_id: UUID) -> ReceivedEmailR
     if email is None:
         return None
     lines = [f"From: {email.from_name} <{email.from_address}>", f"Subject: {email.subject}", "", email.text_body]
-    content = as_untrusted_data(
-        "email", [_LINK_RE.sub("[link removed]", line) for line in lines], source=_UNTRUSTED_SOURCE
-    )
+    content = as_untrusted_data("email", [_unlink(line) for line in lines], source=_UNTRUSTED_SOURCE)
     return _email_record(email, content=content)
+
+
+def _unlink(text: str) -> str:
+    return _LINK_RE.sub("[link removed]", text)
 
 
 def _inbox(team_id: int, inbox_id: UUID) -> EmailInbox:
@@ -72,8 +75,8 @@ def _email_record(email: ReceivedEmail, *, content: str) -> ReceivedEmailRecord:
         id=email.id,
         inbox_id=email.inbox_id,
         from_address=email.from_address,
-        from_name=email.from_name,
-        subject=email.subject,
+        from_name=_unlink(email.from_name),
+        subject=_unlink(email.subject),
         verdicts=dict(email.verdicts),
         received_at=email.received_at,
         content=content,

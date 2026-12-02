@@ -883,8 +883,9 @@ tools:
         title: List emails in an inbox
         description: >
             List the mail an inbox received, newest first, with sender, subject and SES verdicts but no body. To wait
-            for new mail, call again with received_after set to the newest received_at you have seen. Read one email's
-            content with email-inbox-email-get.
+            for new mail, call again with received_after set to the newest received_at you have seen: that returns
+            mail oldest first, so repeat until fewer than limit come back. Read one email's content with
+            email-inbox-email-get.
         feature_flag: workflows-inbound-email
     email-inbox-email-get:
         operation: email_inboxes_emails_retrieve

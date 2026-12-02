@@ -115789,9 +115789,9 @@ export namespace Schemas {
       inbox_id: string;
       /** The sender's address, as the mail claims it. Check the verdicts. */
       from_address: string;
-      /** The sender's display name, as the mail claims it. */
+      /** The sender's display name, as the mail claims it, links removed. */
       from_name: string;
-      /** The subject line. Untrusted text from the sender. */
+      /** The subject line, links removed. Untrusted text from the sender. */
       subject: string;
       /** SES checks of the sender and the content. */
       verdicts: EmailVerdicts;
@@ -115806,9 +115806,9 @@ export namespace Schemas {
       inbox_id: string;
       /** The sender's address, as the mail claims it. Check the verdicts. */
       from_address: string;
-      /** The sender's display name, as the mail claims it. */
+      /** The sender's display name, as the mail claims it, links removed. */
       from_name: string;
-      /** The subject line. Untrusted text from the sender. */
+      /** The subject line, links removed. Untrusted text from the sender. */
       subject: string;
       /** SES checks of the sender and the content. */
       verdicts: EmailVerdicts;
@@ -150730,13 +150730,13 @@ export namespace Schemas {
 
     export type EmailInboxesEmailsListParams = {
     /**
-     * How many emails to return, newest first.
+     * How many emails to return.
      * @minimum 1
      * @maximum 100
      */
     limit?: number;
     /**
-     * Only return mail received after this time. Use it to poll for new mail.
+     * Only return mail received after this time, oldest first. To poll, pass the newest received_at you have seen, and repeat until fewer than limit come back.
      */
     received_after?: string;
     };

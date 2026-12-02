@@ -34,8 +34,8 @@ class ReceivedEmailSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="ID of the email.")
     inbox_id = serializers.UUIDField(help_text="ID of the inbox that received it.")
     from_address = serializers.CharField(help_text="The sender's address, as the mail claims it. Check the verdicts.")
-    from_name = serializers.CharField(help_text="The sender's display name, as the mail claims it.")
-    subject = serializers.CharField(help_text="The subject line. Untrusted text from the sender.")
+    from_name = serializers.CharField(help_text="The sender's display name, as the mail claims it, links removed.")
+    subject = serializers.CharField(help_text="The subject line, links removed. Untrusted text from the sender.")
     verdicts = EmailVerdictsSerializer(help_text="SES checks of the sender and the content.")
     received_at = serializers.DateTimeField(help_text="When SES received the mail.")
 
@@ -51,15 +51,21 @@ class ReceivedEmailDetailSerializer(ReceivedEmailSerializer):
 
 class ReceivedEmailListQuerySerializer(serializers.Serializer):
     received_after = serializers.DateTimeField(
-        required=False, help_text="Only return mail received after this time. Use it to poll for new mail."
+        required=False,
+        help_text=(
+            "Only return mail received after this time, oldest first. "
+            "To poll, pass the newest received_at you have seen, and repeat until fewer than limit come back."
+        ),
     )
     limit = serializers.IntegerField(
-        required=False, default=50, min_value=1, max_value=100, help_text="How many emails to return, newest first."
+        required=False, default=50, min_value=1, max_value=100, help_text="How many emails to return."
     )
 
 
 class _InboxesEnabledMixin(TeamAndOrgViewSetMixin):
     scope_object = "hog_flow"
+    # Access to one workflow must not open the project's mail.
+    requires_resource_level_access = True
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
