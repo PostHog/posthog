@@ -14,7 +14,9 @@ from uuid import UUID
 
 from django.db import transaction
 
+from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
+from posthog.models.integration_repository_cache import IntegrationRepositoryCacheEntry
 from posthog.sync import database_sync_to_async
 
 from products.signals.backend.agent_runtime import STEP_REPO_SELECTION, resolve_agent_runtime
@@ -120,26 +122,47 @@ def repository_discovery_scope(
     monitoring = monitoring_repository_sources(team_id, signals)
     if monitoring:
         sources.update(monitoring.repositories)
-    research_sources = sorted(sources) or list_team_connected_repositories(team_id)
-    public = filter_repository_candidates_for_sources(team_id, research_sources, (), team_only=True, public_only=True)
+    previous = persisted_repo_selection(report_id)
     return RepositoryDiscoveryScope(
         source_repositories=sorted(sources),
         require_private_destination=bool(monitoring and monitoring.require_private_destination)
-        or bool(set(research_sources) - set(public)),
+        or bool(previous and previous.discovery_scope and previous.discovery_scope.require_private_destination),
     )
 
 
-def discovery_candidates(team_id: int, scope: RepositoryDiscoveryScope) -> list[str]:
+@frozen
+class DiscoveryTargets:
+    scope: RepositoryDiscoveryScope
+    candidates: list[str]
+
+
+def discovery_targets(team_id: int, scope: RepositoryDiscoveryScope) -> DiscoveryTargets:
+    connected = list_team_connected_repositories(team_id)
+    if not scope.require_private_destination:
+        sources = set(connected).union(scope.source_repositories)
+        public = filter_repository_candidates_for_sources(
+            team_id, sorted(sources), (), team_only=True, public_only=True
+        )
+        # MCP can read cached READMEs and file trees from every integration in the environment, including personal ones.
+        if (
+            sources.difference(public)
+            or IntegrationRepositoryCacheEntry.objects.filter(team_id=team_id).exclude(full_name__in=public).exists()
+        ):
+            scope = scope.model_copy(update={"require_private_destination": True})
     eligible = filter_repository_candidates_for_sources(
         team_id,
-        list_team_connected_repositories(team_id),
+        connected,
         scope.source_repositories,
         scope.require_private_destination,
         team_only=True,
     )
     # GitHub caps a scoped installation token at 500 names. Keep the report's own sources in the grant first.
     sources = set(scope.source_repositories)
-    return sorted(eligible, key=lambda repo: repo not in sources)[:500]
+    return DiscoveryTargets(scope=scope, candidates=sorted(eligible, key=lambda repo: repo not in sources)[:500])
+
+
+def discovery_candidates(team_id: int, scope: RepositoryDiscoveryScope) -> list[str]:
+    return discovery_targets(team_id, scope).candidates
 
 
 async def select_repository_for_team(
@@ -321,7 +344,8 @@ async def choose_implementation_repository(report: SignalReport, user_id: int, s
     expected = RepoSelectionResult.model_validate_json(current.content)
     if current.created_by_id is not None or expected.discovery_scope != scope:
         return False
-    candidates = await database_sync_to_async(discovery_candidates, thread_sensitive=False)(report.team_id, scope)
+    targets = await database_sync_to_async(discovery_targets, thread_sensitive=False)(report.team_id, scope)
+    candidates = targets.candidates
     if not candidates:
         return False
     chosen = await select_repository_for_team(
@@ -334,14 +358,16 @@ async def choose_implementation_repository(report: SignalReport, user_id: int, s
         signal_report_id=str(report.id),
         spend_signal_id=str(report.triggering_signal_id) if report.triggering_signal_id else None,
         candidates=candidates,
-        source_repositories=scope.source_repositories,
-        require_private_destination=scope.require_private_destination,
+        source_repositories=targets.scope.source_repositories,
+        require_private_destination=targets.scope.require_private_destination,
+    )
+    current_targets = await database_sync_to_async(discovery_targets, thread_sensitive=False)(
+        report.team_id, targets.scope
     )
     if (
         chosen.repository is None
         or chosen.repository not in candidates
-        or chosen.repository
-        not in await database_sync_to_async(discovery_candidates, thread_sensitive=False)(report.team_id, scope)
+        or chosen.repository not in current_targets.candidates
     ):
         return False
     if await database_sync_to_async(recurrence_rejects_repository, thread_sensitive=False)(
@@ -352,7 +378,7 @@ async def choose_implementation_repository(report: SignalReport, user_id: int, s
         report.team_id, str(report.id), chosen.repository
     ):
         return False
-    chosen.discovery_scope = scope
+    chosen.discovery_scope = current_targets.scope
     chosen.autostart_eligible = expected.autostart_eligible
     return await database_sync_to_async(_store_implementation_selection, thread_sensitive=False)(
         report, current.id, chosen

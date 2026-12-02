@@ -79,7 +79,7 @@ from products.signals.backend.report_generation.reviewer_telemetry import (
 )
 from products.signals.backend.report_generation.select_repo import (
     RepoSelectionResult,
-    discovery_candidates,
+    discovery_targets,
     persisted_repo_selection,
     repo_selection_set_by_person,
     repository_discovery_scope,
@@ -1103,7 +1103,9 @@ async def _persist_agentic_report_artefacts(
     # Keep a reviewer's target after an access outage only while source privacy still permits it.
     previous = (
         await database_sync_to_async(persisted_repo_selection, thread_sensitive=False)(report_id)
-        if repo_selection.research_context and repo_selection.research_context.mode == "data_only"
+        if repo_selection.discovery_scope is None
+        and repo_selection.research_context
+        and repo_selection.research_context.mode == "data_only"
         else None
     )
     preserve_previous = (
@@ -1334,7 +1336,11 @@ def _capture_research_steering_attached(*, team_id: int, report_id: str, steerin
 def _discovered_selection(
     input: RunAgenticReportInput, result: ReportResearchOutput, candidates: list[str], scope: RepositoryDiscoveryScope
 ) -> RepoSelectionResult:
-    selection = input.repo_selection.model_copy(update={"discovery_scope": scope})
+    targets = discovery_targets(input.team_id, scope)
+    fallback = input.repo_selection.repository
+    selection = input.repo_selection.model_copy(
+        update={"discovery_scope": targets.scope, "repository": fallback if fallback in targets.candidates else None}
+    )
     recommendation = result.repository_recommendation
     if recommendation is None:
         return selection
@@ -1343,7 +1349,7 @@ def _discovered_selection(
         team_id=input.team_id, report_id=input.report_id, repository=repo
     ):
         return selection
-    if repo not in discovery_candidates(input.team_id, scope):
+    if repo not in targets.candidates:
         return selection
     try:
         if not ResearchAccessPolicy.repository_available(input.team_id, repo):
@@ -1353,7 +1359,7 @@ def _discovered_selection(
     return RepoSelectionResult(
         repository=repo,
         reason=recommendation.reason,
-        discovery_scope=scope,
+        discovery_scope=targets.scope,
         task_id=result.research_task_id,
         research_context=ReportResearchContext(mode="code", repository_status="available"),
         autostart_eligible=input.repo_selection.autostart_eligible,
@@ -1375,9 +1381,10 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
             discovery_scope = await database_sync_to_async(repository_discovery_scope, thread_sensitive=False)(
                 input.team_id, input.report_id, input.signals, repository
             )
-            candidates = await database_sync_to_async(discovery_candidates, thread_sensitive=False)(
+            targets = await database_sync_to_async(discovery_targets, thread_sensitive=False)(
                 input.team_id, discovery_scope
             )
+            discovery_scope, candidates = targets.scope, targets.candidates
         readable = candidates
         if discovery_scope is not None and not discovery_scope.require_private_destination:
             readable = await database_sync_to_async(filter_repository_candidates_for_sources, thread_sensitive=False)(
@@ -1607,7 +1614,7 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
                 source_issues=source_issues,
             )
             selection = input.repo_selection
-            if candidates and discovery_scope is not None:
+            if discovery_scope is not None:
                 if not input.github_optional and not await database_sync_to_async(
                     check_report_github_readiness, thread_sensitive=False
                 )(input.team_id, input.report_id):
