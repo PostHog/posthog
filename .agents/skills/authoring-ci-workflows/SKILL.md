@@ -504,7 +504,7 @@ The first run that carries the label and runs the labeled suite removes it, and 
 Frontend CI removes `run-ci-frontend` in its `changes` job.
 Backend CI removes `run-ci-backend` in the `remove-full-run-label` job, which starts when `changes` finishes and checks out no pull request code, because it holds the PostHog tests App token.
 Before the DELETE, the removal reads the PR and its label history, and it keeps the label when a newer push is the PR's head or when someone added the label in the same second as the run's event or later.
-The run of the newer push then removes it, and a label added again stays for the next push.
+The label then stays until a later run that runs the labeled suite removes it.
 A push that lands before the removal carries the label too, so each labeled suite it runs is also full.
 The run that removes the label still runs the full matrix, because every job reads labels from the event payload, not from the live PR.
 `ci-storybook.yml` reads the same payload for the same event, so when that event renders stories, it renders every story.
