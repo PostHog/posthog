@@ -17,6 +17,13 @@ DOCS_CONTENT_ROOT_STATE_KEY = "knowledge_writer_docs_content_root"
 SOURCE_CHANGE_STATE_KEY = "knowledge_writer_source_change"
 ROUTED_PAGE_KEYS_STATE_KEY = "knowledge_writer_routed_page_keys"
 DRAFT_CONTENT_STATE_KEY = "knowledge_writer_draft_content"
+PRODUCT_SLUG_STATE_KEY = "knowledge_writer_product_slug"
+FACTS_BASE_SHA_STATE_KEY = "knowledge_writer_facts_base_sha"
+FACTS_BASE_BRANCH_STATE_KEY = "knowledge_writer_facts_base_branch"
+FACTS_HEAD_BRANCH_STATE_KEY = "knowledge_writer_facts_head_branch"
+PUBLISH_STAGE_STATE_KEY = "knowledge_writer_publish_stage"
+FACTS_PULL_REQUEST_STATE_KEY = "knowledge_writer_facts_pull_request"
+STAGED_FACTS_CHANGE_STATE_KEY = "knowledge_writer_staged_facts_change"
 # Written only by the held-request intake this release removed; delete once no task state holds it.
 LEGACY_HELD_REQUESTS_STATE_KEY = "knowledge_writer_held_requests"
 SOURCE_CHANGE_FIELDS = frozenset({"source_repository", "source_commit_sha", "source_author_login"})
@@ -50,10 +57,26 @@ class DraftContent:
     unrun_enforcers: list[str] | None
 
 
+@dataclass(frozen=True, kw_only=True)
+class StagedFactsChangePointer:
+    storage_path: str
+    task_run_id: str
+    run_id: str
+    product: str
+    docs_repository: str
+    docs_pull_request_number: int
+    facts_repository: str
+    facts_branch: str
+    facts_pull_request_number: int | None = None
+    facts_head_branch: str | None = None
+    settled: bool = False
+
+
 request_json = TypeAdapter(DocsRequest)
 pull_request_json = TypeAdapter(WriterPullRequest)
 source_change_json = TypeAdapter(SourceChange)
 draft_content_json = TypeAdapter(DraftContent)
+staged_facts_pointer_json = TypeAdapter(StagedFactsChangePointer)
 
 
 def stored_request(entry: object) -> DocsRequest:

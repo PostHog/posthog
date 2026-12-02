@@ -5,6 +5,7 @@ from .feature_flags import is_writer_enabled
 
 DEFAULT_DOCS_PATHS = "contents/docs/"
 DEFAULT_DOCS_SITEMAP_URL = "https://posthog.com/sitemap/sitemap-0.xml"
+DEFAULT_FACTS_BRANCH = "main"
 
 
 @frozen
@@ -14,6 +15,8 @@ class WriterSettings:
     docs_repository: str
     source_repositories: tuple[str, ...]
     docs_paths: tuple[str, ...]
+    facts_repository: str | None = None
+    facts_branch: str = DEFAULT_FACTS_BRANCH
 
 
 @frozen
@@ -57,6 +60,11 @@ def configured_writer_team_id() -> int | None:
     return get_from_env("KNOWLEDGE_WRITER_TEAM_ID", optional=True, type_cast=int)
 
 
+def facts_branch() -> str:
+    raw = get_from_env("KNOWLEDGE_WRITER_FACTS_BRANCH", optional=True)
+    return raw.strip() if raw and raw.strip() else DEFAULT_FACTS_BRANCH
+
+
 def writer_settings() -> WriterSettings | None:
     team_id = configured_writer_team_id()
     user_id = get_from_env("KNOWLEDGE_WRITER_USER_ID", optional=True, type_cast=int)
@@ -65,10 +73,13 @@ def writer_settings() -> WriterSettings | None:
         return None
     if not is_writer_enabled(team_id):
         return None
+    facts_repository = get_from_env("KNOWLEDGE_WRITER_FACTS_REPOSITORY", optional=True)
     return WriterSettings(
         team_id=team_id,
         user_id=user_id,
         docs_repository=docs_repository,
         source_repositories=source_repositories(),
         docs_paths=docs_paths(),
+        facts_repository=facts_repository.strip() if facts_repository and facts_repository.strip() else None,
+        facts_branch=facts_branch(),
     )
