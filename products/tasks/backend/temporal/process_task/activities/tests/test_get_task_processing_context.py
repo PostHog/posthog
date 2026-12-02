@@ -1343,6 +1343,19 @@ class TestGetTaskProcessingContextActivity:
         assert result.allowed_domains == []
 
     @pytest.mark.django_db(transaction=True)
+    def test_get_task_processing_context_keeps_the_dream_to_infrastructure_egress(
+        self, activity_environment, test_task
+    ):
+        test_task.profile = "context_layer.dream"
+        test_task.save(update_fields=["profile"])
+        task_run = test_task.create_run()
+
+        input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
+        result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+
+        assert result.allowed_domains == []
+
+    @pytest.mark.django_db(transaction=True)
     @pytest.mark.parametrize(
         "configuration",
         [
