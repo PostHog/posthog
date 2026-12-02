@@ -322,27 +322,6 @@ def test_secrets_never_reach_the_output(sandbox: Sandbox, args: tuple[str, ...])
     assert not [secret for secret in _SECRETS if secret in result.stdout + result.stderr]
 
 
-@pytest.mark.parametrize("mode", ["--non-interactive", "--json"])
-def test_token_from_stdin_is_written_without_minting_or_printing_it(sandbox: Sandbox, mode: str) -> None:
-    sandbox.write(".env", f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_OLD_TOKEN}\n")
-
-    result = sandbox.run("--yes", mode, "--token-stdin", answer=f"{_NEW_TOKEN}\n")
-
-    assert result.exit_code == 0, result.output
-    assert env_file.values(sandbox.read(".env"))["SANDBOX_AI_GATEWAY_DEV_TOKEN"] == [_NEW_TOKEN]
-    assert sandbox.minted == []
-    assert not [secret for secret in _SECRETS if secret in result.stdout + result.stderr]
-
-
-def test_token_from_stdin_is_still_checked_with_the_gateway(sandbox: Sandbox) -> None:
-    sandbox.token_expires_in = timedelta(hours=1)
-
-    result = sandbox.run("--yes", "--json", "--token-stdin", answer=f"{_OLD_TOKEN}\n")
-
-    assert result.exit_code == 0, result.output
-    assert {"label": "Dev token: expires within a day", "ok": False} in json.loads(result.stdout)["checks"]
-
-
 @pytest.mark.parametrize(
     "args,terminal,message",
     [
@@ -391,6 +370,24 @@ def test_modal_keys_become_a_remaining_step_without_op_or_with_half_a_token(
     assert result.exit_code == exit_code, result.output
     assert setup.MODAL_STEP in _flat(result.stdout)
     assert "MODAL_TOKEN_SECRET" not in env_file.values(sandbox.read(".env.local"))
+
+
+def test_lent_secrets_count_as_set_and_their_file_copies_are_commented_out(sandbox: Sandbox) -> None:
+    sandbox.write(".env", f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_OLD_TOKEN}\n")
+    lent = {
+        "DEVBOX_SECRETS_LENT": "1",
+        "SANDBOX_AI_GATEWAY_DEV_TOKEN": _NEW_TOKEN,
+        "MODAL_TOKEN_ID": _MODAL_ID,
+        "MODAL_TOKEN_SECRET": _MODAL_SECRET,
+    }
+
+    plan = _build(sandbox, environ=lent)
+
+    secret_keys = {*_shared.MODAL_KEYS, _shared.TOKEN_KEY}
+    assert {(row.key, row.file, row.action) for row in plan.rows if row.key in secret_keys} == {
+        ("SANDBOX_AI_GATEWAY_DEV_TOKEN", ".env", "disable")
+    }
+    assert not {"modal", "token"} & set(plan.remaining)
 
 
 @pytest.mark.parametrize(
