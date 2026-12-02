@@ -714,6 +714,7 @@ class TestExports(APIBaseTest):
 
         assert response.status_code == expected_status, response.json()
         if expected_status == status.HTTP_201_CREATED:
+            assert expected_expiry is not None
             assert response.json()["expires_after"] == expected_expiry
             stored = ExportedAsset.objects.get(pk=response.json()["id"])
             assert stored.expires_after == datetime.fromisoformat(expected_expiry)
