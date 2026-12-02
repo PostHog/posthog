@@ -374,6 +374,35 @@ class TestNotionSourceSync(APIBaseTest):
         assert refreshed.last_refresh_error == str(error)
         assert logic.has_ready_sources(self.team.id) == (expected_status == SourceStatus.READY)
 
+    def test_refused_source_stays_out_of_search_until_notion_serves_a_sync(self) -> None:
+        self.fake.pages = [_page("p1", "Refund policy")]
+        self.fake.bodies = {"p1": "Refunds take five days."}
+        source = self._synced_source()
+        KnowledgeDocument.objects.unscoped().filter(source=source).update(safety_verdict=SafetyVerdict.SAFE)
+
+        self.fake.error = notion.NotionAuthError("refused")
+        logic.refresh_source(source_id=source.id, team_id=self.team.id)
+        self.fake.error = notion.NotionError("down")
+        after_outage = logic.refresh_source(source_id=source.id, team_id=self.team.id)
+
+        assert after_outage is not None
+        assert after_outage.status == SourceStatus.ERROR
+        assert after_outage.error_message == "refused"
+        assert not logic.has_ready_sources(self.team.id)
+
+        claimed = logic.claim_refresh_source(source_id=source.id, team_id=self.team.id)
+        logic.release_failed_source(
+            source_id=source.id, team_id=self.team.id, claim_id=claimed.processing_claim_id, discard_documents=False
+        )
+        assert not logic.has_ready_sources(self.team.id)
+
+        self.fake.error = None
+        restored = logic.refresh_source(source_id=source.id, team_id=self.team.id)
+
+        assert restored is not None
+        assert restored.status == SourceStatus.READY
+        assert logic.has_ready_sources(self.team.id)
+
     def test_refresh_after_every_page_is_unshared_removes_the_stored_pages(self) -> None:
         self.fake.pages = [_page("p1", "Refund policy")]
         self.fake.bodies = {"p1": "Refunds take five days."}

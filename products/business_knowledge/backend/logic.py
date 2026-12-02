@@ -1834,11 +1834,14 @@ def release_failed_source(*, source_id: UUID, team_id: int, claim_id: UUID | Non
         if discard_documents:
             _delete_crawl_documents(source=source, team_id=team_id)
         has_live_documents = source.documents.filter(tombstoned_at__isnull=True).exists()
-        source.status = SourceStatus.READY if has_live_documents else SourceStatus.ERROR
+        # A Notion source that left search when Notion refused its token returns only after a sync that Notion serves.
+        is_refused_notion_source = source.crawl_mode == CrawlMode.NOTION and bool(source.error_message)
+        is_searchable = has_live_documents and not is_refused_notion_source
+        source.status = SourceStatus.READY if is_searchable else SourceStatus.ERROR
         source.last_refresh_at = timezone.now()
         source.last_refresh_status = RefreshStatus.ERROR
         source.last_refresh_error = _FAILED_PROCESSING_MESSAGE
-        if source.status == SourceStatus.ERROR:
+        if source.status == SourceStatus.ERROR and not is_refused_notion_source:
             source.error_message = _FAILED_PROCESSING_MESSAGE
         source.save(
             update_fields=[
@@ -2511,26 +2514,32 @@ def _finish_notion_sync(
     refresh_status: str,
     error: str,
     is_access_refused: bool = False,
+    is_listing_read: bool = False,
 ) -> KnowledgeSource | None:
     """
     Release the claim.
 
     The source stays READY while it has a live document, so a sync that Notion could not serve keeps the old pages.
     When Notion refuses the token, the customer withdrew the access, so the source leaves READY and search skips it.
+    It returns to READY only after Notion serves a listing again, not after a sync that failed for another reason.
     """
     with transaction.atomic():
         fresh = _lock_claimed_source(source, team_id)
         has_live_document = KnowledgeDocument.objects.filter(
             team_id=team_id, source_id=source.id, tombstoned_at__isnull=True
         ).exists()
-        if has_live_document and not is_access_refused:
+        # `error_message` is empty on a READY source, so a value here means the source was out of search before this run.
+        was_out_of_search = bool(fresh.error_message)
+        if has_live_document and not is_access_refused and (is_listing_read or not was_out_of_search):
             fresh.status = SourceStatus.READY
             fresh.error_message = ""
         else:
             error = error or NOTION_NO_PAGES_MESSAGE
             refresh_status = RefreshStatus.ERROR
             fresh.status = SourceStatus.ERROR
-            fresh.error_message = error
+            # A failure that is not a refusal keeps the reason the source left search.
+            if is_access_refused or not was_out_of_search or is_listing_read:
+                fresh.error_message = error
         fresh.last_refresh_at = timezone.now()
         fresh.last_refresh_status = refresh_status
         fresh.last_refresh_error = error
@@ -2692,8 +2701,13 @@ def _sync_notion_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSo
         max_page_bytes=NOTION_MAX_PAGE_RESPONSE_BYTES,
     )
     max_pages = min(_resolve_crawl_config(source.crawl_config).max_pages, NOTION_MAX_PAGES)
+    pages: list[notion.NotionPage] = []
+    listed_page_ids: set[str] = set()
     try:
-        listed_pages = list(client.iter_pages(limit=NOTION_MAX_LISTED_PAGES + 1))
+        for page in client.iter_pages(limit=NOTION_MAX_LISTED_PAGES + 1):
+            listed_page_ids.add(page.id)
+            if len(pages) < max_pages:
+                pages.append(page)
     except notion.NotionError as exc:
         return _finish_notion_sync(
             source=source,
@@ -2709,9 +2723,7 @@ def _sync_notion_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSo
     }
     # A complete listing is the allowlist, also when it is empty: a page that is not on it is no longer shared.
     # The page cap limits what one sync reads. A shared page past the cap keeps its stored document.
-    is_listing_complete = len(listed_pages) <= NOTION_MAX_LISTED_PAGES
-    listed_page_ids = {page.id for page in listed_pages}
-    pages = listed_pages[:max_pages]
+    is_listing_complete = len(listed_page_ids) <= NOTION_MAX_LISTED_PAGES
     vanished_ids = [
         d.id
         for page_id, d in existing_by_page_id.items()
@@ -2755,6 +2767,7 @@ def _sync_notion_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSo
         refresh_status=refresh_status,
         error=error,
         is_access_refused=is_access_refused,
+        is_listing_read=True,
     )
 
 
