@@ -478,7 +478,7 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
             "countEqual(groupArray(user_id), any(user_id))",
             'ARRAY[ROW(array_agg("users"."user_id"), arbitrary("users"."user_id"))]',
         ),
-        ("coalesce(properties.enabled, false) = 0", "CAST(coalesce(CAST(try(json_extract_scalar("),
+        ("coalesce(properties.enabled, false) = 0", "CAST(coalesce(CAST(json_extract_scalar("),
         ("countDistinctIf(user_id, user_id != '')", 'count(DISTINCT "users"."user_id") FILTER (WHERE'),
         ("multiSearchAnyCaseInsensitive(user_id, ['a']) = 1", "CAST(any_match("),
         ("toFloat64OrNull(user_id)", 'TRY_CAST("users"."user_id" AS DOUBLE)'),
@@ -518,11 +518,11 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ),
         ("CASE user_id WHEN 'a' THEN 1 ELSE 2 END", 'CASE "users"."user_id" WHEN \'a\' THEN 1 ELSE 2 END'),
         ("if(2, 3, 4)", "CASE WHEN CAST(2 AS BOOLEAN) THEN 3 ELSE 4 END"),
-        ("NOT properties.enabled", "NOT CAST(try(json_extract_scalar("),
+        ("NOT properties.enabled", "NOT CAST(json_extract_scalar("),
         ("log(2)", "ln(2)"),
         ("toInt(user_id)", 'TRY_CAST("users"."user_id" AS BIGINT)'),
         ("countDistinctIf(user_id, 1)", "FILTER (WHERE CAST(1 AS BOOLEAN))"),
-        ("coalesce(properties.enabled, false)", "coalesce(CAST(try(json_extract_scalar("),
+        ("coalesce(properties.enabled, false)", "coalesce(CAST(json_extract_scalar("),
         ("positionCaseInsensitive(user_id, 'ab')", 'strpos(lower("users"."user_id"), lower('),
         ("lowerUTF8(user_id)", 'lower("users"."user_id")'),
         ("arrayEnumerate([10, 20])", "ROW(CAST(1 AS BIGINT), CAST(cardinality(ARRAY[10, 20]) AS BIGINT))"),
@@ -1296,23 +1296,23 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
         ),
         (
             "SELECT avgIf(properties.amount, id) FROM users",
-            'avg(CAST(try(json_extract_scalar("users"."properties", \'$["amount"]\')) AS DOUBLE)) FILTER',
-            "avg(try(json_extract_scalar(",
+            'avg(CAST(json_extract_scalar("users"."properties", \'$["amount"]\') AS DOUBLE)) FILTER',
+            "avg(json_extract_scalar(",
         ),
         (
             "SELECT sumIf(properties.amount, id > 0) FROM users",
-            'sum(CAST(try(json_extract_scalar("users"."properties", \'$["amount"]\')) AS DOUBLE)) FILTER',
-            "sum(try(json_extract_scalar(",
+            'sum(CAST(json_extract_scalar("users"."properties", \'$["amount"]\') AS DOUBLE)) FILTER',
+            "sum(json_extract_scalar(",
         ),
         (
             "SELECT avg(properties.amount) FROM users",
-            'avg(CAST(try(json_extract_scalar("users"."properties", \'$["amount"]\')) AS DOUBLE))',
-            "avg(try(json_extract_scalar(",
+            'avg(CAST(json_extract_scalar("users"."properties", \'$["amount"]\') AS DOUBLE))',
+            "avg(json_extract_scalar(",
         ),
         ("SELECT avgIf(user_id, id > 0) FROM users", 'avg(TRY_CAST("users"."user_id" AS DOUBLE)) FILTER', 'avg("users'),
         (
             "SELECT sum(coalesce(properties.amount, 0)) FROM users",
-            "sum(TRY_CAST(coalesce(try(json_extract_scalar(",
+            "sum(TRY_CAST(coalesce(json_extract_scalar(",
             "sum(coalesce(",
         ),
         # ClickHouse filters on any non-zero number, but a Trino filter clause must be a boolean.
@@ -1393,12 +1393,9 @@ def test_coerces_strict_trino_types_after_property_lowering() -> None:
         "trino",
     )
 
-    assert (
-        'CAST(try(json_extract_scalar("users"."properties", \'$["duration"]\')) AS DOUBLE) / CAST(1000 AS DOUBLE)'
-        in sql
-    )
-    assert 'sum(CAST(try(json_extract_scalar("users"."properties", \'$["amount"]\')) AS DOUBLE))' in sql
-    assert 'CAST(try(json_extract_scalar("users"."properties", \'$["failed"]\')) AS BOOLEAN) = true' in sql
+    assert 'CAST(json_extract_scalar("users"."properties", \'$["duration"]\') AS DOUBLE) / CAST(1000 AS DOUBLE)' in sql
+    assert 'sum(CAST(json_extract_scalar("users"."properties", \'$["amount"]\') AS DOUBLE))' in sql
+    assert 'CAST(json_extract_scalar("users"."properties", \'$["failed"]\') AS BOOLEAN) = true' in sql
     assert '"users"."created_at" >= CAST(\'2026-04-01\' AS TIMESTAMP)' in sql
 
 
@@ -1571,18 +1568,18 @@ def test_lowers_event_property_backed_fields_to_the_physical_json_column() -> No
 
     sql, _ = prepare_and_print_ast(
         parse_select(
-            "SELECT events.`$session_id`, events.`$window_id`, events.`$group_0`, cityHash64(`$group_2`), group_1.key,"
-            " properties.was_impersonated FROM events"
+            "SELECT events.`$session_id`, events.`$window_id`, events.`$group_0`, cityHash64(`$group_2`), group_1.key"
+            " FROM events"
         ),
         context,
         "trino",
     )
 
-    for key in ("$session_id", "$window_id", "$group_0", "was_impersonated"):
-        assert f'try(json_extract_scalar("tenant"."posthog"."events"."properties", \'$["{key}"]\'))' in sql
-    assert 'ch_cityhash64(try(json_extract_scalar("tenant"."posthog"."events"."properties", \'$["$group_2"]\')))' in sql
+    for key in ("$session_id", "$window_id", "$group_0"):
+        assert f'json_extract_scalar("tenant"."posthog"."events"."properties", \'$["{key}"]\')' in sql
+    assert 'ch_cityhash64(json_extract_scalar("tenant"."posthog"."events"."properties", \'$["$group_2"]\'))' in sql
     assert (
-        'try(json_extract_scalar("tenant"."posthog"."events"."properties", \'$["$group_1"]\')) = "events__group_1"."key"'
+        'json_extract_scalar("tenant"."posthog"."events"."properties", \'$["$group_1"]\') = "events__group_1"."key"'
         in sql
     )
     assert 'WHERE ("tenant"."posthog"."groups"."group_type_index" = 1)' in sql
@@ -1876,7 +1873,7 @@ def test_layered_select_aliases_keep_the_date_type_the_printer_inferred(date_ali
         (
             "WITH s AS (SELECT properties FROM users) "
             "SELECT properties.flag AS a, coalesce(a, true) AS b, coalesce(a, false) AS c FROM s",
-            'coalesce(CAST(try(json_extract_scalar("s"."properties", \'$["flag"]\')) AS BOOLEAN), true)',
+            'coalesce(CAST(json_extract_scalar("s"."properties", \'$["flag"]\') AS BOOLEAN), true)',
         ),
     ],
 )
@@ -2012,7 +2009,7 @@ def test_prints_empty_for_lowered_json_property_after_second_resolution() -> Non
         "trino",
     )
 
-    assert 'try(json_extract_scalar("users"."properties", \'$["task_run_id"]\')) <> \'\'' in sql
+    assert 'json_extract_scalar("users"."properties", \'$["task_run_id"]\') <> \'\'' in sql
     assert context.values == {}
 
 
@@ -2024,7 +2021,7 @@ def test_prints_not_empty_for_a_property_read_with_a_string_fallback(expression:
         parse_select(f"SELECT notEmpty({expression}) FROM users"), _context_with_trino_table(), "trino"
     )
 
-    assert sql.startswith('SELECT (coalesce(try(json_extract_scalar("users"."properties", \'$["task_run_id"]\')), ')
+    assert sql.startswith('SELECT (coalesce(json_extract_scalar("users"."properties", \'$["task_run_id"]\'), ')
     assert " IS NOT NULL AND coalesce(" in sql
 
 

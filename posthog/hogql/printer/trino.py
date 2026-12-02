@@ -5602,7 +5602,7 @@ class TrinoPrinter(PostgresPrinter):
                 "TRINO_JSON_PROPERTY_NOT_LOWERED",
                 "Nested JSON property access must be lowered before Trino printing.",
             )
-        return f"try(json_extract_scalar({unsafe_field}, {unsafe_args[0]}))"
+        return f"json_extract_scalar({unsafe_field}, {unsafe_args[0]})"
 
     def _json_property_args(self, chain: Iterable[str | int]) -> list[str]:
         return [self._json_path(chain)]
