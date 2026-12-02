@@ -16,7 +16,7 @@ import click
 from hogli.manifest import REPO_ROOT
 
 from hogli_commands import env_file
-from hogli_commands.devbox import coder
+from hogli_commands.devbox import coder, secrets_lend
 from hogli_commands.tasks import _shared
 from hogli_commands.tasks._shared import ENV, ENV_LOCAL, TOKEN_KEY
 
@@ -38,6 +38,9 @@ PROBE_AUTHORIZATION = "Bearer hogli-tasks-funnel-probe"
 TAILSCALE_STEP = "Tailscale: install, join the PostHog tailnet, enable Funnel"
 SETUP_STEP = "Funnel URLs not set: hogli tasks:setup"
 GATE_STEP = "Gate on 8011 not answering: hogli up -d (on the devbox with --devbox)"
+MODAL_STEP = "No Modal token on the laptop: hogli tasks:setup"
+LENT_RESTART_COMMAND = "hogli stop && devbox-secrets run -- hogli up -d"
+LEND_HOURS = 12
 SSH_STEP = "No ssh to the devbox: hogli devbox:setup"
 
 Ownership = Literal["free", "ours", "stale", "same", "foreign"]
@@ -134,7 +137,7 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
             _save_state(State(devbox=devbox, forward_pid=forward_pid, funnels=owned))
     _shared.print_done(f"Funnel up: https://{dns}")
 
-    remaining = _laptop_env_steps(dns) if devbox is None else _sync_devbox(devbox, dns, non_interactive)
+    remaining = _laptop_env_steps(dns) if devbox is None else _sync_devbox(devbox_target, devbox, dns, non_interactive)
     if not _probe(_checks_for("gate", targets[API_PUBLIC_PORT])[0]).ok:
         remaining["gate"] = GATE_STEP
     if remaining:
@@ -341,7 +344,7 @@ def _print_up_plan(dns: str, devbox: str | None, funnels: list[Funnel], forward_
         note = " (not ours)" if funnel.ownership == "same" else ""
         _print_action(action, f"Funnel on port {funnel.port} -> {funnel.target}{note}")
     if devbox is not None:
-        _print_action("sync", f"dev token and Funnel URLs to {devbox}")
+        _print_action("sync", f"lend tokens, set Funnel URLs on {devbox}")
 
 
 def _print_action(action: str, text: str) -> None:
@@ -416,20 +419,26 @@ def _laptop_env_steps(dns: str) -> dict[str, str]:
     return {"setup": SETUP_STEP}
 
 
-def _sync_devbox(devbox: str, dns: str, non_interactive: bool) -> dict[str, str]:
+def _sync_devbox(target: str, devbox: str, dns: str, non_interactive: bool) -> dict[str, str]:
     if not coder.coder_ssh_alias_configured(devbox):
         return {"ssh": SSH_STEP}
     token, remaining = _ensure_local_token(Path(REPO_ROOT), non_interactive)
     if token is None:
         return remaining
-    setup = ["tasks:setup", "--yes", "--json", "--token-stdin", "--funnel-host", dns]
+    modal = _laptop_modal(Path(REPO_ROOT))
+    if modal is None:
+        return {"modal": MODAL_STEP}
+    references = [secrets_lend.SecretReference(key, value) for key, value in modal.items() if value.startswith("op://")]
+    values = {key: value for key, value in modal.items() if not value.startswith("op://")}
+    names = secrets_lend.lend(target, devbox, references, {**values, TOKEN_KEY: token}, hours=LEND_HOURS)
+    _shared.print_done(f"Lent {', '.join(names)} to {devbox} for {LEND_HOURS}h")
+    setup = ["tasks:setup", "--yes", "--json", "--funnel-host", dns]
     _shared.echo(f"Running tasks:setup on {devbox}")
     try:
         completed = coder.run_in_workspace(
             devbox,
-            coder.remote_hogli(setup),
+            coder.remote_hogli(setup, runner=secrets_lend.LENT_RUNNER),
             timeout=REMOTE_SETUP_TIMEOUT_SECONDS,
-            input=f"{token}\n",
             env={**os.environ, "CODER_SSH_WAIT": "no"},
         )
     except subprocess.TimeoutExpired:
@@ -441,9 +450,16 @@ def _sync_devbox(devbox: str, dns: str, non_interactive: bool) -> dict[str, str]
         _shared.print_done(f"Updated {write['file']} on {devbox}")
     for item in report.get("remaining", []):
         remaining[f"devbox:{item['topic']}"] = f"On {devbox}: {item['step']}"
-    if report.get("restart"):
-        remaining["devbox:restart"] = f"On {devbox}: re-activate flox, then {report['restart']}"
+    _shared.echo(f"Next, on {devbox}: re-activate flox, then {LENT_RESTART_COMMAND}")
     return remaining
+
+
+def _laptop_modal(root: Path) -> dict[str, str] | None:
+    parsed = _shared.parsed_env(_shared.read_env(root))
+    modal = {key: _shared.effective(parsed, key) or os.environ.get(key) for key in _shared.MODAL_KEYS}
+    if not all(modal.values()):
+        return None
+    return {key: value for key, value in modal.items() if value}
 
 
 def _ensure_local_token(root: Path, non_interactive: bool) -> tuple[str | None, dict[str, str]]:

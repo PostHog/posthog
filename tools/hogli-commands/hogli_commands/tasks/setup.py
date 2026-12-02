@@ -43,7 +43,6 @@ from hogli_commands.tasks._shared import (
     routes_product,
     token_refresh_reason,
     token_step,
-    writable_token,
     write_env,
 )
 
@@ -51,6 +50,8 @@ ENV_EXAMPLE = ".env.example"
 JWT_KEY = "SANDBOX_JWT_PRIVATE_KEY"
 
 SECRET_KEYS = frozenset({*MODAL_KEYS, TOKEN_KEY})
+LENT_MARKER = "DEVBOX_SECRETS_LENT"
+LENT_REASON = "lent, keep off disk"
 MODAL_REASON = "shared dev token"
 ALL_PRODUCTS_REASON = "all products (DEBUG)"
 OP_MARKER = "op://"
@@ -114,6 +115,7 @@ class Plan:
     remaining: Mapping[str, str]
     funnel_dns: str | None
     verified_token: str | None
+    lent: Mapping[str, str]
 
     @property
     def changes(self) -> tuple[Row, ...]:
@@ -173,11 +175,6 @@ def _validate_products(_context: click.Context, _param: click.Parameter, value: 
 )
 @click.option("--refresh-token", is_flag=True, help="Mint a new dev token.")
 @click.option(
-    "--token-stdin",
-    is_flag=True,
-    help="Read dev token from stdin.",
-)
-@click.option(
     "--funnel-host",
     callback=_validate_funnel_host,
     help="Funnel host on another machine.",
@@ -200,15 +197,11 @@ def tasks_setup(
     force: bool,
     non_interactive: bool,
     refresh_token: bool,
-    token_stdin: bool,
     funnel_host: str | None,
     products: str | None,
     verbose: bool,
     as_json: bool,
 ) -> None:
-    if token_stdin and refresh_token:
-        raise click.UsageError("Use --token-stdin or --refresh-token, not both")
-    supplied_token = _read_supplied_token() if token_stdin else None
     root = Path(REPO_ROOT)
     texts = read_env(root)
     unattended = non_interactive or as_json
@@ -221,7 +214,6 @@ def tasks_setup(
         unattended,
         products=products,
         op_ready=shutil.which("op") is not None and (dry_run or _op_has_account()),
-        supplied_token=supplied_token,
     )
     if not as_json:
         _print_plan(plan, verbose=verbose)
@@ -243,7 +235,7 @@ def tasks_setup(
         writes = write_env(root, texts, assign, disable, on_write=_ignore_write if as_json else print_write)
 
     final = parsed_env(read_env(root))
-    checks = _checks(final, plan.funnel_dns, plan.verified_token)
+    checks = _checks(final, plan.funnel_dns, plan.verified_token, plan.lent)
     for check in checks:
         if check.step is not None:
             remaining.setdefault(check.topic, check.step)
@@ -256,15 +248,6 @@ def _terminal() -> bool:
     return sys.stdin.isatty()
 
 
-def _read_supplied_token() -> str:
-    if _terminal():
-        raise click.UsageError("--token-stdin needs a pipe")
-    token = sys.stdin.readline().strip()
-    if not writable_token(token):
-        raise click.UsageError("--token-stdin expects a phe_ token")
-    return token
-
-
 def build_plan(
     texts: Mapping[str, str],
     example: str,
@@ -272,19 +255,20 @@ def build_plan(
     funnel_host: str | None,
     refresh_token: bool,
     non_interactive: bool,
-    supplied_token: str | None = None,
     products: str | None = None,
     op_ready: bool = True,
 ) -> Plan:
     parsed = parsed_env(texts)
     current = {key: effective(parsed, key) for key in (*MODAL_KEYS, TOKEN_KEY, "SANDBOX_AI_GATEWAY_PRODUCTS")}
     remaining: dict[str, str] = {}
+    lent = _lent(environ)
 
     desired: dict[str, Desired] = {"SANDBOX_PROVIDER": Desired(PROVIDER, "like production")}
-    desired.update(_modal_desired(current, remaining, op_ready))
+    if not all(key in lent for key in MODAL_KEYS):
+        desired.update(_modal_desired(current, remaining, op_ready))
     desired["SANDBOX_AI_GATEWAY_URL"] = Desired(GATEWAY_URL, "AI gateway")
     desired["SANDBOX_AI_GATEWAY_PRODUCTS"] = _products_desired(current["SANDBOX_AI_GATEWAY_PRODUCTS"], products)
-    token = _token_desired(current[TOKEN_KEY], refresh_token, non_interactive, remaining, supplied_token)
+    token = None if TOKEN_KEY in lent else _token_desired(current[TOKEN_KEY], refresh_token, non_interactive, remaining)
     if token is not None:
         desired[TOKEN_KEY] = token
 
@@ -307,10 +291,16 @@ def build_plan(
     for row in unsafe:
         remaining[f"unsafe:{row.key}"] = f"Set {row.key} in {row.file} by hand"
     rows = [row for row in rows if row not in unsafe]
-    rows.extend(_disable_rows(parsed, set(desired)))
+    rows.extend(_disable_rows(parsed, lent, set(desired)))
     remaining.update(_shell_overrides(parsed, environ, desired))
-    verified_token = token.value if token is not None and supplied_token is None and "token" not in remaining else None
-    return Plan(rows=tuple(rows), remaining=remaining, funnel_dns=funnel_dns, verified_token=verified_token)
+    verified_token = token.value if token is not None and "token" not in remaining else None
+    return Plan(rows=tuple(rows), remaining=remaining, funnel_dns=funnel_dns, verified_token=verified_token, lent=lent)
+
+
+def _lent(environ: Mapping[str, str]) -> dict[str, str]:
+    if environ.get(LENT_MARKER) != "1":
+        return {}
+    return {key: environ[key] for key in SECRET_KEYS if environ.get(key)}
 
 
 def _rows(parsed: Mapping[str, Mapping[str, list[str]]], key: str, want: Desired, defaults: list[str]) -> list[Row]:
@@ -357,11 +347,17 @@ def _shell_overrides(
     return {f"shell:{key}": (f"{key} is set only in your shell: re-activate flox or unset it") for key in stale}
 
 
-def _disable_rows(parsed: Mapping[str, Mapping[str, list[str]]], managed: set[str]) -> list[Row]:
+def _disable_rows(
+    parsed: Mapping[str, Mapping[str, list[str]]], lent: Mapping[str, str], managed: set[str]
+) -> list[Row]:
     rows: list[Row] = []
     for file in (ENV, ENV_LOCAL):
+        for key in sorted(lent):
+            values = [value for value in parsed[file].get(key, []) if value]
+            if values:
+                rows.append(Row(key, file, values[-1], None, "disable", LENT_REASON))
         for key, values in parsed[file].items():
-            reason = _stale_reason(key, values, managed)
+            reason = _stale_reason(key, values, managed | set(lent))
             if reason is not None:
                 rows.append(Row(key, file, _origin(values[-1]), None, "disable", reason))
     return rows
@@ -471,11 +467,8 @@ def _token_desired(
     refresh_token: bool,
     non_interactive: bool,
     remaining: dict[str, str],
-    supplied: str | None,
 ) -> Desired | None:
     replaceable = not current or current.startswith("phe_")
-    if supplied is not None:
-        return Desired(supplied, "from stdin", overwrite_ok=replaceable)
     problem = token_refresh_reason(current, refresh_token)
     if problem is None:
         return Desired(current, "live")
@@ -586,13 +579,16 @@ def _edits(changes: tuple[Row, ...]) -> tuple[dict[str, dict[str, str]], dict[st
 
 
 def _checks(
-    final: Mapping[str, Mapping[str, list[str]]], funnel_dns: str | None, verified_token: str | None
+    final: Mapping[str, Mapping[str, list[str]]],
+    funnel_dns: str | None,
+    verified_token: str | None,
+    lent: Mapping[str, str],
 ) -> tuple[Check, ...]:
-    modal_ok = all(effective(final, key) for key in MODAL_KEYS) or (
+    modal_ok =  all(lent.get(key) or effective(final, key) for key in MODAL_KEYS) or (
         not any(effective(final, key) for key in MODAL_KEYS)
         and _shared.modal_toml_token(_shared.MODAL_TOML_PATH) is not None
     )
-    token = effective(final, TOKEN_KEY)
+    token = lent.get(TOKEN_KEY) or effective(final, TOKEN_KEY)
     token_problem = None if token is not None and token == verified_token else token_refresh_reason(token, False)
     token_label = "Dev token live" if not token_problem else f"Dev token: {token_problem}"
     funnel_label = f"Funnel host {funnel_dns}" if funnel_dns else "Tailscale connected"
