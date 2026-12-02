@@ -4482,6 +4482,8 @@ export namespace Schemas {
       readonly message_count: number;
       /** Participants included in the email thread. */
       readonly participants: readonly AccountEmailThreadParticipant[];
+      /** Participants who sent at least one captured message in the thread. */
+      readonly senders: readonly AccountEmailThreadParticipant[];
     }
 
     export interface AccountEmailThreadAddress {
@@ -4512,6 +4514,18 @@ export namespace Schemas {
       /** Plain-text email content. */
       readonly content: string;
     }
+
+    /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
+
+
+    export const UserTypeEnum = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
 
     /**
      * * `engineering` - Engineering
@@ -4559,6 +4573,11 @@ export namespace Schemas {
          * @nullable
          */
       distinct_id?: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -14575,6 +14594,185 @@ export namespace Schemas {
       identifier: string;
       /** Optional message category key. If omitted, the recipient is opted out of all marketing messages. */
       category_key?: string;
+    }
+
+    /**
+     * * `link` - Link
+     * * `section` - Section
+     */
+    export type PlaceItemKindEnum = typeof PlaceItemKindEnum[keyof typeof PlaceItemKindEnum];
+
+
+    export const PlaceItemKindEnum = {
+      Link: 'link',
+      Section: 'section',
+    } as const;
+
+    /**
+     * * `home` - Home
+     * * `chats` - Chats
+     * * `analytics` - Analytics
+     * * `people` - People
+     * * `release` - Release
+     * * `monitor` - Monitor
+     * * `automate` - Automate
+     * * `data` - Data
+     * * `star` - Star
+     * * `bolt` - Bolt
+     * * `bug` - Bug
+     * * `flask` - Flask
+     * * `rocket` - Rocket
+     * * `heart` - Heart
+     * * `target` - Target
+     * * `book` - Book
+     * * `globe` - Globe
+     * * `letter` - Letter
+     * * `sparkles` - Sparkles
+     * * `folder` - Folder
+     * * `bell` - Bell
+     * * `code` - Code
+     * * `shield` - Shield
+     * * `stack` - Stack
+     * * `dashboard` - Dashboard
+     * * `list` - List
+     * * `graph` - Graph
+     * * `pulse` - Pulse
+     * * `bulb` - Light bulb
+     * * `calendar` - Calendar
+     * * `cake` - Cake
+     * * `megaphone` - Megaphone
+     * * `wrench` - Wrench
+     * * `testtube` - Test tube
+     * * `notebook` - Notebook
+     * * `piggy` - Piggy bank
+     * * `coffee` - Coffee
+     * * `puzzle` - Puzzle
+     * * `lock` - Lock
+     * * `headset` - Headset
+     */
+    export type PlaceIconEnum = typeof PlaceIconEnum[keyof typeof PlaceIconEnum];
+
+
+    export const PlaceIconEnum = {
+      Home: 'home',
+      Chats: 'chats',
+      Analytics: 'analytics',
+      People: 'people',
+      Release: 'release',
+      Monitor: 'monitor',
+      Automate: 'automate',
+      Data: 'data',
+      Star: 'star',
+      Bolt: 'bolt',
+      Bug: 'bug',
+      Flask: 'flask',
+      Rocket: 'rocket',
+      Heart: 'heart',
+      Target: 'target',
+      Book: 'book',
+      Globe: 'globe',
+      Letter: 'letter',
+      Sparkles: 'sparkles',
+      Folder: 'folder',
+      Bell: 'bell',
+      Code: 'code',
+      Shield: 'shield',
+      Stack: 'stack',
+      Dashboard: 'dashboard',
+      List: 'list',
+      Graph: 'graph',
+      Pulse: 'pulse',
+      Bulb: 'bulb',
+      Calendar: 'calendar',
+      Cake: 'cake',
+      Megaphone: 'megaphone',
+      Wrench: 'wrench',
+      Testtube: 'testtube',
+      Notebook: 'notebook',
+      Piggy: 'piggy',
+      Coffee: 'coffee',
+      Puzzle: 'puzzle',
+      Lock: 'lock',
+      Headset: 'headset',
+    } as const;
+
+    export interface PlaceItemDraft {
+      /** link: a row that opens a page. section: a heading that groups the links after it.
+       *
+       * * `link` - Link
+       * * `section` - Section */
+      kind: PlaceItemKindEnum;
+      /**
+         * Name of the page or the section.
+         * @maxLength 120
+         */
+      label: string;
+      /**
+         * Required for a link. Path of the page inside PostHog, starting with /, such as /insights or /dashboard/12. Leave out the /project/<id> prefix. Links to other sites are rejected.
+         * @maxLength 2000
+         * @nullable
+         */
+      href?: string | null;
+      /**
+         * Record type when the link opens one record, such as insight, dashboard, feature_flag or cohort. Leave out for a product page.
+         * @maxLength 100
+         * @nullable
+         */
+      type?: string | null;
+      /** Icon key. Leave out to show the icon of the product the link points to.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum | null;
+    }
+
+    export interface AddPlaceItems {
+      /** Links and section headings to add, in order. A section groups the links after it. */
+      items: PlaceItemDraft[];
+      /**
+         * Index in the place's item list where the new items go. Leave out to add them last.
+         * @minimum 0
+         * @nullable
+         */
+      position?: number | null;
     }
 
     export type AddSnapshotsInputBaselineHashes = {[key: string]: string};
@@ -27309,7 +27507,7 @@ export namespace Schemas {
       inline_queries_enabled: boolean;
       /** True when the draft enables requests to the canvas's authoring agent and the current head does not. */
       agent_requests_enabled: boolean;
-      /** Network origins the draft newly declares it may reach. */
+      /** Network origins the draft newly declares. Declared origins are listed but not granted. */
       network_origins_added: string[];
       /** State scopes (user, shared) the draft newly declares for ph.state. */
       state_scopes_added: string[];
@@ -35254,6 +35452,105 @@ export namespace Schemas {
       id: string;
     }
 
+    export interface PlaceLinkTarget {
+      /**
+         * Path of the page inside PostHog, starting with /, such as /insights or /dashboard/12. Leave out the /project/<id> prefix. Links to other sites are rejected.
+         * @maxLength 2000
+         */
+      href: string;
+      /**
+         * Name of the page.
+         * @maxLength 200
+         */
+      label: string;
+      /**
+         * Record type, if any.
+         * @maxLength 100
+         * @nullable
+         */
+      type?: string | null;
+      /**
+         * Product icon the tile shows. Set by the app.
+         * @maxLength 100
+         * @nullable
+         */
+      icon_type?: string | null;
+      /**
+         * Colors of the product icon. Set by the app.
+         * @maxItems 2
+         * @nullable
+         * @items.maxLength 200
+         */
+      icon_color?: string[] | null;
+    }
+
+    export interface CreatePlace {
+      /**
+         * Name under the tile on the rail.
+         * @maxLength 120
+         */
+      name: string;
+      /** Icon of the tile. Defaults to star, or to the page's icon for a link tile.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum | null;
+      /** Links and section headings to fill the place with, in order. A section groups the links after it. */
+      items?: PlaceItemDraft[];
+      /** Makes a link tile instead of a place: the tile opens this page with no sidebar, and items are ignored. */
+      link?: PlaceLinkTarget | null;
+      /**
+         * Index on the rail, 0 for the top. Leave out to add it last.
+         * @minimum 0
+         * @nullable
+         */
+      position?: number | null;
+      /** Whether the sidebar shows pinned pages. */
+      show_pinned?: boolean;
+      /** Whether the sidebar shows recent pages. */
+      show_recents?: boolean;
+      /** Whether Pinned and Recents list pages from every product. */
+      all_products?: boolean;
+    }
+
     export interface CreateRepoInput {
       repo_full_name: string;
       /** @nullable */
@@ -36191,6 +36488,11 @@ export namespace Schemas {
          * @maxLength 400
          */
       name: string;
+      /**
+         * Snake-cased name, set once on create and kept on rename. SQL queries reference the property by it. Null only for properties created before keys existed and not yet backfilled.
+         * @nullable
+         */
+      readonly key: string | null;
       /**
          * Optional description of what the property represents.
          * @nullable
@@ -40417,10 +40719,10 @@ export namespace Schemas {
       use_as_profile: boolean;
     }
 
-    export type Type = typeof Type[keyof typeof Type];
+    export type UserTypeEnumApi = typeof UserTypeEnumApi[keyof typeof UserTypeEnumApi];
 
 
-    export const Type = {
+    export const UserTypeEnumApi = {
       Human: 'human',
       ServiceAccount: 'service_account',
     } as const;
@@ -40434,7 +40736,7 @@ export namespace Schemas {
       is_email_verified?: unknown;
       last_name?: string | null;
       role_at_organization?: string | null;
-      type?: Type | null;
+      type?: UserTypeEnumApi | null;
       uuid: string;
     }
 
@@ -78108,6 +78410,8 @@ export namespace Schemas {
      * * `recording` - Session recording
      * * `subscription` - Subscription
      * * `alert` - Alert
+     * * `mcp_shared_connection` - Shared MCP connection
+     * * `mcp_agent_grant` - MCP connection shared with an agent
      */
     export type MemberOffboardingResourceKindEnum = typeof MemberOffboardingResourceKindEnum[keyof typeof MemberOffboardingResourceKindEnum];
 
@@ -78119,6 +78423,8 @@ export namespace Schemas {
       Recording: 'recording',
       Subscription: 'subscription',
       Alert: 'alert',
+      McpSharedConnection: 'mcp_shared_connection',
+      McpAgentGrant: 'mcp_agent_grant',
     } as const;
 
     export interface MemberOffboardingResource {
@@ -78126,14 +78432,16 @@ export namespace Schemas {
       id: string;
       /** Identifier accepted by the resource’s own API. */
       resource_id: string;
-      /** The kind of public object or automated delivery.
+      /** The kind of public object, automated delivery, or MCP connection others rely on.
        *
        * * `dashboard` - Dashboard
        * * `insight` - Insight
        * * `notebook` - Notebook
        * * `recording` - Session recording
        * * `subscription` - Subscription
-       * * `alert` - Alert */
+       * * `alert` - Alert
+       * * `mcp_shared_connection` - Shared MCP connection
+       * * `mcp_agent_grant` - MCP connection shared with an agent */
       kind: MemberOffboardingResourceKindEnum;
       /** The resource's display name. */
       name: string;
@@ -78156,6 +78464,21 @@ export namespace Schemas {
          * @nullable
          */
       destination?: string | null;
+      /**
+         * Name of the agent that uses this MCP connection. Set only for MCP agent grants.
+         * @nullable
+         */
+      agent_name?: string | null;
+      /**
+         * URL of the MCP server. Set only for MCP connections.
+         * @nullable
+         */
+      server_url?: string | null;
+      /**
+         * Brand domain for the MCP server's logo. Empty for custom servers. Set only for MCP connections.
+         * @nullable
+         */
+      icon_domain?: string | null;
       /** Whether all active public links require a password. */
       password_protected: boolean;
       /**
@@ -78352,6 +78675,25 @@ export namespace Schemas {
     export interface MemberProjectAccessResponse {
       /** One entry per visible organization member. */
       results: MemberProjectAccess[];
+    }
+
+    export interface MemberScopedApiKey {
+      /** The key's label. */
+      name: string;
+      /**
+         * When the key was last used. Null when it has never been used.
+         * @nullable
+         */
+      last_used_at: string | null;
+    }
+
+    export interface MemberScopedApiKeys {
+      /** Whether the member has personal API keys that can reach this organization. */
+      has_keys: boolean;
+      /** Whether any of those keys was used in the last 7 days. */
+      has_keys_active_last_week: boolean;
+      /** The member's personal API keys that are scoped to this organization, one of its projects, or everything. */
+      keys: MemberScopedApiKey[];
     }
 
     export interface MergeReleases {
@@ -80243,6 +80585,22 @@ export namespace Schemas {
       scouts: MonthlyScoutUsage[];
       /** Server-provided denomination for converting recorded credits to USD. This summary is not an invoice. */
       pricing: UsagePricing;
+    }
+
+    export interface MovePlaceItem {
+      /**
+         * Id of the place to move the item to. Leave out to reorder it inside its place.
+         * @nullable
+         */
+      to_place_id?: string | null;
+      /**
+         * Index in the target place's item list. Leave out to put it last.
+         * @minimum 0
+         * @nullable
+         */
+      position?: number | null;
+      /** Keep the item in its place and add a copy to the target. */
+      copy?: boolean;
     }
 
     export interface MoveTileTile {
@@ -86899,6 +87257,42 @@ export namespace Schemas {
       start_on_launch?: boolean;
     }
 
+    export type ScannerStatusEnum = typeof ScannerStatusEnum[keyof typeof ScannerStatusEnum];
+
+
+    export const ScannerStatusEnum = {
+      Off: 'off',
+      NoSampling: 'no_sampling',
+      ReplayOff: 'replay_off',
+      NoRecordings: 'no_recordings',
+      LimitReached: 'limit_reached',
+      QuotaExhausted: 'quota_exhausted',
+      FilterError: 'filter_error',
+      Paused: 'paused',
+      Starting: 'starting',
+      Delayed: 'delayed',
+      NoMatches: 'no_matches',
+      Throttled: 'throttled',
+      Running: 'running',
+    } as const;
+
+    export type ScannerStatusReasonEnum = typeof ScannerStatusReasonEnum[keyof typeof ScannerStatusReasonEnum];
+
+
+    export const ScannerStatusReasonEnum = {
+      Manual: 'manual',
+      FreeCreditsUsed: 'free_credits_used',
+      NoAiConsent: 'no_ai_consent',
+      CreatorLostAccess: 'creator_lost_access',
+      ExperimentDeleted: 'experiment_deleted',
+      CreditLimit: 'credit_limit',
+      ExperimentNotRunning: 'experiment_not_running',
+      FilterError: 'filter_error',
+      NoPrincipal: 'no_principal',
+      NeverMatched: 'never_matched',
+      NoMatchesSinceChange: 'no_matches_since_change',
+    } as const;
+
     /**
      * * `manual` - Turned off by a person
      * * `free_credits_used` - Free credits used
@@ -87046,6 +87440,10 @@ export namespace Schemas {
          * @nullable
          */
       readonly sweep_interval_minutes: number | null;
+      /** What the scanner is doing now. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, so nothing is scanned. `replay_off`: session replay is off for the project. `no_recordings`: the project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. `quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day or more after its last edit, sweeps since that edit found nothing to observe, see `status_reason`. `throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. Only callers who can read session recordings get `replay_off`, `no_recordings` or `no_matches`. */
+      readonly status: ScannerStatusEnum;
+      /** Why the scanner has its `status`, or null when no reason applies. For `off`: the same values as `disabled_reason`, null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an observation, otherwise `no_matches_since_change`. */
+      readonly status_reason: ScannerStatusReasonEnum | null;
       /**
          * Dashboard created for this scanner with the create_dashboard action. Null when none was created or the user deleted it.
          * @nullable
@@ -89092,7 +89490,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly dismissal_note: string | null;
-      /** Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or agent dismissed it, it was merged into another report, or its pull request closed without merging; dismissal_reason says which when one was given. `safety_judge`: the safety judge marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. `system`: suppressed by the pipeline for another reason. Every value except `dismissed` is a verdict nobody has reviewed, listed by the `held_back` inbox view. */
+      /** Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or agent dismissed it, it was merged into another report, its pull request closed without merging, or PostHog closed it for inactivity; dismissal_reason says which when one was given. `safety_judge`: the safety judge marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. `system`: suppressed by the pipeline for another reason. Every value except `dismissed` is a verdict nobody has reviewed, listed by the `held_back` inbox view. */
       readonly suppression_source: SignalReportSuppressionSourceEnum | null;
       /**
          * The judge's explanation when suppression_source is `safety_judge` or `not_actionable`. Null otherwise, or when the judge gave none.
@@ -91881,6 +92279,11 @@ export namespace Schemas {
       readonly uuid: string;
       /** @nullable */
       readonly distinct_id: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -95186,6 +95589,11 @@ export namespace Schemas {
          * @maxLength 400
          */
       name?: string;
+      /**
+         * Snake-cased name, set once on create and kept on rename. SQL queries reference the property by it. Null only for properties created before keys existed and not yet backfilled.
+         * @nullable
+         */
+      readonly key?: string | null;
       /**
          * Optional description of what the property represents.
          * @nullable
@@ -101650,6 +102058,10 @@ export namespace Schemas {
          * @nullable
          */
       readonly sweep_interval_minutes?: number | null;
+      /** What the scanner is doing now. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, so nothing is scanned. `replay_off`: session replay is off for the project. `no_recordings`: the project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. `quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day or more after its last edit, sweeps since that edit found nothing to observe, see `status_reason`. `throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. Only callers who can read session recordings get `replay_off`, `no_recordings` or `no_matches`. */
+      readonly status?: ScannerStatusEnum;
+      /** Why the scanner has its `status`, or null when no reason applies. For `off`: the same values as `disabled_reason`, null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an observation, otherwise `no_matches_since_change`. */
+      readonly status_reason?: ScannerStatusReasonEnum | null;
       /**
          * Dashboard created for this scanner with the create_dashboard action. Null when none was created or the user deleted it.
          * @nullable
@@ -102183,6 +102595,29 @@ export namespace Schemas {
       description?: string | null;
       /** Whether the scorer is archived. */
       archived?: boolean;
+    }
+
+    export interface PatchedServiceAccountAPIKeyWrite {
+      /**
+         * Name given to the API key.
+         * @maxLength 40
+         */
+      label?: string;
+      /**
+         * What the key is used for.
+         * @maxLength 1000
+         * @nullable
+         */
+      description?: string | null;
+      /** API scopes granted to the key. Use '*' for all scopes. */
+      scopes?: string[];
+      /** Project IDs to restrict the key to within this organization. Empty means all projects the account can access. */
+      scoped_teams?: number[];
+      /**
+         * When the key stops working. Null means the key never expires.
+         * @nullable
+         */
+      expires_at?: string | null;
     }
 
     export interface PatchedServiceAccountWrite {
@@ -104568,6 +105003,120 @@ export namespace Schemas {
       disabled?: boolean;
     }
 
+    export interface PatchedUpdatePlace {
+      /**
+         * New name under the tile.
+         * @maxLength 120
+         */
+      name?: string;
+      /** New icon of the tile.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum;
+      /** Whether the sidebar shows pinned pages. */
+      show_pinned?: boolean;
+      /** Whether the sidebar shows recent pages. */
+      show_recents?: boolean;
+      /** Whether Pinned and Recents list pages from every product. */
+      all_products?: boolean;
+      /**
+         * New index on the rail, 0 for the top.
+         * @minimum 0
+         * @nullable
+         */
+      position?: number | null;
+    }
+
+    export interface PatchedUpdatePlaceItem {
+      /**
+         * New name. For a link, the name shown in this place; for a section, its heading.
+         * @maxLength 120
+         */
+      label?: string;
+      /** New icon of a link. Null shows the page's own icon.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum | null;
+    }
+
     export interface PatchedUpdateRelease {
       /**
          * Name of the release.
@@ -104705,6 +105254,11 @@ export namespace Schemas {
       readonly uuid?: string;
       /** @nullable */
       readonly distinct_id?: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type?: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -105563,6 +106117,14 @@ export namespace Schemas {
       properties?: PersonUpdatePropertyRequestProperties;
     }
 
+    export interface PersonalAPIKeyRoll {
+      /**
+         * When the rolled key stops working. Null means the key never expires. Omit it to keep the key's current expiry.
+         * @nullable
+         */
+      expires_at?: string | null;
+    }
+
     /**
      * * `ready` - ready
      * * `unavailable` - unavailable
@@ -106125,6 +106687,132 @@ export namespace Schemas {
       materialized_rows_in_billing_period: number;
       /** Rows synced in the billing period, keyed by source id. */
       breakdown_of_rows_by_source: PipelineRowsStatsResponseBreakdownOfRowsBySource;
+    }
+
+    export interface PlaceItem {
+      /** Id of the item, unique inside its place. */
+      id: string;
+      /** link: a row that opens a page. section: a heading that groups the links after it, up to the next section.
+       *
+       * * `link` - Link
+       * * `section` - Section */
+      kind: PlaceItemKindEnum;
+      /**
+         * Name of the page or the section.
+         * @maxLength 200
+         */
+      label: string;
+      /**
+         * Path of the page inside PostHog, starting with /, such as /insights or /dashboard/12. Leave out the /project/<id> prefix. Links to other sites are rejected.
+         * @maxLength 2000
+         * @nullable
+         */
+      href?: string | null;
+      /**
+         * Record type when the link opens one record, such as insight, dashboard or feature_flag. Empty for a product page.
+         * @maxLength 100
+         * @nullable
+         */
+      type?: string | null;
+      /**
+         * Product icon the link shows. Set by the app.
+         * @maxLength 100
+         * @nullable
+         */
+      icon_type?: string | null;
+      /**
+         * Colors of the product icon. Set by the app.
+         * @maxItems 2
+         * @nullable
+         * @items.maxLength 200
+         */
+      icon_color?: string[] | null;
+      /**
+         * Name the person gave the link in this place. Shown in place of label when set.
+         * @maxLength 200
+         * @nullable
+         */
+      name?: string | null;
+      /**
+         * Icon key. Leave out to show the icon of the product the link points to.
+         * @maxLength 40
+         * @nullable
+         */
+      icon?: string | null;
+    }
+
+    export interface Place {
+      /** Id of the place. */
+      id: string;
+      /**
+         * Name under the place's tile on the rail.
+         * @maxLength 200
+         */
+      name: string;
+      /**
+         * Icon key of the tile. Empty on a link tile shows the page's icon.
+         * @maxLength 40
+         */
+      icon: string;
+      /** Links and section headings in the place's sidebar, in order. Empty for a link tile. */
+      items: PlaceItem[];
+      /** Whether the sidebar shows the person's pinned pages. */
+      show_pinned: boolean;
+      /** Whether the sidebar shows the pages the person opened recently. */
+      show_recents: boolean;
+      /** Whether Pinned and Recents list pages from every product, not only the products in this place. */
+      all_products: boolean;
+      /**
+         * Key of the default place this one started from, if any.
+         * @nullable
+         */
+      builtin?: string | null;
+      /**
+         * Page the place opens when it is a default place.
+         * @nullable
+         */
+      home_href?: string | null;
+      /** Set for a link tile: the tile opens this page with no sidebar. */
+      link?: PlaceLinkTarget | null;
+    }
+
+    export interface PlaceIconOption {
+      /** Icon key to pass to the icon tool. */
+      key: string;
+      /** What the icon shows, for example Rocket. */
+      label: string;
+    }
+
+    export interface PlaceIcons {
+      /** Every icon a place or a link can show. */
+      icons: PlaceIconOption[];
+    }
+
+    /**
+     * * `icons-labels` - Icons and labels
+     * * `icons` - Icons only
+     */
+    export type RailDisplayEnum = typeof RailDisplayEnum[keyof typeof RailDisplayEnum];
+
+
+    export const RailDisplayEnum = {
+      IconsLabels: 'icons-labels',
+      Icons: 'icons',
+    } as const;
+
+    export interface Places {
+      /**
+         * The person's rail, top to bottom. Null until the person opens the new navigation once, which saves the default places.
+         * @nullable
+         */
+      places: Place[] | null;
+      /** Whether the rail shows icons with labels or icons only.
+       *
+       * * `icons-labels` - Icons and labels
+       * * `icons` - Icons only */
+      rail_display: RailDisplayEnum;
+      /** Version of the stored places. Every change adds 1. */
+      version: number;
     }
 
     export interface PlainThreadSignalExtra {
@@ -114857,6 +115545,14 @@ export namespace Schemas {
       code_usage_billing_active: boolean;
     }
 
+    export interface RailDisplay {
+      /** icons-labels shows names under the icons. icons shows icons only, in a narrower rail.
+       *
+       * * `icons-labels` - Icons and labels
+       * * `icons` - Icons only */
+      rail_display: RailDisplayEnum;
+    }
+
     export interface RankingOutcomeInfo {
       /** Name of the outcome in the `ranking` field's predictions.
        *
@@ -115642,6 +116338,24 @@ export namespace Schemas {
       layout?: LayoutEnum;
     }
 
+    export interface ReplacePlaces {
+      /**
+         * The whole rail, top to bottom. Null resets to defaults.
+         * @nullable
+         */
+      places: Place[] | null;
+      /** Whether the rail shows icons with labels or icons only.
+       *
+       * * `icons-labels` - Icons and labels
+       * * `icons` - Icons only */
+      rail_display: RailDisplayEnum;
+      /**
+         * The version the change starts from. The call fails with 409 and the current places when another change came first.
+         * @minimum 0
+         */
+      base_version: number;
+    }
+
     /**
      * The shape every Replay Vision error response uses, so generated clients read one key.
      */
@@ -116221,7 +116935,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly dismissal_note: string | null;
-      /** Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or agent dismissed it, it was merged into another report, or its pull request closed without merging; dismissal_reason says which when one was given. `safety_judge`: the safety judge marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. `system`: suppressed by the pipeline for another reason. Every value except `dismissed` is a verdict nobody has reviewed, listed by the `held_back` inbox view. */
+      /** Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or agent dismissed it, it was merged into another report, its pull request closed without merging, or PostHog closed it for inactivity; dismissal_reason says which when one was given. `safety_judge`: the safety judge marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. `system`: suppressed by the pipeline for another reason. Every value except `dismissed` is a verdict nobody has reviewed, listed by the `held_back` inbox view. */
       readonly suppression_source: SignalReportSuppressionSourceEnum | null;
       /**
          * The judge's explanation when suppression_source is `safety_judge` or `not_actionable`. Null otherwise, or when the judge gave none.
@@ -124205,6 +124919,123 @@ export namespace Schemas {
       region_url?: string | null;
     }
 
+    export interface ServiceAccountAPIKey {
+      /** Identifier of the API key. */
+      readonly id: string;
+      /** Name given to the API key. */
+      readonly label: string;
+      /**
+         * Masked hint identifying the key, never its secret.
+         * @nullable
+         */
+      readonly mask_value: string | null;
+      /**
+         * What the key is used for.
+         * @nullable
+         */
+      readonly description: string | null;
+      /**
+         * When the key was last rotated.
+         * @nullable
+         */
+      readonly last_rolled_at: string | null;
+      /** API scopes granted to the key. */
+      readonly scopes: readonly string[];
+      /**
+         * Project IDs the key is restricted to. Empty or null means no project restriction.
+         * @nullable
+         */
+      readonly scoped_teams: readonly number[] | null;
+      /**
+         * Organization IDs the key is restricted to. Empty or null means no organization restriction.
+         * @nullable
+         */
+      readonly scoped_organizations: readonly string[] | null;
+      /** When the key was created. */
+      readonly created_at: string;
+      /**
+         * When the key last authenticated a request.
+         * @nullable
+         */
+      readonly last_used_at: string | null;
+      /**
+         * When the key expires. Null means it never expires.
+         * @nullable
+         */
+      readonly expires_at: string | null;
+    }
+
+    export interface ServiceAccountAPIKeyCreate {
+      /**
+         * Name given to the API key.
+         * @maxLength 40
+         */
+      label: string;
+      /**
+         * What the key is used for.
+         * @maxLength 1000
+         * @nullable
+         */
+      description?: string | null;
+      /** API scopes granted to the key. Use '*' for all scopes. */
+      scopes: string[];
+      /** Project IDs to restrict the key to within this organization. Empty means all projects the account can access. */
+      scoped_teams?: number[];
+      /**
+         * When the key stops working. Null means the key never expires.
+         * @nullable
+         */
+      expires_at?: string | null;
+    }
+
+    export interface ServiceAccountAPIKeyCreated {
+      /** Identifier of the API key. */
+      readonly id: string;
+      /** Name given to the API key. */
+      readonly label: string;
+      /**
+         * Masked hint identifying the key, never its secret.
+         * @nullable
+         */
+      readonly mask_value: string | null;
+      /**
+         * What the key is used for.
+         * @nullable
+         */
+      readonly description: string | null;
+      /**
+         * When the key was last rotated.
+         * @nullable
+         */
+      readonly last_rolled_at: string | null;
+      /** API scopes granted to the key. */
+      readonly scopes: readonly string[];
+      /**
+         * Project IDs the key is restricted to. Empty or null means no project restriction.
+         * @nullable
+         */
+      readonly scoped_teams: readonly number[] | null;
+      /**
+         * Organization IDs the key is restricted to. Empty or null means no organization restriction.
+         * @nullable
+         */
+      readonly scoped_organizations: readonly string[] | null;
+      /** When the key was created. */
+      readonly created_at: string;
+      /**
+         * When the key last authenticated a request.
+         * @nullable
+         */
+      readonly last_used_at: string | null;
+      /**
+         * When the key expires. Null means it never expires.
+         * @nullable
+         */
+      readonly expires_at: string | null;
+      /** Secret key value, returned only when the key is created or rolled. */
+      readonly value: string;
+    }
+
     export interface ServiceAccountAccessUpdate {
       /** Gateway server to share or stop sharing. */
       gateway_server_id: string;
@@ -124941,6 +125772,58 @@ export namespace Schemas {
       keys: string[];
     }
 
+    export interface SetPlaceIcon {
+      /**
+         * Id of a link inside the place. Leave out to change the icon of the place's tile on the rail.
+         * @maxLength 64
+         * @nullable
+         */
+      item_id?: string | null;
+      /** Icon key from the icon list. Leave out to reset: a link or link tile shows its page's own icon, and a place shows the star.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum | null;
+    }
+
     /**
      * Topic key to `false` to opt the recipient out of that topic, or `true` to opt them back in. Opting back in to one marketing topic after an all-marketing opt-out lifts that opt-out, so `all_marketing` becomes `true`, and keeps the other marketing topics opted out. Topics you leave out keep their current choice.
      */
@@ -125534,6 +126417,11 @@ export namespace Schemas {
       sentiment: SignalReportFeedbackSentimentEnum | null;
       /** The current user's saved note, or an empty string. */
       note: string;
+    }
+
+    export interface SignalReportForYouCount {
+      /** Reports in the requesting person's own inbox: the total a list request with `view=for_you` returns. Cached for a few minutes, so it can trail the list. */
+      count: number;
     }
 
     export interface SignalReportLeaveReviewers {
@@ -126710,6 +127598,11 @@ export namespace Schemas {
       implementation_repositories?: string[];
       /** Whether anomaly scoring runs while the Product analytics source (analytics / anomaly_investigation) is on. Scoring checks this project's active trends insights for anomalies and writes the results as $anomaly_score events, which are not billed. True by default. False stops new scores and keeps alert signals; events written before stay. Turning the source off stops scoring whatever this value is, and turning the source on again keeps this value. Turning it on does not enroll a project that anomaly_scoring_available reports as not covered. */
       anomaly_scoring_enabled?: boolean;
+      /**
+         * Days without activity after which PostHog closes an inbox report. 0 keeps inactive reports open. Accepted values: 0, 14. A report counts as active when a signal joined it, an agent or a person added to its work log, a person opened it, or one of its pull requests changed on GitHub. A closed report moves to the dismissed list with the reason `inactive`, and its open pull requests that PostHog opened are closed with a comment, except pull requests from work a person claimed. The report can be restored. A later signal about the same issue starts a new report. Reports written by a person are never closed this way. 14 by default for projects created on or after 2026-12-01, 0 by default for older projects.
+         * @minimum 0
+         */
+      auto_close_inactive_reports_after_days?: number;
       /** Whether the anomaly scoring rollout covers this project. PostHog decides which projects it covers. A covered project is scored only while its Product analytics source is on. */
       readonly anomaly_scoring_available: boolean;
       /**
@@ -127195,6 +128088,22 @@ export namespace Schemas {
       is_private_without_access: boolean;
     }
 
+    /**
+     * * `problems` - Problems and requests
+     * * `highlights` - Highlights and announcements
+     * * `unanswered_questions` - Unanswered questions
+     * * `custom` - Custom
+     */
+    export type SlackScoutGoalEnum = typeof SlackScoutGoalEnum[keyof typeof SlackScoutGoalEnum];
+
+
+    export const SlackScoutGoalEnum = {
+      Problems: 'problems',
+      Highlights: 'highlights',
+      UnansweredQuestions: 'unanswered_questions',
+      Custom: 'custom',
+    } as const;
+
     export interface SlackChannelScoutCreate {
       /**
          * Name shown wherever people identify this scout. The scout's skill name is generated from it.
@@ -127210,8 +128119,15 @@ export namespace Schemas {
          * @items.maxLength 64
          */
       channel_ids: string[];
+      /** What the scout reports. 'problems': bug reports, repeated requests, and complaints. 'highlights': announcements, decisions, and changes people should know about, where one message can be a report. 'unanswered_questions': questions with no reply after 24 hours, grouped by topic. 'custom': only what `steer` describes, so `steer` is required.
+       *
+       * * `problems` - Problems and requests
+       * * `highlights` - Highlights and announcements
+       * * `unanswered_questions` - Unanswered questions
+       * * `custom` - Custom */
+      goal?: SlackScoutGoalEnum;
       /**
-         * What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints. Ignored when `instructions` is set.
+         * What the scout looks for in the messages, in plain words. With a preset goal it narrows the goal, and blank uses the goal's default focus. Required when `goal` is 'custom' and `instructions` is blank. Ignored when `instructions` is set.
          * @maxLength 4000
          */
       steer?: string;
@@ -127323,10 +128239,10 @@ export namespace Schemas {
       /** Absolute URL to the research task detail page (carries `?ph_debug=true`). */
       task_view_url: string;
       /**
-         * Presigned S3 URL for the research run's JSONL log transcript (valid ~1 hour).
+         * Absolute URL to the run log API for the research run, which returns its JSONL log transcript. Null when the research run row is gone.
          * @nullable
          */
-      log_url: string | null;
+      log_entries_url: string | null;
     }
 
     /**
@@ -127440,11 +128356,8 @@ export namespace Schemas {
       mention_workflow_url: string | null;
       /** Absolute URL to the task detail page focused on this run. */
       task_view_url: string;
-      /**
-         * Presigned S3 URL for the run's full JSONL log transcript (valid ~1 hour).
-         * @nullable
-         */
-      log_url: string | null;
+      /** Absolute URL to the run log API for this run. It returns the run's JSONL log transcript, preceded by the logs of any runs it resumed from. */
+      log_entries_url: string;
       /** The discovery-agent sandbox that picked this run's repo, when the mention was ambiguous. */
       repo_research: SlackThreadContextRepoResearch | null;
       /** Absolute URL to the TaskRun row in Django admin (includes a log download action). */
@@ -148718,7 +149631,7 @@ export namespace Schemas {
      */
     offset?: number;
     /**
-     * Find metrics for a measure instead of reading the whole catalog. Send the user's words, the likely metric name, and the spelled-out form of an acronym, separated by commas, such as 'mrr, monthly recurring revenue'. Results come best match first, 20 by default, and match_reason says why each one matched. Words match by stem in the name, display name, description, and definition. Synonyms do not match unless the metric's text contains them.
+     * Word search, plus semantic search when the organization approved AI data processing. Send up to 5 key terms for the metric, separated by commas: its likely name, a synonym, and any acronym with its spelled-out form, such as 'mrr, monthly recurring revenue, subscription revenue'. Results come best match first, 20 by default, and match_reason says why each one matched.
      */
     search?: string;
     /**

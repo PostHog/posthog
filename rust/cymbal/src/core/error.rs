@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::metric_consts::EVENT_PROCESSING_FAILURES;
+use crate::metric_consts::{EVENT_PROCESSING_FAILURES, SHED_EVENTS};
 
 #[derive(Debug, Error)]
 pub enum ResolveError {
@@ -59,6 +59,13 @@ pub enum UnhandledError {
     Poison(String),
     #[error("Resolution incomplete ({code}): {message}")]
     ResolutionIncomplete { code: &'static str, message: String },
+    /// The team slot cap or the main-lane budget refused the event before it took its Linking
+    /// connection. It created no issue and produced nothing, so Node can retry it.
+    #[error("Shed ({code}): {message}")]
+    Shed {
+        code: &'static str,
+        message: &'static str,
+    },
     #[error("Unhandled error: {0}")]
     Other(String),
 }
@@ -68,8 +75,20 @@ impl UnhandledError {
     pub fn is_item_failure(&self) -> bool {
         matches!(
             self,
-            Self::Poison(_) | Self::SerdeError(_) | Self::ResolutionIncomplete { .. }
+            Self::Poison(_)
+                | Self::SerdeError(_)
+                | Self::ResolutionIncomplete { .. }
+                | Self::Shed { .. }
         )
+    }
+
+    /// Rebuilds an error that a cache handed to every waiter on one key. A shed keeps its kind,
+    /// because it decides the event's result instead of failing the batch.
+    pub fn from_shared(err: Arc<UnhandledError>) -> Self {
+        match *err {
+            Self::Shed { code, message } => Self::Shed { code, message },
+            _ => Self::Other(err.to_string()),
+        }
     }
 
     /// True when a dependency could not be reached or could not take the work. The events are
@@ -314,6 +333,16 @@ pub enum EventError {
     },
 }
 
+impl EventError {
+    pub fn shed(code: &'static str, message: &str) -> Self {
+        Self::ProcessingFailed {
+            code,
+            message: message.to_string(),
+            retriable: true,
+        }
+    }
+}
+
 /// A failure that can come from a dependency still fails the batch, as the response contract requires.
 pub fn contain_failure<T>(
     operator: &'static str,
@@ -321,6 +350,10 @@ pub fn contain_failure<T>(
 ) -> Result<Result<T, EventError>, UnhandledError> {
     match result {
         Ok(value) => Ok(Ok(value)),
+        Err(UnhandledError::Shed { code, message }) => {
+            metrics::counter!(SHED_EVENTS, "stage" => operator, "code" => code).increment(1);
+            Ok(Err(EventError::shed(code, message)))
+        }
         Err(err) if err.is_item_failure() => {
             metrics::counter!(EVENT_PROCESSING_FAILURES, "operator" => operator).increment(1);
             let (code, retriable) = match &err {

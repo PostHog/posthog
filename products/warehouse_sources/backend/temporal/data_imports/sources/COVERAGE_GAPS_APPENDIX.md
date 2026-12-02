@@ -556,8 +556,8 @@ Re-audited 2026-11-19 against: <https://www.alphavantage.co/documentation/>
 - [x] `EARNINGS_CALL_TRANSCRIPT (GET /query?function=EARNINGS_CALL_TRANSCRIPT)` - speaker turns with sentiment for a configured fiscal quarter (medium)
 - [x] `HISTORICAL_OPTIONS (GET /query?function=HISTORICAL_OPTIONS)` - `previous_session_options` holds one trading session and replaces all rows on each sync (medium)
 - [x] `INFLATION, NONFARM_PAYROLL, RETAIL_SALES, DURABLES, REAL_GDP_PER_CAPITA (GET /query?function=...)` - five US economic series (medium)
-- [ ] `CONGRESS_TRADES (GET /query?function=CONGRESS_TRADES)` — stock trades disclosed by US legislators (low)
-- [ ] `INDEX_DATA and INDEX_CATALOG (GET /query?function=INDEX_DATA)` — index level history and the index catalog (low)
+- [x] `CONGRESS_TRADES (GET /query?function=CONGRESS_TRADES)` — stock trades disclosed by US legislators (low)
+- [x] `INDEX_DATA and INDEX_CATALOG (GET /query?function=INDEX_DATA)` — index level history and the index catalog (low)
 
 Note (2026-11-19): Listed all function= names on the documentation page. Skipped what the earlier note already names (intraday, adjusted weekly and monthly, FX, crypto, commodities, technical indicators) and ephemeral feeds (top gainers, market status, bulk quotes). All calls use the single /query endpoint with a function parameter, and the free tier has tight rate limits.
 
@@ -1340,16 +1340,16 @@ Re-audited 2026-11-19 against <https://docs.apilayer.com/aviationstack/docs/api-
 
 ## Aviator — gaps
 
-Today (8): `bot_pull_requests`, `branches`, `config_history`, `merge_queue_analytics`, `queue_stats`, `queued_pull_requests`, `repositories`, `user_actions`
+Today (9): `bot_pull_requests`, `branches`, `config_history`, `merge_queue_analytics`, `queue_stats`, `queued_pull_requests`, `repositories`, `repository_configs`, `user_actions`
 
 Diffed against: <https://docs.aviator.co/api/reference/json-api.md>
 
 - [x] `GET /api/v1/branches` — base branches with pause/active status - the lookup that resolves the base_branch carried on queued PRs and queue stats (high)
 - [x] `GET /api/v1/user_actions` — paginated action/audit history (actor, action, entity, target, timestamp) - the only transition history Aviator exposes (medium)
 - [x] `GET /api/v1/bot_pull_request` — the batch/draft PR Aviator creates in parallel mode, linking queued PRs to the batch that actually merged them (medium)
-- [ ] `GET /api/v1/pull_request` — full per-PR merge state (status, blocked reason) for PRs not currently in the queued list (medium) — **not listable.** It is a point lookup requiring `org`, `repo` and one of `branch`/`number`; the API exposes no way to enumerate PRs outside the queue, so the stated premise cannot be met. The PRs we can enumerate come from `GET /pull_request/queued`, which already returns the same per-PR fields, and its one extra field (`bot_pull_request`) is now covered by the `bot_pull_requests` table.
-- [ ] `GET /api/releases/{project}/environments/{env}/deployments` — deployment history per environment from the Releases product - complements merge-queue data with what shipped (medium)
-- [ ] `GET /api/v1/config` — current YAML config per repo; we sync config_history but not the current state it diffs against (low)
+- [ ] `GET /api/v1/pull_request` — full per-PR merge state (status, blocked reason) for PRs not currently in the queued list (medium) — **not listable.** It is a point lookup requiring `org`, `repo` and one of `branch`/`number`; the API exposes no way to enumerate PRs outside the queue, so the stated premise cannot be met. The PRs we can enumerate come from `GET /pull_request/queued`, which already returns the same per-PR fields, and its one extra field (`bot_pull_request`) is now covered by the `bot_pull_requests` table. Skipped: point lookup with no list form.
+- [ ] `GET /api/releases/{project}/environments/{env}/deployments` — deployment history per environment from the Releases product - complements merge-queue data with what shipped (medium) Skipped: needs a release project and environment name, and the REST API has no endpoint that lists either.
+- [x] `GET /api/v1/config` — current YAML config per repo; we sync config_history but not the current state it diffs against (low) — `repository_configs` table, one row per repository with the raw YAML text
 
 Note: Aviator also ships a GraphQL API for pull request data at https://app.aviator.co/graphql, but the schema is only introspectable behind auth so I could not enumerate it - it may expose richer PR/review objects than the JSON API. Runbooks and Releases have separate small REST references (docs.aviator.co/runbooks/api-reference.md, /releases-beta/api-reference.md); only the Releases deployments endpoint is a listable collection.
 
@@ -3178,7 +3178,7 @@ Re-audited 2026-11-19 against: <https://www.chess.com/news/view/published-data-a
 - [x] `Player profile (GET /pub/player/{username})` — joins the configured username to player_id, title, country, join date and status (high)
 - [x] `Player tournaments (GET /pub/player/{username}/tournaments)` — tournament history with placement for each configured player (medium)
 - [x] `Player team matches (GET /pub/player/{username}/matches)` — club match participation and results (low)
-- [ ] `Player clubs (GET /pub/player/{username}/clubs)` — club memberships with join dates (low)
+- [x] `Player clubs (GET /pub/player/{username}/clubs)` — club memberships with join dates (low)
 - [x] `Leaderboards (GET /pub/leaderboards)` — top players per game type, a daily snapshot (low)
 
 Note (2026-11-19): The docs page now loads with a browser-style user agent and lists every route as an example URL. Our source is per configured player, so only player-scoped routes are listed first. is-online and games/to-move are ephemeral and were left out. Country, club, titled-player, streamer and daily puzzle routes are global directories, not tied to the configured players.
@@ -3484,7 +3484,7 @@ The chat entry stays open on purpose: those endpoints exist only on ClickUp's v3
 
 ## Cliniko — gaps
 
-Today (20): `appointment_types`, `attendees`, `billable_items`, `businesses`, `concession_types`, `contacts`, `daily_availabilities`, `group_appointments`, `individual_appointments`, `invoice_items`, `invoices`, `patient_cases`, `patients`, `practitioners`, `product_suppliers`, `products`, `referral_source_types`, `referral_sources`, `treatment_notes`, `users`
+Today (22): `appointment_types`, `attendees`, `billable_items`, `businesses`, `communications`, `concession_types`, `contacts`, `daily_availabilities`, `group_appointments`, `individual_appointments`, `invoice_items`, `invoices`, `patient_cases`, `patients`, `practitioners`, `product_suppliers`, `products`, `referral_source_types`, `referral_sources`, `stock_adjustments`, `treatment_notes`, `users`
 
 Diffed against: <https://docs.api.cliniko.com/_bundle/openapi.json?download>
 
@@ -3496,8 +3496,8 @@ Diffed against: <https://docs.api.cliniko.com/_bundle/openapi.json?download>
 - [x] `Users (GET /v1/users)` — resolve practitioner user links and identify staff responsible for clinic activity (high)
 - [x] `Referral source types (GET /v1/referral_source_types)` — resolve referral source type links to named acquisition categories (high)
 - [x] `Daily availabilities (GET /v1/daily_availabilities)` — compare recurring practitioner capacity with booked appointments to measure utilization (high)
-- [ ] `Stock adjustments (GET /v1/stock_adjustments)` — explain stock changes through sales, corrections, and replenishment activity (medium)
-- [ ] `Communications (GET /v1/communications)` — analyze patient messages, reminders, and communication outcomes (medium)
+- [x] `Stock adjustments (GET /v1/stock_adjustments)` — explain stock changes through sales, corrections, and replenishment activity (medium)
+- [x] `Communications (GET /v1/communications)` — analyze patient messages, reminders, and communication outcomes (medium)
 
 Note: The official bundled OpenAPI specification was parsed for collection GET operations and relationship fields. Lookup gaps were checked against invoice items, patients, practitioners, products, and referral sources. These endpoints are top-level collections; existing appointment and invoice lists cover many nested variants. Settings, uploads, and overlapping booking lists were excluded.
 
@@ -3620,17 +3620,17 @@ Note (2026-11-19): Read the Admin API index and the per-group .md pages (tags, m
 
 ## Cloudsmith — gaps
 
-Today (11): `audit_log`, `entitlements`, `members`, `package_dependencies`, `packages`, `quota_history`, `repositories`, `repository_audit_log`, `teams`, `vulnerabilities`, `webhooks`
+Today (14): `audit_log`, `entitlements`, `license_policy_violations`, `members`, `package_dependencies`, `packages`, `quota_history`, `repositories`, `repository_audit_log`, `team_members`, `teams`, `vulnerabilities`, `vulnerability_policy_violations`, `webhooks`
 
 Diffed against: <https://api.cloudsmith.io/openapi/?format=openapi>
 
 - [ ] `Package usage metrics (GET /metrics/packages/{owner}/{repo}/)` — analyze package downloads over time and identify heavily used versions (high); skipped, the endpoint returns one repository-wide summary object (active and inactive package counts plus download and bandwidth aggregates), not per-package or per-period rows
 - [x] `Quota history (GET /quota/history/{owner}/)` — track bandwidth and storage consumption over time to forecast package hosting costs (high). Added as `quota_history`.
 - [x] `Package dependencies (GET /packages/{owner}/{repo}/{identifier}/dependencies/)` — connect packages to direct and transitive dependencies for vulnerability impact analysis (medium). Added as `package_dependencies` (fan-out over repositories, then packages).
-- [ ] `Entitlement usage metrics (GET /metrics/entitlements/{owner}/)` — attribute package consumption to customers or distribution entitlements (medium)
-- [ ] `Team members (GET /orgs/{org}/teams/{team}/members)` — connect synced teams to organization members for access and ownership analysis (medium)
-- [ ] `License policy violations (GET /orgs/{org}/license-policy-violation/)` — identify packages that breach license policies and measure compliance exposure (medium)
-- [ ] `Vulnerability policy violations (GET /orgs/{org}/vulnerability-policy-violation/)` — distinguish policy failures from scan findings and prioritize affected packages (medium)
+- [ ] `Entitlement usage metrics (GET /metrics/entitlements/{owner}/)` — attribute package consumption to customers or distribution entitlements (medium). Skipped: the endpoint returns one workspace-wide summary object (active, inactive and total token counts plus download and bandwidth aggregates), not per-token or per-period rows.
+- [x] `Team members (GET /orgs/{org}/teams/{team}/members)` — connect synced teams to organization members for access and ownership analysis (medium). Added as `team_members` (fan-out over teams).
+- [x] `License policy violations (GET /orgs/{org}/license-policy-violation/)` — identify packages that breach license policies and measure compliance exposure (medium). Added as `license_policy_violations`.
+- [x] `Vulnerability policy violations (GET /orgs/{org}/vulnerability-policy-violation/)` — distinguish policy failures from scan findings and prioritize affected packages (medium). Added as `vulnerability_policy_violations`.
 - [x] `Repository audit log (GET /audit-log/{owner}/{repo}/)` — analyze repository activity through its dedicated log beyond the namespace log currently synced (medium). Added as `repository_audit_log` (fan-out over repositories).
 
 Note: The official OpenAPI specification was parsed for all GET operations and response schemas. Existing repository requests already cover packages, entitlements, and webhooks; the audit table calls the namespace log. Dependencies need requests per package, while team membership needs requests per team. Credentials, policy configuration, and upload operations were excluded.
@@ -6404,7 +6404,7 @@ Diffed against: <https://docs.gcore.com/api-reference/services_docs_mintlify_enr
 
 - [x] `Get CDN logs (GET /cdn/advanced/v1/logs)` — analyze individual requests, status codes, client locations, and paths beyond hourly request totals (high)
 - [x] `Aggregated statistics (GET /cdn/statistics/aggregate/stats)` — compare cache efficiency, error rates, and traffic across countries and regions (high)
-- [ ] `Origin shielding usage statistics (GET /cdn/statistics/shield_usage/series)` — measure shielding usage and its contribution to delivery costs (medium)
+- [x] `Origin shielding usage statistics (GET /cdn/statistics/shield_usage/series)` — measure shielding usage and its contribution to delivery costs (medium)
 - [x] `Get CDN activity logs (GET /cdn/activity_log/requests)` — correlate resource changes and operator actions with delivery problems (medium)
 - [x] `Get purges history list (GET /cdn/purge_statuses)` — analyze cache purge frequency and failures by CDN resource (medium)
 
@@ -9824,10 +9824,10 @@ Diffed against: <https://docs.metronome.com/openapi.json>
 - [x] `Rate schedules (POST /v1/contract-pricing/rate-cards/getRateSchedule; POST /v1/contracts/getContractRateSchedule)` — resolve rate card IDs into prices and customer overrides to explain billed amounts (high)
 - [x] `List balances (POST /v1/contracts/customerBalances/list)` — measure remaining commitments and credits, including balances and transaction ledgers across contracts (high)
 - [x] `List invoice breakdowns (GET /v1/customers/{customer_id}/invoices/breakdowns)` — reconcile daily or hourly billed costs with usage, beyond invoice totals and unpriced usage aggregates (high)
-- [ ] `List historical balances (POST /v1/contracts/historicalBalances/list)` — analyze retired commitments, credit consumption, and historical ledger transactions (medium)
-- [ ] `Get subscription quantity history (POST /v1/contracts/getSubscriptionQuantityHistory)` — measure changes in recurring quantities and prices for seat-based revenue analysis (medium)
-- [ ] `Get subscription seats history (POST /v1/contracts/getSubscriptionSeatsHistory)` — track seat assignments and quantities over time for each subscription (medium)
-- [ ] `Get contract edit history (POST /v2/contracts/getEditHistory)` — explain changes to contract terms, discounts, and subscription quantities (medium)
+- [x] `List historical balances (POST /v1/contracts/historicalBalances/list)` — analyze retired commitments, credit consumption, and historical ledger transactions (medium)
+- [x] `Get subscription quantity history (POST /v1/contracts/getSubscriptionQuantityHistory)` — measure changes in recurring quantities and prices for seat-based revenue analysis (medium)
+- [x] `Get subscription seats history (POST /v1/contracts/getSubscriptionSeatsHistory)` — track seat assignments and quantities over time for each subscription (medium)
+- [x] `Get contract edit history (POST /v2/contracts/getEditHistory)` — explain changes to contract terms, discounts, and subscription quantities (medium)
 - [ ] `Get billable metrics for a customer (GET /v1/customers/{customer_id}/billable-metrics)` — connect each customer to available metrics and the metrics on the current plan (medium)
 
 Note: The official OpenAPI paths were compared with every configured GET and POST read operation. Contracts already contain commits and credits, so separate lists of those objects are excluded. Balance queries can add ledgers and balances that the current contract request does not request. Customer, contract, and subscription children need parent requests; event search requires known transaction IDs and cannot enumerate events.
@@ -13273,10 +13273,10 @@ Diffed against: <https://docs.sequenzy.com/openapi.yaml>
 - [x] `Sequence events (GET /api/v1/metrics/sequences/{sequenceId}/events)` — connect recipient engagement to individual automation steps and product behavior (high) → `sequence_events` (incremental merge on `eventTime`, fan-out over `sequences`)
 - [x] `Sequence enrollments (GET /api/v1/sequences/{sequenceId}/enrollments)` — measure automation participation, current steps, waiting contacts, and completion states (high) → `sequence_enrollments` (full refresh, fan-out over `sequences`)
 - [x] `Sent emails (GET /api/v1/email-sends)` — join individual delivery outcomes and recipient records to campaigns, sequences, and transactional sends (high) → `email_sends` (merge on `createdAt`, re-reads the 14-day retained window)
-- [ ] `Recipient engagement (GET /api/v1/metrics/recipients)` — compare opens, clicked URLs, and unsubscribe behavior across recipients and campaigns (medium)
-- [ ] `Accounts and account members (GET /api/v1/accounts; GET /api/v1/accounts/{externalId}/members)` — group subscriber engagement by business account and member role (medium)
-- [ ] `Account events (GET /api/v1/accounts/{externalId}/events)` — connect account activity to subscriber engagement and automation results (medium)
-- [ ] `Conversations (GET /api/v1/conversations)` — analyze replies to campaigns and automated messages, including conversation status (medium)
+- [ ] `Recipient engagement (GET /api/v1/metrics/recipients)` — compare opens, clicked URLs, and unsubscribe behavior across recipients and campaigns (medium) Skipped: a sliding-window rollup of the open, click, and unsubscribe events that `campaign_events` and `sequence_events` already store per event, keyed only by a nullable email.
+- [x] `Accounts and account members (GET /api/v1/accounts; GET /api/v1/accounts/{externalId}/members)` — group subscriber engagement by business account and member role (medium) → `accounts` (full refresh), `account_members` (full refresh, fan-out over `accounts`)
+- [x] `Account events (GET /api/v1/accounts/{externalId}/events)` — connect account activity to subscriber engagement and automation results (medium) → `account_events` (merge on `eventTime`, fan-out over `accounts`, keeps events past the 500-event cap)
+- [x] `Conversations (GET /api/v1/conversations)` — analyze replies to campaigns and automated messages, including conversation status (medium) → `conversations` (full refresh)
 - [ ] `Subscriber notes (GET /api/v1/subscribers/{email}/notes)` — add customer context and staff observations to subscriber analysis (medium)
 - [ ] `A/B tests and statistics (GET /api/v1/ab-tests; GET /api/v1/ab-tests/{abTestId}/stats)` — compare email variants, engagement results, and the statistical significance of winners (medium)
 
