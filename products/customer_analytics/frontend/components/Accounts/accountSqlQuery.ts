@@ -27,17 +27,23 @@ export type AccountSqlQueryResult =
 
 type ASTNode = Awaited<ReturnType<typeof parseSelectAst>>
 
+function getSupportedPlaceholderName(placeholder: ASTNode): string | null {
+    const name =
+        placeholder.expr?.node === 'Field' && placeholder.expr.chain.length === 1 ? placeholder.expr.chain[0] : null
+    return name === ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME ||
+        (typeof name === 'string' && CUSTOM_PROPERTY_PLACEHOLDER_PATTERN.test(name))
+        ? name
+        : null
+}
+
 function collectAccountSqlQueryPlaceholderNames(value: unknown, names: Set<string>): boolean {
     if (!value || typeof value !== 'object') {
         return true
     }
     const node = value as ASTNode
     if (node.node === 'Placeholder') {
-        const name = node.expr?.node === 'Field' && node.expr.chain.length === 1 ? node.expr.chain[0] : null
-        if (
-            typeof name !== 'string' ||
-            (name !== ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME && !CUSTOM_PROPERTY_PLACEHOLDER_PATTERN.test(name))
-        ) {
+        const name = getSupportedPlaceholderName(node)
+        if (!name) {
             return false
         }
         names.add(name)

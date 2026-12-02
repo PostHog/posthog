@@ -15,6 +15,8 @@ import {
 import { loaders } from 'kea-loaders'
 import { v4 as uuidv4 } from 'uuid'
 
+import type { DataTableNode } from '~/queries/schema/schema-general'
+
 import { accountPropertyDataLogic } from '../../scenes/CustomerAnalyticsAccountScene/accountPropertyDataLogic'
 import { accountSidebarConfigLogic } from '../../scenes/CustomerAnalyticsAccountScene/accountSidebarConfigLogic'
 import type { AvailableDefinitions } from '../../scenes/CustomerAnalyticsAccountScene/accountSidebarConfigLogic'
@@ -45,7 +47,10 @@ export interface accountSqlQueryLogicValues {
     availableDefinitionsLoading: boolean // accountSidebarConfigLogic
     customPropertyPlaceholderValues: CustomPropertyPlaceholderValues | null
     customPropertyValuesLoadFailed: boolean
+    queryErrorMessage: string
     queryKey: string
+    queryNode: DataTableNode | null
+    queryNodeLoading: boolean
     queryResult: AccountSqlQueryResult | null
     queryResultLoading: boolean
 }
@@ -97,6 +102,13 @@ export interface accountSqlQueryLogicMeta {
             availableDefinitionsLoadFailed: boolean,
             propertyDataLoadFailed: boolean
         ) => boolean
+        queryNode: (queryResult: AccountSqlQueryResult | null) => DataTableNode | null
+        queryNodeLoading: (
+            queryResult: AccountSqlQueryResult | null,
+            queryResultLoading: boolean,
+            customPropertyValuesLoadFailed: boolean
+        ) => boolean
+        queryErrorMessage: (queryResult: AccountSqlQueryResult | null) => string
     }
 }
 
@@ -165,6 +177,29 @@ export const accountSqlQueryLogic: LogicWrapper<accountSqlQueryLogicType> = kea<
                 availableDefinitionsLoadFailed: accountSqlQueryLogicValues['availableDefinitionsLoadFailed'],
                 propertyDataLoadFailed: accountSqlQueryLogicValues['propertyDataLoadFailed']
             ): boolean => availableDefinitionsLoadFailed || propertyDataLoadFailed,
+        ],
+        queryNode: [
+            (s) => [s.queryResult],
+            (queryResult: accountSqlQueryLogicValues['queryResult']): DataTableNode | null =>
+                queryResult?.kind === 'ready' ? queryResult.node : null,
+        ],
+        queryNodeLoading: [
+            (s) => [s.queryResult, s.queryResultLoading, s.customPropertyValuesLoadFailed],
+            (
+                queryResult: accountSqlQueryLogicValues['queryResult'],
+                queryResultLoading: accountSqlQueryLogicValues['queryResultLoading'],
+                customPropertyValuesLoadFailed: accountSqlQueryLogicValues['customPropertyValuesLoadFailed']
+            ): boolean =>
+                queryResultLoading ||
+                !queryResult ||
+                (queryResult.kind === 'needs-custom-property-values' && !customPropertyValuesLoadFailed),
+        ],
+        queryErrorMessage: [
+            (s) => [s.queryResult],
+            (queryResult: accountSqlQueryLogicValues['queryResult']): string =>
+                queryResult?.kind === 'invalid'
+                    ? queryResult.message
+                    : "Couldn't load this account's custom properties. Refresh the page to try again.",
         ],
     }),
     listeners(({ actions, values }) => {

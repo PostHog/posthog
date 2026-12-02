@@ -46,13 +46,12 @@ export function AccountSqlQueryTile({
     const query = getAccountSqlQuery(initialConfig)
     const connectionId = initialConfig?.connectionId
     const connectionError = getAccountSqlQueryConnectionError(connectionId)
-    const { queryResult, queryResultLoading, queryKey, customPropertyValuesLoadFailed } = useValues(
-        accountSqlQueryLogic({ projectId, accountId, externalId, instanceId, query, connectionId })
-    )
-    const node = queryResult?.kind === 'ready' ? queryResult.node : null
-    const waitingForCustomProperties =
-        queryResult?.kind === 'needs-custom-property-values' && !customPropertyValuesLoadFailed
-    const queryNodeLoading = queryResultLoading || !queryResult || waitingForCustomProperties
+    const {
+        queryNode: node,
+        queryNodeLoading,
+        queryErrorMessage,
+        queryKey,
+    } = useValues(accountSqlQueryLogic({ projectId, accountId, externalId, instanceId, query, connectionId }))
     const visualization = useMemo(
         () =>
             node && node.source.kind === NodeKind.HogQLQuery && (initialConfig?.visualization || onVisualizationChange)
@@ -83,9 +82,7 @@ export function AccountSqlQueryTile({
     if (!node) {
         return (
             <LemonBanner type="warning" className="mb-2">
-                {queryResult?.kind === 'invalid'
-                    ? queryResult.message
-                    : "Couldn't load this account's custom properties. Refresh the page to try again."}
+                {queryErrorMessage}
             </LemonBanner>
         )
     }
