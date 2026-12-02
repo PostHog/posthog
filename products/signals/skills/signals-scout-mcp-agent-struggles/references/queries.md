@@ -18,8 +18,7 @@
 - Match `event = '$mcp_tool_call'` only, and keep `properties.$mcp_source = 'posthog_mcp_analytics'`, which selects SDK-instrumented calls.
 - A conversation is one `$session_id`. Use the bare column, never `properties.$session_id`.
 - Test a property's presence with `isNotNull(...)`, never with `!= ''`.
-- Replace `<skill name>` with the `skill_name` from your run identity, so a renamed copy of this scout reads its own records.
-- Queries 3 to 6 read this scout's own `$scout_structured_output` records. Each filters on `skill_name`, the metrics version and the record kind. Only `bucket` verdicts enter a finding's rate and only `global` verdicts enter the baseline. Verdicts with `struggle_capability_missing` stay out of every rate.
+- Queries 3 to 6 read this scout's own `$scout_structured_output` records. Replace `<skill name>` with the `skill_name` from your run identity, so a renamed copy reads its own records. Each filters on `skill_name`, the metrics version and the record kind. Only `bucket` verdicts enter a finding's rate and only `global` verdicts enter the baseline. Verdicts with `struggle_capability_missing` stay out of every rate.
 
 ## 0. Coverage probe
 
