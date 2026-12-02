@@ -8,8 +8,9 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 import { LemonInputSelect, type LemonInputSelectOption } from 'lib/lemon-ui/LemonInputSelect/LemonInputSelect'
 import { LemonLabel } from 'lib/lemon-ui/LemonLabel'
 import { Link } from 'lib/lemon-ui/Link'
-import { getExperimentVariants } from 'scenes/experiments/utils'
 import { urls } from 'scenes/urls'
+
+import { getExperimentVariants } from 'products/experiments/frontend/utils'
 
 import { experimentScannerPickerLogic } from '../experimentScannerPickerLogic'
 import { replayScannerLogic } from '../replayScannerLogic'
