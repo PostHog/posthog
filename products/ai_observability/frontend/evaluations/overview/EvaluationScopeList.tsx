@@ -1,11 +1,12 @@
 import { useActions, useValues } from 'kea'
 import { useState } from 'react'
 
-import { LemonButton, LemonCheckbox, LemonDivider, LemonInput } from '@posthog/lemon-ui'
+import { IconCheck } from '@posthog/icons'
+import { LemonButton, LemonDivider, LemonInput } from '@posthog/lemon-ui'
 
 import { evaluationsOverviewLogic } from './evaluationsOverviewLogic'
 
-/** Picks which evaluations the page shows, as a searchable checklist inside the Quick filters menu. */
+/** Picks which evaluations the page shows, as a searchable list inside the Quick filters menu. */
 export function EvaluationScopeList(): JSX.Element {
     const { scopeEvaluations, pickedIds } = useValues(evaluationsOverviewLogic)
     const { setPickedIds } = useActions(evaluationsOverviewLogic)
@@ -31,17 +32,21 @@ export function EvaluationScopeList(): JSX.Element {
                 {matching.length === 0 ? (
                     <div className="px-2 py-1 text-secondary">No evaluations match this search</div>
                 ) : (
-                    matching.map((evaluation) => (
-                        <LemonCheckbox
-                            key={evaluation.id}
-                            fullWidth
-                            size="small"
-                            className="px-2 py-1"
-                            checked={pickedIds.includes(evaluation.id)}
-                            onChange={() => toggle(evaluation.id)}
-                            label={evaluation.name}
-                        />
-                    ))
+                    matching.map((evaluation) => {
+                        const picked = pickedIds.includes(evaluation.id)
+                        return (
+                            <LemonButton
+                                key={evaluation.id}
+                                fullWidth
+                                size="small"
+                                icon={picked ? <IconCheck /> : <span className="size-4" />}
+                                active={picked}
+                                onClick={() => toggle(evaluation.id)}
+                            >
+                                <span className="truncate">{evaluation.name}</span>
+                            </LemonButton>
+                        )
+                    })
                 )}
             </div>
             {pickedIds.length > 0 && (

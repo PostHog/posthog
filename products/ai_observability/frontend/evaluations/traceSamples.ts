@@ -1,5 +1,9 @@
 import { aiObservabilityTracesPeopleCreate, aiObservabilityTracesPreviewsCreate } from '../generated/api'
 import type { TracePersonApi, TracePreviewApi } from '../generated/api.schemas'
+import {
+    aiObservabilityTracesPeopleCreateBodyTraceIdsMax,
+    aiObservabilityTracesPreviewsCreateBodyTraceIdsMax,
+} from '../generated/api.zod'
 
 /** What a trace asked, what it answered and who it ran for, for example rows. */
 export interface TraceSample {
@@ -7,7 +11,10 @@ export interface TraceSample {
     person: TracePersonApi | null
 }
 
-const MAX_TRACES = 100
+const MAX_TRACES = Math.min(
+    aiObservabilityTracesPreviewsCreateBodyTraceIdsMax,
+    aiObservabilityTracesPeopleCreateBodyTraceIdsMax
+)
 
 /** Reads previews and people for the traces. Null when either read fails, so a caller can read them again later. */
 export async function fetchTraceSamples(
