@@ -204,6 +204,11 @@ def counted(n: int, noun: str, verb: str = "") -> str:
     return f"{text} {verb}{'s' if one else ''}" if verb else text
 
 
+def code_cell(text: str) -> str:
+    # The path comes from the PR, so it must not close the code span or the table cell.
+    return text.replace("`", "'").replace("|", "\\|").replace("\n", " ")
+
+
 def seconds(value: float) -> str:
     return f"{value:.0f}s" if value >= 10 else f"{value:.1f}s"
 
@@ -217,7 +222,8 @@ def section(added: list[TimedTest], not_run: int, removed: int, removed_seconds:
     if not slow:
         return {"status": "ok", "summary": summary, "body": f"No new test takes {seconds(WARN_SECONDS)} or longer."}
     rows = "\n".join(
-        f"| `{t.function.path}::{t.function.qualname}` | {t.cases} | {seconds(t.seconds)} |" for t in slow[:LISTED]
+        f"| `{code_cell(t.function.path)}::{t.function.qualname}` | {t.cases} | {seconds(t.seconds)} |"
+        for t in slow[:LISTED]
     )
     notes = []
     if len(slow) > LISTED:

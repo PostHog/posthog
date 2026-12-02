@@ -128,3 +128,9 @@ def test_times_each_case_of_a_new_test_once(
 def test_warns_only_when_a_new_test_reaches_the_limit(seconds: float, status: str) -> None:
     slowest = TimedTest(PytestFunction("m.py", "TestX::test_a", ""), 3, seconds)
     assert section([slowest], not_run=0, removed=0, removed_seconds=0)["status"] == status
+
+
+def test_a_path_from_the_pr_stays_inside_its_table_cell() -> None:
+    slowest = TimedTest(PytestFunction("a`b|c.py", "test_a", ""), 1, 12.0)
+    row = next(line for line in section([slowest], 0, 0, 0)["body"].splitlines() if "test_a" in line)
+    assert row == "| `a'b\\|c.py::test_a` | 1 | 12s |"
