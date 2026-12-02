@@ -66,6 +66,8 @@ RUNNING_CONTEXT = HealthContext(
     metric_compiles=None,
     latest_calculation=None,
     exposure_filters_without_column=None,
+    on_flag_rule=False,
+    rule_since_launch=None,
 )
 
 

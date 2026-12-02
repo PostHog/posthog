@@ -61,10 +61,12 @@ from products.experiments.backend.metric_validation import defined_event_names, 
 from products.experiments.backend.models.experiment import (
     Experiment,
     ExperimentToSavedMetric,
+    build_rule_snapshot,
     live_experiments_for_flag,
 )
 from products.experiments.backend.running_time_target import RunningTimeTarget
 from products.experiments.backend.warehouse_native_sources import warehouse_native_exposure_config
+from products.feature_flags.backend.facade.config import ConfigFormatError
 from products.feature_flags.backend.facade.edits import (
     BucketingChange,
     ConditionsChange,
@@ -81,6 +83,11 @@ from products.feature_flags.backend.facade.filters import (
     reachable_conditions,
 )
 from products.feature_flags.backend.facade.flags import get_organization_flag_evaluations_config, has_active_flags
+from products.feature_flags.backend.facade.rules import (
+    ExperimentRuleConfig,
+    ExperimentRuleError,
+    experiment_rule_from_snapshot,
+)
 
 # A change of the flag after launch that can move exposed people. A new kind needs its class in the flags facade
 # (`facade/edits.py`), its member in this union, an `ExperimentHealthFlagChangeKind`, its read and its set-back
@@ -719,6 +726,17 @@ class BillingLimits:
 
 
 @frozen
+class RuleSinceLaunch:
+    """The feature flag rule of a launched rule-linked experiment, as saved at launch and as the flag holds it now."""
+
+    at_launch: ExperimentRuleConfig
+    # None when the flag no longer holds an experiment rule with the experiment's rule ID.
+    now: ExperimentRuleConfig | None
+    flag_key: str
+    flag_deleted: bool
+
+
+@frozen
 class HealthContext:
     """Every input of the health checks, loaded once, so that each check is a pure function of it."""
 
@@ -818,6 +836,10 @@ class HealthContext:
     # None when not loaded or unknown. Only the health endpoints load it, and only when no metric of the latest
     # calculation completed and a failed query read the events.
     exposure_filters_without_column: tuple[ExposureFilterWithoutColumn, ...] | None
+    # Whether the experiment runs on a rule of a config version 2 feature flag.
+    on_flag_rule: bool
+    # None when the experiment isn't on a feature flag rule, isn't launched, or its rule saved at launch can't be read.
+    rule_since_launch: RuleSinceLaunch | None
     # The kill switch `SECONDARY_SIGNIFICANCE_DISABLED_FLAG` is on, so the secondary metrics aren't loaded.
     secondary_significance_disabled: bool = False
 
@@ -1042,6 +1064,25 @@ def _load_flag_state(experiment: Experiment) -> FlagState | None:
         aggregation_group_type_index=flag.aggregation_group_type_index,
         early_exit=flag.early_exit,
         saved_at=flag.updated_at,
+    )
+
+
+def _rule_since_launch(experiment: Experiment) -> RuleSinceLaunch | None:
+    if not experiment.is_rule_linked or not experiment.is_launched:
+        return None
+    try:
+        at_launch = experiment_rule_from_snapshot(experiment.feature_flag_rule_snapshot)
+    except ExperimentRuleError:
+        return None
+    flag = experiment.feature_flag
+    try:
+        now: ExperimentRuleConfig | None = experiment_rule_from_snapshot(
+            build_rule_snapshot(flag, experiment.feature_flag_rule_id)
+        )
+    except (ExperimentRuleError, ConfigFormatError):
+        now = None
+    return RuleSinceLaunch(
+        at_launch=at_launch, now=now, flag_key=flag.key_without_tombstone(), flag_deleted=bool(flag.deleted)
     )
 
 
@@ -1472,4 +1513,6 @@ def load_health_context(
         metric_compiles=None,
         latest_calculation=None,
         exposure_filters_without_column=None,
+        on_flag_rule=experiment.is_rule_linked,
+        rule_since_launch=_rule_since_launch(experiment),
     )

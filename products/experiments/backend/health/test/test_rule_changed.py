@@ -1,0 +1,99 @@
+from dataclasses import replace
+from typing import Any
+
+from unittest import TestCase
+
+from parameterized import parameterized
+
+from products.experiments.backend.facade.contracts import ExperimentHealthFinding
+from products.experiments.backend.health.checks.rule_changed import (
+    FLAG_RENAMED,
+    ONLY_ON_FLAG_RULE,
+    RULE_REMOVED,
+    SPLIT_CHANGED,
+    rule_changed_since_launch,
+)
+from products.experiments.backend.health.context import HealthContext, RuleSinceLaunch
+from products.experiments.backend.health.skips import (
+    FLAG_DELETED,
+    NOT_AFTER_END,
+    RUNS_AFTER_LAUNCH,
+    CheckSkip,
+    not_applicable,
+    not_checked,
+)
+from products.experiments.backend.health.test.factories import DRAFT, ENDED, RUNNING, RUNNING_CONTEXT, Status
+from products.feature_flags.backend.facade.rules import ExperimentRuleConfig
+
+EVEN = [{"key": "control", "rollout_percentage": 50}, {"key": "test", "rollout_percentage": 50}]
+
+
+def _rule(variants: list[dict[str, Any]] = EVEN, rollout: float = 100) -> ExperimentRuleConfig:
+    return ExperimentRuleConfig(
+        variants=variants,
+        rollout_percentage=rollout,
+        assign_variant_by=None,
+        holdout=None,
+        rule_id="r",
+        flag_key="flag",
+    )
+
+
+UNCHANGED = _rule()
+
+
+def _context(
+    status: Status = RUNNING,
+    *,
+    now: ExperimentRuleConfig | None = UNCHANGED,
+    flag_key: str = "flag",
+    flag_deleted: bool = False,
+    on_flag_rule: bool = True,
+    readable: bool = True,
+) -> HealthContext:
+    rule = RuleSinceLaunch(at_launch=_rule(), now=now, flag_key=flag_key, flag_deleted=flag_deleted)
+    return replace(RUNNING_CONTEXT, **status, on_flag_rule=on_flag_rule, rule_since_launch=rule if readable else None)
+
+
+class TestRuleChangedSinceLaunch(TestCase):
+    @parameterized.expand(
+        [
+            ("unchanged", _context(), None),
+            ("rollout_changed_only", _context(now=_rule(rollout=20)), None),
+            ("rule_removed", _context(now=None), RULE_REMOVED),
+            ("flag_renamed", _context(flag_key="renamed"), FLAG_RENAMED),
+            (
+                "weights_changed",
+                _context(
+                    now=_rule([{"key": "control", "rollout_percentage": 30}, {"key": "test", "rollout_percentage": 70}])
+                ),
+                SPLIT_CHANGED,
+            ),
+            (
+                "variant_added",
+                _context(
+                    now=_rule(
+                        [*EVEN[:1], {"key": "test", "rollout_percentage": 25}, {"key": "new", "rollout_percentage": 25}]
+                    )
+                ),
+                SPLIT_CHANGED,
+            ),
+            ("not_on_a_rule", _context(on_flag_rule=False), not_applicable(ONLY_ON_FLAG_RULE)),
+            ("draft", _context(DRAFT), not_applicable(RUNS_AFTER_LAUNCH)),
+            ("ended", _context(ENDED, now=None), not_applicable(NOT_AFTER_END)),
+            ("flag_deleted", _context(now=None, flag_deleted=True), not_applicable(FLAG_DELETED)),
+            (
+                "rule_at_launch_unreadable",
+                _context(readable=False),
+                not_checked("Couldn't check because the rule saved at launch can't be read"),
+            ),
+        ]
+    )
+    def test_outcome(self, _name: str, ctx: HealthContext, expected: str | CheckSkip | None) -> None:
+        outcome = rule_changed_since_launch(ctx)
+
+        if isinstance(expected, str):
+            assert isinstance(outcome, ExperimentHealthFinding), outcome
+            self.assertEqual(outcome.subcode, expected)
+        else:
+            self.assertEqual(outcome, expected)
