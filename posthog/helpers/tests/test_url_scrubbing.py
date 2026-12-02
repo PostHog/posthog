@@ -155,8 +155,10 @@ class TestScrubLogEvent(SimpleTestCase):
             ),
             (
                 "tuple_key",
-                ChainMap({("team", 2): "https://user:pw@example.com/a"}),
-                {"('team', 2)": "https://example.com/a"},
+                ChainMap(
+                    {("team", 2): "https://user:pw@example.com/a", ("next", urlsplit("https://u:p@example.com/b")): 1}
+                ),
+                {"('team', 2)": "https://example.com/a", "('next', 'https://example.com/b')": 1},
             ),
         ]
     )

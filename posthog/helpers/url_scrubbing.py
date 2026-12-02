@@ -191,6 +191,21 @@ def _render(render: Callable[[object], str], value: object) -> str:
 def _scrub_key(key: object) -> object:
     if key is None or isinstance(key, (bool, int, float)):
         return key
+    return scrub_log_text(_key_text(key))
+
+
+def _key_text(key: object) -> str:
+    if isinstance(key, str):
+        return key
     if isinstance(key, SplitResult | ParseResult):
-        return scrub_log_text(key.geturl())
-    return scrub_log_text(key if isinstance(key, str) else repr(key))
+        return key.geturl()
+    if type(key) is tuple:
+        parts = [_key_part(item) for item in key]
+        return f"({', '.join(parts)}{',' if len(parts) == 1 else ''})"
+    return repr(key)
+
+
+def _key_part(item: object) -> str:
+    if isinstance(item, SplitResult | ParseResult):
+        return repr(item.geturl())
+    return _key_text(item) if type(item) is tuple else repr(item)
