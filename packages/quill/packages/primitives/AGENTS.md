@@ -499,7 +499,7 @@ The typed text is the value; items are suggestions. Pass `items` to the root and
 
 Grouped items: pass `items={[{ label, items }]}` shapes, render `AutocompleteGroup items={group.items}` > `AutocompleteLabel` + `AutocompleteCollection` inside `AutocompleteList`. To open the popup from a button, render the button through `AutocompleteTrigger` (`render={<Button />}`) and pass its ref as `anchor` to `AutocompleteContent`, as with Combobox.
 
-A grid of choices, such as an emoji picker: set `grid` on `Autocomplete` and put each row of items in an `AutocompleteRow`. The arrow keys then move across a row and up and down between rows. Items in a row size to their content, so give each one a fixed-size `render`, such as `render={<Button size="icon-lg" />}`. To show the list without a popup, inside a Popover, pass `inline` and `open`, and render `AutocompleteInput` and `AutocompleteList` with no `AutocompleteContent`. A list that filters on its own data passes `filter={null}` and the filtered rows as `items`.
+A grid of choices, such as an emoji picker: set `grid` on `Autocomplete` and put each row of items in an `AutocompleteRow`. The arrow keys then move across a row and up and down between rows. Items in a row size to their content, so give each one a fixed-size `render`, such as `render={<Button size="icon-lg" />}`. To show the list without a popup, inside a Popover, pass `inline` and `open`, and render `AutocompleteInput` and `AutocompleteList` with no `AutocompleteContent`. The input then takes the same padded search header it has in a popup. A list that filters on its own data passes `filter={null}` and the filtered rows as `items`.
 
 ### Dialog
 

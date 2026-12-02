@@ -109,6 +109,8 @@ export function QuillEmojiPickerPanel({ onEmojiSelect }: QuillEmojiPickerPanelPr
                 open
                 grid
                 virtualized
+                // Wrapping would land on a row out of view, which isn't mounted, so the grid stops at its ends.
+                loopFocus={false}
                 filter={null}
                 items={autocompleteItems}
                 value={search}
