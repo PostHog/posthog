@@ -4,6 +4,7 @@ import type { Hono } from 'hono'
 import { isLocalApi } from '@/lib/constants'
 import { corsHeadersForOAuthMetadata, oauthMetadataPreflightResponse } from '@/lib/oauth-metadata-cors'
 import { buildRedirectUrl, getPublicUrl, matchAuthServerRedirect } from '@/lib/routing'
+import { SERVER_CARD_PATH, serverCardResponse } from '@/lib/server-card'
 import { getAdvertisedOAuthScopes } from '@/tools/toolDefinitions'
 
 import type { Lifecycle } from './app'
@@ -86,7 +87,7 @@ const authRedirectHandler = (c: HonoCtx): Response => {
 
 /**
  * Routes that don't require authentication: landing, healthchecks, OAuth
- * resource metadata, MCP UI app static assets, and auth-server fallback redirects.
+ * resource metadata, the MCP Server Card, MCP UI app static assets, and auth-server fallback redirects.
  */
 export function registerPublicRoutes(app: Hono, redis: RedisWithPing, lifecycle: Lifecycle): void {
     // The client (e.g. Claude Desktop) caches UI app bundles, so after rebuilding them
@@ -126,6 +127,7 @@ export function registerPublicRoutes(app: Hono, redis: RedisWithPing, lifecycle:
     app.get(`/.well-known/muse-challenge/${MUSE_CHALLENGE_TOKEN}`, (c) =>
         c.text(`muse-challenge=${MUSE_CHALLENGE_TOKEN}`)
     )
+    app.all(SERVER_CARD_PATH, (c) => serverCardResponse(c.req.raw))
     app.get('/health', healthHandler)
     app.get('/healthz', healthHandler)
     app.get('/readyz', readyzHandler(redis, lifecycle))
