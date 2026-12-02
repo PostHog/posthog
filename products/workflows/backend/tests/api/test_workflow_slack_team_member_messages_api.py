@@ -35,6 +35,7 @@ from products.workflows.backend.presentation.views.workflow_slack_team_member_me
 
 SECRET = "test-workflow-slack-dm-team-member-jwt"
 SLACK_WORKSPACE_ID = "T123"
+WORKFLOW_ID = "0193a1b2-0000-7000-8000-000000000001"
 ROLLOUT_FLAG = "workflow-slack-dm-team-member-action"
 
 
@@ -114,9 +115,9 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
     def _sent_to(self) -> list[str]:
         return [call.kwargs["channel"] for call in self.slack_client.chat_postMessage.call_args_list]
 
-    def _post(self, idempotency_key: str = "run-1:dm:0", **overrides: Any) -> Any:
+    def _post(self, idempotency_key: str = "run-1:dm:0", hog_flow_id: str = WORKFLOW_ID, **overrides: Any) -> Any:
         token = encode_jwt(
-            {"team_id": self.team.id, "hog_flow_id": str(uuid4())},
+            {"team_id": self.team.id, "hog_flow_id": hog_flow_id},
             timedelta(minutes=5),
             PosthogJwtAudience.WORKFLOW_SLACK_DM_TEAM_MEMBER,
             signing_key=SECRET,
@@ -449,6 +450,13 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
 
         self.assertEqual([first.status_code, retry.status_code, next_step.status_code], [200, 200, 200])
         self.assertEqual(retry.json()["slack_user_id"], "U-by-email")
+        self.assertEqual(self.slack_client.chat_postMessage.call_count, 2)
+
+    def test_another_workflow_with_the_same_step_key_still_sends(self) -> None:
+        first = self._post()
+        other_workflow = self._post(hog_flow_id=str(uuid4()))
+
+        self.assertEqual([first.json()["detail"], other_workflow.json()["detail"]], ["The message was sent."] * 2)
         self.assertEqual(self.slack_client.chat_postMessage.call_count, 2)
 
     @parameterized.expand(

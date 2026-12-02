@@ -79,7 +79,7 @@ _SLACK_ERROR_CODE = re.compile(r"[a-z0-9_]+")
 
 
 def send_team_member_slack_dm(
-    *, team_id: int, integration_id: int, message: TeamMemberSlackDm, idempotency_key: str
+    *, team_id: int, hog_flow_id: str, integration_id: int, message: TeamMemberSlackDm, idempotency_key: str
 ) -> TeamMemberSlackDmResult:
     team = Team.objects.filter(id=team_id).first()
     if team is None:
@@ -91,7 +91,7 @@ def send_team_member_slack_dm(
         )
 
     client = get_client()
-    key = f"workflows:slack_dm_team_member:v1:{hashlib.sha256(f'{team.id}:{idempotency_key}'.encode()).hexdigest()}"
+    key = f"workflows:slack_dm_team_member:v1:{hashlib.sha256(f'{team.id}:{hog_flow_id}:{idempotency_key}'.encode()).hexdigest()}"
     attempt = uuid.uuid4()
     lease = f"{_IN_FLIGHT_PREFIX}{attempt}"
     if not client.set(key, lease, nx=True, ex=_IN_FLIGHT_TTL_SECONDS):

@@ -115,10 +115,10 @@ class WorkflowSlackTeamMemberMessageViewSet(viewsets.GenericViewSet):
         with structlog.contextvars.bound_contextvars(
             hog_flow_id=str(request.auth), step_dispatch_key=data["idempotency_key"]
         ):
-            return _send(team_id, data)
+            return _send(team_id, str(request.auth), data)
 
 
-def _send(team_id: int, data: dict[str, Any]) -> Response:
+def _send(team_id: int, hog_flow_id: str, data: dict[str, Any]) -> Response:
     team = Team.objects.filter(id=team_id).first()
     try:
         available = team is not None and cdp_facade.is_hog_function_template_available(
@@ -137,6 +137,7 @@ def _send(team_id: int, data: dict[str, Any]) -> Response:
     try:
         result = send_team_member_slack_dm(
             team_id=team_id,
+            hog_flow_id=hog_flow_id,
             integration_id=data["integration_id"],
             message=TeamMemberSlackDm(recipient=data["recipient"], text=data["text"]),
             idempotency_key=data["idempotency_key"],
