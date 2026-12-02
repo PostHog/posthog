@@ -1,6 +1,6 @@
 from typing import Any
 
-from django.core.management.base import BaseCommand, CommandParser
+from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from products.tasks.backend.facade import api as tasks_facade
 
@@ -9,7 +9,8 @@ class Command(BaseCommand):
     help = (
         "Delete the resume snapshots of tasks that no run has touched for a number of days, and remove them "
         "from the run state. A task keeps all of its snapshots while any of its runs is live or newer than "
-        "the cutoff. Lists the snapshots without deleting unless --live-run is passed. Safe to rerun."
+        "the cutoff. Lists the snapshots without deleting unless --live-run is passed. Safe to rerun, except that "
+        "a snapshot the provider refused to delete is only named in the error."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
@@ -28,3 +29,8 @@ class Command(BaseCommand):
         )
         verb = "Deleted" if options["live_run"] else "Would delete"
         self.stdout.write(f"{verb} {cleanup.snapshot_count} snapshots from {cleanup.task_count} tasks")
+        if cleanup.failed_snapshot_external_ids:
+            raise CommandError(
+                "Removed from the run state but not deleted from the provider: "
+                + ", ".join(cleanup.failed_snapshot_external_ids)
+            )

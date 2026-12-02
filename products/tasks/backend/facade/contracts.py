@@ -1153,6 +1153,7 @@ class ReopenedSweptRunsRow:
 class StaleResumeSnapshotCleanup:
     task_count: int
     snapshot_count: int
+    failed_snapshot_external_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

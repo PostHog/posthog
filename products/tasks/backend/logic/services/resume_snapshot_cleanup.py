@@ -1,100 +1,121 @@
-from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Sequence
 from datetime import datetime
 from uuid import UUID
 
 from django.db import transaction
 
+import structlog
+
 from posthog.dataclasses import frozen
 
 from products.tasks.backend.facade.contracts import StaleResumeSnapshotCleanup
 from products.tasks.backend.logic.services.sandbox import get_sandbox_class
-from products.tasks.backend.models import TaskRun
+from products.tasks.backend.models import Task, TaskRun
+
+logger = structlog.get_logger(__name__)
 
 RESUME_SNAPSHOT_STATE_KEYS = ("snapshot_external_id", "snapshot_kind", "snapshot_mount_path", "snapshot_expires_at")
 LIVE_RUN_STATUSES = (TaskRun.Status.NOT_STARTED, TaskRun.Status.QUEUED, TaskRun.Status.IN_PROGRESS)
 
 
 @frozen
-class SnapshotRun:
+class TaskRunSnapshot:
     run_id: UUID
-    task_id: UUID
     is_live: bool
     updated_at: datetime
-    snapshot_external_id: str
+    snapshot_external_id: str | None
 
 
 @frozen
-class TaskSnapshots:
-    task_id: UUID
+class StaleSnapshots:
     run_ids: tuple[UUID, ...]
     snapshot_external_ids: tuple[str, ...]
 
 
-def select_stale_task_snapshots(runs: Iterable[SnapshotRun], *, cutoff: datetime) -> list[TaskSnapshots]:
-    runs_by_task: dict[UUID, list[SnapshotRun]] = defaultdict(list)
-    for run in runs:
-        runs_by_task[run.task_id].append(run)
+def select_stale_snapshots(task_runs: Sequence[TaskRunSnapshot], *, cutoff: datetime) -> StaleSnapshots | None:
     # A snapshot may depend on the one its sandbox was restored from, so a task's snapshots are deleted together.
-    return [
-        TaskSnapshots(
-            task_id=task_id,
-            run_ids=tuple(run.run_id for run in task_runs),
-            snapshot_external_ids=tuple(dict.fromkeys(run.snapshot_external_id for run in task_runs)),
-        )
-        for task_id, task_runs in runs_by_task.items()
-        if all(not run.is_live and run.updated_at < cutoff for run in task_runs)
-    ]
+    if any(run.is_live or run.updated_at >= cutoff for run in task_runs):
+        return None
+    run_ids: list[UUID] = []
+    snapshot_external_ids: dict[str, None] = {}
+    for run in task_runs:
+        if run.snapshot_external_id is not None:
+            run_ids.append(run.run_id)
+            snapshot_external_ids[run.snapshot_external_id] = None
+    if not run_ids:
+        return None
+    return StaleSnapshots(run_ids=tuple(run_ids), snapshot_external_ids=tuple(snapshot_external_ids))
 
 
-def find_stale_task_snapshots(*, cutoff: datetime, team_id: int | None = None) -> list[TaskSnapshots]:
+def _tasks_with_snapshots(team_id: int | None) -> list[UUID]:
     runs = TaskRun.objects.filter(state__snapshot_external_id__isnull=False)
     if team_id is not None:
         runs = runs.filter(team_id=team_id)
-    rows = runs.values_list("id", "task_id", "status", "updated_at", "state__snapshot_external_id")
-    return select_stale_task_snapshots(
-        (
-            SnapshotRun(
-                run_id=run_id,
-                task_id=task_id,
-                is_live=status in LIVE_RUN_STATUSES,
-                updated_at=updated_at,
-                snapshot_external_id=snapshot_external_id,
-            )
-            for run_id, task_id, status, updated_at, snapshot_external_id in rows.iterator(chunk_size=1000)
+    return list(runs.order_by().values_list("task_id", flat=True).distinct())
+
+
+def _task_runs(task_id: UUID, *, lock: bool) -> list[TaskRunSnapshot]:
+    runs = TaskRun.objects.filter(task_id=task_id)
+    if lock:
+        runs = runs.select_for_update()
+    return [
+        TaskRunSnapshot(
+            run_id=run_id,
+            is_live=status in LIVE_RUN_STATUSES,
+            updated_at=updated_at,
+            snapshot_external_id=snapshot_external_id
             if isinstance(snapshot_external_id, str) and snapshot_external_id
-        ),
-        cutoff=cutoff,
-    )
+            else None,
+        )
+        for run_id, status, updated_at, snapshot_external_id in runs.values_list(
+            "id", "status", "updated_at", "state__snapshot_external_id"
+        )
+    ]
 
 
-def forget_deleted_snapshots(run_id: UUID, deleted_snapshot_external_ids: Collection[str]) -> None:
-    with transaction.atomic():
-        run = TaskRun.objects.select_for_update().only("id", "state").filter(id=run_id).first()
-        if run is None or (run.state or {}).get("snapshot_external_id") not in deleted_snapshot_external_ids:
-            return
-        # A model save would send the completion signal again and move updated_at on an old run.
+def _lock_task_against_new_runs(task_id: UUID) -> bool:
+    return Task.objects.select_for_update().filter(id=task_id).values_list("id", flat=True).first() is not None
+
+
+def _clear_snapshot_state_without_save_signals(run_ids: Sequence[UUID]) -> None:
+    for run_id, state in TaskRun.objects.filter(id__in=run_ids).values_list("id", "state"):
         TaskRun.objects.filter(id=run_id).update(
-            state={key: value for key, value in run.state.items() if key not in RESUME_SNAPSHOT_STATE_KEYS}
+            state={key: value for key, value in (state or {}).items() if key not in RESUME_SNAPSHOT_STATE_KEYS}
         )
 
 
-def delete_task_snapshots(task_snapshots: TaskSnapshots, *, delete_snapshot: Callable[[str], None]) -> None:
-    for snapshot_external_id in task_snapshots.snapshot_external_ids:
-        delete_snapshot(snapshot_external_id)
-    for run_id in task_snapshots.run_ids:
-        forget_deleted_snapshots(run_id, task_snapshots.snapshot_external_ids)
+def forget_stale_snapshots(task_id: UUID, *, cutoff: datetime) -> tuple[str, ...]:
+    with transaction.atomic():
+        if not _lock_task_against_new_runs(task_id):
+            return ()
+        stale = select_stale_snapshots(_task_runs(task_id, lock=True), cutoff=cutoff)
+        if stale is None:
+            return ()
+        _clear_snapshot_state_without_save_signals(stale.run_ids)
+        return stale.snapshot_external_ids
 
 
 def delete_stale_resume_snapshots(
     *, cutoff: datetime, team_id: int | None, dry_run: bool
 ) -> StaleResumeSnapshotCleanup:
-    stale = find_stale_task_snapshots(cutoff=cutoff, team_id=team_id)
-    if not dry_run:
-        delete_snapshot = get_sandbox_class().delete_snapshot
-        for task_snapshots in stale:
-            delete_task_snapshots(task_snapshots, delete_snapshot=delete_snapshot)
+    task_count = 0
+    snapshot_count = 0
+    failed: list[str] = []
+    for task_id in _tasks_with_snapshots(team_id):
+        if dry_run:
+            stale = select_stale_snapshots(_task_runs(task_id, lock=False), cutoff=cutoff)
+            snapshot_external_ids = stale.snapshot_external_ids if stale is not None else ()
+        else:
+            snapshot_external_ids = forget_stale_snapshots(task_id, cutoff=cutoff)
+            for snapshot_external_id in snapshot_external_ids:
+                try:
+                    get_sandbox_class().delete_snapshot(snapshot_external_id)
+                except Exception:
+                    logger.exception("resume_snapshot_delete_failed", snapshot_external_id=snapshot_external_id)
+                    failed.append(snapshot_external_id)
+        if snapshot_external_ids:
+            task_count += 1
+            snapshot_count += len(snapshot_external_ids)
     return StaleResumeSnapshotCleanup(
-        task_count=len(stale),
-        snapshot_count=sum(len(task_snapshots.snapshot_external_ids) for task_snapshots in stale),
+        task_count=task_count, snapshot_count=snapshot_count, failed_snapshot_external_ids=tuple(failed)
     )
