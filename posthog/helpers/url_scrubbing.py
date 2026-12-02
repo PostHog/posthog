@@ -98,7 +98,8 @@ def _redact_assignments(text: str) -> str:
         authorization = name == "authorization"
         scheme = value["scheme"] or ""
         parts.append((scheme if authorization else "") + REDACTED)
-        position = _second_word_end(text, value.end()) if authorization and not scheme else value.end()
+        custom_scheme = authorization and not scheme and value[0] != REDACTED
+        position = _second_word_end(text, value.end()) if custom_scheme else value.end()
     parts.append(text[position:])
     return "".join(parts)
 
