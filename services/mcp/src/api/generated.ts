@@ -2062,7 +2062,7 @@ export namespace Schemas {
          * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
          */
       total_usd: string;
-      /** Pending until billing sends the credit to the AI gateway.
+      /** Pending until the top-up's invoice adds the credit.
        *
        * * `added` - Added
        * * `pending` - Pending */

@@ -926,7 +926,7 @@ class AICreditHistoryEntrySerializer(serializers.Serializer):
     total_usd = _usd_field("The amount charged to the card, in USD.")
     status = serializers.ChoiceField(
         choices=AICreditHistoryStatus.choices,
-        help_text="Pending until billing sends the credit to the AI gateway.",
+        help_text="Pending until the top-up's invoice adds the credit.",
     )
     receipt_url = serializers.URLField(allow_null=True, help_text="Stripe's receipt for the payment.")
     payment_id = serializers.CharField(
