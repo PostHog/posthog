@@ -3,6 +3,7 @@ import logging
 import logging.config
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -101,7 +102,17 @@ def test_formatters_scrub_credential_urls(formatter_name: str, get_logger: Calla
             raise ValueError(f"404 for url: {url}")
         except ValueError as error:
             if get_logger is structlog.get_logger:
-                get_logger(name).exception("fetching %s", url, url=url, error=error)
+                get_logger(name).exception(
+                    "fetching %s",
+                    url,
+                    url=url,
+                    error=error,
+                    target=urlsplit("https://user:pw@example.com/?token=abc"),
+                    authorization="Bearer abcdefghijklmnopqrstuvwxyz",
+                    request={"headers": {"Authorization": "Bearer zyxwvutsrqponmlkjihgfedcba"}},
+                    password="fixture-password-value",
+                    key="cache:team:2",
+                )
             else:
                 get_logger(name).exception("fetching %s", url)
     finally:
@@ -111,3 +122,8 @@ def test_formatters_scrub_credential_urls(formatter_name: str, get_logger: Calla
     assert "fetching https://example.com/a?api_key=[REDACTED]" in output
     assert "api_key=abc" not in output
     assert "user:pw" not in output
+    assert "token=abc" not in output
+    assert "abcdefghijklmnopqrstuvwxyz" not in output
+    assert "zyxwvutsrqponmlkjihgfedcba" not in output
+    assert "fixture-password-value" not in output
+    assert get_logger is logging.getLogger or "cache:team:2" in output

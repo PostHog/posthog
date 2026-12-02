@@ -447,6 +447,16 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "GET https://example.com/a failed",
             ),
             (
+                "apostrophe_in_a_user_name_with_a_password",
+                "GET https://o'brien:fixture@example.com/x done",
+                "GET https://example.com/x done",
+            ),
+            (
+                "exclamation_mark_in_a_password",
+                "GET https://example.com/?password=!hunter2 done",
+                "GET https://example.com/?password=[REDACTED] done",
+            ),
+            (
                 "question_mark_in_fragment_credential",
                 "open https://example.com/cb#access_token=fa?ke&state=s now",
                 "open https://example.com/cb#access_token=[REDACTED]&state=s now",
@@ -921,7 +931,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
         rendered = json.loads(structlog.processors.JSONRenderer()(None, "info", dict(scrubbed_event)))
         assert rendered == {"params": {"next": "https://example.com/a", "page": "2"}}
 
-    def test_log_event_leaves_values_past_the_depth_cap_as_they_are(self) -> None:
+    def test_log_event_renders_values_past_the_depth_cap_as_scrubbed_text(self) -> None:
         past_cap = {"callback": "https://user:pw@example.com/a", "pages": [1, 2]}
         nested: dict[str, object] = {"value": past_cap}
         for _ in range(5):
@@ -932,7 +942,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
         rendered = json.loads(structlog.processors.JSONRenderer()(None, "info", dict(scrubbed_event)))
         for _ in range(6):
             rendered = rendered[next(iter(rendered))]
-        assert rendered == {"value": past_cap}
+        assert rendered == {"value": "{'callback': 'https://example.com/a', 'pages': [1, 2]}"}
 
     def test_never_raises_on_deeply_nested_encoded_urls(self) -> None:
         url = "https://example.com/?code=fake"
