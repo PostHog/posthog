@@ -261,6 +261,18 @@ const EXPECTATIONS: Expectation[] = [
         { skipped: ['runtime-test-map', 'test-selection-verdict'] }
     ),
     depotBackend(
+        { name: 'ready runtime-test-map PR', github: pullRequest({ headRef: 'chore/runtime-test-map-collect' }) },
+        { runs: ['django', 'turbo-tests', 'runtime-test-map'] }
+    ),
+    depotBackend(
+        {
+            name: 'draft runtime-test-map PR without backend changes',
+            github: pullRequest({ draft: true, headRef: 'chore/runtime-test-map-collect' }),
+            jobOutputs: { changes: { backend: 'false' } },
+        },
+        { skipped: ['django', 'turbo-tests', 'runtime-test-map'] }
+    ),
+    depotBackend(
         { name: 'ready PR with Trunk uploads', vars: { TRUNK_UPLOAD_ENABLED: 'true' } },
         { runs: ['trunk-ownership-map', 'turbo-tests', 'django'] }
     ),
