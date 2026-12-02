@@ -175,9 +175,9 @@ _TRINO_CONDITIONAL_WINDOW_FUNCTIONS = {
     "sumif": "sum",
     "stddevpopif": "stddev_pop",
 }
-_TRINO_NO_FRAME_WINDOW_FUNCTIONS = frozenset(
-    {"cume_dist", "dense_rank", "lag", "lead", "ntile", "percent_rank", "rank", "row_number"}
-)
+_TRINO_NO_FRAME_WINDOW_FUNCTIONS = frozenset({"lag", "lead"})
+_TRINO_RANKING_WINDOW_FUNCTIONS = frozenset({"cume_dist", "dense_rank", "ntile", "percent_rank", "rank", "row_number"})
+_TRINO_PEER_RANKING_WINDOW_FUNCTIONS = frozenset({"dense_rank", "rank"})
 _TRINO_EXTRACT_FIELDS = frozenset(
     {
         "day",
@@ -5357,7 +5357,12 @@ class TrinoPrinter(PostgresPrinter):
                 f"Window function '{node.name}' requires ORDER BY in Trino mode.",
                 node,
             )
-        if node.over_expr:
+        if window_expr is not None and window_expr.frame_method and target in _TRINO_RANKING_WINDOW_FUNCTIONS:
+            if target in _TRINO_PEER_RANKING_WINDOW_FUNCTIONS and window_expr.frame_method == "ROWS":
+                call = "row_number()"
+            frameless = replace(window_expr, frame_method=None, frame_start=None, frame_end=None)
+            over = f"({self.visit(frameless)})"
+        elif node.over_expr:
             over = f"({self.visit(node.over_expr)})"
         elif node.over_identifier:
             over = self._print_identifier(node.over_identifier)
