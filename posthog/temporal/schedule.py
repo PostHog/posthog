@@ -63,7 +63,6 @@ from posthog.temporal.salesforce_enrichment.stripe_workflow import StripeEnrichm
 from posthog.temporal.salesforce_enrichment.usage_workflow import UsageEnrichmentInputs
 from posthog.temporal.salesforce_enrichment.workflow import SalesforceEnrichmentInputs
 from posthog.temporal.session_replay.enforce_max_replay_retention.types import EnforceMaxReplayRetentionInput
-from posthog.temporal.session_replay.replay_count_metrics.types import ReplayCountMetricsInput
 from posthog.temporal.sync_events_retention.types import SyncEventsRetentionInput
 from posthog.temporal.usage_report.types import RunUsageReportsInputs
 from posthog.temporal.warehouse_sources_queue_partition_management.schedule import (
@@ -511,36 +510,13 @@ async def create_ducklake_compaction_schedule(client: Client):
         )
 
 
-async def create_replay_count_metrics_schedule(client: Client) -> None:
-    """Create or update the schedule for the replay count metrics workflow.
-
-    This schedule runs hourly at minute zero to preserve adjacent one-hour metric windows.
-    """
-    replay_count_metrics_schedule = Schedule(
-        action=ScheduleActionStartWorkflow(
-            "replay-count-metrics",
-            ReplayCountMetricsInput(),
-            id="replay-count-metrics-schedule",
-            task_queue=settings.SESSION_REPLAY_TASK_QUEUE,
-            retry_policy=common.RetryPolicy(
-                maximum_attempts=3,
-            ),
-        ),
-        spec=ScheduleSpec(
-            # nosemgrep: schedule-must-avoid-minute-zero -- the metric query reads a rolling hour with no cursor, so shifting the schedule skips data
-            intervals=[ScheduleIntervalSpec(every=timedelta(hours=1))],
-            jitter=timedelta(minutes=5),
-        ),
-    )
-
-    if await a_schedule_exists(client, "replay-count-metrics-schedule"):
-        await a_update_schedule(client, "replay-count-metrics-schedule", replay_count_metrics_schedule)
-    else:
-        await a_create_schedule(
-            client,
-            "replay-count-metrics-schedule",
-            replay_count_metrics_schedule,
-            trigger_immediately=False,
+async def cleanup_replay_count_metrics_schedule(client: Client) -> None:
+    await _delete_retired_schedules(client, ["replay-count-metrics-schedule"])
+    async for execution in client.list_workflows(
+        query='WorkflowType = "replay-count-metrics" AND ExecutionStatus = "Running"'
+    ):
+        await client.get_workflow_handle(execution.id, run_id=execution.run_id).terminate(
+            reason="replay count metrics are retired"
         )
 
 
@@ -821,7 +797,7 @@ schedules = [
     create_error_tracking_recommendations_refresh_schedule,
     create_enforce_max_replay_retention_schedule,
     create_sync_events_retention_schedule,
-    create_replay_count_metrics_schedule,
+    cleanup_replay_count_metrics_schedule,
     create_weekly_digest_schedule,
     create_intent_clustering_coordinator_schedule,
     create_eval_reports_schedule,

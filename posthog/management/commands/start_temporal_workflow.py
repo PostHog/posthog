@@ -20,7 +20,6 @@ from posthog.temporal.session_replay.count_playlist_items import COUNT_PLAYLIST_
 from posthog.temporal.session_replay.delete_recordings import DELETE_RECORDINGS_WORKFLOWS
 from posthog.temporal.session_replay.enforce_max_replay_retention import ENFORCE_MAX_REPLAY_RETENTION_WORKFLOWS
 from posthog.temporal.session_replay.rasterize_recording import RASTERIZE_RECORDING_WORKFLOWS
-from posthog.temporal.session_replay.replay_count_metrics import REPLAY_COUNT_METRICS_WORKFLOWS
 from posthog.temporal.sync_events_retention import SYNC_EVENTS_RETENTION_WORKFLOWS
 from posthog.temporal.tests.utils.workflow import WORKFLOWS as TEST_WORKFLOWS
 from posthog.temporal.usage_report import WORKFLOWS as USAGE_REPORTS_WORKFLOWS
@@ -152,7 +151,6 @@ class Command(BaseCommand):
             + ENFORCE_MAX_REPLAY_RETENTION_WORKFLOWS
             + SYNC_EVENTS_RETENTION_WORKFLOWS
             + RASTERIZE_RECORDING_WORKFLOWS
-            + REPLAY_COUNT_METRICS_WORKFLOWS
             + WEEKLY_DIGEST_WORKFLOWS
             + EVENT_SCREENSHOTS_WORKFLOWS
             + HEALTH_CHECK_WORKFLOWS
