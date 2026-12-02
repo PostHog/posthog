@@ -487,10 +487,13 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                     self.last_realtime_cohort_calculation_at,
                 )
             )
-            excluded = structural_exclusion(self.filters) is not None
-            if not self._state.adding and (
-                (previously_excluded and not excluded)
-                or (excluded and (shape_hash_needs_update or holds_readiness_stamp))
+            excluded = (
+                not self._state.adding
+                and (previously_excluded or shape_hash_needs_update or holds_readiness_stamp)
+                and structural_exclusion(self.filters) is not None
+            )
+            if (previously_excluded and not excluded) or (
+                excluded and (shape_hash_needs_update or holds_readiness_stamp)
             ):
                 # The stream processor does not maintain membership for a cohort that its own tree excludes.
                 # The repair kinds above can miss an edit into or out of that state. A person hash that moves in
