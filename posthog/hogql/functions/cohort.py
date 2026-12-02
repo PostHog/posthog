@@ -118,8 +118,8 @@ def inline_cohort_query(
 
 
 def _nested_cohorts_readable(cohort: "Cohort", context: HogQLContext) -> bool:
-    """Whether the user can read every cohort the definition references, at any depth. The inlined definition
-    expands a nested cohort into its own filters, so the membership guard can't drop that cohort's rows."""
+    """Whether the user can read every cohort that inlining expands into its filters, at any depth. The membership
+    guard can't drop the rows of an expanded cohort. A static cohort is never expanded, so the guard covers it."""
     from products.cohorts.backend.models.cohort import Cohort
     from products.cohorts.backend.models.util import get_nested_cohort_ids
 
@@ -128,11 +128,15 @@ def _nested_cohorts_readable(cohort: "Cohort", context: HogQLContext) -> bool:
     seen = {cohort.pk}
     pending = get_nested_cohort_ids(cohort) - seen
     while pending:
-        if not all(can_read_cohort(context, cohort_id) for cohort_id in pending):
-            return False
         seen |= pending
-        nested = Cohort.objects.filter(pk__in=pending, team__project_id=context.project_id)
-        pending = set().union(*(get_nested_cohort_ids(c) for c in nested)) - seen
+        expanded = [
+            nested
+            for nested in Cohort.objects.filter(pk__in=pending, team__project_id=context.project_id)
+            if not nested.is_static
+        ]
+        if not all(can_read_cohort(context, nested.pk) for nested in expanded):
+            return False
+        pending = set().union(*(get_nested_cohort_ids(nested) for nested in expanded)) - seen
     return True
 
 

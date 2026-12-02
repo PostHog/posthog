@@ -524,6 +524,19 @@ class TestInCohortAccessControl(BaseTest):
 
         assert self._names(f"id IN COHORT {outer.pk}", user=self.user, modifiers=modifiers) == []
 
+    def test_inlined_cohort_keeps_its_readable_branch_beside_a_hidden_static_cohort(self):
+        outer = Cohort.objects.create(
+            team=self.team,
+            name="Visible or hidden static",
+            groups=[
+                {"properties": [{"key": "name", "value": "visible", "type": "person"}]},
+                {"properties": [{"key": "id", "value": self.static_hidden.pk, "type": "cohort"}]},
+            ],
+        )
+        modifiers = HogQLQueryModifiers(inlineCohortCalculation=InlineCohortCalculation.ALWAYS)
+
+        assert self._names(f"id IN COHORT {outer.pk}", user=self.user, modifiers=modifiers) == ["visible"]
+
     def test_not_in_hidden_cohort_excludes_nobody(self):
         query = f"id NOT IN COHORT {self.static_hidden.pk}"
         assert self._names(query, user=self.user) == ["hidden", "visible"]
