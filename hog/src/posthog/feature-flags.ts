@@ -30,11 +30,22 @@ type Entry = z.output<typeof EntrySchema>
 type Flags = Entry['flags']
 
 const FlagsResponse = z.object({
+    errorsWhileComputingFlags: z.boolean().optional().catch(undefined),
     flags: z.record(
         z.string(),
-        z.object({ enabled: z.boolean(), variant: z.string().nullable().optional().catch(undefined) })
+        z.object({
+            enabled: z.boolean(),
+            variant: z.string().nullable().optional().catch(undefined),
+            failed: z.boolean().optional().catch(undefined),
+        })
     ),
 })
+
+// `flags` leaves out the flags PostHog failed to evaluate, whose `enabled` is a fallback, not the user's.
+interface Evaluation {
+    flags: Flags
+    complete: boolean
+}
 
 interface State {
     key: AccessKey
@@ -74,12 +85,12 @@ export class FeatureFlags {
         }
         // One request for every key, so the answer has one age and one retry time.
         const all = [...new Set([...known, ...keys])].sort()
-        const flags = await evaluate(this.runtime, state.key, state.token, all)
+        const evaluation = await evaluate(this.runtime, state.key, state.token, all)
         const next = {
             checkedAt: now,
-            nextCheckAt: now + (flags ? FLAGS_CACHE_MS : RETRY_MS),
+            nextCheckAt: now + (evaluation?.complete ? FLAGS_CACHE_MS : RETRY_MS),
             keys: all,
-            flags: flags ?? entry?.flags ?? {},
+            flags: evaluation?.complete ? evaluation.flags : { ...entry?.flags, ...evaluation?.flags },
         }
         await state.cache.save(next, FORGET_MS)
         return next.flags
@@ -99,7 +110,12 @@ export class FeatureFlags {
     }
 }
 
-async function evaluate(runtime: Runtime, key: AccessKey, token: string, keys: string[]): Promise<Flags | undefined> {
+async function evaluate(
+    runtime: Runtime,
+    key: AccessKey,
+    token: string,
+    keys: string[]
+): Promise<Evaluation | undefined> {
     const deadline = new AbortController()
     const timeout = runtime.sleep(FLAGS_TIMEOUT_MS, deadline.signal).then(() => undefined)
     try {
@@ -116,7 +132,7 @@ async function request(
     token: string,
     keys: string[],
     signal: AbortSignal
-): Promise<Flags | undefined> {
+): Promise<Evaluation | undefined> {
     try {
         const identity = await cloudIdentity(runtime, key, signal)
         if (!identity?.distinctId) {
@@ -141,12 +157,13 @@ async function request(
         if (!answer) {
             return undefined
         }
-        return Object.fromEntries(
-            Object.entries(answer.flags).map(([flag, { enabled, variant }]) => [
-                flag,
-                enabled ? (variant ?? true) : false,
-            ])
-        )
+        const evaluated = Object.entries(answer.flags).filter(([, { failed }]) => !failed)
+        return {
+            flags: Object.fromEntries(
+                evaluated.map(([flag, { enabled, variant }]) => [flag, enabled ? (variant ?? true) : false])
+            ),
+            complete: !answer.errorsWhileComputingFlags && evaluated.length === Object.keys(answer.flags).length,
+        }
     } catch {
         return undefined
     }

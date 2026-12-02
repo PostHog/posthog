@@ -5,7 +5,7 @@ import { parseJsonOrUndefined } from '@/core/json'
 import type { Runtime } from '@/core/runtime'
 import type { Schema } from '@/core/schema'
 
-import type { AccessKey } from './access-key'
+import { PersonalAPIKey, type AccessKey } from './access-key'
 import { posthogFile } from './credentials'
 
 const IDENTITY_FILE = 'hog-telemetry-identity.json'
@@ -79,10 +79,11 @@ export async function openLoginCache<T extends { checkedAt: number }>(
 const Text = z.string().min(1).optional().catch(undefined)
 const IdentityUser = z.object({ distinct_id: Text, organization: z.object({ id: Text }).optional().catch(undefined) })
 const IdentityProject = z.object({ organization: Text, uuid: Text })
+const IdentityKeyOwner = z.object({ user_distinct_id: Text, current_organization_id: Text })
 
 // Looks the user up once per key and keeps the answer for 30 days, or a day when PostHog had
-// none, so most runs send no extra request. A key without the scopes stays anonymous. `signal` ends
-// the lookup early, and an ended lookup isn't saved.
+// none, so most runs send no extra request. A key that can't read its user stays anonymous. An
+// ended or failed lookup isn't saved.
 export async function cloudIdentity(
     runtime: Runtime,
     key: AccessKey,
@@ -97,15 +98,22 @@ export async function cloudIdentity(
     if (cached && now - cached.checkedAt < (cached.distinctId ? 30 : 1) * DAY_MS) {
         return cached
     }
-    const identity = await lookup(runtime, key, signal)
+    const { identity, answered } = await lookup(runtime, key, signal)
     if (signal?.aborted) {
         return undefined
     }
-    await cache?.save({ ...identity, checkedAt: now }, 30 * DAY_MS)
+    if (answered) {
+        await cache?.save({ ...identity, checkedAt: now }, 30 * DAY_MS)
+    }
     return identity
 }
 
-async function lookup(runtime: Runtime, key: AccessKey, signal: AbortSignal | undefined): Promise<Identity> {
+async function lookup(
+    runtime: Runtime,
+    key: AccessKey,
+    signal: AbortSignal | undefined
+): Promise<{ identity: Identity; answered: boolean }> {
+    let answered = true
     const get = async <T>(path: string, schema: Schema<T>): Promise<T | undefined> => {
         try {
             const response = await runtime.fetch(new URL(path, key.host), {
@@ -114,8 +122,13 @@ async function lookup(runtime: Runtime, key: AccessKey, signal: AbortSignal | un
                     ? AbortSignal.any([signal, AbortSignal.timeout(LOOKUP_TIMEOUT_MS)])
                     : AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
             })
+            // A refused scope is a lasting answer. An expired token, a rate limit or a server error isn't.
+            if (response.status === 401 || response.status === 429 || response.status >= 500) {
+                answered = false
+            }
             return response.ok ? parseJsonOrUndefined(await response.text(), schema) : undefined
         } catch {
+            answered = false
             return undefined
         }
     }
@@ -123,9 +136,17 @@ async function lookup(runtime: Runtime, key: AccessKey, signal: AbortSignal | un
         get('/api/users/@me/', IdentityUser),
         get(`/api/projects/${key.projectId}/`, IdentityProject),
     ])
+    // A personal API key without user:read can still name its owner, as the MCP server reads it.
+    const owner =
+        user?.distinct_id || !(key instanceof PersonalAPIKey)
+            ? undefined
+            : await get('/api/personal_api_keys/@current/', IdentityKeyOwner)
     return {
-        distinctId: user?.distinct_id,
-        organization: project?.organization ?? user?.organization?.id,
-        project: project?.uuid,
+        identity: {
+            distinctId: user?.distinct_id ?? owner?.user_distinct_id,
+            organization: project?.organization ?? user?.organization?.id ?? owner?.current_organization_id,
+            project: project?.uuid,
+        },
+        answered,
     }
 }
