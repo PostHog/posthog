@@ -50,7 +50,7 @@ const versionlessChanges = new Counter({
     help: 'Membership changes accepted as versionless because their version stamp was missing or broke the producer contract',
 })
 
-// `origin` is a free-form string, not an enum: nothing branches on it, and rejecting a value the
+// `origin` is a plain string, not an enum: nothing branches on it, and rejecting a value the
 // processor added later would throw the whole batch and crash-loop on redelivery.
 export const CohortMembershipChangeSchema = z.object({
     person_id: z.guid(),
