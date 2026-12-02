@@ -1,0 +1,227 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "MCP agent-struggles scout record",
+    "description": "One measurement the MCP agent-struggles scout records. Three kinds: a verdict per sampled conversation, one baseline per run, and one record per live finding.",
+    "type": "object",
+    "oneOf": [
+        {
+            "title": "conversation_verdict",
+            "description": "One record per sampled conversation, whatever the verdict. Subject is the conversation id ($session_id). Every field is a paraphrase in generic terms: no names, emails, ids, URLs, or quoted customer text.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+                "struggle_record_kind",
+                "struggle_metrics_version",
+                "struggle_stratum",
+                "struggle_goal_key",
+                "struggle_goal",
+                "struggle_outcome",
+                "struggle_friction",
+                "struggle_friction_tool",
+                "struggle_capability_missing",
+                "struggle_intent_available",
+                "struggle_user_hash",
+                "struggle_calls",
+                "struggle_reason"
+            ],
+            "properties": {
+                "struggle_record_kind": { "const": "conversation_verdict", "description": "Discriminator." },
+                "struggle_metrics_version": {
+                    "const": "1",
+                    "description": "Rubric version. Charts and the finding query filter on it."
+                },
+                "struggle_stratum": {
+                    "enum": ["uniform", "flagged"],
+                    "description": "The sample stratum the conversation came from. Only `uniform` enters a rate."
+                },
+                "struggle_goal_key": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 60,
+                    "description": "Stable kebab-case key for the job, reused from prior records when the job is the same (for example `build-funnel-from-warehouse-tables`). `unknown` when the goal cannot be read."
+                },
+                "struggle_goal": {
+                    "type": "string",
+                    "maxLength": 140,
+                    "description": "The job the agent tried to get done, one generic line at the level a server owner would fix."
+                },
+                "struggle_outcome": {
+                    "enum": ["achieved", "partial", "failed", "unclear"],
+                    "description": "achieved: the sequence reaches a result that fits the goal. partial: some of the goal, or a degraded result after a workaround. failed: the conversation ends with the goal unmet. unclear: the evidence cannot tell; use it instead of guessing."
+                },
+                "struggle_friction": {
+                    "enum": ["tool_error", "orientation", "wrong_tool", "data_not_there", "permissions", "none"],
+                    "description": "The main obstacle. tool_error: calls fail or return errors the agent works around. orientation: many discovery or schema calls before useful work. wrong_tool: the agent used a tool that does not fit the job, then switched. data_not_there: the tools work but the data the goal needs is absent. permissions: auth or access refusals. none: no obstacle."
+                },
+                "struggle_friction_tool": {
+                    "type": "string",
+                    "maxLength": 100,
+                    "description": "The effective tool where the friction happened, or an empty string."
+                },
+                "struggle_capability_missing": {
+                    "type": "boolean",
+                    "description": "True when the goal needs a capability the server does not offer at all. Such conversations stay out of every rate."
+                },
+                "struggle_intent_available": {
+                    "type": "boolean",
+                    "description": "True when the conversation carried $mcp_intent text."
+                },
+                "struggle_user_hash": {
+                    "type": "string",
+                    "maxLength": 24,
+                    "description": "The `user_hash` column of the sample query, copied as is."
+                },
+                "struggle_calls": { "type": "integer", "minimum": 0, "description": "Tool calls in the conversation." },
+                "struggle_reason": {
+                    "type": "string",
+                    "maxLength": 280,
+                    "description": "What in the sequence drove the verdict, paraphrased."
+                }
+            }
+        },
+        {
+            "title": "baseline",
+            "description": "One record per run. Subject is `baseline`.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+                "struggle_record_kind",
+                "struggle_metrics_version",
+                "struggle_window_days",
+                "struggle_judged",
+                "struggle_struggled",
+                "struggle_rate_pct",
+                "struggle_unclear_pct",
+                "struggle_population",
+                "struggle_flagged_population",
+                "struggle_intent_coverage_pct",
+                "struggle_goal_groups",
+                "struggle_live_findings"
+            ],
+            "properties": {
+                "struggle_record_kind": { "const": "baseline", "description": "Discriminator." },
+                "struggle_metrics_version": { "const": "1", "description": "Rubric version." },
+                "struggle_window_days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 30,
+                    "description": "Days of uniform verdicts the rate covers."
+                },
+                "struggle_judged": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Uniform verdicts with outcome achieved, partial or failed."
+                },
+                "struggle_struggled": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Uniform verdicts with outcome partial or failed."
+                },
+                "struggle_rate_pct": {
+                    "type": ["number", "null"],
+                    "minimum": 0,
+                    "maximum": 100,
+                    "description": "Struggled over judged. Null when nothing was judged."
+                },
+                "struggle_unclear_pct": {
+                    "type": ["number", "null"],
+                    "minimum": 0,
+                    "maximum": 100,
+                    "description": "Unclear verdicts over all uniform verdicts."
+                },
+                "struggle_population": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Eligible conversations in the day this run sampled."
+                },
+                "struggle_flagged_population": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Of those, conversations a code proxy flagged."
+                },
+                "struggle_intent_coverage_pct": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "description": "Share of tool calls carrying $mcp_intent over the last 7 days."
+                },
+                "struggle_goal_groups": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Distinct goal keys among the window's uniform verdicts."
+                },
+                "struggle_live_findings": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Finding records this run submitted."
+                }
+            }
+        },
+        {
+            "title": "finding",
+            "description": "One record per live finding: a goal group that clears the bar this run, or one with a report pointer in memory. Subject is `finding:<goal key>`.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+                "struggle_record_kind",
+                "struggle_metrics_version",
+                "struggle_finding_key",
+                "struggle_rate_pct",
+                "struggle_wilson_low_pct",
+                "struggle_wilson_high_pct",
+                "struggle_baseline_pct",
+                "struggle_judged",
+                "struggle_users",
+                "struggle_clears_bar",
+                "struggle_report_action"
+            ],
+            "properties": {
+                "struggle_record_kind": { "const": "finding", "description": "Discriminator." },
+                "struggle_metrics_version": { "const": "1", "description": "Rubric version." },
+                "struggle_finding_key": {
+                    "type": "string",
+                    "maxLength": 60,
+                    "description": "The goal key. Stable for the life of the finding."
+                },
+                "struggle_rate_pct": {
+                    "type": ["number", "null"],
+                    "minimum": 0,
+                    "maximum": 100,
+                    "description": "The group's struggle rate from query 4. Null when the window judged none of its conversations."
+                },
+                "struggle_wilson_low_pct": {
+                    "type": ["number", "null"],
+                    "minimum": 0,
+                    "maximum": 100,
+                    "description": "Lower bound of the 95% Wilson interval."
+                },
+                "struggle_wilson_high_pct": {
+                    "type": ["number", "null"],
+                    "minimum": 0,
+                    "maximum": 100,
+                    "description": "Upper bound of the 95% Wilson interval."
+                },
+                "struggle_baseline_pct": {
+                    "type": ["number", "null"],
+                    "minimum": 0,
+                    "maximum": 100,
+                    "description": "The project baseline struggle rate the bound was compared with."
+                },
+                "struggle_judged": { "type": "integer", "minimum": 0, "description": "Judged uniform conversations." },
+                "struggle_users": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Distinct users among them."
+                },
+                "struggle_clears_bar": {
+                    "type": "boolean",
+                    "description": "True when judged, users and the lower bound all clear the bar."
+                },
+                "struggle_report_action": {
+                    "enum": ["authored", "edited", "skipped_live_report", "below_bar", "none"],
+                    "description": "What the scout did with the finding this run. authored or edited only when that report call succeeded."
+                }
+            }
+        }
+    ]
+}

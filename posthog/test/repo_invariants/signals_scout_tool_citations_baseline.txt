@@ -25,6 +25,7 @@ logs-count-ranges
 logs-patterns
 logs-patterns-diff
 logs-sparkline-query
+mcp-analytics-sessions-tool-calls
 metric-describe
 notebooks-add-cell
 notebooks-create-markdown
@@ -38,6 +39,7 @@ query-funnel
 query-lifecycle
 query-llm-trace
 query-logs
+query-mcp-missing-capabilities
 query-paths
 query-retention
 query-stickiness
