@@ -22,6 +22,7 @@ interface TileSpec {
     format: (n: number) => string
     color: string
     loading: boolean
+    hasValue: boolean
     failed?: boolean
     onRetry?: () => void
     summaryLabel: string
@@ -43,6 +44,7 @@ export function retryFailedSources(sources: { failed?: boolean; retry?: () => vo
 
 export function kpiTileUrls(searchParams: Record<string, any>): {
     sessions: string
+    users: string
     toolQuality: string
     toolQualityByErrorRate: string
     intentClustering: string
@@ -50,6 +52,7 @@ export function kpiTileUrls(searchParams: Record<string, any>): {
     const { landing: _landing, search: _search, ...sharedParams } = searchParams
     return {
         sessions: combineUrl(urls.mcpAnalyticsSessions(), sharedParams).url,
+        users: combineUrl(urls.mcpAnalyticsUsers(), sharedParams).url,
         toolQuality: combineUrl(urls.mcpAnalyticsToolQuality(), sharedParams).url,
         toolQualityByErrorRate: combineUrl(urls.mcpAnalyticsToolQuality(), {
             ...sharedParams,
@@ -80,6 +83,7 @@ function KPITile({
                 className="transition-transform group-hover/tile:-translate-y-0.5"
                 label={tile.label}
                 loading={tile.loading}
+                hasValue={tile.hasValue}
                 failed={tile.failed}
                 onRetry={tile.onRetry}
                 value={metric.value}
@@ -110,6 +114,8 @@ export function KpiTiles({
     intentClusterCount,
     kpisLoading,
     usersLoading,
+    kpisLoaded,
+    usersLoaded,
     kpisFailed,
     usersFailed,
     onRetryKpis,
@@ -118,11 +124,14 @@ export function KpiTiles({
     theme,
     interval,
     incompleteTail,
+    usersAreSessions = false,
 }: {
     kpis: KPIData
     intentClusterCount: KPIMetric
     kpisLoading: boolean
     usersLoading: boolean
+    kpisLoaded: boolean
+    usersLoaded: boolean
     kpisFailed?: boolean
     usersFailed?: boolean
     onRetryKpis?: () => void
@@ -134,9 +143,12 @@ export function KpiTiles({
     // partial period doesn't read as a decline. Required rather than optional: an omitted prop
     // silently renders the partial bucket as settled data.
     incompleteTail: boolean
+    // Without identify, each "user" is a session.
+    usersAreSessions?: boolean
 }): JSX.Element {
     const {
         sessions: sessionsHref,
+        users: usersHref,
         toolQuality: toolQualityHref,
         toolQualityByErrorRate: toolQualityByErrorRateHref,
         intentClustering: intentClusteringHref,
@@ -147,11 +159,11 @@ export function KpiTiles({
             label: 'Users',
             dataAttr: 'mcp-dashboard-kpi-users',
             metric: kpis.users,
-            // Person identity (email/name) is resolved on the Sessions tab, so that's the drill-down for "who".
-            href: sessionsHref,
+            href: usersHref,
             format: formatNumber,
             color: theme.colors[0],
             loading: kpisLoading || usersLoading,
+            hasValue: kpisLoaded && usersLoaded,
             failed: kpisFailed || usersFailed,
             onRetry: () =>
                 retryFailedSources([
@@ -159,6 +171,7 @@ export function KpiTiles({
                     { failed: usersFailed, retry: onRetryUsers },
                 ]),
             summaryLabel: 'Total',
+            subtitle: usersAreSessions ? 'Anonymous sessions, not people' : undefined,
             trend: true,
         },
         {
@@ -169,6 +182,7 @@ export function KpiTiles({
             format: formatNumber,
             color: theme.colors[0],
             loading: kpisLoading,
+            hasValue: kpisLoaded,
             failed: kpisFailed,
             onRetry: onRetryKpis,
             summaryLabel: 'Total',
@@ -182,6 +196,7 @@ export function KpiTiles({
             format: formatNumber,
             color: theme.colors[0],
             loading: kpisLoading,
+            hasValue: kpisLoaded,
             failed: kpisFailed,
             onRetry: onRetryKpis,
             summaryLabel: 'Total',
@@ -195,6 +210,7 @@ export function KpiTiles({
             format: (n) => formatPercentage(n, { compact: true }),
             color: theme.colors[4],
             loading: kpisLoading,
+            hasValue: kpisLoaded,
             failed: kpisFailed,
             onRetry: onRetryKpis,
             summaryLabel: 'Overall',
@@ -208,6 +224,7 @@ export function KpiTiles({
             format: formatMs,
             color: theme.colors[0],
             loading: kpisLoading || usersLoading,
+            hasValue: kpisLoaded && usersLoaded,
             failed: kpisFailed || usersFailed,
             onRetry: () =>
                 retryFailedSources([
@@ -227,6 +244,7 @@ export function KpiTiles({
                       format: formatNumber,
                       color: theme.colors[6],
                       loading: false,
+                      hasValue: true,
                       summaryLabel: 'Total',
                       trend: false,
                       // Clusters come from the latest clustering snapshot across all sessions, so

@@ -47,6 +47,12 @@ export default defineConfig({
         ...(process.env.CI ? [['junit', { outputFile: 'junit-results.xml', includeRetries: true }] as const] : []),
         ...(process.env.CI ? [['json', { outputFile: 'results.json' }] as const] : []),
     ],
+    /*
+        On a pull_request run, the diff capture runs `git fetch origin <base sha> --depth=1` before any test starts.
+        Its 3s timeout only reports an overrun and does not stop the fetch, so the run waits for the base tree to
+        download from the shallow checkout. The commit info stays on because it reads the local HEAD only.
+     */
+    captureGitInfo: { diff: false },
     /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
     use: {
         /* Maximum time each action such as `click()` can take. Defaults to 0 (no limit). */

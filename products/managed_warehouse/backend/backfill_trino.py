@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 from tenacity import RetryCallState, retry, retry_if_exception, stop_after_attempt, wait_exponential
-from trino.exceptions import Http502Error, Http503Error, Http504Error, TrinoConnectionError
 
 from posthog.hogql.escape_sql import escape_trino_identifier, escape_trino_string
 
@@ -41,7 +40,7 @@ from products.managed_warehouse.backend.facade.feature_flags import (
     HOGLAKE_BACKFILL_REGISTRATION_FLAG,
     HOGLAKE_DATA_IMPORTS_REGISTRATION_FLAG,
 )
-from products.managed_warehouse.backend.trino_connection import connect_managed_warehouse_trino
+from products.managed_warehouse.backend.trino_connection import TRINO_SOURCE_IMPORT, connect_managed_warehouse_trino
 from products.managed_warehouse.backend.trino_execution import is_transient_trino_error
 
 if TYPE_CHECKING:
@@ -237,9 +236,6 @@ def _column_definitions(columns: Mapping[str, str]) -> str:
 
 
 def _is_transient(error: BaseException) -> bool:
-    # The client already retried each HTTP request, so these mean that the coordinator or the gateway went away.
-    if isinstance(error, TrinoConnectionError | Http502Error | Http503Error | Http504Error):
-        return True
     return is_transient_trino_error(error) or getattr(error, "error_name", None) in (
         TRANSIENT_DUCKLAKE_ERROR_NAMES | TRANSIENT_HOGLAKE_ERROR_NAMES
     )
@@ -298,7 +294,7 @@ class TrinoBackfillCatalog(_StatementRunner):
         cls, organization_id: str, *, canary: bool = False, team_id: int | None = None
     ) -> Iterator[TrinoBackfillCatalog]:
         with connect_managed_warehouse_trino(
-            organization_id, principal=BACKFILL_TRINO_PRINCIPAL, canary=canary
+            organization_id, principal=BACKFILL_TRINO_PRINCIPAL, canary=canary, source=TRINO_SOURCE_IMPORT
         ) as connection:
             yield cls(connection, team_id=team_id)
 
@@ -440,7 +436,7 @@ class HoglakeBackfillCatalog(_StatementRunner):
     @contextlib.contextmanager
     def connect(cls, organization_id: str, *, canary: bool = False, team_id: int) -> Iterator[HoglakeBackfillCatalog]:
         with connect_managed_warehouse_trino(
-            organization_id, principal=BACKFILL_TRINO_PRINCIPAL, canary=canary
+            organization_id, principal=BACKFILL_TRINO_PRINCIPAL, canary=canary, source=TRINO_SOURCE_IMPORT
         ) as connection:
             yield cls(connection, team_id=team_id)
 

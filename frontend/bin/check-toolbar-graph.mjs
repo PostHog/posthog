@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const frontendDir = path.resolve(__dirname, '..')
 const metaPath = path.join(frontendDir, 'toolbar-esbuild-meta.json')
-const baselinePath = path.join(__dirname, 'toolbar-graph-baseline.json')
 
 // The toolbar runs on customer pages, so its bundle must only contain what the toolbar
 // actually needs — not the app's scene graph. This check enforces that boundary from the
@@ -15,8 +15,7 @@ const baselinePath = path.join(__dirname, 'toolbar-graph-baseline.json')
 // 1. "Survivors" are the modules still reachable from the toolbar entry when traversal
 //    refuses to walk INTO the app zone (scenes/, layout/, models/, products manifests).
 //    Every survivor edge that crosses into the app zone is a real dependency the toolbar
-//    code holds on the app. New crossing edges fail; cutting an edge means deleting it from
-//    the checked-in baseline so the win is locked in.
+//    code holds on the app, and fails the check.
 //    Non-survivor crossings (app-zone code importing more app-zone code) aren't listed:
 //    they disappear on their own when the last survivor edge into their family is cut.
 //
@@ -40,6 +39,11 @@ const FORBIDDEN_PACKAGES = [
     'node_modules/hls.js/',
 ]
 
+function resolveGlob(baseDir, glob) {
+    const negated = glob.startsWith('!')
+    return { negated, pattern: path.resolve(baseDir, negated ? glob.slice(1) : glob) }
+}
+
 function fail(message) {
     console.error(`\n❌ ${message}`)
     process.exitCode = 1
@@ -55,9 +59,6 @@ if (!inputs?.[ENTRY]) {
     fail(`Toolbar entry '${ENTRY}' not found in ${metaPath} — was the entry point moved?`)
     process.exit(1)
 }
-
-const baseline = JSON.parse(fs.readFileSync(baselinePath, 'utf-8'))
-const baselineEdges = new Set(baseline.edges)
 
 const inZone = (p) => APP_ZONE.some((re) => re.test(p))
 
@@ -84,24 +85,15 @@ for (const file of survivors) {
     }
 }
 
-const newEdges = [...crossingEdges].filter((e) => !baselineEdges.has(e)).sort()
-const removedEdges = [...baselineEdges].filter((e) => !crossingEdges.has(e)).sort()
+const newEdges = [...crossingEdges].sort()
 
 if (newEdges.length) {
     fail(
-        `${newEdges.length} new toolbar -> app import edge(s):\n` +
+        `${newEdges.length} toolbar -> app import edge(s):\n` +
             newEdges.map((e) => `   ${e}`).join('\n') +
-            `\nThe toolbar bundle must not grow new dependencies on app code (scenes/, layout/, models/, ` +
+            `\nThe toolbar bundle must not depend on app code (scenes/, layout/, models/, ` +
             `products manifests) — it ships to customer pages. Import from lib/, move the shared code out ` +
             `of the app zone, or fetch via toolbarFetch instead.`
-    )
-}
-
-if (removedEdges.length) {
-    fail(
-        `${removedEdges.length} baseline edge(s) no longer exist — delete them from ` +
-            `frontend/bin/toolbar-graph-baseline.json in this PR to lock the win in:\n` +
-            removedEdges.map((e) => `   ${e}`).join('\n')
     )
 }
 
@@ -113,10 +105,44 @@ for (const pkg of forbiddenHits) {
     )
 }
 
+// 3. Tailwind generates classes from the files it scans, not from the bundle, so a bundled file
+//    outside the scan renders with its classes missing.
+const tailwindConfigPath = path.join(frontendDir, 'src/toolbar/shared/tailwind.config.js')
+const require = createRequire(import.meta.url)
+const themeCssPath = require.resolve('@posthog/tailwind/theme.css')
+const tailwindGlobs = [
+    ...require(tailwindConfigPath).content.map((glob) => resolveGlob(path.dirname(tailwindConfigPath), glob)),
+    ...[...fs.readFileSync(themeCssPath, 'utf-8').matchAll(/^@source\s+"([^"]+)";/gm)].map(([, glob]) =>
+        resolveGlob(path.dirname(themeCssPath), glob)
+    ),
+]
+const includeGlobs = tailwindGlobs.filter((glob) => !glob.negated).map((glob) => glob.pattern)
+const excludeGlobs = tailwindGlobs.filter((glob) => glob.negated).map((glob) => glob.pattern)
+const isScanned = (file) =>
+    includeGlobs.some((glob) => path.matchesGlob(file, glob)) &&
+    !excludeGlobs.some((glob) => path.matchesGlob(file, glob))
+// The bundle takes quill from its built dist/, but the theme scans quill's src/, which has the same classes.
+const quillDist = /^(.*\/packages\/quill\/packages\/[^/]+)\/dist\//
+const unscannedSources = Object.keys(inputs)
+    .filter((input) => !input.includes('node_modules/') && /\.(tsx?|jsx?)$/.test(input))
+    .map((input) => path.resolve(frontendDir, input))
+    .filter((file) => {
+        const quillPackage = file.match(quillDist)?.[1]
+        return !isScanned(quillPackage ? `${quillPackage}/src/index.tsx` : file)
+    })
+if (unscannedSources.length) {
+    fail(
+        `${unscannedSources.length} bundled source file(s) are outside the toolbar's Tailwind scan:\n` +
+            unscannedSources.map((file) => `   ${path.relative(frontendDir, file)}`).join('\n') +
+            `\nTheir Tailwind classes would be missing from the toolbar. Add a glob for them to ` +
+            `the content list in ${path.relative(frontendDir, tailwindConfigPath)}.`
+    )
+}
+
 const status = process.exitCode ? '🟡' : '🟢'
 console.info(
-    `${status} toolbar graph boundary: ${crossingEdges.size} toolbar -> app crossing edge(s) ` +
-        `(baseline ${baselineEdges.size}), ${survivors.size} survivor files reachable from the entry`
+    `${status} toolbar graph boundary: ${crossingEdges.size} toolbar -> app crossing edge(s), ` +
+        `${survivors.size} survivor files reachable from the entry`
 )
 
 if (process.env.GITHUB_STEP_SUMMARY) {
@@ -127,7 +153,7 @@ if (process.env.GITHUB_STEP_SUMMARY) {
             '',
             '| Metric | Value |',
             '| --- | --- |',
-            `| ${status} toolbar -> app crossing edges | ${crossingEdges.size} (baseline ${baselineEdges.size}) |`,
+            `| ${status} toolbar -> app crossing edges | ${crossingEdges.size} |`,
             `| survivor files (toolbar-owned closure) | ${survivors.size} |`,
         ].join('\n') + '\n'
     )

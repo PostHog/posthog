@@ -2,7 +2,6 @@
 
 from . import (
     activity_log,
-    async_migrations,
     calculate_cohort,
     comment_slack_sync,
     data_deletion_stats,
@@ -29,11 +28,11 @@ from . import (
     team_access_cache_tasks,
     transactional_email,
     usage_report,
+    workos_radar,
 )
 
 __all__ = [
     "activity_log",
-    "async_migrations",
     "calculate_cohort",
     "comment_slack_sync",
     "data_deletion_stats",
@@ -60,4 +59,5 @@ __all__ = [
     "team_access_cache_tasks",
     "transactional_email",
     "usage_report",
+    "workos_radar",
 ]

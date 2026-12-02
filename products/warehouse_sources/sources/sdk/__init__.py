@@ -1,7 +1,7 @@
 """The only import surface for a vendor directory under `products/warehouse_sources/sources/`.
 
 A vendor imports shared code from this module (or from `products.warehouse_sources.sources.sdk.testing` in tests), and its own
-directory as `products.warehouse_sources.sources.<vendor>`. tach (`products.warehouse_sources.sources.*` in `tach.toml`) forbids every other first-party import.
+directory as `products.warehouse_sources.sources.<vendor>`. Hoglint (`sources-vendors-use-sdk` in `tools/hoglint/presets/posthog.toml`) forbids every other first-party import.
 
 This module only re-exports. `gen_sdk.py` in the layer 2 scripts wrote it from the imports the vendors
 had. To add a name, import it here from its origin module and add it to `__all__`. The goal is that
@@ -31,7 +31,7 @@ from posthog.models.integration import (
 from posthog.models.integration.databricks import NOT_A_DATABRICKS_HOST_MESSAGE, is_databricks_workspace_host
 from posthog.schema_enums import ProductKey
 from posthog.security.postgres_hosts import SUPABASE_DIRECT_HOST_IPV4_HINT, SUPABASE_DIRECT_HOST_RE
-from posthog.security.url_validation import is_url_allowed
+from posthog.security.url_validation import UNRESOLVED_HOST_REASON, is_url_allowed
 from posthog.temporal.common.client import connect
 from posthog.temporal.common.errors import NonReportableError
 from posthog.temporal.common.shutdown import WorkerShuttingDownError
@@ -76,6 +76,24 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common imp
     credentials_service,
     source_helpers,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.async_job import (
+    AsyncJobFailedError,
+    AsyncJobTimeoutError,
+    JobStatus,
+    poll_until_done,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.aws_auth import (
+    AWS_AUTH_NON_RETRYABLE_ERRORS,
+    AWS_FLAT_STORED_SELECTS,
+    ROLE_NOT_FOUND_ERROR,
+    AwsAuthError,
+    RoleCredentials,
+    aws_auth_endpoint_reasons,
+    aws_auth_field,
+    aws_redact_values,
+    resolve_aws_credentials,
+    sign_aws_request,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
     MARKETING_ANALYTICS_SUGGESTED_TABLE_TOOLTIP,
     UNVERSIONED_API_VERSION,
@@ -102,8 +120,15 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.cur
     SourceCursorManager,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.datetime_utils import (
+    DatetimeStyle,
+    EpochUnit,
+    coerce_date,
     coerce_datetime_to_utc,
+    format_datetime,
+    from_epoch,
+    parse_datetime_or_epoch,
     parse_datetime_value,
+    to_epoch,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.deadline import (
     DeadlineExceededError,
@@ -138,12 +163,19 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.fil
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.grpc import tracked_interceptors
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.http import (
     DEFAULT_RETRY,
+    NETWORK_ERRORS,
+    RetryableHTTPError,
+    is_retryable_status,
     make_tracked_adapter,
     make_tracked_session,
+    parse_retry_after,
+    raise_for_retryable_status,
+    raise_for_status_redacted,
     request_deadline,
     retry_with_deadline,
     stop_at_request_deadline,
     suspend_adapter_retries,
+    vendor_retry,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.http.observer import redact_request_urls
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.http.transport import (
@@ -156,7 +188,11 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.htt
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.http.url_utils import (
     redact_literal_values,
+    safe_url,
     scrub_url,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.incremental_start import (
+    resolve_incremental_start,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.integration_accounts import (
     IntegrationAccount,
@@ -194,6 +230,9 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
     ObjectStoreConfig,
     ObjectStoreProvider,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.errors import (
+    ObjectStorageError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.fields import (
     KEYWORDS,
     discovery_options_from,
@@ -215,11 +254,6 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
     parse_gcs_url,
     parse_r2_url,
     parse_s3_url,
-)
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.self_managed import (
-    SelfManagedCredential,
-    SelfManagedLocation,
-    UnmappableTableError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.source_base import (
     ObjectStorageSource,
@@ -321,6 +355,12 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.res
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import ResumableSourceManager
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.retry_limits import max_retry_after_seconds
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.row_shaping import (
+    camel_to_snake,
+    flatten_jsonapi,
+    flatten_nested,
+    lift_nested,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.safe_point import reach_safe_point
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import (
     UNKNOWN_RESOURCE_PREFIX,
@@ -383,11 +423,16 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.salesforce
 
 __all__ = [
     "APIKeyAuth",
+    "AWS_AUTH_NON_RETRYABLE_ERRORS",
+    "AWS_FLAT_STORED_SELECTS",
     "AZURE_EXAMPLE_URL",
     "AnsiIdentifierQuoter",
     "ApiKeyAuthConfig",
+    "AsyncJobFailedError",
+    "AsyncJobTimeoutError",
     "AuthConfig",
     "AuthConfigBase",
+    "AwsAuthError",
     "AzureBlobConfig",
     "BacktickIdentifierQuoter",
     "BaseNextUrlPaginator",
@@ -412,6 +457,7 @@ __all__ = [
     "DEFAULT_RETRY",
     "DELIMITER_ERROR",
     "DataWarehouseSourceCategory",
+    "DatetimeStyle",
     "DeadlineExceededError",
     "DependentEndpointConfig",
     "DiscoveryOptions",
@@ -419,6 +465,7 @@ __all__ = [
     "EXCEL_ERROR",
     "Endpoint",
     "EndpointResource",
+    "EpochUnit",
     "ExcelFileError",
     "ExternalDataSchema",
     "ExternalDataSchemaSyncType",
@@ -458,12 +505,14 @@ __all__ = [
     "JSONResponseCursorPaginator",
     "JSONResponseCursorPaginatorConfig",
     "JSONResponsePaginator",
+    "JobStatus",
     "KEYWORDS",
     "LegacyOAuthGrant",
     "LegacyOAuthGrantUnusable",
     "MARKETING_ANALYTICS_SUGGESTED_TABLE_TOOLTIP",
     "MAX_EXCEL_FILE_BYTES",
     "MetaAdsIntegration",
+    "NETWORK_ERRORS",
     "NOT_A_DATABRICKS_HOST_MESSAGE",
     "NOT_DETECTABLE",
     "NO_RETRY",
@@ -475,6 +524,7 @@ __all__ = [
     "OAuth2GrantType",
     "OAuthMixin",
     "OauthIntegration",
+    "ObjectStorageError",
     "ObjectStorageSource",
     "ObjectStoreConfig",
     "ObjectStoreProvider",
@@ -495,6 +545,7 @@ __all__ = [
     "RESTClient",
     "RESTClientNonRetryableError",
     "RESTClientRetryableError",
+    "ROLE_NOT_FOUND_ERROR",
     "ReleaseStatus",
     "RequestPacer",
     "Resource",
@@ -502,6 +553,8 @@ __all__ = [
     "ResumableSource",
     "ResumableSourceManager",
     "ResumeHook",
+    "RetryableHTTPError",
+    "RoleCredentials",
     "RowFilterColumn",
     "S3_EXAMPLE_URL",
     "SCHEMA_RESOURCE_ID_METADATA_KEY",
@@ -512,8 +565,6 @@ __all__ = [
     "SUPABASE_DIRECT_HOST_RE",
     "SafeSQL",
     "SelectQueryBuilder",
-    "SelfManagedCredential",
-    "SelfManagedLocation",
     "SimpleSource",
     "SinglePagePaginator",
     "SortMode",
@@ -546,9 +597,9 @@ __all__ = [
     "TemporaryHostResolutionError",
     "TrackedHTTPAdapter",
     "UNKNOWN_RESOURCE_PREFIX",
+    "UNRESOLVED_HOST_REASON",
     "UNVERSIONED_API_VERSION",
     "UnknownResourceError",
-    "UnmappableTableError",
     "ValidateDatabaseHostMixin",
     "ValidatedRowFilter",
     "VersionDeprecation",
@@ -564,12 +615,17 @@ __all__ = [
     "_looks_like_json",
     "_safe_url",
     "auth_non_retryable_errors",
+    "aws_auth_endpoint_reasons",
+    "aws_auth_field",
+    "aws_redact_values",
     "build_chained_resource",
     "build_dependent_resource",
     "build_endpoint_schemas",
     "build_incremental_fields",
     "cache_for",
+    "camel_to_snake",
     "capture_exception",
+    "coerce_date",
     "coerce_datetime_to_utc",
     "config",
     "connect",
@@ -583,6 +639,10 @@ __all__ = [
     "file_option_fields",
     "filter_integration_accounts",
     "find_values",
+    "flatten_jsonapi",
+    "flatten_nested",
+    "format_datetime",
+    "from_epoch",
     "from_private_key",
     "frozen",
     "get_dlt_mapping_for_external_table",
@@ -592,12 +652,14 @@ __all__ = [
     "is_cloud",
     "is_databricks_workspace_host",
     "is_format_inferable",
+    "is_retryable_status",
     "is_team_allowlisted_for_internal_hosts",
     "is_transient_egress_proxy_error",
     "is_url_allowed",
     "iter_file_rows",
     "iter_parent_pages_from_warehouse",
     "iter_worksheet_rows",
+    "lift_nested",
     "list_worksheets",
     "log_connection_open",
     "lookup_s3_bucket_region",
@@ -611,12 +673,17 @@ __all__ = [
     "normalize_namespace",
     "parent_snapshot_covers_through",
     "parse_azure_url",
+    "parse_datetime_or_epoch",
     "parse_datetime_value",
     "parse_gcs_url",
     "parse_r2_url",
+    "parse_retry_after",
     "parse_s3_url",
     "pinned_connect_host",
+    "poll_until_done",
     "probe_status_message",
+    "raise_for_retryable_status",
+    "raise_for_status_redacted",
     "rank_incremental_fields",
     "reach_safe_point",
     "redact_literal_values",
@@ -625,7 +692,9 @@ __all__ = [
     "rename_parent_fields",
     "request_deadline",
     "required_parents_from_endpoint_configs",
+    "resolve_aws_credentials",
     "resolve_file_format",
+    "resolve_incremental_start",
     "resolve_merge_keys",
     "resolve_request_url",
     "resolve_safe_host",
@@ -635,11 +704,13 @@ __all__ = [
     "rest_api_resources",
     "retry_with_deadline",
     "run_with_deadline",
+    "safe_url",
     "salesforce_refresh_access_token",
     "schema_for_resource",
     "scrub_url",
     "secret_field",
     "set_json_param",
+    "sign_aws_request",
     "slack_request",
     "source_caption",
     "source_helpers",
@@ -651,6 +722,7 @@ __all__ = [
     "suspend_adapter_retries",
     "table_root_of_url",
     "text_field",
+    "to_epoch",
     "tracked_interceptors",
     "try_resolve_parent_table",
     "unbracket_host",
@@ -658,4 +730,5 @@ __all__ = [
     "update_sync_type_config_keys",
     "url_field",
     "validate_via_probe",
+    "vendor_retry",
 ]

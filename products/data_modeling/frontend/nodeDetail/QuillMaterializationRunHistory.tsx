@@ -45,6 +45,7 @@ import {
     computeJobDuration,
     getMaterializationStatusMessage,
     jobLogsWindow,
+    jobsPageRowRange,
 } from 'scenes/data-warehouse/saved_queries/materializationJobUtils'
 import { LogsViewer } from 'scenes/hog-functions/logs/LogsViewer'
 import { teamLogic } from 'scenes/teamLogic'
@@ -55,6 +56,7 @@ import { QuillRowExpandButton } from 'products/data_quality/frontend/QuillRowExp
 import {
     DataModelingJobsListEngine,
     type DataModelingJobApi,
+    type MaterializationRunTriggerEnumApi,
 } from 'products/data_warehouse/frontend/generated/api.schemas'
 import { MaterializationRunError } from 'products/data_warehouse/frontend/shared/components/MaterializationRunError'
 
@@ -62,8 +64,15 @@ import { MATERIALIZATION_ENGINE_LABELS } from '../modelsUsageLogic'
 import { DATA_WAREHOUSE_ICON_COLOR, RUN_STATUS_BADGE_VARIANTS, runStatusLabel } from './quillNodeDetailBadges'
 
 const WIDE_ONLY_CELL = 'hidden @min-[48rem]/main-content:table-cell'
-const COLUMN_COUNT = 7
+const COLUMN_COUNT = 8
 const RUN_HISTORY_ENGINES = [DataModelingJobsListEngine.Clickhouse, DataModelingJobsListEngine.ManagedWarehouse]
+const RUN_TRIGGER_LABELS: Record<MaterializationRunTriggerEnumApi, string> = {
+    manual: 'Manual',
+    scheduled: 'Scheduled',
+    endpoint: 'Endpoint',
+    property_sync: 'Property sync',
+    unknown: '-',
+}
 
 function JobStatus({ job }: { job: DataModelingJobApi }): JSX.Element {
     const { status, rows_materialized, rows_expected } = job
@@ -221,12 +230,16 @@ export function QuillMaterializationRunHistory({
         useActions(jobsLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const managedWarehouseEnabled = !!featureFlags[FEATURE_FLAGS.MANAGED_TRINO_QUERY]
-    const [expandedJobIds, setExpandedJobIds] = useState<string[]>([])
+    const [expandedJobIds, setExpandedJobIds] = useState<Set<string>>(() => new Set())
 
     const jobs = jobsPage > 1 && runHistoryError ? [] : (jobsPageResults?.results ?? [])
     const count = jobsPageResults?.count ?? 0
-    const firstRow = count === 0 ? 0 : (jobsPage - 1) * DEFAULT_JOBS_PAGE_SIZE + 1
-    const lastRow = Math.min(firstRow + jobs.length - 1, count)
+    const { firstRow, lastRow, countLabel } = jobsPageRowRange(
+        jobsPageResults,
+        jobsPage,
+        DEFAULT_JOBS_PAGE_SIZE,
+        jobs.length
+    )
     const showLoader = runHistoryLoading && (jobsPage > 1 || !jobsPageResults?.results?.length)
     const refreshRuns = (): void =>
         jobsPage > 1
@@ -235,9 +248,15 @@ export function QuillMaterializationRunHistory({
               ? loadDataModelingJobs()
               : loadRunHistoryJobs()
     const toggleJob = (jobId: string): void =>
-        setExpandedJobIds(
-            expandedJobIds.includes(jobId) ? expandedJobIds.filter((id) => id !== jobId) : [...expandedJobIds, jobId]
-        )
+        setExpandedJobIds((previous) => {
+            const next = new Set(previous)
+            if (next.has(jobId)) {
+                next.delete(jobId)
+            } else {
+                next.add(jobId)
+            }
+            return next
+        })
 
     return (
         <section className="flex flex-col gap-2 border-t border-border pt-4">
@@ -288,6 +307,7 @@ export function QuillMaterializationRunHistory({
                     <TableRow>
                         <TableHead className="w-0" />
                         <TableHead>Status</TableHead>
+                        <TableHead className={WIDE_ONLY_CELL}>Trigger</TableHead>
                         {showRefreshMode && <TableHead className={WIDE_ONLY_CELL}>Refresh mode</TableHead>}
                         <TableHead expand className={WIDE_ONLY_CELL}>
                             Error
@@ -314,7 +334,7 @@ export function QuillMaterializationRunHistory({
                 ) : (
                     <TableBody>
                         {jobs.map((job) => {
-                            const expanded = expandedJobIds.includes(job.id)
+                            const expanded = expandedJobIds.has(job.id)
                             return (
                                 <Fragment key={job.id}>
                                     <TableRow>
@@ -328,6 +348,9 @@ export function QuillMaterializationRunHistory({
                                         </TableCell>
                                         <TableCell>
                                             <JobStatus job={job} />
+                                        </TableCell>
+                                        <TableCell className={WIDE_ONLY_CELL}>
+                                            {job.trigger ? RUN_TRIGGER_LABELS[job.trigger] : '-'}
                                         </TableCell>
                                         {showRefreshMode && (
                                             <TableCell className={WIDE_ONLY_CELL}>
@@ -369,7 +392,7 @@ export function QuillMaterializationRunHistory({
             {(count > 0 || jobsPage > 1) && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                     <Text size="xs" variant="muted" render={<span className="tabular-nums" />}>
-                        {count > 0 ? `${firstRow}-${lastRow} of ${count} runs` : ''}
+                        {count > 0 ? `${firstRow}-${lastRow} of ${countLabel} runs` : ''}
                     </Text>
                     <div className="flex items-center gap-2">
                         <Button

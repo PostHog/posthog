@@ -54,6 +54,11 @@ def _per_subscriber(parent_key_name: str) -> DependentEndpointConfig:
 
 BUTTONDOWN_ENDPOINTS: dict[str, ButtondownEndpointConfig] = {
     "automations": ButtondownEndpointConfig(name="automations", path="/automations", sort_mode="asc"),
+    # /coupons mirrors the coupons on the connected Stripe account. Rows carry no creation date and
+    # the Stripe coupon id is the only key.
+    "coupons": ButtondownEndpointConfig(
+        name="coupons", path="/coupons", primary_keys=["coupon_id"], partition_key=None
+    ),
     "comments": ButtondownEndpointConfig(name="comments", path="/comments", ordering="creation_date", sort_mode="asc"),
     "emails": ButtondownEndpointConfig(
         name="emails",
@@ -67,6 +72,8 @@ BUTTONDOWN_ENDPOINTS: dict[str, ButtondownEndpointConfig] = {
     # /notes documents no `ordering` param and no date filter.
     "notes": ButtondownEndpointConfig(name="notes", path="/notes"),
     "prices": ButtondownEndpointConfig(name="prices", path="/prices", sort_mode="asc", partition_key=None),
+    # /segments documents no `ordering` param and no date filter.
+    "segments": ButtondownEndpointConfig(name="segments", path="/segments"),
     # `ordering` is documented on /subscribers but its accepted values are not enumerated, and an
     # unrecognized value falls back to the default `-creation_date` rather than erroring. Rather
     # than risk declaring an ascending sort the API silently ignores, take the documented default

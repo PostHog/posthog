@@ -49,10 +49,16 @@ import {
     DataWarehouseViewLink,
     QueryTabState,
 } from '~/types'
+import type { DataWarehouseSavedQuery } from '~/types'
 
 import { HOGQL_METRIC_DEFINITION_KIND } from 'products/data_catalog/frontend/common'
 import type { DataCatalogMetricApi } from 'products/data_catalog/frontend/generated/api.schemas'
 import { metricsLogic } from 'products/data_catalog/frontend/metricsLogic'
+import {
+    warehouseSavedQueriesRenameCreate,
+    warehouseSavedQueriesRenamePlanCreate,
+} from 'products/data_warehouse/frontend/generated/api'
+import type { SavedQueryRenamePlanApi } from 'products/data_warehouse/frontend/generated/api.schemas'
 import { SourceIcon, mapUrlToProvider } from 'products/data_warehouse/frontend/shared/components/SourceIcon'
 import {
     TABLE_CATEGORY_LIMIT,
@@ -90,8 +96,8 @@ import {
     DataWarehouseSavedQueryDownstreamReferenceState,
     DataWarehouseSavedQuerySummary,
     dataWarehouseViewsLogic,
-    renameDataWarehouseSavedQuery,
 } from '../../saved_queries/dataWarehouseViewsLogic'
+import type { DataWarehouseSavedQueryUpdate } from '../../saved_queries/dataWarehouseViewsLogic'
 import { validateSavedQueryName } from '../../saved_queries/savedQueryNameValidation'
 import { draftsLogic } from '../draftsLogic'
 import { MaterializedEndpointIcon, MaterializedViewIcon } from './MaterializedViewIcon'
@@ -105,6 +111,8 @@ export interface RenameViewState {
     nameError?: string
     submitError?: string
     isSaving: boolean
+    /** Set when the rename changes models that read this view, so the user reviews it before confirming. */
+    plan?: SavedQueryRenamePlanApi
 }
 
 function getRenameViewNameError(error: unknown): string | undefined {
@@ -1816,6 +1824,7 @@ export interface queryDatabaseLogicValues {
     allMetrics: DataCatalogMetricApi[] // metricsLogic
     metricsLoading: boolean // metricsLogic
     currentProjectId: number | string // teamLogic
+    currentTeamIdStrict: number | string // teamLogic
     user: UserType | null // userLogic
     activeDraggedViewId: string | null
     activeExpandedFolderIds: string[]
@@ -1872,7 +1881,7 @@ export interface queryDatabaseLogicActions {
     createDataWarehouseSavedQuerySuccess: (
         dataWarehouseSavedQueries: DataWarehouseSavedQuerySummary[],
         payload?:
-            | (Partial<import('~/types').DataWarehouseSavedQuery> & {
+            | (Partial<DataWarehouseSavedQuery> & {
                   deferCreatedToast?: boolean
                   folder_id?: string | null
                   types: string[][]
@@ -1880,7 +1889,7 @@ export interface queryDatabaseLogicActions {
             | undefined
     ) => {
         dataWarehouseSavedQueries: DataWarehouseSavedQuerySummary[]
-        payload?: Partial<import('~/types').DataWarehouseSavedQuery> & {
+        payload?: Partial<DataWarehouseSavedQuery> & {
             deferCreatedToast?: boolean
             folder_id?: string | null
             types: string[][]
@@ -1890,9 +1899,7 @@ export interface queryDatabaseLogicActions {
     loadDataWarehouseSavedQueryDownstreamReferences: (viewId: string) => {
         viewId: string
     } // dataWarehouseViewsLogic
-    updateDataWarehouseSavedQuery: (
-        view: import('../../saved_queries/dataWarehouseViewsLogic').DataWarehouseSavedQueryUpdate
-    ) => import('../../saved_queries/dataWarehouseViewsLogic').DataWarehouseSavedQueryUpdate // dataWarehouseViewsLogic
+    updateDataWarehouseSavedQuery: (view: DataWarehouseSavedQueryUpdate) => DataWarehouseSavedQueryUpdate // dataWarehouseViewsLogic
     updateDataWarehouseSavedQueryFailure: (
         error: string,
         errorObject?: any
@@ -1902,10 +1909,10 @@ export interface queryDatabaseLogicActions {
     } // dataWarehouseViewsLogic
     updateDataWarehouseSavedQuerySuccess: (
         dataWarehouseSavedQueries: DataWarehouseSavedQuerySummary[],
-        payload?: import('../../saved_queries/dataWarehouseViewsLogic').DataWarehouseSavedQueryUpdate | undefined
+        payload?: DataWarehouseSavedQueryUpdate | undefined
     ) => {
         dataWarehouseSavedQueries: DataWarehouseSavedQuerySummary[]
-        payload?: import('../../saved_queries/dataWarehouseViewsLogic').DataWarehouseSavedQueryUpdate
+        payload?: DataWarehouseSavedQueryUpdate
     } // dataWarehouseViewsLogic
     ensureAllTableFields: () => {
         value: true
@@ -1928,6 +1935,7 @@ export interface queryDatabaseLogicActions {
     deleteJoin: (join: DataWarehouseViewLink) => {
         join: DataWarehouseViewLink
     } // joinsDataLogic
+    loadJoins: () => any // joinsDataLogic
     loadMetrics: () => any // metricsLogic
     loadMetricsFailure: (
         error: string,
@@ -2132,6 +2140,9 @@ export interface queryDatabaseLogicActions {
     }
     setRenameViewNameError: (error: string | undefined) => {
         error: string | undefined
+    }
+    setRenameViewPlan: (plan: SavedQueryRenamePlanApi) => {
+        plan: SavedQueryRenamePlanApi
     }
     setRenameViewSaving: (isSaving: boolean) => {
         isSaving: boolean
@@ -2411,6 +2422,7 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
         setRenameViewName: (name: string) => ({ name }),
         setRenameViewNameError: (error: string | undefined) => ({ error }),
         setRenameViewSubmitError: (error: string | undefined) => ({ error }),
+        setRenameViewPlan: (plan: SavedQueryRenamePlanApi) => ({ plan }),
         setRenameViewSaving: (isSaving: boolean) => ({ isSaving }),
         submitRenameView: true,
     }),
@@ -2454,7 +2466,7 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
             featureFlagLogic,
             ['featureFlags'],
             teamLogic,
-            ['currentProjectId'],
+            ['currentProjectId', 'currentTeamIdStrict'],
             userLogic,
             ['user'],
         ],
@@ -2462,7 +2474,7 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
             viewLinkLogic,
             ['toggleEditJoinModal', 'toggleJoinTableModal'],
             joinsDataLogic,
-            ['deleteJoin'],
+            ['deleteJoin', 'loadJoins'],
             dataWarehouseViewsLogic,
             [
                 'createDataWarehouseSavedQuerySuccess',
@@ -2522,10 +2534,19 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
                     isSaving: false,
                 }),
                 closeRenameView: () => null,
-                setRenameViewName: (state, { name }) => (state ? { ...state, name, nameError: undefined } : state),
+                setRenameViewName: (state, { name }) =>
+                    state
+                        ? {
+                              ...state,
+                              name,
+                              nameError: name.trim() ? validateSavedQueryName(name.trim()) : undefined,
+                              plan: undefined,
+                          }
+                        : state,
                 setRenameViewNameError: (state, { error }) => (state ? { ...state, nameError: error } : state),
                 setRenameViewSubmitError: (state, { error }) => (state ? { ...state, submitError: error } : state),
                 setRenameViewSaving: (state, { isSaving }) => (state ? { ...state, isSaving } : state),
+                setRenameViewPlan: (state, { plan }) => (state ? { ...state, plan } : state),
             },
         ],
         selectedSchema: [
@@ -2765,13 +2786,36 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
             actions.setRenameViewNameError(undefined)
             actions.setRenameViewSubmitError(undefined)
             actions.setRenameViewSaving(true)
+            // Saved queries belong to the environment, which can differ from its project.
+            const environmentId = String(values.currentTeamIdStrict)
             try {
-                await renameDataWarehouseSavedQuery(view.id, name)
+                const plan =
+                    view.plan ?? (await warehouseSavedQueriesRenamePlanCreate(environmentId, view.id, { name }))
+                if (!view.plan && (plan.dependents.length > 0 || plan.blocked.length > 0 || plan.joins.length > 0)) {
+                    actions.setRenameViewPlan(plan)
+                    return
+                }
+                await warehouseSavedQueriesRenameCreate(environmentId, view.id, { name, plan_token: plan.plan_token })
                 actions.loadDataWarehouseSavedQueries()
+                actions.loadJoins()
                 actions.refreshDatabaseSchema()
                 lemonToast.success('View renamed')
                 actions.closeRenameView()
-            } catch (error) {
+            } catch (caught) {
+                let error = caught
+                if (error instanceof ApiError && error.status === 409) {
+                    try {
+                        actions.setRenameViewPlan(
+                            await warehouseSavedQueriesRenamePlanCreate(environmentId, view.id, { name })
+                        )
+                        actions.setRenameViewSubmitError(
+                            'The views that reference this one changed. Review the new changes, then rename again.'
+                        )
+                        return
+                    } catch (planError) {
+                        error = planError
+                    }
+                }
                 const nameError = getRenameViewNameError(error)
                 if (nameError) {
                     actions.setRenameViewNameError(nameError)
@@ -3709,9 +3753,9 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
                         : []),
                     createTopLevelFolderNode('views', viewsChildren),
                     ...(metricsChildren.length > 0 ? [createTopLevelFolderNode('metrics', metricsChildren)] : []),
-                    ...(featureFlags[FEATURE_FLAGS.MANAGED_VIEWSETS]
-                        ? []
-                        : [createTopLevelFolderNode('managed-views', managedViewsChildren)]),
+                    ...(managedViewsChildren.length > 0 && !featureFlags[FEATURE_FLAGS.MANAGED_VIEWSETS]
+                        ? [createTopLevelFolderNode('managed-views', managedViewsChildren)]
+                        : []),
                 ]
             },
         ],

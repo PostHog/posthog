@@ -156,6 +156,10 @@ class TestScopeSets(SimpleTestCase):
 
 
 class TestOAuthScopesSupported(SimpleTestCase):
+    def test_wizard_run_clients_can_request_only_read_access(self) -> None:
+        assert "wizard_run:read" in OAUTH_SCOPES_SUPPORTED
+        assert "wizard_run:write" in OAUTH_SCOPES_HIDDEN
+
     def test_signal_scout_internal_write_is_not_advertised(self) -> None:
         # Security invariant — the scout sandbox token carries `signal_scout_internal:write`
         # but is minted by direct DB insert (posthog/temporal/oauth.py), never via /authorize.
@@ -450,9 +454,11 @@ class TestClampScopesToCeiling(SimpleTestCase):
 
     def test_wildcard_under_empty_ceiling_gated_by_flag(self) -> None:
         # Narrowing `*` under an empty ceiling would strip the legacy client's full access,
-        # so it is kept verbatim where the caller grandfathers it and dropped where it doesn't.
+        # so it is kept verbatim where the caller grandfathers it and expands to the default where it doesn't.
         assert clamp_scopes_to_ceiling(["*"], [], allow_wildcard_under_empty_ceiling=True) == ["*"]
-        assert clamp_scopes_to_ceiling(["*"], [], allow_wildcard_under_empty_ceiling=False) == []
+
+        narrowed = clamp_scopes_to_ceiling(["openid", "*"], [], allow_wildcard_under_empty_ceiling=False)
+        assert narrowed == sorted(UNPRIVILEGED_SCOPES | {"openid"})
 
     def test_never_grants_outside_the_ceiling(self) -> None:
         # The ceiling stays the sole authority on what a token may hold: clamping may only

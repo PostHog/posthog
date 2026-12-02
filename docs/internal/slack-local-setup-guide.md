@@ -73,7 +73,7 @@ actually bound — fix that before continuing.
 > **Modal sandboxes:** this single Caddy tunnel is enough for Slack. Modal sandboxes
 > reach PostHog over the public URL and work fine through Caddy, so you do **not** need a
 > separate `:8000` tunnel for the Slack flow. If you're _also_ testing Modal sandboxes,
-> keep your existing `gateway` (3308) and `mcp` (8787) tunnels — they're independent of
+> keep your existing AI gateway (8080) and `mcp` (8787) tunnels, which are independent of
 > this one. See the [sandbox guide](./sandboxes-setup-guide.md#tunnel-gateway-api-and-mcp).
 
 ## Step 2 — create the Slack app
@@ -112,6 +112,8 @@ oauth_config:
       - reactions:write
       - users:read
       - users:read.email
+      - usergroups:read
+      - emoji:read
     user:
       - openid
       - email
@@ -168,7 +170,9 @@ Django must be up at that moment.
 > so a rule on `email` targets one tester once they linked. Before the link they fall back to the workspace.
 > To see the thread again in a dev workspace, clear the `onboarding` field of your row in
 > `slack_app_slacksettings`. That also lets the work focus DM run again the next time you link your account. With
-> the `slack-app-daily-work-focus` flag on, that first work focus DM also turns on a daily one. To run it without
+> the `slack-app-daily-focus-agent` flag on and a working Slack MCP for your Slack account, linking starts an agent that reads your Slack through that Slack MCP and sends the first work focus DM, which also turns on a daily one.
+> With the flag off or without a Slack MCP, no work focus DM is sent at all.
+> The agent runs in a task sandbox, so it needs the Temporal worker and the tasks stack. To run it without
 > waiting for the next workday, set `next_run_at` on your row in `slack_app_slackdailyfocus` to a past time. The
 > `slack-app-daily-focus-sweep` schedule picks it up within 15 minutes. The
 > Sign in with Slack (OpenID Connect) flow needs `user` scopes `openid` + `email` + `profile` and
@@ -222,8 +226,8 @@ Task links include the Slack thread, the web task, and the pull request when ava
 
 PostHog Desktop reuses the regular Slack notifications app, so set the standard
 `SLACK_APP_*` credentials in `.env` and restart the `django` +
-`temporal-django-worker` processes so it reloads. These are dynamic settings
-seeded from the env on boot (`posthog/settings/dynamic_settings.py`):
+`temporal-django-worker` processes so it reloads. These are Django settings
+read from the env on boot (`posthog/settings/integrations.py`):
 
 ```bash
 SLACK_APP_CLIENT_ID=<client id>
@@ -241,14 +245,6 @@ curl -sS https://<you>-posthog.ngrok.dev/_preflight | jq '.slack_service'
 `SITE_URL` must point at your tunnel for the OAuth step (Step 5), or the redirect goes to
 `https://localhost:8010/...` and the browser fails with an SSL error. Put it in `.env.local` so
 it is available every time you run `hogli start`.
-
-> **A tunnel `SITE_URL` breaks local sandbox agents.** It reaches the sandbox as
-> `POSTHOG_API_URL`, and `getCloudTaskGatewayUrl` maps only `localhost` and
-> `host.docker.internal` to the local LLM gateway on 3308. Every other host falls through to
-> the production gateway, where a local run token does not authenticate. The agent starts, sends
-> its first prompt, and hangs until its inactivity window ends, with nothing in any log. Set
-> `SANDBOX_LLM_GATEWAY_URL=http://host.docker.internal:3308` alongside the tunnel `SITE_URL`, or
-> keep `SITE_URL` on localhost and hand-write the integration row (Step 5).
 
 > There's also an `NGROK_URL` env var that `redirect_uri()` checks before `SITE_URL` in DEBUG —
 > it would override just the OAuth redirect and leave `SITE_URL` alone. We used `SITE_URL` and

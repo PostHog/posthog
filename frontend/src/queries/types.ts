@@ -21,6 +21,10 @@ import { BIVisualizationNode } from './schema/schema-business-intelligence'
 
 /** Pass custom metadata to queries. Used for e.g. custom columns in the DataTable. */
 export interface QueryContext<Q extends QuerySchema = QuerySchema> {
+    onLoadingChange?: (loading: boolean) => void
+    externalLoadingIndicator?: boolean
+    onSelectResultRow?: (record: Record<string, unknown>) => void
+    chartInputFilters?: Record<string, (value: unknown, pointIndex: number, breakdown?: string) => void>
     onSelectBIMark?: (record: Record<string, unknown>) => void
     isBIMarkActiveFilter?: (record: Record<string, unknown>) => boolean
     getBIMarkDashboardUrl?: (record: Record<string, unknown>) => string
@@ -79,6 +83,8 @@ export interface QueryContext<Q extends QuerySchema = QuerySchema> {
     dataTableMaxPaginationLimit?: number
     /** Stop Data Table pagination after this many accumulated rows. */
     dataTableMaxPaginationRows?: number
+    dataTableCaptureQueryTelemetry?: boolean
+    dataTableRenderPlainText?: boolean
     /** Keep the Data Table toolbar fixed while its table content scrolls. */
     dataTableAllowContentScroll?: boolean
     /** Virtualize rows in an embedded SQL result table with a bounded height. */

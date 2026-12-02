@@ -17,11 +17,12 @@ from posthog.api.mixins import validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.llm.system_one import SystemOneNotConfigured, SystemOneRequestFailed
 from posthog.models import User
-from posthog.permissions import get_authenticator_scopes
+from posthog.permissions import get_authenticator_scopes, get_authenticator_user_credential
 from posthog.rate_limit import BurstRateThrottle, SustainedRateThrottle
 from posthog.utils import UUID_REGEX
 
 from products.signals.backend.facade import api as signals
+from products.signals.backend.facade.scout_access import has_canonical_team_access
 
 from ..facade import api, contracts
 from .serializers import (
@@ -35,6 +36,8 @@ from .serializers import (
     PulsePinsSerializer,
     ReportKeyClausesSerializer,
     ReportPageSerializer,
+    SeasonalChecklistSerializer,
+    SeasonalProgressSerializer,
     SetHiddenPulseNumbersSerializer,
 )
 
@@ -88,11 +91,21 @@ def _jev_errors_as_responses(team_id: int) -> Iterator[None]:
 
 class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "today"
-    scope_object_read_actions = ["excerpt_choice", "highlights", "pulse_pins"]
-    scope_object_write_actions = ["set_pulse_pins", "set_hidden_pulse_numbers"]
+    scope_object_read_actions = ["excerpt_choice", "highlights", "pulse_pins", "seasonal_checklist"]
+    scope_object_write_actions = [
+        "set_pulse_pins",
+        "set_hidden_pulse_numbers",
+        "set_seasonal_progress",
+        "reset_seasonal_progress",
+    ]
 
     def get_throttles(self) -> list[BaseThrottle]:
-        if self.action in ("set_pulse_pins", "set_hidden_pulse_numbers"):
+        if self.action in (
+            "set_pulse_pins",
+            "set_hidden_pulse_numbers",
+            "set_seasonal_progress",
+            "reset_seasonal_progress",
+        ):
             return [throttle() for throttle in PULSE_PIN_THROTTLES]
         return super().get_throttles()
 
@@ -101,6 +114,12 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if not api.may_ask_jev(user, self.team):
             raise NotFound()
         return user
+
+    def _project_owner_access(self, request: Request) -> bool:
+        credential = get_authenticator_user_credential(request.successful_authenticator)
+        return has_canonical_team_access(
+            self.team, self.user_permissions, credential.scoped_teams if credential is not None else None
+        )
 
     def _check_report_access(self, user: User) -> None:
         if not signals.may_read_reports(user=user, team=self.team):
@@ -125,6 +144,68 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             refresh=request.validated_query_data["refresh"],
         )
         return Response(HighlightsSerializer(found).data)
+
+    @validated_request(
+        responses={
+            200: OpenApiResponse(response=SeasonalChecklistSerializer),
+            404: OpenApiResponse(description="No checklist for this person."),
+        },
+        summary="Get the seasonal checklist",
+        description="The active seasonal checklist and its items, in order, with whether each item is already done for this person. 404 when the person does not have the new navigation or the seasonal checklist flag, or when no campaign is active.",
+    )
+    @action(detail=False, methods=["get"], url_path="seasonal_checklist")
+    def seasonal_checklist(self, request: Request, **kwargs) -> Response:
+        scopes = get_authenticator_scopes(request.successful_authenticator)
+        found = api.get_seasonal_checklist(
+            team=self.team,
+            user=cast(User, request.user),
+            scopes=None if scopes is None else frozenset(scopes),
+            project_owner_access=self._project_owner_access(request),
+        )
+        if found is None:
+            raise NotFound()
+        return Response(SeasonalChecklistSerializer(found).data)
+
+    @validated_request(
+        request_serializer=SeasonalProgressSerializer,
+        responses={
+            200: OpenApiResponse(response=SeasonalProgressSerializer),
+            404: OpenApiResponse(description="No checklist for this person, or the campaign is not the active one."),
+        },
+        summary="Save the person's seasonal checklist progress",
+        description="Replaces the items the person ticked in the active campaign and whether they hid the checklist. Saved per person and project, so it follows them to every device. Item keys the campaign does not have are dropped. 403 when the caller cannot reach the project that owns this environment. 404 when the person does not have the new navigation or the seasonal checklist flag, or when the campaign is not the active one.",
+    )
+    @action(detail=False, methods=["put"], url_path="seasonal_checklist/progress")
+    def set_seasonal_progress(self, request: Request, **kwargs) -> Response:
+        if not self._project_owner_access(request):
+            raise PermissionDenied()
+        data = request.validated_data
+        saved = api.set_seasonal_progress(
+            team=self.team,
+            user=cast(User, request.user),
+            campaign=data.campaign,
+            completed_keys=data.completed_keys,
+            dismissed=data.dismissed,
+        )
+        if saved is None:
+            raise NotFound()
+        return Response(SeasonalProgressSerializer(saved).data)
+
+    @validated_request(
+        responses={
+            204: OpenApiResponse(description="Progress forgotten."),
+            404: OpenApiResponse(description="No checklist for this person."),
+        },
+        summary="Reset the person's seasonal checklist progress",
+        description="Forgets the items the person ticked and whether they hid the checklist, for the active campaign. Items PostHog sees as done stay done. 403 when the caller cannot reach the project that owns this environment. 404 when the person does not have the new navigation or the seasonal checklist flag, or when no campaign is active.",
+    )
+    @set_seasonal_progress.mapping.delete
+    def reset_seasonal_progress(self, request: Request, **kwargs) -> Response:
+        if not self._project_owner_access(request):
+            raise PermissionDenied()
+        if not api.reset_seasonal_progress(team=self.team, user=cast(User, request.user)):
+            raise NotFound()
+        return Response(status=204)
 
     @validated_request(
         responses={200: OpenApiResponse(response=PulsePinsSerializer)},

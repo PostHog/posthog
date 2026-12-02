@@ -17,8 +17,11 @@ import type {
     ExperimentVariantResultFrequentist,
 } from '~/queries/schema/schema-general'
 import { CurrencyCode, ExperimentMetricType, NodeKind } from '~/queries/schema/schema-general'
-import { useChartColors } from '~/scenes/experiments/MetricsView/shared/colors'
 import { FIXED_HEIGHT_STYLE } from '~/scenes/experiments/MetricsView/shared/rowHeights'
+import { ExperimentStatsMethod } from '~/types'
+
+import { SIGNIFICANT_ROW_BG_ALPHA } from 'products/experiments/frontend/components/MetricsView/new/constants'
+import { useChartColors } from 'products/experiments/frontend/components/MetricsView/shared/colors'
 import {
     type ExperimentVariantResult,
     formatDeltaPercent,
@@ -28,12 +31,10 @@ import {
     isDeltaPositive,
     isSignificant,
     isWinning,
-} from '~/scenes/experiments/MetricsView/shared/utils'
-import { ExperimentStatsMethod } from '~/types'
+} from 'products/experiments/frontend/components/MetricsView/shared/utils'
 
 import { experimentLogic } from '../../experimentLogic'
 import { ChartCell } from './ChartCell'
-import { SIGNIFICANT_ROW_BG_ALPHA } from './constants'
 import { HowToReadTooltip } from './HowToReadTooltip'
 
 /**

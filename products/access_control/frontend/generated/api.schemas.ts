@@ -91,6 +91,7 @@ export const ResolvedAccessSourceSubjectEnumApi = {
  * * `external_data_schema` - external_data_schema
  * * `external_data_source` - external_data_source
  * * `feature_flag` - feature_flag
+ * * `feature_request` - feature_request
  * * `file_system` - file_system
  * * `file_system_shortcut` - file_system_shortcut
  * * `group` - group
@@ -145,7 +146,6 @@ export const ResolvedAccessSourceSubjectEnumApi = {
  * * `subscription` - subscription
  * * `support_ticket` - support_ticket
  * * `survey` - survey
- * * `tagger` - tagger
  * * `ticket` - ticket
  * * `task` - task
  * * `today` - today
@@ -218,6 +218,7 @@ export const ScopeObjectEnumApi = {
     ExternalDataSchema: 'external_data_schema',
     ExternalDataSource: 'external_data_source',
     FeatureFlag: 'feature_flag',
+    FeatureRequest: 'feature_request',
     FileSystem: 'file_system',
     FileSystemShortcut: 'file_system_shortcut',
     Group: 'group',
@@ -272,7 +273,6 @@ export const ScopeObjectEnumApi = {
     Subscription: 'subscription',
     SupportTicket: 'support_ticket',
     Survey: 'survey',
-    Tagger: 'tagger',
     Ticket: 'ticket',
     Task: 'task',
     Today: 'today',
@@ -368,6 +368,7 @@ export interface ProjectAccessSourceApi {
      * * `external_data_schema` - external_data_schema
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `file_system` - file_system
      * * `file_system_shortcut` - file_system_shortcut
      * * `group` - group
@@ -422,7 +423,6 @@ export interface ProjectAccessSourceApi {
      * * `subscription` - subscription
      * * `support_ticket` - support_ticket
      * * `survey` - survey
-     * * `tagger` - tagger
      * * `ticket` - ticket
      * * `task` - task
      * * `today` - today
@@ -538,6 +538,7 @@ export interface AccessControlObjectRuleApi {
      * * `external_data_schema` - external_data_schema
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `file_system` - file_system
      * * `file_system_shortcut` - file_system_shortcut
      * * `group` - group
@@ -592,7 +593,6 @@ export interface AccessControlObjectRuleApi {
      * * `subscription` - subscription
      * * `support_ticket` - support_ticket
      * * `survey` - survey
-     * * `tagger` - tagger
      * * `ticket` - ticket
      * * `task` - task
      * * `today` - today
@@ -660,6 +660,7 @@ export interface AccessControlPropertyRulesResponseApi {
  * * `activity_log` - activity_log
  * * `ai_observability_clusters` - ai_observability_clusters
  * * `business_knowledge` - business_knowledge
+ * * `canvas` - canvas
  * * `code_review_approval` - code_review_approval
  * * `customer_analytics` - customer_analytics
  * * `customer_journey` - customer_journey
@@ -679,6 +680,7 @@ export interface AccessControlPropertyRulesResponseApi {
  * * `export` - export
  * * `external_data_source` - external_data_source
  * * `feature_flag` - feature_flag
+ * * `feature_request` - feature_request
  * * `heatmap` - heatmap
  * * `hog_flow` - hog_flow
  * * `inbox` - inbox
@@ -701,7 +703,6 @@ export interface AccessControlPropertyRulesResponseApi {
  * * `session_recording_playlist` - session_recording_playlist
  * * `sharing_configuration` - sharing_configuration
  * * `survey` - survey
- * * `tagger` - tagger
  * * `ticket` - ticket
  * * `toolbar` - toolbar
  * * `tracing` - tracing
@@ -720,6 +721,7 @@ export const RuleResourceEnumApi = {
     ActivityLog: 'activity_log',
     AiObservabilityClusters: 'ai_observability_clusters',
     BusinessKnowledge: 'business_knowledge',
+    Canvas: 'canvas',
     CodeReviewApproval: 'code_review_approval',
     CustomerAnalytics: 'customer_analytics',
     CustomerJourney: 'customer_journey',
@@ -739,6 +741,7 @@ export const RuleResourceEnumApi = {
     Export: 'export',
     ExternalDataSource: 'external_data_source',
     FeatureFlag: 'feature_flag',
+    FeatureRequest: 'feature_request',
     Heatmap: 'heatmap',
     HogFlow: 'hog_flow',
     Inbox: 'inbox',
@@ -761,7 +764,6 @@ export const RuleResourceEnumApi = {
     SessionRecordingPlaylist: 'session_recording_playlist',
     SharingConfiguration: 'sharing_configuration',
     Survey: 'survey',
-    Tagger: 'tagger',
     Ticket: 'ticket',
     Toolbar: 'toolbar',
     Tracing: 'tracing',
@@ -785,6 +787,7 @@ export interface AccessControlRuleRequestApi {
      * * `activity_log` - activity_log
      * * `ai_observability_clusters` - ai_observability_clusters
      * * `business_knowledge` - business_knowledge
+     * * `canvas` - canvas
      * * `code_review_approval` - code_review_approval
      * * `customer_analytics` - customer_analytics
      * * `customer_journey` - customer_journey
@@ -804,6 +807,7 @@ export interface AccessControlRuleRequestApi {
      * * `export` - export
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `heatmap` - heatmap
      * * `hog_flow` - hog_flow
      * * `inbox` - inbox
@@ -826,7 +830,6 @@ export interface AccessControlRuleRequestApi {
      * * `session_recording_playlist` - session_recording_playlist
      * * `sharing_configuration` - sharing_configuration
      * * `survey` - survey
-     * * `tagger` - tagger
      * * `ticket` - ticket
      * * `toolbar` - toolbar
      * * `tracing` - tracing
@@ -939,6 +942,7 @@ export interface AccessControlObjectRuleResourceApi {
      * * `external_data_schema` - external_data_schema
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `file_system` - file_system
      * * `file_system_shortcut` - file_system_shortcut
      * * `group` - group
@@ -993,7 +997,6 @@ export interface AccessControlObjectRuleResourceApi {
      * * `subscription` - subscription
      * * `support_ticket` - support_ticket
      * * `survey` - survey
-     * * `tagger` - tagger
      * * `ticket` - ticket
      * * `task` - task
      * * `today` - today
@@ -1072,6 +1075,7 @@ export interface AccessControlMemberRuleRequestApi {
      * * `activity_log` - activity_log
      * * `ai_observability_clusters` - ai_observability_clusters
      * * `business_knowledge` - business_knowledge
+     * * `canvas` - canvas
      * * `code_review_approval` - code_review_approval
      * * `customer_analytics` - customer_analytics
      * * `customer_journey` - customer_journey
@@ -1091,6 +1095,7 @@ export interface AccessControlMemberRuleRequestApi {
      * * `export` - export
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `heatmap` - heatmap
      * * `hog_flow` - hog_flow
      * * `inbox` - inbox
@@ -1113,7 +1118,6 @@ export interface AccessControlMemberRuleRequestApi {
      * * `session_recording_playlist` - session_recording_playlist
      * * `sharing_configuration` - sharing_configuration
      * * `survey` - survey
-     * * `tagger` - tagger
      * * `ticket` - ticket
      * * `toolbar` - toolbar
      * * `tracing` - tracing
@@ -1233,6 +1237,7 @@ export interface ResolvedAccessApi {
      * * `external_data_schema` - external_data_schema
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `file_system` - file_system
      * * `file_system_shortcut` - file_system_shortcut
      * * `group` - group
@@ -1287,7 +1292,6 @@ export interface ResolvedAccessApi {
      * * `subscription` - subscription
      * * `support_ticket` - support_ticket
      * * `survey` - survey
-     * * `tagger` - tagger
      * * `ticket` - ticket
      * * `task` - task
      * * `today` - today
@@ -1391,6 +1395,7 @@ export interface AccessControlRoleRuleRequestApi {
      * * `activity_log` - activity_log
      * * `ai_observability_clusters` - ai_observability_clusters
      * * `business_knowledge` - business_knowledge
+     * * `canvas` - canvas
      * * `code_review_approval` - code_review_approval
      * * `customer_analytics` - customer_analytics
      * * `customer_journey` - customer_journey
@@ -1410,6 +1415,7 @@ export interface AccessControlRoleRuleRequestApi {
      * * `export` - export
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `heatmap` - heatmap
      * * `hog_flow` - hog_flow
      * * `inbox` - inbox
@@ -1432,7 +1438,6 @@ export interface AccessControlRoleRuleRequestApi {
      * * `session_recording_playlist` - session_recording_playlist
      * * `sharing_configuration` - sharing_configuration
      * * `survey` - survey
-     * * `tagger` - tagger
      * * `ticket` - ticket
      * * `toolbar` - toolbar
      * * `tracing` - tracing

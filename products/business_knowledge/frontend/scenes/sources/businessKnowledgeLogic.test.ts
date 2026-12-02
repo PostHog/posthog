@@ -14,9 +14,7 @@ jest.mock('posthog-js', () => ({
 jest.mock('../../api', () => ({
     listSources: jest.fn(),
     listLibraries: jest.fn(),
-    createLibrary: jest.fn(),
-    updateLibrary: jest.fn(),
-    deleteLibrary: jest.fn(),
+    addLibrarySources: jest.fn(),
     updateSource: jest.fn(),
     createTextSource: jest.fn(),
     createUrlSource: jest.fn(),
@@ -135,6 +133,18 @@ describe('businessKnowledgeLogic', () => {
         })
     })
 
+    it('opens the add-source modal for the library a library page links to', async () => {
+        const libraryId = '22222222-2222-2222-2222-222222222222'
+
+        router.actions.push('/business-knowledge', { library: libraryId }, { new: 1 })
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.isCreateModalOpen).toBe(true)
+        expect(logic.values.createLibraryIds).toEqual([libraryId])
+        expect(router.values.hashParams.new).toBeUndefined()
+        expect(router.values.searchParams.library).toEqual(libraryId)
+    })
+
     it('falls back to all when the url library is unknown', async () => {
         logic.unmount()
         mockedApi.listLibraries.mockResolvedValue([
@@ -154,52 +164,6 @@ describe('businessKnowledgeLogic', () => {
             libraryId: undefined,
             unfiled: false,
         })
-    })
-
-    it('returns to all after the selected library is deleted', async () => {
-        const libraryId = '22222222-2222-2222-2222-222222222222'
-        mockedApi.listLibraries.mockResolvedValue([
-            { id: libraryId, name: 'Docs', is_default: false, source_count: 1, repos: [] },
-        ])
-        mockedApi.deleteLibrary.mockResolvedValue(undefined)
-        await expectLogic(logic, () => {
-            logic.actions.setLibraryScope(libraryId)
-        }).toFinishAllListeners()
-
-        await expectLogic(logic, () => {
-            logic.actions.deleteSelectedLibrary()
-        }).toFinishAllListeners()
-
-        expect(logic.values.libraryScope).toEqual('all')
-    })
-
-    it('selects a new library while other libraries exist', async () => {
-        const existing = {
-            id: '22222222-2222-2222-2222-222222222222',
-            name: 'Docs',
-            is_default: false,
-            source_count: 1,
-            repos: [],
-        }
-        const created = {
-            id: '33333333-3333-3333-3333-333333333333',
-            name: 'Support',
-            is_default: false,
-            source_count: 0,
-            repos: [],
-        }
-        mockedApi.listLibraries.mockResolvedValue([existing])
-        await expectLogic(logic, () => {
-            logic.actions.loadLibraries()
-        }).toFinishAllListeners()
-        mockedApi.createLibrary.mockResolvedValue(created)
-        mockedApi.listLibraries.mockResolvedValue([existing, created])
-
-        await expectLogic(logic, () => {
-            logic.actions.createLibrary('Support')
-        }).toFinishAllListeners()
-
-        expect(logic.values.libraryScope).toEqual(created.id)
     })
 
     it('files a new source into the selected library when the modal closes mid-request', async () => {
@@ -233,6 +197,37 @@ describe('businessKnowledgeLogic', () => {
 
         expect(mockedApi.updateSource).toHaveBeenCalledWith(MOCK_SOURCE.id, { library_ids: [libraryId] })
     })
+
+    it.each([
+        { outcome: 'succeeds', clearsSelection: true },
+        { outcome: 'fails', clearsSelection: false },
+    ])(
+        'adds the selected sources to a library and clears the selection only when it $outcome',
+        async ({ clearsSelection }) => {
+            const libraryId = '22222222-2222-2222-2222-222222222222'
+            const sourceIds = [MOCK_SOURCE.id, '55555555-5555-5555-5555-555555555555']
+            if (clearsSelection) {
+                mockedApi.addLibrarySources.mockResolvedValue({
+                    id: libraryId,
+                    name: 'Docs',
+                    is_default: false,
+                    source_count: 2,
+                    repos: [],
+                })
+            } else {
+                mockedApi.addLibrarySources.mockRejectedValue(new Error('network'))
+            }
+            const clearSelection = jest.fn()
+
+            await expectLogic(logic, () => {
+                logic.actions.addSourcesToLibrary(sourceIds, libraryId, clearSelection)
+            }).toFinishAllListeners()
+
+            expect(mockedApi.addLibrarySources).toHaveBeenCalledWith(libraryId, sourceIds)
+            expect(clearSelection).toHaveBeenCalledTimes(clearsSelection ? 1 : 0)
+            expect(logic.values.isAddingToLibrary).toBe(false)
+        }
+    )
 
     it('fills the file source name from the file only until the user types one', () => {
         const firstFile = new File(['a'], 'refund-policy.pdf')

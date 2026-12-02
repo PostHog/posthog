@@ -9,7 +9,7 @@ PNPM_VERSION=11.28.5
 PNPM_SHA256=1ef4e447a68713656064f3f174c0f44719960a043a3fe2299169d08cf1dbf8ee
 RUST_TOOLCHAIN=1.91.1
 SQLX_CLI_VERSION=0.8.0
-UV_VERSION=0.13.4
+UV_VERSION=0.13.10
 GO_VERSION=1.26.10
 GO_SHA256=ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5
 RDS_CA_URL=https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
@@ -22,6 +22,7 @@ prefix="s3://${SCENARIO_EVIDENCE_BUCKET}/runs/${SCENARIO_RUN_ID}"
 root=${SCENARIO_HOST_ROOT:-/opt/scenario}
 input=$root/input
 log=${SCENARIO_BOOTSTRAP_LOG:-/var/log/scenario-bootstrap.log}
+hosts_file=${SCENARIO_HOSTS_FILE:-/etc/hosts}
 exec > >(tee -a "$log") 2>&1
 
 mark() {
@@ -35,7 +36,7 @@ report_failure() {
 
 install_packages_and_aws_cli() {
     apt-get update -q
-    apt-get install -y -q brotli build-essential ca-certificates curl docker-compose-v2 docker.io git jq libxml2-dev libxmlsec1-dev libxmlsec1-openssl pkg-config python3 unzip xz-utils
+    apt-get install -y -q brotli build-essential ca-certificates curl docker-compose-v2 docker.io git jq libxml2-dev libxmlsec1-dev libxmlsec1-openssl pkg-config postgresql-client protobuf-compiler python3 unzip xz-utils
     if aws --version 2>/dev/null | grep -q "^aws-cli/${AWS_CLI_VERSION} "; then
         return
     fi
@@ -45,11 +46,20 @@ install_packages_and_aws_cli() {
     /tmp/aws/install --update
 }
 
+add_service_hosts() {
+    local line
+    line=$(sed -n 's/^POSTHOG_HOSTS="\(.*\)"$/\1/p' "$repo/.flox/env/on-activate.sh")
+    [ -n "$line" ]
+    grep -qxF "$line" "$hosts_file" || printf '%s\n' "$line" >>"$hosts_file"
+}
+
 verify_inputs() {
     mkdir -p "$input"
     aws s3 cp --recursive --only-show-errors "$prefix/input/" "$input/"
+    (cd "$input" && printf '%s  manifest.json\n' "$SCENARIO_INPUT_MANIFEST_SHA256" | sha256sum --check --strict)
     [ "$(jq -r .runId "$input/manifest.json")" = "$SCENARIO_RUN_ID" ]
-    jq -r '.inputs | to_entries[] | "\(.value)  \(.key)"' "$input/manifest.json" >"$input/SHA256SUMS"
+    source "$repo/nodejs/tests/scenarios/cloud/host-input-checksums.sh"
+    manifest_input_checksums "$input" '' >"$input/SHA256SUMS"
     (cd "$input" && sha256sum --check --strict SHA256SUMS)
 }
 
@@ -120,6 +130,7 @@ check_ready() {
 trap poweroff ERR
 install_packages_and_aws_cli
 trap report_failure ERR
+add_service_hosts
 verify_inputs
 install_node_and_pnpm
 install_sqlx_cli

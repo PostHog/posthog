@@ -78,6 +78,17 @@ export interface CanvasComponentMetaApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -121,6 +132,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -138,6 +154,11 @@ export interface UserBasicApi {
  * A canvas document. Version/build content hangs off the source and build endpoints.
  */
 export interface CanvasApi {
+    /**
+     * The effective access level the user has for this object
+     * @nullable
+     */
+    readonly user_access_level: string | null
     readonly id: string
     readonly name: string
     /** What the canvas is: 'freeform' (a standalone app), 'component' (a reusable widget grids place), or 'grid' (a composition of components).
@@ -530,6 +551,8 @@ export interface CanvasCommentEntryApi {
     content: string
     /** Whether this comment body has more content. */
     content_truncated: boolean
+    /** Byte offset where this body chunk starts. */
+    content_offset: number
     /**
      * Byte offset for the next body chunk, or null when complete.
      * @nullable
@@ -843,7 +866,7 @@ export interface CanvasCapabilityWideningApi {
     inline_queries_enabled: boolean
     /** True when the draft enables requests to the canvas's authoring agent and the current head does not. */
     agent_requests_enabled: boolean
-    /** Network origins the draft newly declares it may reach. */
+    /** Network origins the draft newly declares. Declared origins are listed but not granted. */
     network_origins_added: string[]
     /** State scopes (user, shared) the draft newly declares for ph.state. */
     state_scopes_added: string[]

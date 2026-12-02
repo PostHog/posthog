@@ -8,7 +8,6 @@ import api, { CountedPaginatedResponse } from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { parseNumericArrayFilter, parseTagsFilter, toParams } from 'lib/utils/url'
-import { getFlagVariants } from 'scenes/experiments/utils'
 import { FLAGS_PER_PAGE, type FeatureFlagsResult, featureFlagsLogic } from 'scenes/feature-flags/featureFlagsLogic'
 import { projectLogic } from 'scenes/projectLogic'
 import { teamLogic } from 'scenes/teamLogic'
@@ -27,6 +26,8 @@ import {
 } from '~/types'
 import type { AvailableFeature, UserType } from '~/types'
 import type { TeamPublicType, TeamType } from '~/types'
+
+import { getFlagVariants } from 'products/experiments/frontend/utils'
 
 export const EXPERIMENTS_PER_PAGE = 100
 
@@ -156,7 +157,7 @@ export interface experimentsLogicValues {
         hash: string
     } // router
     currentTeam: TeamPublicType | TeamType | null // teamLogic
-    hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number | undefined) => boolean // userLogic
+    hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number) => boolean // userLogic
     user: UserType | null // userLogic
     breadcrumbs: Breadcrumb[]
     count: number
@@ -177,16 +178,16 @@ export interface experimentsLogicValues {
     hasLoadedExperiments: boolean
     pagination: PaginationManual
     paramsFromFilters: {
-        archived?: boolean | undefined
-        created_by_id?: number[] | undefined
-        excluded_tags?: string[] | undefined
+        archived?: boolean
+        created_by_id?: number[]
+        excluded_tags?: string[]
         limit: number
         offset: number
-        order?: string | undefined
-        page?: number | undefined
-        search?: string | undefined
-        status?: ExperimentStatus | 'all' | undefined
-        tags?: string[] | undefined
+        order?: string
+        page?: number
+        search?: string
+        status?: ExperimentStatus | 'all'
+        tags?: string[]
     }
     sidePanelContext: SidePanelSceneContext
     tab: ExperimentsTabs
@@ -236,18 +237,18 @@ export interface experimentsLogicActions {
     addToExperimentsSuccess: (
         experiments: {
             count: number
-            filters?: ExperimentsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: ExperimentsFilters | null
+            next?: string | null
+            previous?: string | null
             results: Experiment[]
         },
         payload?: Experiment
     ) => {
         experiments: {
             count: number
-            filters?: ExperimentsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: ExperimentsFilters | null
+            next?: string | null
+            previous?: string | null
             results: Experiment[]
         }
         payload?: Experiment
@@ -266,9 +267,9 @@ export interface experimentsLogicActions {
     archiveExperimentSuccess: (
         experiments: {
             count: number
-            filters?: ExperimentsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: ExperimentsFilters | null
+            next?: string | null
+            previous?: string | null
             results: Experiment[]
         },
         payload?: {
@@ -278,9 +279,9 @@ export interface experimentsLogicActions {
     ) => {
         experiments: {
             count: number
-            filters?: ExperimentsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: ExperimentsFilters | null
+            next?: string | null
+            previous?: string | null
             results: Experiment[]
         }
         payload?: {
@@ -346,9 +347,9 @@ export interface experimentsLogicActions {
     duplicateExperimentSuccess: (
         experiments: {
             count: number
-            filters?: ExperimentsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: ExperimentsFilters | null
+            next?: string | null
+            previous?: string | null
             results: any[]
         },
         payload?: {
@@ -359,9 +360,9 @@ export interface experimentsLogicActions {
     ) => {
         experiments: {
             count: number
-            filters?: ExperimentsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: ExperimentsFilters | null
+            next?: string | null
+            previous?: string | null
             results: any[]
         }
         payload?: {
@@ -452,18 +453,18 @@ export interface experimentsLogicActions {
     unarchiveExperimentSuccess: (
         experiments: {
             count: number
-            filters?: ExperimentsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: ExperimentsFilters | null
+            next?: string | null
+            previous?: string | null
             results: Experiment[]
         },
         payload?: number
     ) => {
         experiments: {
             count: number
-            filters?: ExperimentsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: ExperimentsFilters | null
+            next?: string | null
+            previous?: string | null
             results: Experiment[]
         }
         payload?: number
@@ -479,18 +480,18 @@ export interface experimentsLogicActions {
     updateExperimentsSuccess: (
         experiments: {
             count: number
-            filters?: ExperimentsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: ExperimentsFilters | null
+            next?: string | null
+            previous?: string | null
             results: Experiment[]
         },
         payload?: Experiment
     ) => {
         experiments: {
             count: number
-            filters?: ExperimentsFilters | null | undefined
-            next?: string | null | undefined
-            previous?: string | null | undefined
+            filters?: ExperimentsFilters | null
+            next?: string | null
+            previous?: string | null
             results: Experiment[]
         }
         payload?: Experiment
@@ -502,16 +503,16 @@ export interface experimentsLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         count: (experiments: ExperimentsResult) => number
         paramsFromFilters: (filters: ExperimentsFilters) => {
-            archived?: boolean | undefined
-            created_by_id?: number[] | undefined
-            excluded_tags?: string[] | undefined
+            archived?: boolean
+            created_by_id?: number[]
+            excluded_tags?: string[]
             limit: number
             offset: number
-            order?: string | undefined
-            page?: number | undefined
-            search?: string | undefined
-            status?: ExperimentStatus | 'all' | undefined
-            tags?: string[] | undefined
+            order?: string
+            page?: number
+            search?: string
+            status?: ExperimentStatus | 'all'
+            tags?: string[]
         }
         featureFlagModalParamsFromFilters: (
             featureFlagModalFilters: FeatureFlagModalFilters,
