@@ -113,8 +113,14 @@ class TestInboundEmailEndpoint(BaseTest):
         email = ReceivedEmail.objects.unscoped().get(inbox=self.inbox)
         assert [call.kwargs["event_uuid"] for call in self.capture.call_args_list] == [str(email.id)] * 2
 
-    def test_stores_a_body_in_a_charset_python_does_not_know(self) -> None:
-        raw = "From: ada@example.org\r\nTo: {to}\r\nContent-Type: text/plain; charset=x-unknown-zz\r\n\r\nTotal: $9\r\n"
+    @parameterized.expand(
+        [
+            ("unknown_charset", "charset=x-unknown-zz\r\n\r\nTotal: $9"),
+            ("nul_byte", "charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nVG90YWw6ACAkOQ=="),
+        ]
+    )
+    def test_stores_a_body_it_must_clean_up(self, _name: str, part: str) -> None:
+        raw = "From: ada@example.org\r\nTo: {to}\r\nContent-Type: text/plain; " + part + "\r\n"
 
         self._post(_notification(_received(f"receipts@{DOMAIN}", content=raw)))
 

@@ -108,10 +108,10 @@ def receive_inbound_email(sns_message: str) -> None:
                     team_id=inbox.team_id,
                     inbox=inbox,
                     ses_message_id=ses_message_id,
-                    from_address=from_address[:320],
-                    from_name=from_name[:200],
-                    subject=str(message.get("Subject", ""))[:998],
-                    text_body=_text_body(message),
+                    from_address=_no_nul(from_address)[:320],
+                    from_name=_no_nul(from_name)[:200],
+                    subject=_no_nul(str(message.get("Subject", "")))[:998],
+                    text_body=_no_nul(_text_body(message)),
                     verdicts=verdicts,
                     received_at=received_at,
                 )
@@ -146,6 +146,11 @@ def _over_daily_cap(team_id: int) -> bool:
     since = timezone.now() - timedelta(days=1)
     received = ReceivedEmail.objects.unscoped().filter(team_id=team_id, created_at__gte=since).count()
     return received >= settings.WORKFLOWS_INBOUND_EMAIL_DAILY_CAP
+
+
+def _no_nul(text: str) -> str:
+    # Postgres text columns reject NUL, and the rejected insert would fail every retry.
+    return text.replace("\x00", "")
 
 
 def _text_body(message: EmailMessage) -> str:

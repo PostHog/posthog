@@ -13,6 +13,8 @@ from products.workflows.backend.services.inbound_email import receive_inbound_em
     autoretry_for=(Exception,),
     retry_backoff=True,
     max_retries=5,
+    acks_late=True,
+    reject_on_worker_lost=True,
 )
 @skip_team_scope_audit
 def receive_inbound_email_task(sns_message: str) -> None:
