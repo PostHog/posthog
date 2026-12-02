@@ -45,12 +45,13 @@ _QUOTE = r"\s*+(?:\\?[\"']\s*+)?+"
 _PARAM_START = r"(?:(?<=[?&#;])|(?<=%3[Ff])|(?<=%2[36]))"
 _WORD_START = r"(?:(?<=%[0-9A-Fa-f]{2})|(?<![A-Za-z0-9_]))"
 
-_USER_INFO = re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^\s/?#]*@")
+_USER_INFO = re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\\?/\\?/)(?:\\[^\s/?#]|[^\s/?#\"\\])*@")
 _ASSIGNMENT = re.compile(
     rf"(?:{_PARAM_START}|(?<![A-Za-z0-9_.%-]))(?P<name>(?:[A-Za-z0-9_.-]|%(?!2[36]|3[DdFf])[0-9A-Fa-f]{{2}}){{1,48}}+)"
     rf"{_QUOTE}(?:[=:]|%3[Dd]){_QUOTE}"
 )
-_CREDENTIAL_VALUE = re.compile(rf"((?i:bearer|basic|token|digest)\s++)?+{_VALUE}")
+_CREDENTIAL_VALUE = re.compile(rf"(?P<scheme>(?i:bearer|basic|token|digest)\s++)?+{_VALUE}")
+_SECOND_WORD = re.compile(rf"[ \t]++({_VALUE})")
 _AMBIGUOUS_PARAM = re.compile(rf"{_PARAM_START}((?i:code|key|sig|auth|appid)(?:=|%3[Dd])){_VALUE}")
 _BEARER = re.compile(rf"({_WORD_START}(?i:bearer)(?:\s++|%20|\+))([A-Za-z0-9._~+/=%-]{{16,}}+)")
 _SECRET_SHAPES = re.compile(
@@ -91,11 +92,23 @@ def _redact_assignments(text: str) -> str:
     while (match := _ASSIGNMENT.search(text, position)) is not None:
         parts.append(text[position : match.end()])
         position = match.end()
-        if is_credential_name(unquote(match["name"])) and (value := _CREDENTIAL_VALUE.match(text, position)):
-            parts.append((value[1] or "") + REDACTED)
-            position = value.end()
+        name = unquote(match["name"]).lower()
+        if not is_credential_name(name) or (value := _CREDENTIAL_VALUE.match(text, position)) is None:
+            continue
+        authorization = name == "authorization"
+        scheme = value["scheme"] or ""
+        parts.append((scheme if authorization else "") + REDACTED)
+        position = _second_word_end(text, value.end()) if authorization and not scheme else value.end()
     parts.append(text[position:])
     return "".join(parts)
+
+
+def _second_word_end(text: str, start: int) -> int:
+    word = _SECOND_WORD.match(text, start)
+    if word is None:
+        return start
+    assignment = _ASSIGNMENT.match(text, word.start(1))
+    return start if assignment is not None and is_credential_name(unquote(assignment["name"])) else word.end()
 
 
 def _redact_bearer(match: re.Match[str]) -> str:

@@ -15,10 +15,6 @@ from parameterized import parameterized
 from posthog.helpers.url_scrubbing import REDACTED, scrub_log_event, scrub_log_text
 
 CASES = json.loads((Path(__file__).parents[3] / "common" / "log-scrubbing" / "cases.json").read_text())
-TEXT_CASES = [
-    *CASES["text"],
-    ["ValueError: token = fake-credential-value", "ValueError: token = [REDACTED]"],
-]
 
 
 class _Result(NamedTuple):
@@ -47,7 +43,7 @@ def _walked(value: object) -> object:
 
 
 class TestScrubLogText(SimpleTestCase):
-    @parameterized.expand([(str(index), *case) for index, case in enumerate(TEXT_CASES)])
+    @parameterized.expand([(str(index), *case) for index, case in enumerate(CASES["text"])])
     def test_scrubs_shared_text_cases(self, _name: str, text: str, expected: str) -> None:
         assert scrub_log_text(text) == expected
 

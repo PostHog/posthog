@@ -155,7 +155,12 @@
             "GET https://example.com/reports?エラーcode=404&x=1 done",
             "GET https://example.com/reports?エラーcode=404&x=1 done"
         ],
-        ["GET https://user:pa\"ss@example.com/path done", "GET https://example.com/path done"],
+        ["{\"url\":\"https://user:pa\\\"ss@example.com/a\"}", "{\"url\":\"https://example.com/a\"}"],
+        [
+            "{\"url\":\"https://example.com\",\"email\":\"person@example.org\"}",
+            "{\"url\":\"https://example.com\",\"email\":\"person@example.org\"}"
+        ],
+        ["{\"u\":\"https:\\/\\/user:pw@example.com\\/a\"}", "{\"u\":\"https:\\/\\/example.com\\/a\"}"],
         [
             "GET https://example.com/?authorization=Bearer%20OnlyLetters&page=2 failed",
             "GET https://example.com/?authorization=[REDACTED]&page=2 failed"
@@ -287,6 +292,23 @@
         ["connect redis://:pa,ss@cache.example.com:6379/0 failed", "connect redis://cache.example.com:6379/0 failed"],
         ["Authorization: Bearer fake0token0value0x1", "Authorization: Bearer [REDACTED]"],
         ["Authorization: Basic ZmFrZTpmYWtlLXB3", "Authorization: Basic [REDACTED]"],
+        ["Authorization: Api-Key fake0token0value0x1", "Authorization: [REDACTED]"],
+        [
+            "Rejected: Authorization: Api-Key password=\"fake-pw\"",
+            "Rejected: Authorization: [REDACTED] password=\"[REDACTED]\""
+        ],
+        ["Authorization: Api-Key password = fake-pw", "Authorization: [REDACTED] password = [REDACTED]"],
+        ["Authorization: Api-Key a%3Db_token:fake-value1", "Authorization: [REDACTED]"],
+        [
+            "Authorization: Api-Key aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_token=fake-value1",
+            "Authorization: [REDACTED]"
+        ],
+        [
+            "headers {\"authorization\": \"Api-Key fake0token0value0x1\"} sent",
+            "headers {\"authorization\": \"[REDACTED]\"} sent"
+        ],
+        ["https://example.com/a?password=basic failed", "https://example.com/a?password=[REDACTED]"],
+        ["token: Bearer fake0token0value0x1", "token: [REDACTED]"],
         ["authorization=Basic ZmFrZTpmYWtlLXB3 sent", "authorization=Basic [REDACTED] sent"],
         [
             "headers {\"Authorization\": \"Basic ZmFrZTpmYWtlLXB3\"} sent",
@@ -320,6 +342,7 @@
         ["cache miss key=cache:team:2 code=503", "cache miss key=cache:team:2 code=503"],
         ["{'password': 'fake-pw', 'user': 'someone'}", "{'password': '[REDACTED]', 'user': 'someone'}"],
         ["token = fake-value next", "token = [REDACTED] next"],
+        ["ValueError: token = fake-value next", "ValueError: token = [REDACTED] next"],
         ["sent Bearer fake0token0value0x1 ok", "sent Bearer [REDACTED] ok"],
         [
             "GET https://example.com/?h=Bearer%20fake0token0value0x1 done",
