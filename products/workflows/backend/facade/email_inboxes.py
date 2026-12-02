@@ -12,7 +12,8 @@ from products.workflows.backend.services.inbound_email import inbound_email_enab
 
 from ee.hogai.utils.untrusted import as_untrusted_data, neutralize_markup
 
-_LINK_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+# Any scheme or protocol-relative URL, a www. host, and Markdown reference definitions such as `[x]: //evil/pixel`.
+_LINK_RE = re.compile(r"(?:[a-z][a-z0-9+.-]*:)?//\S+|www\.\S+|^\s*\[[^\]]*\]:\s*\S+", re.IGNORECASE | re.MULTILINE)
 _UNTRUSTED_SOURCE = "an email that anyone could have sent to this inbox"
 
 
