@@ -82,6 +82,28 @@ export const Bars: Story = {
     },
 }
 
+const SPARSE_DAYS = [0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0]
+const SPARSE_CLUSTER = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 3, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+
+export const SparseBars: Story = {
+    render: () => {
+        const theme = useReactiveTheme()
+        return (
+            <div className="flex flex-col gap-4">
+                <Stage width={80} height={24}>
+                    <Sparkline data={SPARSE_DAYS} theme={theme} type="bar" fill />
+                </Stage>
+                <Stage width={80} height={24}>
+                    <Sparkline data={SPARSE_CLUSTER} theme={theme} type="bar" fill />
+                </Stage>
+                <Stage width={360} height={120}>
+                    <Sparkline data={SPARSE_DAYS} theme={theme} type="bar" />
+                </Stage>
+            </div>
+        )
+    },
+}
+
 export const StackedBars: Story = {
     render: () => {
         const theme = useReactiveTheme()

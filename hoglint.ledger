@@ -1238,7 +1238,6 @@ facade-signature	products.cross_project_dashboards.backend.facade.api	validate_c
 facade-signature	products.customer_analytics.backend.facade.api	create_account	param:properties	builtins.dict	1
 facade-signature	products.customer_analytics.backend.facade.api	create_account	return	products.customer_analytics.backend.models.account.Account	1
 facade-signature	products.customer_analytics.backend.facade.api	create_account_notebook	param:team	?	1
-facade-signature	products.customer_analytics.backend.facade.api	create_custom_property_definition	param:organization_id	?	1
 facade-signature	products.customer_analytics.backend.facade.api	create_custom_property_source	param:column_descriptions	builtins.dict	1
 facade-signature	products.customer_analytics.backend.facade.api	create_custom_property_source	param:column_property_map	builtins.dict	1
 facade-signature	products.customer_analytics.backend.facade.api	create_customer_journey	param:organization_id	?	1
