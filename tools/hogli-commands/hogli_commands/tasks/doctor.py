@@ -182,7 +182,7 @@ def tasks_doctor(as_json: bool, devbox_name: str | None, funnel_host: str | None
     secrets = get_manifest().secrets_config
     secret_marker = secrets["marker"] if secrets is not None else None
     if devbox_name is not None:
-        devbox_name = _resolve_devbox(devbox_name)
+        devbox_name = _shared.resolve_devbox_or_name(devbox_name)
     results = run_checks(Path(REPO_ROOT), os.environ, devbox_name, secret_marker, funnel_host)
     if as_json:
         _shared.echo(json.dumps(report(results), indent=2, ensure_ascii=False))
@@ -190,14 +190,6 @@ def tasks_doctor(as_json: bool, devbox_name: str | None, funnel_host: str | None
         _print(results)
     if any(result.status == CheckStatus.ERROR for result in results):
         raise SystemExit(1)
-
-
-def _resolve_devbox(target: str) -> str:
-    try:
-        with contextlib.redirect_stdout(sys.stderr):
-            return _shared.resolve_devbox(target)
-    except (OSError, click.ClickException, SystemExit):
-        return target
 
 
 def report(results: list[CheckResult]) -> dict[str, object]:
