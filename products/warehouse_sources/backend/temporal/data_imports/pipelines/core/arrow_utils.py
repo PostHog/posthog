@@ -551,12 +551,12 @@ def drop_internal_columns(table: pa.Table) -> pa.Table:
 
 
 class HeldBackColumnsOnlyError(NonReportableError):
-    """Every column a batch brings is held back by the `exclude` new-column policy."""
+    """No column a batch brings is selected, and the `exclude` new-column policy forbids syncing them all."""
 
     def __init__(self) -> None:
         super().__init__(
-            "Every column in this sync is new, and this table holds new columns back for review. Turn on "
-            "the columns to sync in the table's column settings, then sync again."
+            "None of the columns in this sync are turned on, and this table holds new columns back for review. "
+            "Turn on the columns to sync in the table's column settings, then sync again."
         )
 
 

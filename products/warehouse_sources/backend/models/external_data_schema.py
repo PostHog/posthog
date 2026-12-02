@@ -2210,10 +2210,12 @@ def persist_observed_columns(schema_id: str | uuid.UUID, team_id: int, observed_
             previous_names=previous_names,
             current_names=schema_metadata_column_names(config.get("schema_metadata")),
         )
-        if enabled_columns != locked.enabled_columns:
+        selection_changed = enabled_columns != locked.enabled_columns
+        if selection_changed:
             locked.enabled_columns = enabled_columns
             update_fields.append("enabled_columns")
-        locked.save(update_fields=update_fields, skip_activity_log=True)
+        # A selection change is logged like the same change made by discovery or the API.
+        locked.save(update_fields=update_fields, skip_activity_log=not selection_changed)
 
 
 def persist_schema_metadata(

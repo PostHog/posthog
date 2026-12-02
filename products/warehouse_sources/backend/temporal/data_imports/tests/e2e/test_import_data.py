@@ -253,7 +253,7 @@ async def test_postgres_source_without_ssh_tunnel(activity_environment, team, **
     [("include", ["id", "note"]), ("exclude", ["id"]), (None, ["id"])],
     ids=["include", "exclude", "unset"],
 )
-async def test_a_column_added_at_the_source_syncs_in_the_next_run_under_include(
+async def test_a_column_added_at_the_source_syncs_in_the_run_that_sees_it_under_include(
     activity_environment, team, policy: str | None, expected_enabled_columns: list[str]
 ):
     job_inputs = {"host": "host.com", "port": 5432, "user": "u", "password": "p", "database": "db", "schema": "s"}
