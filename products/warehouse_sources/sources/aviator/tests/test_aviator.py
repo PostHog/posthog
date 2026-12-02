@@ -200,19 +200,40 @@ class TestRepositoryConfigsFanOut:
         [
             (
                 "yaml_body",
-                b"merge_rules:\n  labels:\n    trigger: mergequeue\n",
-                "merge_rules:\n  labels:\n    trigger: mergequeue\n",
+                ScriptedResponse(
+                    body=b"merge_rules:\n  labels:\n    trigger: mergequeue\n", headers={"Content-Type": "text/plain"}
+                ),
+                [{"org": "o", "repo": "a", "config": "merge_rules:\n  labels:\n    trigger: mergequeue\n"}],
             ),
-            # A repo with no saved config can answer with an empty body; it must not fail JSON parsing.
-            ("empty_body", b"", ""),
+            # An empty body must not fail JSON parsing.
+            (
+                "empty_body",
+                ScriptedResponse(body=b"", headers={"Content-Type": "text/plain"}),
+                [{"org": "o", "repo": "a", "config": ""}],
+            ),
+            # With no charset, requests would decode text/* as ISO-8859-1 and garble UTF-8.
+            (
+                "utf8_without_charset",
+                ScriptedResponse(body="# équipe 🚀\n".encode(), headers={"Content-Type": "text/yaml"}),
+                [{"org": "o", "repo": "a", "config": "# équipe 🚀\n"}],
+            ),
+            (
+                "declared_charset_is_respected",
+                ScriptedResponse(
+                    body="# équipe\n".encode("latin-1"), headers={"Content-Type": "text/plain; charset=iso-8859-1"}
+                ),
+                [{"org": "o", "repo": "a", "config": "# équipe\n"}],
+            ),
+            # A listed repository with no saved config is skipped, not a failed table.
+            ("not_found", ScriptedResponse(status=404), []),
         ]
     )
-    def test_yaml_body_is_kept_as_text_per_repo(self, _name: str, body: bytes, expected_config: str) -> None:
+    def test_config_per_repo(self, _name: str, first_repo_response: ScriptedResponse, first_repo_rows: list) -> None:
         result = _driver().run(
             "repository_configs",
             [
                 ScriptedResponse(json=[{"org": "o", "name": "a"}, {"org": "o", "name": "b"}]),
-                ScriptedResponse(body=body, headers={"Content-Type": "text/plain"}),
+                first_repo_response,
                 ScriptedResponse(body=b"merge_rules: {}\n", headers={"Content-Type": "text/plain"}),
             ],
         )
@@ -222,10 +243,15 @@ class TestRepositoryConfigsFanOut:
             ("o", "a"),
             ("o", "b"),
         ]
-        assert _rows(result) == [
-            {"org": "o", "repo": "a", "config": expected_config},
-            {"org": "o", "repo": "b", "config": "merge_rules: {}\n"},
-        ]
+        assert _rows(result) == [*first_repo_rows, {"org": "o", "repo": "b", "config": "merge_rules: {}\n"}]
+
+    def test_other_client_errors_still_fail(self) -> None:
+        # Only a 404 means "no config"; a 403 must still surface so the user sees the access problem.
+        result = _driver().run(
+            "repository_configs",
+            [ScriptedResponse(json=[{"org": "o", "name": "a"}]), ScriptedResponse(status=403)],
+        )
+        assert isinstance(result.raised, requests.HTTPError)
 
 
 class TestBranchesFanOut:
