@@ -405,6 +405,21 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         assert self._upload_txt() == http_status.HTTP_201_CREATED
         assert self._upload_txt() == http_status.HTTP_201_CREATED
 
+    def test_upload_that_outlives_its_parse_lock_keeps_a_newer_lock(self, _ff: MagicMock) -> None:
+        key = file_parse_lock_key(self.team.id)
+        self.addCleanup(cache.delete, key)
+
+        def parse_while_a_newer_request_takes_the_lock(data: bytes, filename: str) -> file_parse.ParsedFile:
+            cache.set(key, 1, timeout=60)
+            return parse_file(data, filename)
+
+        with (
+            patch("products.business_knowledge.backend.logic._FILE_PARSE_LOCK_SECONDS", 0),
+            patch.object(file_parse, "parse_file", side_effect=parse_while_a_newer_request_takes_the_lock),
+        ):
+            assert self._upload_txt() == http_status.HTTP_201_CREATED
+        assert cache.get(key) == 1
+
     def test_upload_csv_file(self, _ff: MagicMock) -> None:
         content = b"name,role\nAlice,Engineer\nBob,Designer"
         uploaded = io.BytesIO(content)

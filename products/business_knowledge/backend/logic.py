@@ -5,6 +5,7 @@ All ORM access, chunking, quota enforcement, and search queries.
 """
 
 import re
+import time
 import uuid
 import asyncio
 import datetime
@@ -1301,7 +1302,7 @@ def delete_source(source_id: UUID, team_id: int) -> bool:
 # --- File sources ------------------------------------------------------------
 
 
-# A crashed request cannot release its lock, so the lock expires just after the longest parse can end.
+# A crashed request cannot release its lock, so the lock expires just after the longest PDF parse can end.
 _FILE_PARSE_LOCK_SECONDS = int(file_parse.PDF_EXTRACT_TIMEOUT_SECONDS) + 10
 
 
@@ -1342,10 +1343,13 @@ def create_file_source(
     lock_key = file_parse_lock_key(team_id)
     if not cache.add(lock_key, 1, timeout=_FILE_PARSE_LOCK_SECONDS):
         raise SourceBusyError("Another file is already being processed for this project.")
+    lock_expires_at = time.monotonic() + _FILE_PARSE_LOCK_SECONDS
     try:
         parsed = file_parse.parse_file(file_data, original_filename)
     finally:
-        cache.delete(lock_key)
+        # After the lock expires, the key can belong to a newer request, so only an unexpired lock is released.
+        if time.monotonic() < lock_expires_at:
+            cache.delete(lock_key)
     text = parsed.content
 
     if len(text.encode("utf-8")) > MAX_PARSED_FILE_TEXT_BYTES:
