@@ -39,7 +39,6 @@ from products.messaging.backend.facade.contracts import (
     BatchRecipient,
     BatchTooLarge,
     BatchUnavailable,
-    CategoryNotFound,
     CodeEmail,
     ContentTooLarge,
     DeliveryUnavailable,
@@ -207,10 +206,6 @@ SANDBOX_FIELDS_UNSUPPORTED = (
     "can't send `cc`, `bcc`, `attachments`, `headers`, `tags` or reply headers. Remove those fields, or verify a sending domain at "
     "{setup_url}."
 )
-SANDBOX_MARKETING_UNSUPPORTED = (
-    "This project has no verified sending domain, so this email would go out from the PostHog test sender, which "
-    "can't send marketing email. Verify a sending domain at {setup_url}, then send it again."
-)
 
 # The CDP service names the reason it refused a send in the body's `error`. A retry of the same request gets the
 # same refusal, so each of these reaches the caller as a 4xx and not as a retryable 503.
@@ -244,10 +239,6 @@ PIPELINE_REFUSALS: dict[str, tuple[type[TransactionalEmailError], str]] = {
         "so the email would bounce. Check the address for a typo.",
     ),
     "not_sendable": (TransactionalEmailPaused, "This email's workflow isn't active. Turn it back on to send."),
-    "category_not_found": (
-        CategoryNotFound,
-        "This email's category is deleted, and only a retry of an email already sent in it can name it.",
-    ),
     "invalid_request": (
         InvalidRequest,
         "The email pipeline couldn't accept a field of this email, so it wasn't sent. Check the addresses and "
@@ -898,9 +889,6 @@ def _accepted_send(team: Team, email: CodeEmail) -> tuple[dict[str, Any], SendWa
         accepted["headers"] = dict(email.headers)
     if email.tags:
         accepted["tags"] = dict(email.tags)
-    if email.category:
-        archived = {"archived": True} if email.category.archived else {}
-        accepted["category"] = {"id": str(email.category.id), "type": email.category.type, **archived}
     return accepted, sandbox_warning
 
 
@@ -946,8 +934,7 @@ def _code_send_sender(team: Team, email: CodeEmail) -> tuple[dict[str, Any], Sen
         if field := _field_the_sandbox_sender_cannot_send(email):
             SANDBOX_FALLBACKS.labels(outcome="fields_unsupported").inc()
             setup_url = sending_domain_setup(team.id).setup_url
-            message = SANDBOX_MARKETING_UNSUPPORTED if field == "category" else SANDBOX_FIELDS_UNSUPPORTED
-            raise SandboxFieldsUnsupported(message.format(setup_url=setup_url), attr=field) from e
+            raise SandboxFieldsUnsupported(SANDBOX_FIELDS_UNSUPPORTED.format(setup_url=setup_url), attr=field) from e
         sandbox_sender_id = provision_sandbox_sender(team, None).id
         logger.info("transactional_email_sandbox_sender_fallback", team_id=team.id, key=email.key)
         return {"integrationId": sandbox_sender_id}, _sandbox_sender_warning(
@@ -964,7 +951,6 @@ def _field_the_sandbox_sender_cannot_send(email: CodeEmail) -> str | None:
         "reply_headers": email.reply_headers,
         "headers": email.headers,
         "tags": email.tags,
-        "category": email.category is not None and email.category.type == MessageCategoryType.MARKETING,
     }
     return next((field for field, value in fields.items() if value), None)
 
