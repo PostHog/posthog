@@ -2,6 +2,7 @@ import json
 import time
 import uuid
 from collections import ChainMap
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple, NoReturn
 from urllib.parse import urlparse, urlsplit
@@ -51,8 +52,7 @@ class _CountedRender:
 
 
 class _FailingType:
-    @property
-    def __class__(self) -> type:
+    def __getattribute__(self, name: str) -> object:
         raise RuntimeError("lazy value failed")
 
 
@@ -165,7 +165,7 @@ class TestScrubLogEvent(SimpleTestCase):
             ("temporal_json", lambda _logger, _name, event: json.dumps(event, default=str)),
         ]
     )
-    def test_renders_an_object_once_in_its_sink(self, _name: str, renderer: structlog.typing.Processor) -> None:
+    def test_renders_an_object_once_in_its_sink(self, _name: str, renderer: Callable[..., str | bytes]) -> None:
         value = _CountedRender()
 
         line = renderer(None, "info", scrub_log_event(None, "info", {"field": value}))
