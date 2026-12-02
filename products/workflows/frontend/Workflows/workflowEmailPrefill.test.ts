@@ -1,5 +1,6 @@
 import welcomeTemplate from '../../backend/templates/welcome_email_sequence_template.json'
 import { draftMessage } from '../MessageAudience/messageDrafts'
+import type { SandboxEmailAction } from './hogflows/steps/email/emailStepVariants'
 import type { HogFlow } from './hogflows/types'
 import {
     prefilledWorkflow,
@@ -41,9 +42,11 @@ describe('workflowEmailPrefill', () => {
 
     it('moves the email steps of a bundled template to the test sender as Liquid', () => {
         const workflow = withSandboxSender(welcomeTemplate as unknown as HogFlow, { enabled: false, params: {} })
-        const emailSteps = workflow.actions.filter((action) => action.type === 'email_sandbox')
+        const emailSteps = workflow.actions.filter(
+            (action): action is SandboxEmailAction => action.type === 'email_sandbox'
+        )
 
-        expect(emailSteps.map((action) => (action.config as any).inputs.email.templating)).toEqual(['liquid', 'liquid'])
+        expect(emailSteps.map((action) => action.config.inputs.email.templating)).toEqual(['liquid', 'liquid'])
     })
 
     it('keeps a sender the email step already has and fills the ones without', () => {
