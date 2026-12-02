@@ -10,7 +10,7 @@ from django.conf import settings as django_settings
 
 from posthog.hogql import ast
 from posthog.hogql.ast import AST, Constant, StringType
-from posthog.hogql.constants import HogQLDialect
+from posthog.hogql.constants import HogQLDialect, HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.direct_sql_table import DirectSQLTable
 from posthog.hogql.database.models import (
@@ -193,20 +193,41 @@ def _group_type_index_of_blob(column_name: str) -> int | None:
 
 # Functions that return the default array item when they find none, and the position of the array they return it from.
 _DEFAULT_ITEM_ARRAY_POSITION: dict[str, int] = {"arrayElement": 0, "arrayFirst": 1, "arrayLast": 1}
-
-
-def _enum_array_as_strings(array: ast.Expr) -> ast.Call:
-    item = ast.Field(chain=["enum_item"], type=ast.LambdaArgumentType(name="enum_item"))
-    return ast.Call(
-        name="arrayMap",
-        args=[ast.Lambda(args=["enum_item"], expr=ast.Call(name="toString", args=[item])), array],
-    )
+_ENUM_ARRAY_PRESERVING_FIRST_ARG = frozenset(
+    {
+        "arrayslice",
+        "arrayreverse",
+        "arraydistinct",
+        "arraypopback",
+        "arraypopfront",
+        "arraycompact",
+        "arrayresize",
+        "arrayrotateleft",
+        "arrayrotateright",
+    }
+)
+_ENUM_ARRAY_PRESERVING_HIGHER_ORDER = frozenset(
+    {"arraysort", "arrayreversesort", "arrayfilter", "arrayfill", "arrayreversefill"}
+)
+_ENUM_ARRAY_PRESERVING_ALL_ARGS = frozenset(
+    {"arrayconcat", "arrayintersect", "coalesce", "ifnull", "nullif", "assumenotnull"}
+)
 
 
 class ClickHousePrinter(BasePrinter):
     DIALECT_NAME: ClassVar[HogQLDialect] = "clickhouse"
     _reads_native_events_table: bool = False
     _unmasked_blob_type: ast.FieldType | None = None
+
+    def __init__(
+        self,
+        context: HogQLContext,
+        stack: list[AST] | None = None,
+        settings: HogQLGlobalSettings | None = None,
+        pretty: bool = False,
+    ):
+        super().__init__(context=context, stack=stack, settings=settings, pretty=pretty)
+        self._query_nodes_by_type: dict[int, ast.SelectQuery | ast.SelectSetQuery] = {}
 
     def visit_cte(self, node: ast.CTE):
         if node.materialized is False:
@@ -514,6 +535,8 @@ class ClickHousePrinter(BasePrinter):
     def visit(self, node: AST | None):
         if node is None:
             return ""
+        if isinstance(node, ast.SelectQuery | ast.SelectSetQuery):
+            self._register_query_node(node)
         response = super().visit(node)
 
         if len(self.stack) == 0 and self.settings:
@@ -1159,41 +1182,181 @@ class ClickHousePrinter(BasePrinter):
                 raise QueryError(f"Unsupported type in {node.name}: '{type_arg.value}'")
 
         position = _DEFAULT_ITEM_ARRAY_POSITION.get(node.name)
-        if position is not None and position < len(node.args) and self._is_enum_array(node.args[position].type):
+        if position is not None and position < len(node.args) and self._is_enum_array_expr(node.args[position]):
             args = list(node.args)
-            args[position] = _enum_array_as_strings(args[position])
+            args[position] = self._enum_array_as_strings(args[position])
             node = replace(node, args=args)
 
         return super().visit_call(node)
 
     def visit_array_access(self, node: ast.ArrayAccess) -> str:
-        if self._is_enum_array(node.array.type):
-            node = replace(node, array=_enum_array_as_strings(node.array))
+        if self._is_enum_array_expr(node.array):
+            node = replace(node, array=self._enum_array_as_strings(node.array))
         return super().visit_array_access(node)
 
-    def _is_enum_array(self, type: ast.Type | None) -> bool:
+    def _register_query_node(self, node: ast.SelectQuery | ast.SelectSetQuery) -> None:
+        if node.type is not None:
+            type_id = id(node.type)
+            if type_id in self._query_nodes_by_type:
+                return
+            self._query_nodes_by_type[type_id] = node
+        if isinstance(node, ast.SelectQuery):
+            for cte in (node.ctes or {}).values():
+                if isinstance(cte.expr, ast.SelectQuery | ast.SelectSetQuery):
+                    self._register_query_node(cte.expr)
+            join = node.select_from
+            while isinstance(join, ast.JoinExpr):
+                if isinstance(join.table, ast.SelectQuery | ast.SelectSetQuery):
+                    self._register_query_node(join.table)
+                join = join.next_join
+        else:
+            for branch in node.select_queries():
+                self._register_query_node(branch)
+
+    def _enum_array_as_strings(self, array: ast.Expr) -> ast.Call:
+        used = {arg for node in self.stack if isinstance(node, ast.Lambda) for arg in node.args}
+        name = "enum_item"
+        suffix = 1
+        while name in used:
+            name = f"enum_item_{suffix}"
+            suffix += 1
+        item = ast.Field(chain=[name], type=ast.LambdaArgumentType(name=name))
+        return ast.Call(
+            name="arrayMap",
+            args=[ast.Lambda(args=[name], expr=ast.Call(name="toString", args=[item])), array],
+        )
+
+    def _is_enum_array_expr(self, expr: ast.Expr, seen: frozenset[tuple[int, str]] = frozenset()) -> bool:
+        while isinstance(expr, ast.Alias):
+            expr = expr.expr
+        if isinstance(expr, ast.ArraySlice):
+            return self._is_enum_array_expr(expr.array, seen)
+        if isinstance(expr, ast.Call):
+            name = expr.name.lower()
+            if name in _ENUM_ARRAY_PRESERVING_FIRST_ARG and expr.args:
+                return self._is_enum_array_expr(expr.args[0], seen)
+            if name in _ENUM_ARRAY_PRESERVING_HIGHER_ORDER and expr.args:
+                arg_index = 1 if isinstance(expr.args[0], ast.Lambda) else 0
+                return arg_index < len(expr.args) and self._is_enum_array_expr(expr.args[arg_index], seen)
+            if name in _ENUM_ARRAY_PRESERVING_ALL_ARGS:
+                return any(self._is_enum_array_expr(arg, seen) for arg in expr.args)
+            if name == "if" and len(expr.args) >= 3:
+                return any(self._is_enum_array_expr(arg, seen) for arg in expr.args[1:3])
+            if name == "multiif" and len(expr.args) >= 3:
+                value_args = list(expr.args[1::2])
+                if len(expr.args) % 2 == 1:
+                    value_args.append(expr.args[-1])
+                return any(self._is_enum_array_expr(arg, seen) for arg in value_args)
+            return False
+        return self._is_enum_array(expr.type, seen)
+
+    def _is_enum_array(self, type: ast.Type | None, seen: frozenset[tuple[int, str]] = frozenset()) -> bool:
         # An array join alias holds one item, not the array.
         if isinstance(type, ast.FieldAliasType) and not isinstance(type, ast.ArrayJoinAliasType):
-            return self._is_enum_array(type.type)
+            return self._is_enum_array(type.type, seen)
         if not isinstance(type, ast.FieldType):
             return False
         table_type = type.table_type
         if isinstance(table_type, ast.CTETableAliasType):
             table_type = table_type.cte_table_type
-        if isinstance(table_type, ast.CTETableType | ast.SelectQueryAliasType):
+        if isinstance(table_type, ast.CTETableType | ast.SelectQueryAliasType | ast.SelectViewType):
             table_type = table_type.select_query_type
         if isinstance(table_type, ast.BaseTableType):
             return isinstance(type.resolve_database_field(self.context), EnumArrayDatabaseField)
-        return self._subquery_column_is_enum_array(table_type, type.name)
+        return self._subquery_column_is_enum_array(table_type, type.name, seen)
 
-    def _subquery_column_is_enum_array(self, query: ast.SelectQueryType | ast.SelectSetQueryType, name: str) -> bool:
+    def _find_select_expr_and_index(
+        self, select_query: ast.SelectQuery, query_type: ast.SelectQueryType, name: str
+    ) -> tuple[int, ast.Expr] | None:
+        target_type = query_type.columns.get(name)
+        match: tuple[int, ast.Expr] | None = None
+        match_visible = False
+        for index, expr in enumerate(select_query.select):
+            alias: str | None
+            if target_type is not None and expr.type is target_type:
+                alias = name
+            elif isinstance(expr.type, ast.FieldAliasType):
+                alias = expr.type.alias
+            elif isinstance(expr.type, ast.FieldType):
+                alias = expr.type.name
+            elif isinstance(expr.type, ast.ExpressionFieldType):
+                alias = expr.type.name
+            elif isinstance(expr, ast.Alias):
+                alias = expr.alias
+            else:
+                alias = None
+
+            if alias != name:
+                continue
+            is_hidden = isinstance(expr, ast.Alias) and expr.hidden
+            if is_hidden:
+                if match is None or not match_visible:
+                    match = (index, expr)
+                    match_visible = False
+            else:
+                match = (index, expr)
+                match_visible = True
+        return match
+
+    def _iter_leaf_select_queries(self, query_node: ast.SelectSetQuery) -> Iterable[ast.SelectQuery]:
+        for branch in query_node.select_queries():
+            if isinstance(branch, ast.SelectSetQuery):
+                yield from self._iter_leaf_select_queries(branch)
+            else:
+                yield branch
+
+    def _subquery_column_is_enum_array(
+        self,
+        query: ast.SelectQueryType | ast.SelectSetQueryType,
+        name: str,
+        seen: frozenset[tuple[int, str]] = frozenset(),
+    ) -> bool:
+        key = (id(query), name)
+        if key in seen:
+            return False
+        next_seen = seen | {key}
+        query_node = self._query_nodes_by_type.get(id(query))
+
         if isinstance(query, ast.SelectQueryType):
-            return self._is_enum_array(query.columns.get(name))
+            if isinstance(query_node, ast.SelectQuery):
+                match = self._find_select_expr_and_index(query_node, query, name)
+                if match is not None:
+                    return self._is_enum_array_expr(match[1], next_seen)
+            return self._is_enum_array(query.columns.get(name), next_seen)
+
+        return self._set_query_column_is_enum_array(
+            query,
+            query_node if isinstance(query_node, ast.SelectSetQuery) else None,
+            name,
+            next_seen,
+        )
+
+    def _set_query_column_is_enum_array(
+        self,
+        query: ast.SelectSetQueryType,
+        query_node: ast.SelectSetQuery | None,
+        name: str,
+        seen: frozenset[tuple[int, str]],
+    ) -> bool:
+        if query_node is not None:
+            first_query = query_node.initial_select_query
+            while isinstance(first_query, ast.SelectSetQuery):
+                first_query = first_query.initial_select_query
+            if isinstance(first_query.type, ast.SelectQueryType):
+                match = self._find_select_expr_and_index(first_query, first_query.type, name)
+                if match is not None:
+                    position = match[0]
+                    return any(
+                        position < len(branch.select) and self._is_enum_array_expr(branch.select[position], seen)
+                        for branch in self._iter_leaf_select_queries(query_node)
+                    )
+
         # UNION takes names from the first branch and matches subsequent columns by position.
         for names in zip(*(branch.columns for branch in query.types)):
             if names[0] == name:
                 return any(
-                    self._subquery_column_is_enum_array(branch, column) for branch, column in zip(query.types, names)
+                    self._subquery_column_is_enum_array(branch, column, seen)
+                    for branch, column in zip(query.types, names)
                 )
         return False
 
