@@ -382,12 +382,14 @@ def resolve_archive_range(
     configured_start: date | None,
     db_incremental_field_last_value: Any,
     today: date,
+    min_start: date | None = None,
 ) -> tuple[date, date]:
     """Work out the archive date range for this run.
 
     The incremental watermark wins when present; the framework has already shifted it back by the
     schema's lookback, so recently revised ERA5 days get re-read. Otherwise the run starts at the
-    user's configured date, falling back to a bounded default rather than 1940.
+    user's configured date, falling back to a bounded default rather than 1940. The start never goes
+    below `min_start`, because the endpoint answers an earlier date with a permanent 400.
     """
     start = configured_start or today - timedelta(days=DEFAULT_ARCHIVE_BACKFILL_DAYS)
 
@@ -398,6 +400,9 @@ def resolve_archive_range(
             start = db_incremental_field_last_value
         else:
             start = parse_time(str(db_incremental_field_last_value)).date()
+
+    if min_start is not None and start < min_start:
+        start = min_start
 
     return start, today
 
@@ -418,7 +423,9 @@ def get_rows(
     session = make_tracked_session(redact_values=(api_key,) if api_key else ())
 
     if endpoint.windowed:
-        start, end = resolve_archive_range(configured_start, db_incremental_field_last_value, datetime.now(UTC).date())
+        start, end = resolve_archive_range(
+            configured_start, db_incremental_field_last_value, datetime.now(UTC).date(), endpoint.min_start_date
+        )
         if resume is not None and resume.next_start_date:
             start = date.fromisoformat(resume.next_start_date)
         if start > end:

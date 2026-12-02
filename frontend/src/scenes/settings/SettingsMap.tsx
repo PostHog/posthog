@@ -205,6 +205,7 @@ import { OrganizationDesktopBetaTerms } from './organization/OrgDesktopBetaTerms
 import { OrganizationDisplayName } from './organization/OrgDisplayName'
 import { OrgIPAnonymizationDefault } from './organization/OrgIPAnonymizationDefault'
 import { OrganizationVariables } from './organization/OrgVariables'
+import { ServiceAccounts } from './organization/serviceAccounts/ServiceAccounts'
 import { SSFSetting } from './organization/SSFSetting'
 import { EnforceVerifiedDomains } from './organization/VerifiedDomains/EnforceVerifiedDomains'
 import { VerifiedDomains } from './organization/VerifiedDomains/VerifiedDomains'
@@ -1798,7 +1799,6 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'Let your own AI agent search this business knowledge through the PostHog MCP server. The agent signs in with a project secret API key, so it works without a user.',
                 component: <ConnectAgentSetting />,
-                flag: 'BUSINESS_KNOWLEDGE_MCP',
                 keywords: ['business', 'knowledge', 'agent', 'mcp', 'api key', 'secret', 'search'],
             },
             {
@@ -2678,6 +2678,23 @@ export const SETTINGS_MAP: SettingSection[] = [
                 component: <NotificationGovernanceSetting />,
                 organizationAdminOnly: true,
                 keywords: ['notification', 'email', 'member', 'lock', 'digest', 'pipeline'],
+            },
+        ],
+    },
+    {
+        level: 'organization',
+        id: 'organization-service-accounts',
+        title: 'Service accounts',
+        flag: 'SERVICE_ACCOUNTS',
+        minimumAccessLevel: OrganizationMembershipLevel.Admin,
+        settings: [
+            {
+                id: 'service-accounts',
+                title: 'Service accounts',
+                description:
+                    'Create dedicated accounts with their own permissions for Terraform, CI jobs, scripts, or AI agents.',
+                component: <ServiceAccounts />,
+                keywords: ['service account', 'integration', 'automation'],
             },
         ],
     },

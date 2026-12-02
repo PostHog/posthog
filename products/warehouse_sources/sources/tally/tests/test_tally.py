@@ -189,6 +189,112 @@ class TestFanOut:
         assert result.requests[1].param("page") == "3"
 
 
+def _analytics_responses(path: str, body: ScriptedResponse) -> dict[str, list[ScriptedResponse]]:
+    # Every analytics endpoint requires `period`; without it Tally rejects the request.
+    return {
+        FORMS_PAGE_1: [_page([{"id": "F1"}])],
+        f"{BASE}/forms/F1/analytics/{path}?period=all": [body],
+    }
+
+
+class TestFormAnalytics:
+    @parameterized.expand(
+        [
+            (
+                "time_series_one_row_per_bucket",
+                "form_analytics_visits",
+                "visits",
+                _resp({"data": {"2026-01": {"totalVisits": 4}, "2026-02": {"totalVisits": 0}}, "interval": 30}),
+                [
+                    {"formId": "F1", "bucket": "2026-01", "interval": 30, "totalVisits": 4},
+                    {"formId": "F1", "bucket": "2026-02", "interval": 30, "totalVisits": 0},
+                ],
+            ),
+            (
+                "time_series_null_data_yields_nothing",
+                "form_analytics_submissions",
+                "submissions",
+                _resp({"data": None, "interval": 30}),
+                [],
+            ),
+            (
+                "dimensions_one_row_per_value_and_null_or_scalar_keys_skipped",
+                "form_analytics_dimensions",
+                "dimensions",
+                _resp({"browser": {"Chrome": 5, "Firefox": 2}, "country": {"BE": 7}, "language": None, "total": 14}),
+                [
+                    {"formId": "F1", "dimension": "browser", "value": "Chrome", "visits": 5},
+                    {"formId": "F1", "dimension": "browser", "value": "Firefox", "visits": 2},
+                    {"formId": "F1", "dimension": "country", "value": "BE", "visits": 7},
+                ],
+            ),
+            (
+                "drop_off_question_rows_keep_the_data_window",
+                "form_analytics_drop_off",
+                "drop-off",
+                _resp(
+                    {
+                        "stats": {"totalVisitors": 9},
+                        "dataAvailableSince": "2026-03-01T00:00:00.000Z",
+                        "shouldShowDataCutoffNotice": True,
+                        "data": [{"blockGroupUuid": "b-1", "views": 9, "drops": 2}],
+                        "hasConditionalLogic": False,
+                    }
+                ),
+                [
+                    {
+                        "blockGroupUuid": "b-1",
+                        "views": 9,
+                        "drops": 2,
+                        "formId": "F1",
+                        "dataAvailableSince": "2026-03-01T00:00:00.000Z",
+                        "hasConditionalLogic": False,
+                    }
+                ],
+            ),
+            (
+                "drop_off_null_data_yields_nothing",
+                "form_analytics_drop_off",
+                "drop-off",
+                _resp({"data": None, "dataAvailableSince": None}),
+                [],
+            ),
+        ]
+    )
+    def test_rows_per_form(
+        self, _name: str, endpoint: str, path: str, body: ScriptedResponse, expected: list[dict[str, Any]]
+    ) -> None:
+        result = _driver().run(endpoint, _by_url(_analytics_responses(path, body)))
+        assert result.raised is None
+        assert result.rows == expected
+
+    @parameterized.expand(
+        [
+            ("time_series_without_data", "form_analytics_visits", "visits", {"buckets": [], "interval": 30}),
+            (
+                "dimension_breakdown_as_list",
+                "form_analytics_dimensions",
+                "dimensions",
+                {"browser": [{"value": "Chrome", "visits": 5}]},
+            ),
+            ("dimensions_without_known_breakdown", "form_analytics_dimensions", "dimensions", {"message": "error"}),
+            (
+                "dimensions_wrapped_in_data",
+                "form_analytics_dimensions",
+                "dimensions",
+                {"data": {"browser": {"Chrome": 5}}},
+            ),
+            ("drop_off_without_data", "form_analytics_drop_off", "drop-off", {"questions": []}),
+        ]
+    )
+    def test_unexpected_shape_fails_loud(self, _name: str, endpoint: str, path: str, body: dict[str, Any]) -> None:
+        # A changed body shape must fail the sync, not replace the table with zero rows.
+        result = _driver().run(endpoint, _by_url(_analytics_responses(path, _resp(body))))
+        assert isinstance(result.raised, ValueError)
+        assert endpoint in str(result.raised)
+        assert result.rows == []
+
+
 class TestWebhookSecrets:
     def test_signing_secret_and_headers_are_nulled_and_kept_out_of_capture(self) -> None:
         # Webhook signing secrets and custom auth headers are credentials — persisting them would let

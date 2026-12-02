@@ -4,36 +4,16 @@ from typing import TYPE_CHECKING
 
 from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import bump_stuck_counter_activity
 
-from products.replay_vision.backend.temporal.activities import (
-    advance_backfill_cursor_activity,
+from products.replay_vision.backend.temporal.activities.advance_scanner_watermark import (
     advance_scanner_watermark_activity,
-    call_scanner_provider_activity,
-    cleanup_gemini_file_activity,
-    complete_observation_requests_activity,
-    create_observation_activity,
+)
+from products.replay_vision.backend.temporal.activities.backfill import (
+    advance_backfill_cursor_activity,
     delete_backfill_schedule_activity,
-    delete_scanner_schedule_activity,
-    finalize_observation_activity,
-    finalize_observation_media_activity,
     find_backfill_candidates_activity,
-    list_enabled_scanners_activity,
-    list_scanner_schedules_activity,
-    list_stale_scanner_estimates_activity,
-    mark_observation_failed_activity,
-    mark_observation_ineligible_activity,
-    meter_scanner_read_bytes_activity,
     pause_backfill_schedule_activity,
     prepare_backfill_tick_activity,
-    prepare_observation_activity,
-    prepare_observation_media_activity,
     reap_backfill_schedules_activity,
-    reap_childless_inline_scanners_activity,
-    reap_orphaned_observations_activity,
-    refresh_scanner_estimate_activity,
-    start_launched_scanners_activity,
-    sweep_scanner_tick_activity,
-    upload_video_to_gemini_activity,
-    upsert_scanner_schedule_activity,
 )
 from products.replay_vision.backend.temporal.activities.benchmark import (
     load_benchmark_cases_activity,
@@ -42,11 +22,51 @@ from products.replay_vision.backend.temporal.activities.benchmark import (
     snapshot_benchmark_labels_activity,
     write_benchmark_manifest_activity,
 )
+from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
+from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
+from products.replay_vision.backend.temporal.activities.complete_observation_requests import (
+    complete_observation_requests_activity,
+)
+from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
+from products.replay_vision.backend.temporal.activities.list_stale_scanner_estimates import (
+    list_stale_scanner_estimates_activity,
+)
+from products.replay_vision.backend.temporal.activities.meter_scanner_reads import meter_scanner_read_bytes_activity
+from products.replay_vision.backend.temporal.activities.observation_media import (
+    finalize_observation_media_activity,
+    prepare_observation_media_activity,
+)
+from products.replay_vision.backend.temporal.activities.observation_state import (
+    mark_observation_failed_activity,
+    mark_observation_ineligible_activity,
+)
+from products.replay_vision.backend.temporal.activities.observation_steps import (
+    finalize_observation_activity,
+    prepare_observation_activity,
+)
+from products.replay_vision.backend.temporal.activities.reap_childless_inline_scanners import (
+    reap_childless_inline_scanners_activity,
+)
+from products.replay_vision.backend.temporal.activities.reap_orphaned_observations import (
+    reap_orphaned_observations_activity,
+)
 from products.replay_vision.backend.temporal.activities.rebuild_highlight_feeds import rebuild_highlight_feeds_activity
+from products.replay_vision.backend.temporal.activities.reconciler_activities import (
+    delete_scanner_schedule_activity,
+    list_enabled_scanners_activity,
+    list_scanner_schedules_activity,
+    upsert_scanner_schedule_activity,
+)
 from products.replay_vision.backend.temporal.activities.refresh_learned_rules import (
     list_due_learned_rules_teams_activity,
     refresh_team_learned_rules_activity,
 )
+from products.replay_vision.backend.temporal.activities.refresh_scanner_estimate import (
+    refresh_scanner_estimate_activity,
+)
+from products.replay_vision.backend.temporal.activities.start_launched_scanners import start_launched_scanners_activity
+from products.replay_vision.backend.temporal.activities.sweep_scanner_tick import sweep_scanner_tick_activity
+from products.replay_vision.backend.temporal.activities.upload_video_to_gemini import upload_video_to_gemini_activity
 from products.replay_vision.backend.temporal.backfill_workflow import BackfillScannerWorkflow
 from products.replay_vision.backend.temporal.benchmark_workflow import BuildBenchmarkWorkflow
 from products.replay_vision.backend.temporal.estimates import RefreshScannerEstimatesWorkflow

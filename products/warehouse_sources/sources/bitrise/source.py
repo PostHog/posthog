@@ -103,6 +103,12 @@ You can create a personal access token in your [Bitrise security settings](https
                 return "Only open build requests are listed"
             if endpoint == "activities":
                 return "Activity events of the account that owns the API token. Disabled by default because every sync reads the full history"
+            if endpoint == "build_test_results":
+                return (
+                    "Fetches test results for every finished build, one request per build. "
+                    "Every app the token can see needs a Bitrise plan that includes test reports. "
+                    "Disabled by default because of the API cost"
+                )
             return None
 
         def _build_schema(endpoint: str) -> SourceSchema:

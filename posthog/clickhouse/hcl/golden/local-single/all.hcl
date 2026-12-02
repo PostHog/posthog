@@ -4556,6 +4556,9 @@ database "posthog" {
     column "team_id" {
       type = "Int64"
     }
+    column "event" {
+      type = "String"
+    }
     column "distinct_id" {
       type = "String"
     }
@@ -24374,6 +24377,8 @@ FROM
       dictHas('posthog.person_group_membership_config_dict', tuple(team_id))
     AND
       (person_mode != 'propertyless')
+    AND
+      (event != '$feature_flag_called')
     AND
       (JSONExtractRaw(properties, '$update_person_last_seen_at') != 'false')
   )

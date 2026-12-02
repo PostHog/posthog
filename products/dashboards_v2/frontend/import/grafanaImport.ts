@@ -1,4 +1,5 @@
 import { type Dashboard, GRID, type GridTab, type Tile } from '../dashboard/document/dashboardTypes'
+import { timeFilter } from '../filters/time/timeFilterSpec'
 import type { ChartConfig } from '../panels/chart/chartSpec'
 import type { MetricOptions } from '../panels/chart/viz/metric/metricSpec'
 import { MAX_QUERY_TEXT, type PanelQuery, panelQuerySchema } from '../query/querySchema'
@@ -14,10 +15,12 @@ import {
     chartPanel,
     idMaker,
     importedTile,
+    inline,
     isBoardTime,
     notePanel,
     reportBuilder,
 } from './importReport'
+import { own } from './nrql'
 import {
     fillVariables,
     fixLogqlWindows,
@@ -117,11 +120,6 @@ function variableValue(variable: Json): string | undefined {
         ? values.map(escapeRegex).join('|')
         : escapeString(values[0])
 }
-
-const inline = (value: unknown): string =>
-    String(value)
-        .replace(/[`\r\n]+/g, ' ')
-        .trim()
 
 interface Converter {
     report: ReportBuilder
@@ -237,7 +235,7 @@ function unrunnableQuery(
         [target.rawSql, target.expr, target.expression, target.query, target.sqlExpression].find(
             (candidate) => typeof candidate === 'string' && candidate.trim()
         ) ?? ''
-    const language = DATASOURCE_NAMES[type ?? ''] ?? type ?? 'an unknown datasource'
+    const language = own(DATASOURCE_NAMES, type ?? '') ?? type ?? 'an unknown datasource'
     converter.report.query(false)
     reasons.push(`${refId} queries ${language}, which PostHog can't run.`)
     return { language: /sql/i.test(language) ? 'sql' : '', text: `-- ${refId} · ${language}\n${text}` }
@@ -351,7 +349,7 @@ function convertPanel(panel: Json, converter: Converter, top: number): Tile {
         return done({ type: 'markdown', ...(title ? { title } : {}), config: { text } }, 'mapped')
     }
 
-    const viz = VIZ[panel.type]
+    const viz = own(VIZ, String(panel.type))
     const unit = panel.fieldConfig?.defaults?.unit ?? panel.format
     // Grafana's `percent` is already 0 to 100, but the metric's percentage format multiplies by 100.
     const scaleToFraction = viz?.type === 'metric' && unit === 'percent'
@@ -572,7 +570,8 @@ export function importGrafana(input: unknown): ImportResult {
         version: 2,
         title,
         ...(root.description ? { description: String(root.description) } : {}),
-        ...(time ? { time } : {}),
+        showFilterBar: true,
+        filters: [timeFilter(time)],
         tabs,
     }
     return { dashboard, report: report.finish() }

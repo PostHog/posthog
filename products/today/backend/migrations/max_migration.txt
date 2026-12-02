@@ -1,1 +1,1 @@
-0007_seasonalcampaign_seasonalcampaignitem
+0010_drop_seasonalcampaign_tables

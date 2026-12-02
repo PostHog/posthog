@@ -287,6 +287,8 @@ from products.signals.backend.scout_harness.tools.scratchpad import (
     NOT_IN_USE_KEY_PREFIX,
     InvalidScratchpadError,
     ScratchpadConflictError,
+    ScratchpadForgetRefusedError,
+    assert_skill_may_forget,
     discard,
     forget,
     record_not_in_use_write,
@@ -2368,9 +2370,15 @@ class SignalScratchpadViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         request_serializer=ForgetRequestSerializer,
         responses={
             200: OpenApiResponse(response=ForgetResponseSerializer, description="Whether a row was removed."),
+            403: OpenApiResponse(
+                description="The caller is a memory upkeep scout run, which retires entries by expiry instead."
+            ),
         },
         summary="Forget a scratchpad entry by key",
-        description="Delete an entry by key. Returns `deleted=false` if no row matched.",
+        description=(
+            "Delete an entry by key. Returns `deleted=false` if no row matched. A memory upkeep scout run is "
+            "refused, because it retires entries by expiry so their history stays readable."
+        ),
         operation_id="signals_scout_scratchpad_forget",
     )
     @action(
@@ -2414,20 +2422,27 @@ class SignalScratchpadViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def _forget_key(self, request: Request, key: str, *, discard_history: bool = False) -> Response:
         team_id = _canonical_team_id(self)
         private = trial_store_for_request(request, team_id)
-        if private is not None:
-            with trial_state_errors():
-                removed = private.forget(key=key)
-            return Response(ForgetResponseSerializer({"deleted": removed}).data)
-        if discard_history:
-            removed = discard(team_id=team_id, key=key)
-            return Response(ForgetResponseSerializer({"deleted": removed}).data)
-        task_id = _sandbox_bound_task_id(request)
-        removed = forget(
-            team_id=team_id,
-            key=key,
-            changed_by_run_id=run_id_for_sandbox_task(task_id=task_id, team_id=team_id),
-            changed_by_identity=pipeline_writer_identity(task_id=task_id, team_id=team_id),
-        )
+        try:
+            if private is not None:
+                # A trial forget only touches its private overlay, but it is refused like a live one so
+                # that a trial run behaves as the released scout would.
+                if not discard_history:
+                    assert_skill_may_forget(private.run.skill_name)
+                with trial_state_errors():
+                    removed = private.forget(key=key)
+                return Response(ForgetResponseSerializer({"deleted": removed}).data)
+            if discard_history:
+                removed = discard(team_id=team_id, key=key)
+                return Response(ForgetResponseSerializer({"deleted": removed}).data)
+            task_id = _sandbox_bound_task_id(request)
+            removed = forget(
+                team_id=team_id,
+                key=key,
+                changed_by_run_id=run_id_for_sandbox_task(task_id=task_id, team_id=team_id),
+                changed_by_identity=pipeline_writer_identity(task_id=task_id, team_id=team_id),
+            )
+        except ScratchpadForgetRefusedError as error:
+            raise exceptions.PermissionDenied(str(error)) from error
         return Response(ForgetResponseSerializer({"deleted": removed}).data)
 
 

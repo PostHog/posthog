@@ -7,8 +7,8 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 PAGE_SIZE = 250
 
 # Where the endpoint sits in TestRail's resource hierarchy, which drives fan-out:
-# instance-level endpoints are a single listing, project/suite/run endpoints iterate parents.
-TestrailScope = Literal["instance", "project", "suite", "run"]
+# instance-level endpoints are a single listing, project/suite/run/case endpoints iterate parents.
+TestrailScope = Literal["instance", "project", "suite", "run", "case"]
 
 
 def _epoch_incremental_field(name: str) -> list[IncrementalField]:
@@ -202,6 +202,48 @@ TESTRAIL_ENDPOINTS: dict[str, TestrailEndpointConfig] = {
         # One row per configuration group (a group belongs to one project), with its
         # configurations nested under `configs`.
         paginated=False,
+    ),
+    "case_statuses": TestrailEndpointConfig(
+        name="case_statuses",
+        method="get_case_statuses",
+        scope="instance",
+        response_key="case_statuses",
+        # Requires TestRail Enterprise 7.3+; documented both as a plain array and as an envelope.
+        paginated=False,
+        primary_keys=["case_status_id"],
+    ),
+    "labels": TestrailEndpointConfig(
+        name="labels",
+        method="get_labels",
+        scope="project",
+        response_key="labels",
+        # Only limit/offset are documented, so full refresh.
+        paginated=True,
+    ),
+    "shared_steps": TestrailEndpointConfig(
+        name="shared_steps",
+        method="get_shared_steps",
+        scope="project",
+        response_key="shared_steps",
+        paginated=True,
+        incremental_param="updated_after",
+        incremental_fields=_epoch_incremental_field("updated_on"),
+        partition_key="created_on",
+    ),
+    "case_history": TestrailEndpointConfig(
+        name="case_history",
+        method="get_history_for_case",
+        scope="case",
+        response_key="history",
+        paginated=True,
+        # get_history_for_case has no timestamp filter, so the filter goes on the parent walk:
+        # every change after the watermark bumps its case's updated_on, so get_cases with
+        # updated_after finds every case with new history (see _case_history_rows).
+        incremental_param="updated_after",
+        incremental_fields=_epoch_incremental_field("created_on"),
+        # Change ids are only documented per case, so the case id is part of the key.
+        primary_keys=["case_id", "id"],
+        partition_key="created_on",
     ),
 }
 

@@ -25,9 +25,19 @@ import { backgroundColorAction, showAction } from './appearanceActions'
  * options. It is the whole menu of a tile shown outside a dashboard.
  */
 export function useContentTileActions(id: string, panel: SavedPanel): MenuAction[] {
-    const { panels, disabledReasonFor, onEdit, tileActions } = useDashboard()
+    const { panels, disabledReasonFor, onEdit, tileActions, refreshTile } = useDashboard()
     const definition = findPanel(panels, panel.type)
     const actions = useTileImageActions(id)
+    if (definition?.refreshable(panel)) {
+        actions.unshift({
+            key: 'refresh',
+            label: 'Refresh',
+            dataAttr: 'dashboard-v2-tile-refresh',
+            group: 'view',
+            disabledReason: null,
+            onSelect: () => refreshTile(id),
+        })
+    }
     const show = showAction(TILE_SHOW, [{ id, panel }], panels, disabledReasonFor('setTilesAppearance'), onEdit)
     if (show) {
         actions.push(show)

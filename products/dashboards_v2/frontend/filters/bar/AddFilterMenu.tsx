@@ -1,3 +1,5 @@
+import './AddFilterMenu.css'
+
 import { useRef, useState } from 'react'
 
 import { IconPlus } from '@posthog/icons'
@@ -20,22 +22,22 @@ import { hasFilterOn } from '../filterSpec'
 
 export function AddFilterMenu({
     filters,
-    types,
+    kinds,
     onAdd,
 }: {
     filters: SavedFilter[]
-    types: FilterDefinition[]
+    kinds: FilterDefinition[]
     onAdd: (filter: Omit<SavedFilter, 'id'>) => void
 }): JSX.Element | null {
     const triggerRef = useRef<HTMLButtonElement>(null)
     const [picking, setPicking] = useState<FilterDefinition | null>(null)
-    const items = types.flatMap(({ type, addFilterOptions }) => addFilterOptions.map((item) => ({ type, ...item })))
-    const pickers = types.filter((type) => type.Picker && type.pickerLabel)
+    const items = kinds.flatMap(({ type, addFilterOptions }) => addFilterOptions.map((item) => ({ type, ...item })))
+    const pickers = kinds.filter((type) => type.Picker && type.pickerLabel)
     if (items.length === 0 && pickers.length === 0) {
         return null
     }
     const disabledReason = (filter: Omit<SavedFilter, 'id'>): string | undefined =>
-        hasFilterOn(filters, filter, types) ? 'Already added' : undefined
+        hasFilterOn(filters, filter, kinds) ? 'Already added' : undefined
     const Picker = picking?.Picker
     return (
         <>
@@ -75,7 +77,7 @@ export function AddFilterMenu({
                 </DropdownMenuContent>
             </DropdownMenu>
             <Popover open={!!Picker} onOpenChange={(open) => !open && setPicking(null)}>
-                <PopoverContent anchor={triggerRef} align="start" className="w-auto p-0">
+                <PopoverContent anchor={triggerRef} align="start" className="AddFilterMenu__popover">
                     {Picker && (
                         <Picker
                             onPick={(filter) => {
