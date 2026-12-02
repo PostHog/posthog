@@ -123,6 +123,7 @@ class Ineligible:
 class LastRun:
     """The latest ClickHouse run of the model that was not blocked by an upstream model."""
 
+    job_id: UUID
     completed: bool
     snapshot: InputSnapshot | None
 
@@ -135,6 +136,10 @@ class BuildReason(StrEnum):
     DEFINITION_CHANGED = "definition_changed"
     SOURCE_CHANGED = "source_changed"
     SNAPSHOT_TOO_OLD = "snapshot_too_old"
+    FEEDS_A_ROW_CONSUMER = "feeds_a_row_consumer"
+    CHECK_FAILED = "check_failed"
+    CHECK_OVERRAN = "check_overran"
+    ANOTHER_RUN_STARTED = "another_run_started"
 
 
 @frozen
@@ -186,16 +191,33 @@ class _TableReads(TraversingVisitor):
     def __init__(self) -> None:
         super().__init__()
         self.tables: list[Table] = []
-        self.unrecognized: list[str] = []
+        self._unrecognized: list[str] = []
+        self._cte_bodies_visited: set[str] = set()
+        self._ctes_read: set[str] = set()
+
+    @property
+    def unrecognized(self) -> list[str]:
+        """The reads this walk cannot account for, which make the model always build."""
+        # A read from a CTE adds no table of its own, because the walk visits the CTE's body where
+        # it is defined. A CTE whose body the walk never saw would hide the tables it reads.
+        return [*self._unrecognized, *sorted(f"CTE {name}" for name in self._ctes_read - self._cte_bodies_visited)]
+
+    def visit_cte(self, node: ast.CTE) -> None:
+        self._cte_bodies_visited.add(node.name)
+        super().visit_cte(node)
 
     def visit_join_expr(self, node: ast.JoinExpr) -> None:
         table_type = node.type
         while isinstance(table_type, ast.TableAliasType | ast.ColumnAliasedTableType):
             table_type = table_type.table_type
+        if isinstance(table_type, ast.CTETableAliasType):
+            table_type = table_type.cte_table_type
         if isinstance(table_type, ast.TableType | ast.LazyTableType):
             self.tables.append(table_type.table)
+        elif isinstance(table_type, ast.CTETableType):
+            self._ctes_read.add(table_type.name)
         elif not isinstance(node.table, ast.SelectQuery | ast.SelectSetQuery):
-            self.unrecognized.append(type(node.table).__name__)
+            self._unrecognized.append(type(node.table).__name__)
         super().visit_join_expr(node)
 
 
@@ -269,7 +291,8 @@ def _latest_run_that_may_have_written() -> Subquery:
 
     A failed or cancelled run counts, because it can end after it published. A run recorded as
     unchanged wrote nothing, and a running one is seen by the next snapshot. The subquery stops at
-    the newest row that qualifies, so its cost does not grow with the model's job history.
+    the newest row that qualifies, so it reads past the model's unchanged runs since its last build
+    and no further.
     """
     return Subquery(
         DataModelingJob.objects.filter(saved_query_id=OuterRef("pk"), engine=DataModelingJobEngine.CLICKHOUSE)
@@ -387,12 +410,13 @@ def last_clickhouse_run(team_id: int, saved_query_id: UUID | str) -> LastRun | N
         # A run that an upstream failure blocked says nothing about this model's table.
         .exclude(status=DataModelingJobStatus.SKIPPED)
         .order_by("-last_run_at")
-        .only("status", "input_snapshot")
+        .only("id", "status", "input_snapshot")
         .first()
     )
     if job is None:
         return None
     return LastRun(
+        job_id=job.id,
         completed=job.status == DataModelingJobStatus.COMPLETED,
         snapshot=InputSnapshot.from_stored(job.input_snapshot),
     )
@@ -434,7 +458,7 @@ def is_skip_unchanged_builds_enabled(team: Team) -> bool:
 class LineageEdge:
     source_id: UUID
     target_id: UUID
-    source_type: str
+    source_type: NodeType
     source_origin: str | None
 
 
@@ -475,7 +499,7 @@ def skip_candidate_node_ids(team: Team, dag_id: UUID | str) -> list[str]:
             LineageEdge(
                 source_id=source_id,
                 target_id=target_id,
-                source_type=source_type,
+                source_type=NodeType(source_type),
                 source_origin=(properties or {}).get("origin"),
             )
             for source_id, target_id, source_type, properties in Edge.objects.filter(

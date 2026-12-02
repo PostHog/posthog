@@ -20,8 +20,10 @@ from products.data_modeling.backend.facade.models import (
     Node,
 )
 from products.data_modeling.backend.logic.unchanged_inputs import (
+    BuildReason,
     Ineligible,
     InputSnapshot,
+    LastRun,
     Verdict,
     capture_inputs,
     decide,
@@ -34,9 +36,6 @@ from products.warehouse_sources.backend.facade.temporal import AccountPropertyRo
 from .utils import bind_data_modeling_log_context, update_node_system_properties
 
 LOGGER = get_logger(__name__)
-
-CHECK_FAILED_REASON = "check_failed"
-FEEDS_A_ROW_CONSUMER_REASON = "feeds_a_row_consumer"
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -54,6 +53,7 @@ class SkipUnchangedBuildResult:
     # JSON of the inputs as they were before the build, which the build records when it succeeds.
     # None means the next run cannot compare, so it builds too.
     input_snapshot: str | None = None
+    # A `BuildReason` value. None when the build was skipped.
     build_reason: str | None = None
 
 
@@ -62,7 +62,7 @@ class _CheckedInputs:
     saved_query_id: str
     verdict: Verdict
     current: InputSnapshot | None
-    recorded: InputSnapshot | None
+    last_run: LastRun | None
 
 
 @database_sync_to_async_pool
@@ -79,15 +79,19 @@ def _check_inputs(inputs: SkipUnchangedBuildInputs) -> _CheckedInputs:
         saved_query_id=str(saved_query.id),
         verdict=decide(current=current, last_run=last_run),
         current=None if isinstance(current, Ineligible) else current,
-        recorded=last_run.snapshot if last_run is not None else None,
+        last_run=last_run,
     )
 
 
 @database_sync_to_async_pool
 def _record_unchanged_run(
-    inputs: SkipUnchangedBuildInputs, snapshot: InputSnapshot, workflow_id: str, workflow_run_id: str
-) -> str:
-    """Record the skipped build as a completed run, so that freshness readers see the table as current."""
+    inputs: SkipUnchangedBuildInputs, last_run: LastRun, snapshot: InputSnapshot, workflow_id: str, workflow_run_id: str
+) -> str | None:
+    """Record the skipped build as a completed run, so that freshness readers see the table as current.
+
+    Returns None, and records nothing, when another run of the model started since the check read
+    `last_run`. That run builds the table, and a completed row written now would hide its outcome.
+    """
     with transaction.atomic():
         node = (
             Node.objects.select_for_update(of=("self",))
@@ -104,6 +108,11 @@ def _record_unchanged_run(
         ).first()
         if recorded is not None:
             return str(recorded.id)
+        if node.saved_query_id is None:
+            return None
+        latest_run = last_clickhouse_run(inputs.team_id, node.saved_query_id)
+        if latest_run is None or latest_run.job_id != last_run.job_id:
+            return None
         job = DataModelingJob.objects.create(
             team_id=inputs.team_id,
             saved_query=node.saved_query,
@@ -149,16 +158,24 @@ async def _feeds_a_row_consumer(team_id: int, saved_query_id: str, logger: Filte
     return False
 
 
+def _check_overran(info: activity.Info, now: dt.datetime) -> bool:
+    """Whether the workflow has stopped waiting for this check and gone on to build.
+
+    A timeout does not stop the code of this activity, so without this an unchanged run could be
+    recorded next to the build that the timeout started.
+    """
+    return info.start_to_close_timeout is not None and now >= info.started_time + info.start_to_close_timeout
+
+
 @activity.defn
 async def skip_unchanged_build_activity(inputs: SkipUnchangedBuildInputs) -> SkipUnchangedBuildResult:
     """Record a scheduled build as unchanged when nothing the model reads has changed since its last build."""
     bind_contextvars(team_id=inputs.team_id)
     logger = LOGGER.bind()
 
-    workflow_id = activity.info().workflow_id
-    workflow_run_id = activity.info().workflow_run_id
-    assert workflow_id
-    assert workflow_run_id
+    info = activity.info()
+    assert info.workflow_id
+    assert info.workflow_run_id
 
     try:
         checked = await _check_inputs(inputs)
@@ -168,28 +185,30 @@ async def skip_unchanged_build_activity(inputs: SkipUnchangedBuildInputs) -> Ski
     except Exception as error:
         # The check is an optimization, so a fault in it must cost a build and not fail the run.
         capture_exception(error)
-        return SkipUnchangedBuildResult(build_reason=CHECK_FAILED_REASON)
+        return SkipUnchangedBuildResult(build_reason=BuildReason.CHECK_FAILED.value)
     bind_data_modeling_log_context(inputs.team_id, checked.saved_query_id)
 
+    reason = checked.verdict.build_reason
     if feeds_a_row_consumer:
-        await logger.ainfo(f"Node {inputs.node_id} builds: {FEEDS_A_ROW_CONSUMER_REASON}")
-        return SkipUnchangedBuildResult(
-            input_snapshot=json.dumps(checked.current.to_stored()) if checked.current is not None else None,
-            build_reason=FEEDS_A_ROW_CONSUMER_REASON,
-        )
+        reason = BuildReason.FEEDS_A_ROW_CONSUMER
+    elif reason is None and _check_overran(info, dt.datetime.now(dt.UTC)):
+        reason = BuildReason.CHECK_OVERRAN
 
-    if checked.verdict.skip and checked.recorded is not None:
+    last_run = checked.last_run
+    if reason is None and last_run is not None and last_run.snapshot is not None:
         # The recorded snapshot carries the time of the build it came from, so the age limit
         # keeps counting from that build.
-        job_id = await _record_unchanged_run(inputs, checked.recorded, workflow_id, workflow_run_id)
-        await logger.ainfo(f"Skipped the build of node {inputs.node_id}: its inputs are unchanged")
-        return SkipUnchangedBuildResult(unchanged_job_id=job_id)
+        job_id = await _record_unchanged_run(
+            inputs, last_run, last_run.snapshot, info.workflow_id, info.workflow_run_id
+        )
+        if job_id is not None:
+            await logger.ainfo(f"Skipped the build of node {inputs.node_id}: its inputs are unchanged")
+            return SkipUnchangedBuildResult(unchanged_job_id=job_id)
+        reason = BuildReason.ANOTHER_RUN_STARTED
 
-    reason = checked.verdict.build_reason
-    await logger.ainfo(
-        f"Node {inputs.node_id} builds: {reason.value if reason else CHECK_FAILED_REASON} {checked.verdict.detail}"
-    )
+    reason = reason or BuildReason.CHECK_FAILED
+    await logger.ainfo(f"Node {inputs.node_id} builds: {reason.value} {checked.verdict.detail}")
     return SkipUnchangedBuildResult(
         input_snapshot=json.dumps(checked.current.to_stored()) if checked.current is not None else None,
-        build_reason=reason.value if reason is not None else CHECK_FAILED_REASON,
+        build_reason=reason.value,
     )

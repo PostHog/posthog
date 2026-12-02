@@ -38,6 +38,9 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.django_db]
 
 WORKFLOW_ID = "materialize-view-dag-node-2026-08-07T11:17:00Z"
 SYNCED_AT = dt.datetime(2026, 8, 1, 12, tzinfo=dt.UTC)
+# The activity compares its start time with the real clock to see whether its workflow still waits.
+STARTS_IN_TIME = dt.datetime(2999, 1, 1, tzinfo=dt.UTC)
+STARTED_LONG_AGO = dt.datetime(2000, 1, 1, tzinfo=dt.UTC)
 COLUMNS = {"id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "schema_valid": True}}
 
 
@@ -93,9 +96,17 @@ async def model_over_an_import(ateam):
     await database_sync_to_async(DAG.objects.filter(id=node.dag_id).delete)()
 
 
-async def _scheduled_run(node: Node, run_id: str) -> SkipUnchangedBuildResult:
+async def _scheduled_run(
+    node: Node, run_id: str, *, started_time: dt.datetime = STARTS_IN_TIME
+) -> SkipUnchangedBuildResult:
     env = ActivityEnvironment()
-    env.info = dataclasses.replace(env.info, workflow_id=WORKFLOW_ID, workflow_run_id=run_id)
+    env.info = dataclasses.replace(
+        env.info,
+        workflow_id=WORKFLOW_ID,
+        workflow_run_id=run_id,
+        started_time=started_time,
+        start_to_close_timeout=dt.timedelta(minutes=2),
+    )
     return await env.run(
         skip_unchanged_build_activity,
         SkipUnchangedBuildInputs(team_id=node.team_id, node_id=str(node.id), dag_id=str(node.dag_id)),
@@ -164,3 +175,32 @@ async def test_a_model_that_feeds_a_row_consumer_builds_on_every_scheduled_run(m
 
     assert (second.unchanged_job_id, second.build_reason) == (None, "feeds_a_row_consumer")
     assert second.input_snapshot is not None
+
+
+async def test_a_check_that_outlived_its_time_limit_records_nothing(model_over_an_import):
+    node, _ = model_over_an_import
+    first = await _scheduled_run(node, "run-1")
+    await _build(node, first.input_snapshot)
+
+    overran = await _scheduled_run(node, "run-2", started_time=STARTED_LONG_AGO)
+
+    assert (overran.unchanged_job_id, overran.build_reason) == (None, "check_overran")
+    assert [run_mode for _, run_mode, *_ in await _runs(node)] == [None]
+
+
+async def test_a_run_that_started_during_the_check_is_not_hidden_by_an_unchanged_record(model_over_an_import):
+    node, _ = model_over_an_import
+    first = await _scheduled_run(node, "run-1")
+    await _build(node, first.input_snapshot)
+
+    async def another_run_starts() -> bool:
+        await database_sync_to_async(DataModelingJob.objects.create)(
+            team_id=node.team_id, saved_query_id=node.saved_query_id, status=DataModelingJobStatus.RUNNING
+        )
+        return False
+
+    with patch.object(CDPProducer, "should_run", AsyncMock(side_effect=another_run_starts)):
+        second = await _scheduled_run(node, "run-2")
+
+    assert (second.unchanged_job_id, second.build_reason) == (None, "another_run_started")
+    assert [status for status, *_ in await _runs(node)] == ["Completed", "Running"]

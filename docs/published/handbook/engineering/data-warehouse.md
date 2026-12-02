@@ -83,6 +83,7 @@ A skipped run is stored as a `Completed` job with `run_mode` `unchanged` and no 
 Only runs started by a cadence schedule skip.
 A run that a person or a product starts always builds.
 A model builds at least once every seven days, even when nothing it reads has changed.
+That limit also bounds the one known gap: ClickHouse fills in the year of a date string that has none from the current date, so a model that parses such strings can change with no source change.
 A node with `properties.system.always_rebuild` set never skips.
 
 ## Model materialization usage

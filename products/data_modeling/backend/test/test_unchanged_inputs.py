@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 from posthog.test.base import BaseTest
 from unittest.mock import patch
@@ -56,53 +57,62 @@ def _snapshot(
     )
 
 
+def _last_run(*, completed: bool, snapshot: InputSnapshot | None) -> LastRun:
+    return LastRun(job_id=UUID(int=1), completed=completed, snapshot=snapshot)
+
+
 class TestDecide(SimpleTestCase):
     @parameterized.expand(
         [
-            ("same_inputs", _snapshot(), LastRun(completed=True, snapshot=_snapshot()), None),
+            ("same_inputs", _snapshot(), _last_run(completed=True, snapshot=_snapshot()), None),
             (
                 "ineligible",
                 Ineligible(reason="reads events"),
-                LastRun(completed=True, snapshot=_snapshot()),
+                _last_run(completed=True, snapshot=_snapshot()),
                 "ineligible",
             ),
             ("never_ran", _snapshot(), None, "no_previous_run"),
-            ("last_run_failed", _snapshot(), LastRun(completed=False, snapshot=_snapshot()), "last_run_not_completed"),
-            ("last_run_recorded_nothing", _snapshot(), LastRun(completed=True, snapshot=None), "no_recorded_inputs"),
+            (
+                "last_run_failed",
+                _snapshot(),
+                _last_run(completed=False, snapshot=_snapshot()),
+                "last_run_not_completed",
+            ),
+            ("last_run_recorded_nothing", _snapshot(), _last_run(completed=True, snapshot=None), "no_recorded_inputs"),
             (
                 "query_compiles_differently",
                 _snapshot(definition="d2"),
-                LastRun(completed=True, snapshot=_snapshot()),
+                _last_run(completed=True, snapshot=_snapshot()),
                 "definition_changed",
             ),
             (
                 "source_synced",
                 _snapshot(sources={"import:t1": "v2"}),
-                LastRun(completed=True, snapshot=_snapshot()),
+                _last_run(completed=True, snapshot=_snapshot()),
                 "source_changed",
             ),
             (
                 "source_added",
                 _snapshot(sources={"import:t1": "v1", "import:t2": "v1"}),
-                LastRun(completed=True, snapshot=_snapshot()),
+                _last_run(completed=True, snapshot=_snapshot()),
                 "source_changed",
             ),
             (
                 "source_removed",
                 _snapshot(sources={}),
-                LastRun(completed=True, snapshot=_snapshot()),
+                _last_run(completed=True, snapshot=_snapshot()),
                 "source_changed",
             ),
             (
                 "at_the_age_limit",
                 _snapshot(captured_at=BUILT_AT + MAX_SNAPSHOT_AGE),
-                LastRun(completed=True, snapshot=_snapshot()),
+                _last_run(completed=True, snapshot=_snapshot()),
                 None,
             ),
             (
                 "past_the_age_limit",
                 _snapshot(captured_at=BUILT_AT + MAX_SNAPSHOT_AGE + timedelta(seconds=1)),
-                LastRun(completed=True, snapshot=_snapshot()),
+                _last_run(completed=True, snapshot=_snapshot()),
                 "snapshot_too_old",
             ),
         ]
@@ -123,14 +133,14 @@ class TestDecide(SimpleTestCase):
         ]
     )
     def test_a_stored_value_it_cannot_read_counts_as_no_recorded_inputs(self, _name: str, stored: object) -> None:
-        last_run = LastRun(completed=True, snapshot=InputSnapshot.from_stored(stored))
+        last_run = _last_run(completed=True, snapshot=InputSnapshot.from_stored(stored))
 
         assert decide(current=_snapshot(), last_run=last_run).build_reason == BuildReason.NO_RECORDED_INPUTS
 
     def test_a_stored_snapshot_reads_back_as_the_same_inputs(self) -> None:
         restored = InputSnapshot.from_stored(_snapshot().to_stored())
 
-        assert decide(current=_snapshot(), last_run=LastRun(completed=True, snapshot=restored)).skip
+        assert decide(current=_snapshot(), last_run=_last_run(completed=True, snapshot=restored)).skip
 
 
 class TestCaptureInputs(BaseTest):
@@ -202,7 +212,7 @@ class TestCaptureInputs(BaseTest):
     ) -> str | None:
         assert isinstance(built_with, InputSnapshot)
         reason = decide(
-            current=self._capture(model), last_run=LastRun(completed=True, snapshot=built_with)
+            current=self._capture(model), last_run=_last_run(completed=True, snapshot=built_with)
         ).build_reason
         return reason.value if reason else None
 
@@ -220,6 +230,16 @@ class TestCaptureInputs(BaseTest):
                 "reads events",
             ),
             ("posthog_table_behind_a_view", "SELECT distinct_id FROM event_ids", "reads events"),
+            (
+                "posthog_table_behind_a_cte",
+                "WITH seen AS (SELECT distinct_id FROM events) SELECT o.id FROM orders_raw o JOIN seen s ON s.distinct_id = o.distinct_id",
+                "reads events",
+            ),
+            (
+                "posthog_table_behind_a_nested_cte",
+                "WITH seen AS (SELECT distinct_id FROM events), kept AS (SELECT distinct_id FROM seen) SELECT distinct_id FROM kept",
+                "reads events",
+            ),
             (
                 "posthog_table_behind_a_join",
                 "SELECT id, orders_raw.person.id AS person_id FROM orders_raw",
@@ -259,6 +279,23 @@ class TestCaptureInputs(BaseTest):
         self.orders_schema.save()
 
         assert self._reason_to_build_after(model, built_with) == "source_changed"
+
+    @parameterized.expand(
+        [
+            ("cte", "WITH recent AS (SELECT id FROM orders_raw WHERE id > 10) SELECT id FROM recent"),
+            ("aliased_cte", "WITH recent AS (SELECT id FROM orders_raw) SELECT r.id FROM recent AS r"),
+            (
+                "cte_in_a_union",
+                "WITH recent AS (SELECT id FROM orders_raw) SELECT id FROM recent UNION ALL SELECT id FROM recent",
+            ),
+        ]
+    )
+    def test_a_model_that_reads_an_import_through_a_cte_can_skip(self, _name: str, query: str) -> None:
+        model = self._model("report", query)
+        built_with = self._capture(model)
+
+        assert isinstance(built_with, InputSnapshot), built_with
+        assert list(built_with.sources) == [f"import:{self.orders.id}"]
 
     def test_pointing_a_source_table_at_other_files_builds_the_model_again(self) -> None:
         model = self._model("report", "SELECT id FROM orders_raw")
