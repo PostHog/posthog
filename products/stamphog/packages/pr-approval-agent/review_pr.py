@@ -415,10 +415,29 @@ class Pipeline:
         """The usable policy attestations that pin their publisher, the only ones an admitted bot and routing count.
 
         A job of any PR can post the check of every other entry. An unusable entry proves nothing, so
-        routing never waits for its check.
+        routing never waits for its check. An admitted bot whose policy entry names `attestations`
+        counts only those.
         """
-        return tuple(
+        pinned = tuple(
             attestation for attestation in POLICY.attestations if attestation.pins_publisher and attestation.usable
+        )
+        allowed = self._admitted_bot_attestations
+        if not allowed:
+            return pinned
+        return tuple(attestation for attestation in pinned if attestation.name in allowed)
+
+    @property
+    def _admitted_bot_attestations(self) -> tuple[str, ...]:
+        """The attestation names the admitted bot's policy entry limits it to, empty when it sets no limit."""
+        if not self.admitted_bot:
+            return ()
+        return next(
+            (
+                bot.attestations
+                for bot in POLICY.bot_authors
+                if bot.login == self.admitted_bot and bot.id == self.pr.author_id
+            ),
+            (),
         )
 
     @property

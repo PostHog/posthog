@@ -60,7 +60,7 @@ The timing manifest proof shows that a pull request is a well-formed refresh of 
 `ci-storybook-update-test-timing.yml` opens that pull request every day as the `tests-posthog` App.
 
 - `identify` takes only a pull request that the `tests-posthog` App opened and pushed, from a branch in this repository, that changes the manifest alone. Any other author gets a check that attests nothing.
-- `prove` reads the manifest from the head commit as data. It must be a JSON object that maps each `.stories.tsx` path to its seconds per browser, for Chromium, Firefox and WebKit only, between 0 and 3600.
+- `prove` reads the manifest from the head commit as data. It must be a JSON object that maps each `.stories.tsx` path to its seconds per browser, for Chromium, Firefox and WebKit only, above 0 and at most 3600. A zero would put every story file on the first shard.
 - `conclude` and `publish` work as in the revert lane, and the workflows are `timing-manifest-proof-trigger.yml` and `timing-manifest-proof.yml`.
 
 The proof checks the shape and the source, not the numbers.

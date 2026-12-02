@@ -264,5 +264,9 @@ bot_authors:
       id: 29139614
     - name: tests-posthog
       # ci-storybook-update-test-timing.yml opens the Storybook timing manifest PRs as this App.
+      # Workflows that run on pull requests can also mint a token for it, so its PRs count only the
+      # timing proof. Any other proof, a revert proof included, would vouch for whatever such a
+      # token opens.
       login: 'tests-posthog[bot]'
       id: 250237707
+      attestations: [timing_manifest_proof]

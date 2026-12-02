@@ -23,7 +23,7 @@ def manifest(entries: object) -> bytes:
 @pytest.mark.parametrize(
     ("text", "reason"),
     [
-        (manifest({STORY: {"chromium": 12.5, "firefox": 3, "webkit": 0}}), None),
+        (manifest({STORY: {"chromium": 12.5, "firefox": 3, "webkit": 0.5}}), None),
         (b"not json", "not valid JSON"),
         (manifest([STORY]), "not a non-empty JSON object"),
         (manifest({}), "not a non-empty JSON object"),
@@ -35,8 +35,9 @@ def manifest(entries: object) -> bytes:
         (manifest({STORY: {"safari": 1}}), "a browser that Storybook CI does not run"),
         (manifest({STORY: {"chromium": "1"}}), "not a number"),
         (manifest({STORY: {"chromium": True}}), "not a number"),
-        (manifest({STORY: {"chromium": -1}}), "outside 0 to 3600"),
-        (manifest({STORY: {"chromium": 3601}}), "outside 0 to 3600"),
+        (manifest({STORY: {"chromium": 0}}), "not above 0"),
+        (manifest({STORY: {"chromium": -1}}), "not above 0"),
+        (manifest({STORY: {"chromium": 3601}}), "not above 0"),
         (f'{{"{STORY}": {{"chromium": NaN}}}}'.encode(), "not a number of seconds"),
         (b" " * (timing_manifest.MAX_BYTES + 1), "larger than"),
     ],

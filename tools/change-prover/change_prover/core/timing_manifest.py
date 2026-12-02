@@ -5,7 +5,8 @@ weights its shard bin-packing with it, and `bin/find-affected-stories` sizes the
 to a fixed maximum. Every story file still runs whatever the manifest says, so a wrong value can only make
 the shards less even. The proof checks that the pull request changes the manifest alone, that its author
 is the bot the refresh workflow runs as, and that the content has exactly the shape the workflow writes.
-It does not check that the timings were measured.
+It does not check that the timings were measured. Workflows that run on pull requests can also mint a token
+for that bot, so the author check does not identify the refresh workflow, and the shape check carries the proof.
 """
 
 from __future__ import annotations
@@ -54,8 +55,10 @@ def _check_seconds(value: object) -> None:
     # `bool` is a subclass of `int`, and `true` is not a duration.
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise Refused("a timing is not a number")
-    if not math.isfinite(value) or not 0 <= value <= MAX_SECONDS:
-        raise Refused(f"a timing is outside 0 to {MAX_SECONDS} seconds")
+    # The sequencer adds each timing to the lightest shard, so zero timings would put every story file
+    # on the first shard.
+    if not math.isfinite(value) or not 0 < value <= MAX_SECONDS:
+        raise Refused(f"a timing is not above 0 and at most {MAX_SECONDS} seconds")
 
 
 def check_manifest(text: bytes) -> None:

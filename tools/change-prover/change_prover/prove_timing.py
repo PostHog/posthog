@@ -25,8 +25,7 @@ class TimingProveRequest:
 def identify(request: IdentifyRequest, github: GitHub) -> Identified | Ineligible | None:
     """The pull request to prove at the requested head, the one that gets no proof, or None when none is open.
 
-    The bot must have pushed the head, so a writer cannot put other content onto the bot's pull
-    request and borrow its admission to stamphog.
+    The bot must have pushed the head, so another account cannot add commits to the bot's pull request.
     """
     head = request.head_sha
     pr = identity.pick_any_pull_request(github.pull_requests(head, request.base_branch))

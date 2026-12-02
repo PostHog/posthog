@@ -1146,6 +1146,11 @@ _BOT_AUTHOR = {"name": "renovate", "login": "renovate[bot]", "id": 29139614}
         pytest.param(
             [_BOT_AUTHOR, {**_BOT_AUTHOR, "name": "again"}], "duplicate 'renovate\\[bot\\]'", id="duplicate-login"
         ),
+        pytest.param(
+            [{**_BOT_AUTHOR, "attestations": ["migration_risk"]}],
+            "not an attestation that pins its publisher",
+            id="limited-to-an-unpinned-attestation",
+        ),
     ],
 )
 def test_bot_authors_name_one_app_account_each(tmp_path: Path, entries: list[dict], error: str | None) -> None:
