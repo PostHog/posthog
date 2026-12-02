@@ -101,16 +101,24 @@ export function buildVisionAlertFilterConfig(alertId: string): CyclotronJobFilte
     }
 }
 
+function stringInputValue(hf: HogFunctionType, name: string): string | undefined {
+    const value = hf.inputs?.[name]?.value
+    return typeof value === 'string' ? value : undefined
+}
+
+// `destinationIds` is the alert API's own grouping, one list of HogFunction IDs per destination.
+// The API can return an input without its value, so grouping by URL alone would split a destination.
 export function groupVisionAlertDestinations(
     hogFunctions: HogFunctionType[],
-    slackIntegrations: IntegrationType[] | undefined
+    slackIntegrations: IntegrationType[] | undefined,
+    destinationIds: string[][] = []
 ): VisionAlertDestinationGroup[] {
     const groups = new Map<string, VisionAlertDestinationGroup>()
     for (const hf of hogFunctions) {
         const templateId = hf.template_id ?? hf.template?.id
         const slackWorkspaceValue = hf.inputs?.slack_workspace?.value as number | undefined
-        const slackChannelValue = hf.inputs?.channel?.value as string | undefined
-        const webhookUrl = hf.inputs?.url?.value as string | undefined
+        const slackChannelValue = stringInputValue(hf, 'channel')
+        const webhookUrl = stringInputValue(hf, 'url')
 
         let key: string
         let type: VisionAlertNotificationType
@@ -123,7 +131,11 @@ export function groupVisionAlertDestinations(
         } else {
             type = VISION_ALERT_NOTIFICATION_TYPE_WEBHOOK
             key = `webhook:${webhookUrl ?? hf.id}`
-            label = webhookUrl ?? hf.name
+            label = webhookUrl ?? hf.name.split(' → ').pop() ?? 'Webhook'
+        }
+        const listedIds = destinationIds.find((ids) => ids.includes(hf.id))
+        if (listedIds) {
+            key = `destination:${listedIds.join(',')}`
         }
 
         const existing = groups.get(key)
