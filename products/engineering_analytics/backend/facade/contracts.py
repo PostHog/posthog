@@ -57,6 +57,11 @@ class GitHubSourceNotConnectedError(Exception):
         super().__init__(message)
 
 
+class NotFoundError(Exception):
+    """The source holds no pull request or run with the requested key. The message is safe to show
+    verbatim. Framework-free; the presentation layer maps it to a 404."""
+
+
 # The product's rollout flag: gates the API surface (PostHogFeatureFlagPermission) and the CI-signals sweep.
 ENGINEERING_ANALYTICS_FEATURE_FLAG = "engineering-analytics"
 # Evaluated per organization, not per person: the view sync runs with no user, and a materialized view
