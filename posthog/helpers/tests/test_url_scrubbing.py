@@ -577,6 +577,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 '{"url":"https://example.com","owner":"alice@example.org"}',
             ),
             (
+                "secret_field_name_after_a_url",
+                "url=https://docs.example.org,phx_fixture=someone@example.net",
+                "url=https://docs.example.org,[REDACTED]=someone@example.net",
+            ),
+            (
                 "comma_fields_after_a_url_without_query_kept",
                 "url=https://example.com,code=200,authorization=alice@example.org",
                 "url=https://example.com,code=200,authorization=alice@example.org",

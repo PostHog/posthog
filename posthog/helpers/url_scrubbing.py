@@ -106,7 +106,7 @@ _MAX_FIELD_DEPTH = 6
 _MAX_DECODE_PASSES = 32
 _ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 _JSON_SCALARS = (bool, int, float, type(None))
-_URL_REST = r"(?:[^\s\"<>`,]++|,(?![A-Za-z_][A-Za-z0-9_.-]*=|[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}))*+"
+_URL_REST = r"(?:[^\s\"<>`,]++|,(?![A-Za-z_][A-Za-z0-9_.-]*=|\[REDACTED\]=|[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}))*+"
 _URL_IN_TEXT = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}" + _URL_REST)
 _URL_CONTINUES = re.compile(_URL_REST)
 _CREDENTIAL_FIELD_AHEAD = re.compile(r",([A-Za-z_][A-Za-z0-9_.-]*)=")
