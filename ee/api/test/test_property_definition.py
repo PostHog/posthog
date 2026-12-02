@@ -16,6 +16,7 @@ from rest_framework import status
 from posthog.api.test.test_property_definition import exclude_virtual_properties
 from posthog.api.test.test_user import create_user
 from posthog.models import ActivityLog, Tag
+from posthog.taxonomy.definition_metadata_view import with_metadata
 
 from products.event_definitions.backend.facade.api import get_definition_metadata, update_definition_metadata
 from products.event_definitions.backend.facade.contracts import DefinitionMetadataChange
@@ -24,10 +25,9 @@ from products.event_definitions.backend.models.property_definition import Proper
 
 from ee.api.ee_event_definition import METADATA_FIELDS
 from ee.models.license import License, LicenseManager
-from ee.models.property_definition import EnterprisePropertyDefinition
 
 
-def _define(**fields: Any) -> EnterprisePropertyDefinition:
+def _define(**fields: Any) -> Any:
     """A property definition with its metadata written as the app writes it, read back as the API reads it."""
     metadata: dict[str, object] = {}
     for name in [name for name in fields if name in METADATA_FIELDS]:
@@ -48,12 +48,10 @@ def _set_verified(verified: bool, _current: Any) -> DefinitionMetadataChange:
     return DefinitionMetadataChange(metadata={"verified": verified})
 
 
-def _reload(definition: PropertyDefinition) -> EnterprisePropertyDefinition:
-    """The definition and its metadata as they are stored now."""
+def _reload(definition: PropertyDefinition) -> Any:
+    """The definition and its metadata as they are stored now, which the serializers read as attributes."""
     stored = PropertyDefinition.objects.get(pk=definition.pk)
-    return EnterprisePropertyDefinition.from_metadata(
-        stored, get_definition_metadata("property", [stored.pk]).get(str(stored.pk))
-    )
+    return with_metadata("property", stored, get_definition_metadata("property", [stored.pk]).get(str(stored.pk)))
 
 
 class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
@@ -120,7 +118,6 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
             "",
             False,
         )
-        assert not EnterprisePropertyDefinition.objects.filter(pk=property.pk).exists()
         assert not PropertyDefinitionMetadata.all_teams.filter(pk=property.pk).exists()
 
     def test_search_property_definition(self):
@@ -129,10 +126,9 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
         )
         tag = Tag.objects.create(name="deprecated", team_id=self.team.id)
         EventProperty.objects.create(team=self.team, event="$pageview", property="enterprise property")
-        with self.captureOnCommitCallbacks(execute=True):
-            enterprise_property = _define(team=self.team, name="enterprise property", description="")
-            other_property = _define(team=self.team, name="other property", description="")
-            set_property = _define(team=self.team, name="$set", description="")
+        enterprise_property = _define(team=self.team, name="enterprise property", description="")
+        other_property = _define(team=self.team, name="other property", description="")
+        set_property = _define(team=self.team, name="$set", description="")
         enterprise_property.tagged_items.create(tag_id=tag.id)
         other_property.tagged_items.create(tag_id=tag.id)
         set_property.tagged_items.create(tag_id=tag.id)
@@ -207,9 +203,8 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
             plan="enterprise", valid_until=datetime.datetime(2500, 1, 19, 3, 14, 7)
         )
 
-        with self.captureOnCommitCallbacks(execute=True):
-            for name in ("verified_prop", "unverified_prop"):
-                _define(team=self.team, name=name, verified=False)
+        for name in ("verified_prop", "unverified_prop"):
+            _define(team=self.team, name=name, verified=False)
         PropertyDefinitionMetadata.all_teams.filter(team=self.team, property_definition__name="verified_prop").update(
             verified=True
         )
@@ -228,17 +223,16 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
             plan="enterprise", valid_until=datetime.datetime(2500, 1, 19, 3, 14, 7)
         )
         metadata_user = create_user("metadata_user", "pass", self.organization)
-        with self.captureOnCommitCallbacks(execute=True):
-            enterprise_verified = _define(
-                team=self.team,
-                name="a_plan",
-                description="enterprise description",
-                updated_by=self.user,
-                verified=True,
-                verified_at=timezone.now(),
-                verified_by=self.user,
-            )
-            metadata_verified = _define(team=self.team, name="b_plan")
+        enterprise_verified = _define(
+            team=self.team,
+            name="a_plan",
+            description="enterprise description",
+            updated_by=self.user,
+            verified=True,
+            verified_at=timezone.now(),
+            verified_by=self.user,
+        )
+        metadata_verified = _define(team=self.team, name="b_plan")
         PropertyDefinitionMetadata.all_teams.filter(pk=enterprise_verified.pk).update(
             description="metadata description",
             updated_at=datetime.datetime(2019, 12, 1, tzinfo=datetime.UTC),
@@ -609,8 +603,7 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
             plan="enterprise", valid_until=datetime.datetime(2500, 1, 19, 3, 14, 7)
         )
-        with self.captureOnCommitCallbacks(execute=True):
-            _define(team=self.team, name="billing_plan_tier", verified=True)
+        _define(team=self.team, name="billing_plan_tier", verified=True)
         with connection.cursor() as cursor:
             # Run the deferred FK checks of the inserts above, or Postgres refuses the ALTER TABLE.
             cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
@@ -640,9 +633,8 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
             {"name": "6_when_verified", "verified": False},
         ]
 
-        with self.captureOnCommitCallbacks(execute=True):
-            for property in properties:
-                _define(team=self.team, name=property["name"])
+        for property in properties:
+            _define(team=self.team, name=property["name"])
 
         response = self.client.get("/api/projects/@current/property_definitions/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -657,18 +649,17 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
             ("6_when_verified", False, None),
         ]
 
-        with self.captureOnCommitCallbacks(execute=True):
-            for property in properties:
-                definition = PropertyDefinition.objects.filter(name=property["name"], team=self.team).first()
-                if definition is None:
-                    raise AssertionError(f"Property definition {property['name']} not found")
-                verified = property["verified"] or False
-                update_definition_metadata(
-                    "property",
-                    [definition.pk],
-                    partial(_set_verified, verified),
-                    updated_by_id=None,
-                )
+        for property in properties:
+            definition = PropertyDefinition.objects.filter(name=property["name"], team=self.team).first()
+            if definition is None:
+                raise AssertionError(f"Property definition {property['name']} not found")
+            verified = property["verified"] or False
+            update_definition_metadata(
+                "property",
+                [definition.pk],
+                partial(_set_verified, verified),
+                updated_by_id=None,
+            )
 
         response = self.client.get("/api/projects/@current/property_definitions/")
 
@@ -702,9 +693,8 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
             plan="enterprise", valid_until=datetime.datetime(2500, 1, 19, 3, 14, 7)
         )
-        with self.captureOnCommitCallbacks(execute=True):
-            for name in ("visible_property", "hidden_property1", "hidden_property2"):
-                _define(team=self.team, name=name, property_type="String")
+        for name in ("visible_property", "hidden_property1", "hidden_property2"):
+            _define(team=self.team, name=name, property_type="String")
         PropertyDefinitionMetadata.all_teams.filter(
             team=self.team, property_definition__name__in=["hidden_property1", "hidden_property2"]
         ).update(hidden=True)
