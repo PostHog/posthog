@@ -431,3 +431,31 @@ async fn a_named_file_missing_from_its_segment_is_found_in_another_live_segment(
         assert_eq!(stats.segments_read, segments_read + 1, "{ctx}: {stats:?}");
     }
 }
+
+#[tokio::test]
+async fn a_read_over_the_fetch_cap_leaves_its_files_to_the_probe() {
+    let ix = index(PkIndexMode::On);
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let seg = ix.file_ids.segment();
+    let big = named(&ix, "a");
+    // 200,000 hashes: a 1.6 MB block, over the 1 MiB fetch cap of `budgets()`.
+    let hashes: Vec<u64> = (0..200_000).collect();
+    put_segment(
+        &store,
+        seg,
+        ix.signature,
+        vec![(
+            value("a"),
+            entry(EntryKind::Written, &big, 100, 200_000, &hashes),
+        )],
+    )
+    .await;
+    let plans = vec![PartitionPlan {
+        source_hashes: vec![1_000_000].into(),
+        candidates: vec![candidate(&big, 100, Some(200_000), "a")],
+        live_segments: vec![(seg, 1)],
+    }];
+    let (decisions, stats, _) = resolve(&store, &ix, &plans, None, &budgets(), 4).await;
+    assert_eq!(decisions[0], vec![IndexDecision::Unknown("too_large")]);
+    assert_eq!(stats.fallbacks.0.get("too_large"), Some(&1));
+}

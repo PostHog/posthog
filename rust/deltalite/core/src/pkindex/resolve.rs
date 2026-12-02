@@ -688,6 +688,18 @@ async fn read_one(
         Err(e) => return (segment, Err(e), None),
     };
     let need = tail.wanted_bytes(Some(&parts));
+    // `acquire_fetch` clamps a request over the cap so a huge row group can still run
+    // alone; an index read over the cap goes to the probe instead.
+    if usize::try_from(need).map_or(true, |n| n > budgets.fetch_cap_bytes()) {
+        return (
+            segment,
+            Err(ReadError::new(
+                "too_large",
+                format!("{need} bytes over the fetch cap"),
+            )),
+            None,
+        );
+    }
     drop(permit);
     let permit = match budgets
         .acquire_fetch(usize::try_from(need).unwrap_or(usize::MAX))
