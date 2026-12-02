@@ -22,6 +22,8 @@ from functools import partial
 from typing import ClassVar, Literal
 from zoneinfo import ZoneInfo
 
+from posthog.schema import TrendsQuery
+
 from posthog.hogql import ast
 from posthog.hogql.ast import CompareOperationOp
 from posthog.hogql.compilation import compilation_budget
@@ -30,10 +32,11 @@ from posthog.hogql.database.database import Database
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.query import hogql_select_rewrite
 from posthog.hogql.transforms.flag_calls_from_flag_evaluations import names_flag_called_event
-from posthog.hogql.transforms.preaggregated_table_transformation import is_integer_timezone
+from posthog.hogql.utils import is_integer_timezone
 from posthog.hogql.visitor import CloningVisitor, TraversingVisitor, clone_expr
 
 from posthog.dataclasses import frozen
+from posthog.hogql_queries.utils.breakdowns import has_breakdown_filter
 from posthog.models.team import Team
 
 from products.access_control.backend.facade.api import team_has_property_access_rules
@@ -50,6 +53,7 @@ from products.product_analytics.backend.facade.contracts import (
     SeriesValuesFeature as Feature,
     SeriesValuesUnavailable,
 )
+from products.product_analytics.backend.hogql_queries.trends.display import TrendsDisplay
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import TrendsQueryRunner
 
 INSERT_QUERY_TEMPLATE = """
@@ -530,17 +534,32 @@ def rewriting_series_values(
         hogql_select_rewrite.reset(token)
 
 
+def series_values_blocker(query: TrendsQuery) -> Blocker | None:
+    # The values returned are those of the first series. Several series, several formulas, a comparison with
+    # the previous period and a breakdown each give the result more than one, so they are declined until a
+    # caller can say which one it wants.
+    formulas = (query.trendsFilter.formulaNodes or query.trendsFilter.formulas or []) if query.trendsFilter else []
+    if len(query.series) > 1 or len(formulas) > 1:
+        return Blocker.MULTIPLE_SERIES
+    if query.compareFilter and query.compareFilter.compare:
+        return Blocker.COMPARE
+    if has_breakdown_filter(query.breakdownFilter):
+        return Blocker.BREAKDOWN
+    # An all-time range starts at the first event, which the runner has to look up, and it is longer than
+    # the range limit for any project older than a year.
+    if query.dateRange and query.dateRange.date_from == "all":
+        return Blocker.ALL_TIME_RANGE
+    if TrendsDisplay(query.trendsFilter.display if query.trendsFilter else None).is_total_value():
+        return Blocker.TOTAL_VALUE
+    return None
+
+
 def precomputed_series_values(
     runner: TrendsQueryRunner, *, wait_timeout_seconds: float | None = None
 ) -> PrecomputedSeriesValues | SeriesValuesUnavailable:
-    # The values returned are those of the first series, so a query with several is declined until a
-    # caller can say which series it wants.
-    if len(runner.query.series) > 1:
-        return SeriesValuesUnavailable(reason=Blocker.MULTIPLE_SERIES)
-    # An all-time range starts at the first event, which the runner has to look up, and it is longer than
-    # the range limit for any project older than a year.
-    if runner.query.dateRange and runner.query.dateRange.date_from == "all":
-        return SeriesValuesUnavailable(reason=Blocker.ALL_TIME_RANGE)
+    blocker = series_values_blocker(runner.query)
+    if blocker is not None:
+        return SeriesValuesUnavailable(reason=blocker)
     with rewriting_series_values("stored_only", wait_timeout_seconds=wait_timeout_seconds) as request:
         try:
             finished = _finished_buckets(runner, request.settled_until)

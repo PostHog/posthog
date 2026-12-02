@@ -101,7 +101,9 @@ export type State = {
     Record<PrefixedString<'metricCatalog'>, MetricCatalogContent | undefined> &
     Record<PrefixedString<'metricCatalogFetchedAt'>, number | undefined> &
     Record<PrefixedString<'orgDataFreshness'>, OrgDataFreshness | undefined> &
-    Record<PrefixedString<'orgDataFreshnessFetchedAt'>, number | undefined>
+    Record<PrefixedString<'orgDataFreshnessFetchedAt'>, number | undefined> &
+    Record<PrefixedString<'inboxForYouCount'>, number | undefined> &
+    Record<PrefixedString<'inboxForYouCountFetchedAt'>, number | undefined>
 
 export type Env = {
     /**

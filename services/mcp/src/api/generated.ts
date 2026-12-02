@@ -4482,6 +4482,8 @@ export namespace Schemas {
       readonly message_count: number;
       /** Participants included in the email thread. */
       readonly participants: readonly AccountEmailThreadParticipant[];
+      /** Participants who sent at least one captured message in the thread. */
+      readonly senders: readonly AccountEmailThreadParticipant[];
     }
 
     export interface AccountEmailThreadAddress {
@@ -14592,6 +14594,185 @@ export namespace Schemas {
       identifier: string;
       /** Optional message category key. If omitted, the recipient is opted out of all marketing messages. */
       category_key?: string;
+    }
+
+    /**
+     * * `link` - Link
+     * * `section` - Section
+     */
+    export type PlaceItemKindEnum = typeof PlaceItemKindEnum[keyof typeof PlaceItemKindEnum];
+
+
+    export const PlaceItemKindEnum = {
+      Link: 'link',
+      Section: 'section',
+    } as const;
+
+    /**
+     * * `home` - Home
+     * * `chats` - Chats
+     * * `analytics` - Analytics
+     * * `people` - People
+     * * `release` - Release
+     * * `monitor` - Monitor
+     * * `automate` - Automate
+     * * `data` - Data
+     * * `star` - Star
+     * * `bolt` - Bolt
+     * * `bug` - Bug
+     * * `flask` - Flask
+     * * `rocket` - Rocket
+     * * `heart` - Heart
+     * * `target` - Target
+     * * `book` - Book
+     * * `globe` - Globe
+     * * `letter` - Letter
+     * * `sparkles` - Sparkles
+     * * `folder` - Folder
+     * * `bell` - Bell
+     * * `code` - Code
+     * * `shield` - Shield
+     * * `stack` - Stack
+     * * `dashboard` - Dashboard
+     * * `list` - List
+     * * `graph` - Graph
+     * * `pulse` - Pulse
+     * * `bulb` - Light bulb
+     * * `calendar` - Calendar
+     * * `cake` - Cake
+     * * `megaphone` - Megaphone
+     * * `wrench` - Wrench
+     * * `testtube` - Test tube
+     * * `notebook` - Notebook
+     * * `piggy` - Piggy bank
+     * * `coffee` - Coffee
+     * * `puzzle` - Puzzle
+     * * `lock` - Lock
+     * * `headset` - Headset
+     */
+    export type PlaceIconEnum = typeof PlaceIconEnum[keyof typeof PlaceIconEnum];
+
+
+    export const PlaceIconEnum = {
+      Home: 'home',
+      Chats: 'chats',
+      Analytics: 'analytics',
+      People: 'people',
+      Release: 'release',
+      Monitor: 'monitor',
+      Automate: 'automate',
+      Data: 'data',
+      Star: 'star',
+      Bolt: 'bolt',
+      Bug: 'bug',
+      Flask: 'flask',
+      Rocket: 'rocket',
+      Heart: 'heart',
+      Target: 'target',
+      Book: 'book',
+      Globe: 'globe',
+      Letter: 'letter',
+      Sparkles: 'sparkles',
+      Folder: 'folder',
+      Bell: 'bell',
+      Code: 'code',
+      Shield: 'shield',
+      Stack: 'stack',
+      Dashboard: 'dashboard',
+      List: 'list',
+      Graph: 'graph',
+      Pulse: 'pulse',
+      Bulb: 'bulb',
+      Calendar: 'calendar',
+      Cake: 'cake',
+      Megaphone: 'megaphone',
+      Wrench: 'wrench',
+      Testtube: 'testtube',
+      Notebook: 'notebook',
+      Piggy: 'piggy',
+      Coffee: 'coffee',
+      Puzzle: 'puzzle',
+      Lock: 'lock',
+      Headset: 'headset',
+    } as const;
+
+    export interface PlaceItemDraft {
+      /** link: a row that opens a page. section: a heading that groups the links after it.
+       *
+       * * `link` - Link
+       * * `section` - Section */
+      kind: PlaceItemKindEnum;
+      /**
+         * Name of the page or the section.
+         * @maxLength 120
+         */
+      label: string;
+      /**
+         * Required for a link. Path of the page inside PostHog, starting with /, such as /insights or /dashboard/12. Leave out the /project/<id> prefix. Links to other sites are rejected.
+         * @maxLength 2000
+         * @nullable
+         */
+      href?: string | null;
+      /**
+         * Record type when the link opens one record, such as insight, dashboard, feature_flag or cohort. Leave out for a product page.
+         * @maxLength 100
+         * @nullable
+         */
+      type?: string | null;
+      /** Icon key. Leave out to show the icon of the product the link points to.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum | null;
+    }
+
+    export interface AddPlaceItems {
+      /** Links and section headings to add, in order. A section groups the links after it. */
+      items: PlaceItemDraft[];
+      /**
+         * Index in the place's item list where the new items go. Leave out to add them last.
+         * @minimum 0
+         * @nullable
+         */
+      position?: number | null;
     }
 
     export type AddSnapshotsInputBaselineHashes = {[key: string]: string};
@@ -32550,6 +32731,8 @@ export namespace Schemas {
       channel_name: string;
       /** Deep link that opens the mirrored Slack thread. */
       url: string;
+      /** Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin. */
+      can_unlink: boolean;
     }
 
     export interface Comment {
@@ -34904,7 +35087,7 @@ export namespace Schemas {
     } as const;
 
     export interface CostPerMergeBucket {
-      /** Bucket start, aligned to cost_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to cost_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Estimated Depot CI cost (USD) of all runs started in this bucket. Null when nothing was costable (no billable self-hosted Linux jobs) or the job source isn't synced.
@@ -35269,6 +35452,105 @@ export namespace Schemas {
      */
     export interface CreateOutput {
       id: string;
+    }
+
+    export interface PlaceLinkTarget {
+      /**
+         * Path of the page inside PostHog, starting with /, such as /insights or /dashboard/12. Leave out the /project/<id> prefix. Links to other sites are rejected.
+         * @maxLength 2000
+         */
+      href: string;
+      /**
+         * Name of the page.
+         * @maxLength 200
+         */
+      label: string;
+      /**
+         * Record type, if any.
+         * @maxLength 100
+         * @nullable
+         */
+      type?: string | null;
+      /**
+         * Product icon the tile shows. Set by the app.
+         * @maxLength 100
+         * @nullable
+         */
+      icon_type?: string | null;
+      /**
+         * Colors of the product icon. Set by the app.
+         * @maxItems 2
+         * @nullable
+         * @items.maxLength 200
+         */
+      icon_color?: string[] | null;
+    }
+
+    export interface CreatePlace {
+      /**
+         * Name under the tile on the rail.
+         * @maxLength 120
+         */
+      name: string;
+      /** Icon of the tile. Defaults to star, or to the page's icon for a link tile.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum | null;
+      /** Links and section headings to fill the place with, in order. A section groups the links after it. */
+      items?: PlaceItemDraft[];
+      /** Makes a link tile instead of a place: the tile opens this page with no sidebar, and items are ignored. */
+      link?: PlaceLinkTarget | null;
+      /**
+         * Index on the rail, 0 for the top. Leave out to add it last.
+         * @minimum 0
+         * @nullable
+         */
+      position?: number | null;
+      /** Whether the sidebar shows pinned pages. */
+      show_pinned?: boolean;
+      /** Whether the sidebar shows recent pages. */
+      show_recents?: boolean;
+      /** Whether Pinned and Recents list pages from every product. */
+      all_products?: boolean;
     }
 
     export interface CreateRepoInput {
@@ -36208,6 +36490,11 @@ export namespace Schemas {
          * @maxLength 400
          */
       name: string;
+      /**
+         * Snake-cased name, set once on create and kept on rename. SQL queries reference the property by it. Null only for properties created before keys existed and not yet backfilled.
+         * @nullable
+         */
+      readonly key: string | null;
       /**
          * Optional description of what the property represents.
          * @nullable
@@ -41435,6 +41722,38 @@ export namespace Schemas {
       Off: 'off',
     } as const;
 
+    export interface DeleteFlagInProjectsRequest {
+      /** Key of the feature flag to delete */
+      feature_flag_key: string;
+      /**
+         * IDs of the projects to delete the flag from. All of them must belong to this organization.
+         * @minItems 1
+         * @maxItems 50
+         */
+      project_ids: number[];
+    }
+
+    export interface DeletedFlagInProject {
+      /** Project the flag was deleted from */
+      project_id: number;
+      /** ID of the deleted feature flag */
+      flag_id: number;
+    }
+
+    export interface FailedFlagDeleteInProject {
+      /** Project where the flag was not deleted */
+      project_id: number;
+      /** Why the flag was not deleted from this project */
+      error_message: string;
+    }
+
+    export interface DeleteFlagInProjectsResponse {
+      /** Projects the flag was deleted from */
+      deleted: DeletedFlagInProject[];
+      /** Projects where the flag was not deleted */
+      failed: FailedFlagDeleteInProject[];
+    }
+
     export interface DeleteTileRequest {
       /** ID of the dashboard tile to delete. Use dashboard-get to look up tile IDs. */
       tile_id: number;
@@ -41869,7 +42188,7 @@ export namespace Schemas {
     }
 
     export interface DeploymentFrequencyBucket {
-      /** Bucket start, aligned to series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /** Deployments whose first success status landed in this bucket, within the environment scope. Zero-filled: 0 means nothing shipped. */
       deployment_count: number;
@@ -43180,7 +43499,7 @@ export namespace Schemas {
     } as const;
 
     export interface LeadTimeBucket {
-      /** Bucket start, aligned to series_granularity (top of hour, midnight, or Monday). Keyed on deploy time: a PR lands in the bucket its first post-merge deploy succeeded in. */
+      /** Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday). Keyed on deploy time: a PR lands in the bucket its first post-merge deploy succeeded in. */
       bucket_start: string;
       /** PRs whose first post-merge successful deployment landed in this bucket (bots and drafts excluded; narrowed by github_team when given). The same population backs every lead-time series, so the stages compare bucket by bucket. */
       deployed_pr_count: number;
@@ -57586,12 +57905,16 @@ export namespace Schemas {
        * * `wizard` - wizard
        * * `self_driving` - self_driving */
       created_via?: ExternalDataSourceCreatedViaEnum | null;
+      /** Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule. */
       readonly status: string;
       client_secret: string;
       account_id: string;
       /** The source type (e.g. 'Postgres', 'Stripe'). */
       readonly source_type: string;
-      /** @nullable */
+      /**
+         * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+         * @nullable
+         */
       readonly latest_error: string | null;
       /**
          * @maxLength 100
@@ -73448,6 +73771,27 @@ export namespace Schemas {
       lead_step_id: string;
     }
 
+    export interface LinkSlackThread {
+      /**
+         * Resource type the discussion is attached to (e.g. Ticket).
+         * @maxLength 79
+         */
+      scope: string;
+      /**
+         * ID of the resource the discussion is attached to.
+         * @maxLength 72
+         */
+      item_id: string;
+      /** ID of the Slack integration (kind='slack') whose bot reads and replies in the thread. */
+      integration_id: number;
+      /**
+         * Slack message link (Copy link in Slack) to the thread's first message or any reply in it. The bot must be a member of the channel.
+         * @maxLength 2048
+         * @pattern ^\s*https://([A-Za-z0-9-]+\.)*slack\.com/archives/[A-Z0-9]+/p\d{16}/?([?#]\S*)?\s*$
+         */
+      url: string;
+    }
+
     /**
      * * `part_of` - Part of
      * * `plan` - Plan
@@ -80302,6 +80646,22 @@ export namespace Schemas {
       pricing: UsagePricing;
     }
 
+    export interface MovePlaceItem {
+      /**
+         * Id of the place to move the item to. Leave out to reorder it inside its place.
+         * @nullable
+         */
+      to_place_id?: string | null;
+      /**
+         * Index in the target place's item list. Leave out to put it last.
+         * @minimum 0
+         * @nullable
+         */
+      position?: number | null;
+      /** Keep the item in its place and add a copy to the target. */
+      copy?: boolean;
+    }
+
     export interface MoveTileTile {
       /** Dashboard tile ID to move. */
       id: number;
@@ -83091,7 +83451,7 @@ export namespace Schemas {
     } as const;
 
     export interface OpenToMergeBucket {
-      /** Bucket start, aligned to open_to_merge_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to open_to_merge_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Median merged_at - created_at seconds over PRs merged in this bucket, bots and drafts excluded. Null when nothing merged in the bucket (a gap, not instant merges).
@@ -89189,7 +89549,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly dismissal_note: string | null;
-      /** Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or agent dismissed it, it was merged into another report, or its pull request closed without merging; dismissal_reason says which when one was given. `safety_judge`: the safety judge marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. `system`: suppressed by the pipeline for another reason. Every value except `dismissed` is a verdict nobody has reviewed, listed by the `held_back` inbox view. */
+      /** Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or agent dismissed it, it was merged into another report, its pull request closed without merging, or PostHog closed it for inactivity; dismissal_reason says which when one was given. `safety_judge`: the safety judge marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. `system`: suppressed by the pipeline for another reason. Every value except `dismissed` is a verdict nobody has reviewed, listed by the `held_back` inbox view. */
       readonly suppression_source: SignalReportSuppressionSourceEnum | null;
       /**
          * The judge's explanation when suppression_source is `safety_judge` or `not_actionable`. Null otherwise, or when the judge gave none.
@@ -93902,7 +94262,7 @@ export namespace Schemas {
     }
 
     export interface PassRateBucket {
-      /** Bucket start, aligned to success_rate_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to success_rate_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Fraction (0-1) of conclusive runs started in this bucket that succeeded. Skipped, cancelled, neutral, and action_required runs are excluded. Null when the bucket had no conclusive run (a gap, not a 0% pass rate).
@@ -95288,6 +95648,11 @@ export namespace Schemas {
          * @maxLength 400
          */
       name?: string;
+      /**
+         * Snake-cased name, set once on create and kept on rename. SQL queries reference the property by it. Null only for properties created before keys existed and not yet backfilled.
+         * @nullable
+         */
+      readonly key?: string | null;
       /**
          * Optional description of what the property represents.
          * @nullable
@@ -97516,12 +97881,16 @@ export namespace Schemas {
        * * `wizard` - wizard
        * * `self_driving` - self_driving */
       created_via?: ExternalDataSourceCreatedViaEnum | null;
+      /** Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule. */
       readonly status?: string;
       client_secret?: string;
       account_id?: string;
       /** The source type (e.g. 'Postgres', 'Stripe'). */
       readonly source_type?: string;
-      /** @nullable */
+      /**
+         * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+         * @nullable
+         */
       readonly latest_error?: string | null;
       /**
          * @maxLength 100
@@ -104697,6 +105066,120 @@ export namespace Schemas {
       disabled?: boolean;
     }
 
+    export interface PatchedUpdatePlace {
+      /**
+         * New name under the tile.
+         * @maxLength 120
+         */
+      name?: string;
+      /** New icon of the tile.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum;
+      /** Whether the sidebar shows pinned pages. */
+      show_pinned?: boolean;
+      /** Whether the sidebar shows recent pages. */
+      show_recents?: boolean;
+      /** Whether Pinned and Recents list pages from every product. */
+      all_products?: boolean;
+      /**
+         * New index on the rail, 0 for the top.
+         * @minimum 0
+         * @nullable
+         */
+      position?: number | null;
+    }
+
+    export interface PatchedUpdatePlaceItem {
+      /**
+         * New name. For a link, the name shown in this place; for a section, its heading.
+         * @maxLength 120
+         */
+      label?: string;
+      /** New icon of a link. Null shows the page's own icon.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum | null;
+    }
+
     export interface PatchedUpdateRelease {
       /**
          * Name of the release.
@@ -106267,6 +106750,132 @@ export namespace Schemas {
       materialized_rows_in_billing_period: number;
       /** Rows synced in the billing period, keyed by source id. */
       breakdown_of_rows_by_source: PipelineRowsStatsResponseBreakdownOfRowsBySource;
+    }
+
+    export interface PlaceItem {
+      /** Id of the item, unique inside its place. */
+      id: string;
+      /** link: a row that opens a page. section: a heading that groups the links after it, up to the next section.
+       *
+       * * `link` - Link
+       * * `section` - Section */
+      kind: PlaceItemKindEnum;
+      /**
+         * Name of the page or the section.
+         * @maxLength 200
+         */
+      label: string;
+      /**
+         * Path of the page inside PostHog, starting with /, such as /insights or /dashboard/12. Leave out the /project/<id> prefix. Links to other sites are rejected.
+         * @maxLength 2000
+         * @nullable
+         */
+      href?: string | null;
+      /**
+         * Record type when the link opens one record, such as insight, dashboard or feature_flag. Empty for a product page.
+         * @maxLength 100
+         * @nullable
+         */
+      type?: string | null;
+      /**
+         * Product icon the link shows. Set by the app.
+         * @maxLength 100
+         * @nullable
+         */
+      icon_type?: string | null;
+      /**
+         * Colors of the product icon. Set by the app.
+         * @maxItems 2
+         * @nullable
+         * @items.maxLength 200
+         */
+      icon_color?: string[] | null;
+      /**
+         * Name the person gave the link in this place. Shown in place of label when set.
+         * @maxLength 200
+         * @nullable
+         */
+      name?: string | null;
+      /**
+         * Icon key. Leave out to show the icon of the product the link points to.
+         * @maxLength 40
+         * @nullable
+         */
+      icon?: string | null;
+    }
+
+    export interface Place {
+      /** Id of the place. */
+      id: string;
+      /**
+         * Name under the place's tile on the rail.
+         * @maxLength 200
+         */
+      name: string;
+      /**
+         * Icon key of the tile. Empty on a link tile shows the page's icon.
+         * @maxLength 40
+         */
+      icon: string;
+      /** Links and section headings in the place's sidebar, in order. Empty for a link tile. */
+      items: PlaceItem[];
+      /** Whether the sidebar shows the person's pinned pages. */
+      show_pinned: boolean;
+      /** Whether the sidebar shows the pages the person opened recently. */
+      show_recents: boolean;
+      /** Whether Pinned and Recents list pages from every product, not only the products in this place. */
+      all_products: boolean;
+      /**
+         * Key of the default place this one started from, if any.
+         * @nullable
+         */
+      builtin?: string | null;
+      /**
+         * Page the place opens when it is a default place.
+         * @nullable
+         */
+      home_href?: string | null;
+      /** Set for a link tile: the tile opens this page with no sidebar. */
+      link?: PlaceLinkTarget | null;
+    }
+
+    export interface PlaceIconOption {
+      /** Icon key to pass to the icon tool. */
+      key: string;
+      /** What the icon shows, for example Rocket. */
+      label: string;
+    }
+
+    export interface PlaceIcons {
+      /** Every icon a place or a link can show. */
+      icons: PlaceIconOption[];
+    }
+
+    /**
+     * * `icons-labels` - Icons and labels
+     * * `icons` - Icons only
+     */
+    export type RailDisplayEnum = typeof RailDisplayEnum[keyof typeof RailDisplayEnum];
+
+
+    export const RailDisplayEnum = {
+      IconsLabels: 'icons-labels',
+      Icons: 'icons',
+    } as const;
+
+    export interface Places {
+      /**
+         * The person's rail, top to bottom. Null until the person opens the new navigation once, which saves the default places.
+         * @nullable
+         */
+      places: Place[] | null;
+      /** Whether the rail shows icons with labels or icons only.
+       *
+       * * `icons-labels` - Icons and labels
+       * * `icons` - Icons only */
+      rail_display: RailDisplayEnum;
+      /** Version of the stored places. Every change adds 1. */
+      version: number;
     }
 
     export interface PlainThreadSignalExtra {
@@ -111363,7 +111972,7 @@ export namespace Schemas {
     }
 
     /**
-     * SQL variable values by variable ID, as `/query` takes in `variables_override`.
+     * Dashboard variables by name, as `{name: {values: [...], all?: true}}`. PromQL fills in `$name`, SQL reads `{variables.name}` as a value, and a query node sets each SQL variable it declares with that `code_name`. Entries keyed by SQL variable ID, as `/query` takes in `variables_override`, pass through as they are.
      * @nullable
      */
     export type QueryBatchQueryVariables = { [key: string]: unknown } | null;
@@ -111435,7 +112044,7 @@ export namespace Schemas {
       /** The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour. */
       time?: QueryBatchTime | null;
       /**
-         * SQL variable values by variable ID, as `/query` takes in `variables_override`.
+         * Dashboard variables by name, as `{name: {values: [...], all?: true}}`. PromQL fills in `$name`, SQL reads `{variables.name}` as a value, and a query node sets each SQL variable it declares with that `code_name`. Entries keyed by SQL variable ID, as `/query` takes in `variables_override`, pass through as they are.
          * @nullable
          */
       variables?: QueryBatchQueryVariables;
@@ -114999,6 +115608,14 @@ export namespace Schemas {
       code_usage_billing_active: boolean;
     }
 
+    export interface RailDisplay {
+      /** icons-labels shows names under the icons. icons shows icons only, in a narrower rail.
+       *
+       * * `icons-labels` - Icons and labels
+       * * `icons` - Icons only */
+      rail_display: RailDisplayEnum;
+    }
+
     export interface RankingOutcomeInfo {
       /** Name of the outcome in the `ranking` field's predictions.
        *
@@ -115086,7 +115703,7 @@ export namespace Schemas {
     }
 
     export interface ReadyToMergeBucket {
-      /** Bucket start, aligned to ready_to_merge_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to ready_to_merge_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
          * Median per-PR ready_to_merge_seconds (merged_at minus the last observed ready-for-review transition) over PRs merged in this bucket, bots and drafts excluded. Null when nothing merged with an observed value (a gap, never zero).
@@ -115784,6 +116401,24 @@ export namespace Schemas {
       layout?: LayoutEnum;
     }
 
+    export interface ReplacePlaces {
+      /**
+         * The whole rail, top to bottom. Null resets to defaults.
+         * @nullable
+         */
+      places: Place[] | null;
+      /** Whether the rail shows icons with labels or icons only.
+       *
+       * * `icons-labels` - Icons and labels
+       * * `icons` - Icons only */
+      rail_display: RailDisplayEnum;
+      /**
+         * The version the change starts from. The call fails with 409 and the current places when another change came first.
+         * @minimum 0
+         */
+      base_version: number;
+    }
+
     /**
      * The shape every Replay Vision error response uses, so generated clients read one key.
      */
@@ -115812,17 +116447,17 @@ export namespace Schemas {
     }
 
     export interface TimeToGreenBucket {
-      /** Bucket start, aligned to time_to_green_series_granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to time_to_green_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
-         * Median wall-clock seconds from a PR push round's first run start until every workflow on that head SHA first completed benign, over rounds started in this bucket (merge-queue gates and partially-attributed fork rounds excluded). Null when the bucket had no fully green round (a gap, not instant CI).
+         * Median wall-clock seconds from a PR push round's first run start until every workflow on that head SHA first completed as success or neutral, over rounds started in this bucket (merge-queue gates and partially-attributed fork rounds excluded). A workflow whose runs on the push all skipped, or finished in seconds without failing, is left out. Null when the bucket had no fully green round (a gap, not instant CI).
          * @nullable
          */
       p50_seconds: number | null;
     }
 
     export interface RevertShareBucket {
-      /** Bucket start, aligned to revert_share_series_granularity (top of hour, midnight, or Monday). Keyed on the revert's own merge time. */
+      /** Bucket start as a UTC timestamp, aligned to revert_share_series_granularity in the project's timezone (top of hour, midnight, or Monday). Keyed on the revert's own merge time. */
       bucket_start: string;
       /** PRs merged in this bucket, all authors and bots included. */
       merged_pr_count: number;
@@ -116363,7 +116998,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly dismissal_note: string | null;
-      /** Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or agent dismissed it, it was merged into another report, or its pull request closed without merging; dismissal_reason says which when one was given. `safety_judge`: the safety judge marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. `system`: suppressed by the pipeline for another reason. Every value except `dismissed` is a verdict nobody has reviewed, listed by the `held_back` inbox view. */
+      /** Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or agent dismissed it, it was merged into another report, its pull request closed without merging, or PostHog closed it for inactivity; dismissal_reason says which when one was given. `safety_judge`: the safety judge marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. `system`: suppressed by the pipeline for another reason. Every value except `dismissed` is a verdict nobody has reviewed, listed by the `held_back` inbox view. */
       readonly suppression_source: SignalReportSuppressionSourceEnum | null;
       /**
          * The judge's explanation when suppression_source is `safety_judge` or `not_actionable`. Null otherwise, or when the judge gave none.
@@ -120865,6 +121500,14 @@ export namespace Schemas {
       Operational: 'operational',
     } as const;
 
+    export type ScoutRunBillingEnum = typeof ScoutRunBillingEnum[keyof typeof ScoutRunBillingEnum];
+
+
+    export const ScoutRunBillingEnum = {
+      Included: 'included',
+      Billed: 'billed',
+    } as const;
+
     /**
      * * `announced` - announced
      * * `retired` - retired
@@ -121013,6 +121656,8 @@ export namespace Schemas {
       readonly scout_origin: ScoutOriginEnum;
       /** What this scout is to the harness: `specialist` for one that watches a product surface, or `operational` for one PostHog ships to watch the self-driving system itself. An operational scout is exempt from the inactivity sweep and from the enabled-scout cap, and is not a scout a project should delete. Always `specialist` for a custom scout. */
       readonly scout_role: ScoutRoleEnum;
+      /** Whether this scout's runs cost the project credits: `included` for a scout PostHog runs at no charge, or `billed` for one whose runs are charged. A scout is `included` when it is a PostHog system scout, such as an operational one, and the project has not edited it. Editing an `included` scout makes it `billed`, like a custom scout. Pausing an `included` scout saves the project nothing, so do not pause one to cut cost. */
+      readonly run_billing: ScoutRunBillingEnum;
       /** Set when PostHog is retiring this scout, and null otherwise. Carries the phase, the reason to show, what replaces the scout, and when it stops running. Only a canonical scout the project has not edited is ever marked: a project's own copy keeps running and reads as null. */
       readonly deprecation: ScoutDeprecation | null;
       /** Who answers for this scout, seed-creator first. Ownership is recorded on the scout's skill rather than on this config, so editing the skill or toggling the scout leaves it unchanged. Reports the scout files suggest these people as reviewers. Prefer this over `created_by`-style fields, which only say who last flipped a switch. Empty when nobody owns the scout, when the owners are no longer members with access to the project, or when the caller is a scout sandbox token: owners are member PII, and a scout reads them through the skill API instead. */
@@ -123922,7 +124567,7 @@ export namespace Schemas {
     };
 
     /**
-     * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the `List-Unsubscribe` of a marketing email, keeps PostHog's value.
+     * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself keeps PostHog's value.
      * @nullable
      */
     export type SendEmailHeaders = {[key: string]: string} | null;
@@ -123981,7 +124626,7 @@ export namespace Schemas {
       /** What PostHog tracks for the email your code rendered. `true` tracks opens and clicks and captures engagement events. `false` turns off all of it, now and for any kind of tracking added later. An object sets each kind on its own, and a kind it leaves out keeps its default. Without `clicks`, PostHog follows the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass `tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or `tracking: { clicks: false }` to keep links direct even if its matched template opted in. Click tracking on a sensitive email, with the project's workflow link tagging on, can also put the workflow run tag on its links to the sender's domain without a query. A link with `data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open tracking. A project whose admin turned engagement capture off captures nothing, whatever the send says. The object form needs a JSON body. */
       tracking?: SendEmailTracking;
       /**
-         * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the `List-Unsubscribe` of a marketing email, keeps PostHog's value.
+         * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself keeps PostHog's value.
          * @nullable
          */
       headers?: SendEmailHeaders;
@@ -123997,11 +124642,6 @@ export namespace Schemas {
       scheduled_at?: string | null;
       /** Mark the email as sensitive when it carries login links, reset tokens, or codes. Sensitive emails leave the subject off engagement events, turn click tracking off by default (unless the matched sensitive template opted in or `tracking` enables clicks), record only the site address of a clicked link when click tracking is on, and keep the content out of logs. With click tracking and the project's workflow link tagging on, a link to the sender's domain without a query can also get the workflow run tag, so its clicks can count as sessions, and PostHog adds no run tag to a link with a query. Pass `tracking: { clicks: false }` to keep links direct even on a sensitive template that opted in. Defaults to the matched template's setting, or true when no template matches. It can't be false when the matched template is sensitive. */
       sensitive?: boolean;
-      /**
-         * Key of one of the project's message categories, such as `newsletter`, for the email your code rendered. A marketing category skips recipients who opted out of it or of all marketing email, fills `{{ unsubscribe_url }}` with the recipient's preferences link, and adds List-Unsubscribe headers. A marketing email can't have `cc` or `bcc`. A send with `template_id` ignores this field and uses the template's own category. Categories on emails your code rendered are on only in some projects so far, and a project without them refuses this field with a 400.
-         * @maxLength 64
-         */
-      category?: string;
       /**
          * Sender of the email your code rendered, as `security@example.com` or `Example <security@example.com>`, on a verified domain of the project. Without it, the email goes out from the project's default sender, or from its only verified sender when it has no default. A project with no verified sending domain can send from the PostHog test sender only when PostHog offers that sender to its organization, and then only to members of the organization. That sender ignores this field and says so in the response's `warnings`.
          * @maxLength 1024
@@ -125198,6 +125838,58 @@ export namespace Schemas {
          * @items.maxLength 200
          */
       keys: string[];
+    }
+
+    export interface SetPlaceIcon {
+      /**
+         * Id of a link inside the place. Leave out to change the icon of the place's tile on the rail.
+         * @maxLength 64
+         * @nullable
+         */
+      item_id?: string | null;
+      /** Icon key from the icon list. Leave out to reset: a link or link tile shows its page's own icon, and a place shows the star.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum | null;
     }
 
     /**
@@ -126974,6 +127666,11 @@ export namespace Schemas {
       implementation_repositories?: string[];
       /** Whether anomaly scoring runs while the Product analytics source (analytics / anomaly_investigation) is on. Scoring checks this project's active trends insights for anomalies and writes the results as $anomaly_score events, which are not billed. True by default. False stops new scores and keeps alert signals; events written before stay. Turning the source off stops scoring whatever this value is, and turning the source on again keeps this value. Turning it on does not enroll a project that anomaly_scoring_available reports as not covered. */
       anomaly_scoring_enabled?: boolean;
+      /**
+         * Days without activity after which PostHog closes an inbox report. 0 keeps inactive reports open. Accepted values: 0, 14. A report counts as active when a signal joined it, an agent or a person added to its work log, a person opened it, or one of its pull requests changed on GitHub. A closed report moves to the dismissed list with the reason `inactive`, and its open pull requests that PostHog opened are closed with a comment, except pull requests from work a person claimed. The report can be restored. A later signal about the same issue starts a new report. Reports written by a person are never closed this way. 14 by default for projects created on or after 2026-12-01, 0 by default for older projects.
+         * @minimum 0
+         */
+      auto_close_inactive_reports_after_days?: number;
       /** Whether the anomaly scoring rollout covers this project. PostHog decides which projects it covers. A covered project is scored only while its Product analytics source is on. */
       readonly anomaly_scoring_available: boolean;
       /**
@@ -127191,6 +127888,11 @@ export namespace Schemas {
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
       /**
+         * Instructions that the agent gets with every task started in this channel. Null when none are set.
+         * @nullable
+         */
+      task_instructions: string | null;
+      /**
          * First name of the person who last changed this channel's settings. Null when unknown.
          * @nullable
          */
@@ -127235,6 +127937,12 @@ export namespace Schemas {
        * * `ask` - Asks before answering
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
+      /**
+         * Instructions that the agent gets with every task started in this channel, such as where the code lives or how to format answers. They do not override the request or each person's own instructions. Null or blank removes them.
+         * @maxLength 2000
+         * @nullable
+         */
+      task_instructions?: string | null;
     }
 
     export interface SlackAppDefaultProject {
@@ -127610,10 +128318,10 @@ export namespace Schemas {
       /** Absolute URL to the research task detail page (carries `?ph_debug=true`). */
       task_view_url: string;
       /**
-         * Presigned S3 URL for the research run's JSONL log transcript (valid ~1 hour).
+         * Absolute URL to the run log API for the research run, which returns its JSONL log transcript. Null when the research run row is gone.
          * @nullable
          */
-      log_url: string | null;
+      log_entries_url: string | null;
     }
 
     /**
@@ -127727,11 +128435,8 @@ export namespace Schemas {
       mention_workflow_url: string | null;
       /** Absolute URL to the task detail page focused on this run. */
       task_view_url: string;
-      /**
-         * Presigned S3 URL for the run's full JSONL log transcript (valid ~1 hour).
-         * @nullable
-         */
-      log_url: string | null;
+      /** Absolute URL to the run log API for this run. It returns the run's JSONL log transcript, preceded by the logs of any runs it resumed from. */
+      log_entries_url: string;
       /** The discovery-agent sandbox that picked this run's repo, when the mention was ambiguous. */
       repo_research: SlackThreadContextRepoResearch | null;
       /** Absolute URL to the TaskRun row in Django admin (includes a log download action). */
@@ -128253,6 +128958,8 @@ export namespace Schemas {
       passing: SourceFilterPreviewRecord[];
       /** The newest records that the filter excludes, at most 10. */
       excluded: SourceFilterPreviewRecord[];
+      /** Synced warehouse tables of the source that the preview did not read. The preview reads at most 20 tables, the most recently synced first, so the counts and records leave out the rest. 0 when it read every table, and 0 unless `status` is `ok`. */
+      skipped_table_count: number;
     }
 
     export interface SourceFilterValidateResponse {
@@ -138265,7 +138972,7 @@ export namespace Schemas {
     }
 
     export interface WorkflowHealthBucket {
-      /** Bucket start, aligned to the item's granularity (top of hour, midnight, or Monday). */
+      /** Bucket start as a UTC timestamp, aligned to the item's granularity in the project's timezone (top of hour, midnight, or Monday). */
       bucket_start: string;
       /** Runs started in this bucket. */
       run_count: number;
@@ -149005,7 +149712,7 @@ export namespace Schemas {
      */
     offset?: number;
     /**
-     * Find metrics for a measure instead of reading the whole catalog. Send the user's words, the likely metric name, and the spelled-out form of an acronym, separated by commas, such as 'mrr, monthly recurring revenue'. Results come best match first, 20 by default, and match_reason says why each one matched. Words match by stem in the name, display name, description, and definition. Synonyms do not match unless the metric's text contains them.
+     * Word search, plus semantic search when the organization approved AI data processing. Send up to 5 key terms for the metric, separated by commas: its likely name, a synonym, and any acronym with its spelled-out form, such as 'mrr, monthly recurring revenue, subscription revenue'. Results come best match first, 20 by default, and match_reason says why each one matched.
      */
     search?: string;
     /**
@@ -150136,11 +150843,11 @@ export namespace Schemas {
      */
     author: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150163,11 +150870,11 @@ export namespace Schemas {
      */
     author: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150320,11 +151027,11 @@ export namespace Schemas {
      */
     author: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150347,11 +151054,11 @@ export namespace Schemas {
      */
     author?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150370,22 +151077,22 @@ export namespace Schemas {
 
     export type EngineeringAnalyticsDepotCiUsageParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     };
 
     export type EngineeringAnalyticsDoraParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150429,7 +151136,7 @@ export namespace Schemas {
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150476,11 +151183,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150549,11 +151256,11 @@ export namespace Schemas {
 
     export type EngineeringAnalyticsLlmSpendCoverageParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150572,11 +151279,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h.
+     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150655,11 +151362,11 @@ export namespace Schemas {
      */
     author?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150686,7 +151393,7 @@ export namespace Schemas {
      */
     author?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
@@ -150737,11 +151444,11 @@ export namespace Schemas {
 
     export type EngineeringAnalyticsRepoOverviewParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150764,11 +151471,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150802,11 +151509,11 @@ export namespace Schemas {
 
     export type EngineeringAnalyticsRevertOutcomesParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150852,7 +151559,7 @@ export namespace Schemas {
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150879,7 +151586,7 @@ export namespace Schemas {
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150910,7 +151617,7 @@ export namespace Schemas {
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150944,11 +151651,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h.
+     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151043,11 +151750,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151084,11 +151791,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151125,11 +151832,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -160107,6 +160814,14 @@ export namespace Schemas {
      */
     before?: number;
     /**
+     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log and to every slice.
+     *
+     * * `chain` - chain
+     * * `run` - run
+     * @minLength 1
+     */
+    scope?: TasksRunsLogsRetrieveScope;
+    /**
      * With tail_bytes, return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. When those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start.
      * @minimum 0
      */
@@ -160125,6 +160840,14 @@ export namespace Schemas {
      */
     view?: TasksRunsLogsRetrieveView;
     };
+
+    export type TasksRunsLogsRetrieveScope = typeof TasksRunsLogsRetrieveScope[keyof typeof TasksRunsLogsRetrieveScope];
+
+
+    export const TasksRunsLogsRetrieveScope = {
+      Chain: 'chain',
+      Run: 'run',
+    } as const;
 
     export type TasksRunsLogsRetrieveView = typeof TasksRunsLogsRetrieveView[keyof typeof TasksRunsLogsRetrieveView];
 

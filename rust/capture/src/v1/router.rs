@@ -8,7 +8,7 @@
 //!   -> concurrency limit -> body-size backstop -> routes
 
 use axum::extract::DefaultBodyLimit;
-use axum::http::Method;
+use axum::http::{header, Method};
 use axum::Router;
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::cors::{AllowHeaders, AllowOrigin, CorsLayer};
@@ -39,7 +39,11 @@ pub fn router(cfg: RouterConfig) -> Router<State> {
         .allow_methods([Method::POST, Method::OPTIONS])
         .allow_headers(AllowHeaders::mirror_request())
         .allow_credentials(true)
-        .allow_origin(AllowOrigin::mirror_request());
+        .allow_origin(AllowOrigin::mirror_request())
+        // Browser clients read `Retry-After` to wait before a resend, and CORS
+        // hides every response header not listed here. With credentials allowed,
+        // tower-http panics on a `*` list, so name each header.
+        .expose_headers([header::RETRY_AFTER]);
 
     let mut routes = Router::new();
     if cfg.serves_analytics {
@@ -180,6 +184,12 @@ mod tests {
                 .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
                 .and_then(|v| v.to_str().ok()),
             Some("https://example.com")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+                .and_then(|v| v.to_str().ok()),
+            Some("retry-after")
         );
     }
 }

@@ -643,8 +643,8 @@ jobs:
     # step — 35% of the 144 runs that consider it.
     # Building them here instead lets the required check drop that step entirely, while this job
     # runs beside it on its own runner.
-    # The trade is one GitHub-hosted runner per frontend pull request, which this public repository
-    # does not bill for; on a cache hit this job is a restore and an upload that install nothing.
+    # The trade is one more runner per frontend pull request; when the base commit's master run
+    # left its reports, this job is a download and an upload that install nothing.
     frontend-base-reports:
         name: Frontend base reports
         needs: [changes]
@@ -656,7 +656,7 @@ jobs:
             needs.changes.outputs.frontend_code == 'true' &&
             github.event_name == 'pull_request' &&
             !startsWith(github.head_ref, 'trunk-merge/')
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && vars.FRONTEND_CHECKS_RUNNER || 'ubuntu-24.04' }}
         timeout-minutes: 15
         steps:
             # The base tree itself, not the pull request's merge ref: the five reports must
@@ -665,30 +665,49 @@ jobs:
               with:
                   ref: ${{ github.event.pull_request.base.sha }}
 
-            # A master push caches its own reports, so most pull requests find their base already
-            # built, and the hit path costs one restore and one upload with no toolchain at all.
-            # A cache outage must never matter here: on any failure `cache-hit` stays unset, which
-            # sends this job down the build path.
-            - name: Restore base branch reports
-              id: base-reports
+            # A master push uploads its own reports as an artifact, so most pull requests find
+            # their base already built, and the hit path costs one download and one upload with no
+            # toolchain at all.
+            # The reports come from that run's artifact and never from a cache: a Depot runner's
+            # cache is repository-wide with no branch isolation, so any same-repository pull
+            # request job could write the entry this job would read as the baseline. Only the
+            # master push run itself can upload an artifact into that run.
+            # A lookup or download failure must never matter here: the download step then does not
+            # succeed, which sends this job down the build path.
+            - name: Find the master run for the base commit
+              id: master-run
               continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+              run: |
+                  run_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci-frontend.yml/runs?head_sha=${BASE_SHA}&per_page=100" \
+                      --jq '[.workflow_runs[] | select(.event == "push" and .head_branch == "master" and .head_repository.full_name == "PostHog/posthog")] | first | .id // empty')
+                  echo "id=${run_id}" >> "$GITHUB_OUTPUT"
+
+            - name: Download base branch reports
+              id: base-reports
+              if: steps.master-run.outputs.id != ''
+              continue-on-error: true
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
               with:
+                  name: frontend-master-reports
                   path: .base-reports
-                  key: frontend-base-reports-${{ github.event.pull_request.base.sha }}
+                  run-id: ${{ steps.master-run.outputs.id }}
+                  github-token: ${{ github.token }}
 
             - name: Install pnpm
-              if: steps.base-reports.outputs.cache-hit != 'true'
+              if: steps.base-reports.outcome != 'success'
               uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6.0.8
 
             - name: Fix node-gyp permissions
-              if: steps.base-reports.outputs.cache-hit != 'true'
+              if: steps.base-reports.outcome != 'success'
               run: find ~/setup-pnpm -name gyp_main.py -exec chmod +x {} +
 
             - name: Mint setup-action GitHub token
               id: setup-gh-token
               if: >-
-                  steps.base-reports.outputs.cache-hit != 'true' &&
+                  steps.base-reports.outcome != 'success' &&
                   github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
               uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
@@ -698,7 +717,7 @@ jobs:
                   skip-token-revoke: true
 
             - name: Set up Node.js
-              if: steps.base-reports.outputs.cache-hit != 'true'
+              if: steps.base-reports.outcome != 'success'
               uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
               with:
                   node-version-file: .nvmrc
@@ -706,11 +725,11 @@ jobs:
 
             - name: Get pnpm store path
               id: pnpm-store
-              if: steps.base-reports.outputs.cache-hit != 'true'
+              if: steps.base-reports.outcome != 'success'
               run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
 
             - name: Restore pnpm cache
-              if: steps.base-reports.outputs.cache-hit != 'true'
+              if: steps.base-reports.outcome != 'success'
               uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
@@ -718,15 +737,15 @@ jobs:
                   restore-keys: pnpm-${{ runner.os }}-
 
             - name: Install package.json dependencies with pnpm
-              if: steps.base-reports.outputs.cache-hit != 'true'
+              if: steps.base-reports.outcome != 'success'
               run: pnpm --filter=@posthog/playwright... install --frozen-lockfile
 
             - name: Prepare frontend
-              if: steps.base-reports.outputs.cache-hit != 'true'
+              if: steps.base-reports.outcome != 'success'
               run: bin/turbo --filter=@posthog/frontend prepare
 
             - name: Build products
-              if: steps.base-reports.outputs.cache-hit != 'true'
+              if: steps.base-reports.outcome != 'success'
               run: pnpm --filter=@posthog/frontend build:products
 
             # Vendored replacement for preactjs/compressed-size-action: build the base tree so the
@@ -738,7 +757,7 @@ jobs:
             - name: Build base branch for size comparison
               id: base-reports-build
               continue-on-error: true
-              if: steps.base-reports.outputs.cache-hit != 'true'
+              if: steps.base-reports.outcome != 'success'
               run: |
                   pnpm --filter=@posthog/frontend build:with-report
                   mkdir -p .base-reports
@@ -753,7 +772,7 @@ jobs:
 
             # `if-no-files-found: ignore` and always(): a base build that failed still has to hand
             # over the files it did write, and the consumer degrades per file.
-            # `include-hidden-files` is required because the cache-restored report directory is
+            # `include-hidden-files` is required because the downloaded report directory is
             # `.base-reports`, and upload-artifact silently skips dot-prefixed paths without it.
             - name: Upload base branch reports
               if: always()
@@ -881,11 +900,10 @@ jobs:
                   if-no-files-found: ignore
                   retention-days: 1
 
-            # Only a default-branch write is readable from every PR's ref, so the cache is
-            # filled by master pushes rather than by whichever PR happens to miss first.
             # A master push builds master itself, which produces exactly the base reports a
-            # PR based on that commit wants.
-            - name: Stage master branch reports for the cache
+            # PR based on that commit wants. `frontend-base-reports` finds this run by its head
+            # sha and downloads the artifact.
+            - name: Stage master branch reports
               id: stage-master
               if: >-
                   github.event_name == 'push' &&
@@ -905,17 +923,19 @@ jobs:
                   du -sb frontend/dist | cut -f1 > .base-reports/dist-size-base.txt
                   echo "complete=true" >> "$GITHUB_OUTPUT"
 
-            - name: Save master branch reports
+            - name: Upload master branch reports
               continue-on-error: true
               if: >-
                   github.event_name == 'push' &&
                   github.ref == 'refs/heads/master' &&
                   github.repository == 'PostHog/posthog' &&
                   steps.stage-master.outputs.complete == 'true'
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
-                  path: .base-reports
-                  key: frontend-base-reports-${{ github.sha }}
+                  name: frontend-master-reports
+                  path: .base-reports/
+                  include-hidden-files: true
+                  retention-days: 7
 
             - name: Check eager graph budgets and forbidden imports
               if: always() && github.event_name == 'pull_request'
