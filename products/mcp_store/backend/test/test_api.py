@@ -52,7 +52,7 @@ from products.mcp_store.backend.models import (
     MCPToolPolicy,
     TeamMCPGatewayConfig,
 )
-from products.mcp_store.backend.oauth import DcrClientRegistration, DCRRegistrationRejectedError
+from products.mcp_store.backend.oauth import DcrClientRegistration, DCRRegistrationRejectedError, OAuthAuthorizeURLError
 from products.mcp_store.backend.presentation.agent_views import GatewayAgentAuthentication
 from products.mcp_store.backend.presentation.gateway_views import (
     MAX_TOOL_POLICIES_PER_REQUEST,
@@ -4519,6 +4519,24 @@ class TestBuildAuthorizeUrlFromMetadata(SimpleTestCase):
         params = parse_qs(urlsplit(authorize_url).query)
         assert params["tenant"] == ["a", "b"]
         assert params["state"] == ["test-state"]
+
+    @parameterized.expand(
+        [
+            ("backslash_authority", "https://auth.example.com\\@attacker.example.net/authorize"),
+            ("encoded_authority_terminator", "https://auth.example.com%2F@attacker.example.net/authorize"),
+            ("userinfo", "https://user:pass@auth.example.com/authorize"),
+        ]
+    )
+    def test_rejects_ambiguous_or_credentialed_authorization_endpoint(self, _name: str, endpoint: str) -> None:
+        view = MCPServerInstallationViewSet()
+        with self.assertRaises(OAuthAuthorizeURLError):
+            view._build_authorize_url_from_metadata(
+                metadata={"authorization_endpoint": endpoint},
+                client_id="test-client",
+                redirect_uri="https://us.posthog.com/api/mcp_store/oauth_redirect/",
+                state_token="test-state",
+                code_challenge="test-challenge",
+            )
 
 
 class TestMCPAuthorizePosthogCodeResponse(APIBaseTest):

@@ -46,6 +46,7 @@ from posthog.rate_limit import (
     MCPProxyBurstThrottle,
     MCPProxySustainedThrottle,
 )
+from posthog.security.url_validation import has_ambiguous_authority
 
 from products.cdp.backend.presentation.icons import CDPIconsService
 
@@ -1077,6 +1078,8 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             raise OAuthAuthorizeURLError("Authorization endpoint missing from metadata")
         if not _is_https(auth_endpoint):
             raise OAuthAuthorizeURLError("Authorization endpoint must use HTTPS")
+        if has_ambiguous_authority(auth_endpoint) or urlsplit(auth_endpoint).username is not None:
+            raise OAuthAuthorizeURLError("Authorization endpoint has an invalid host")
 
         # Some authorization servers (e.g. Railway) advertise authorization_endpoint
         # with an existing query string. Appending another "?" would bury params like
