@@ -9,6 +9,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import type { TeamType } from '~/types'
 
+import welcomeTemplate from '../../backend/templates/welcome_email_sequence_template.json'
 import { HogFlow, HogFlowAction } from './hogflows/types'
 import { EXIT_NODE_ID, NEW_WORKFLOW, TRIGGER_NODE_ID, workflowLogic } from './workflowLogic'
 
@@ -177,6 +178,35 @@ describe('workflowLogic first-run email sender', () => {
             html: '<p>Hello</p>',
         })
         expect(events.filter(({ event }) => event.startsWith('workflows sandbox'))).toEqual(expectedEvents)
+    })
+
+    it('saves a bundled template moved to the PostHog test sender with its Liquid templating', async () => {
+        const created: Partial<HogFlow>[] = []
+        useSenderMocks([], sandboxStatus(), 200, welcomeTemplate as unknown as HogFlow)
+        useMocks({
+            post: {
+                '/api/projects/:team_id/hog_flows/': async ({ request }) => {
+                    const body = (await request.json()) as Partial<HogFlow>
+                    created.push(body)
+                    return [201, { ...body, id: 'flow-1' }]
+                },
+            },
+        })
+        initKeaTests()
+        const logic = workflowLogic({ id: 'new', templateId: welcomeTemplate.id })
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+
+        logic.actions.saveWorkflow(logic.values.workflow)
+        await expectLogic(logic).toFinishAllListeners()
+
+        const emailSteps = (created[0]?.actions ?? []).filter(
+            (action) => !['trigger', 'delay', 'exit'].includes(action.type)
+        )
+        expect(emailSteps.map((action) => [action.type, (action.config as any).inputs.email.templating])).toEqual([
+            ['email_sandbox', 'liquid'],
+            ['email_sandbox', 'liquid'],
+        ])
     })
 
     it('sets up the PostHog test sender in the selected environment rather than its project', async () => {
