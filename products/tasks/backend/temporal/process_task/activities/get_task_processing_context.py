@@ -59,6 +59,7 @@ from products.tasks.backend.logic.services.agent_egress_enrollment import (
     AgentEgressEnrollmentConfig,
     AgentEgressScoutCohort,
 )
+from products.tasks.backend.logic.services.agent_egress_git import git_read_repositories, validate_git_read_repositories
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
 from products.tasks.backend.logic.services.agent_instructions import (
     agent_instructions_state_update,
@@ -929,6 +930,8 @@ def _resolve_sandbox_backend(
     requested_template = (state or {}).get("sandbox_template")
     if requested_template not in (None, SandboxTemplate.DEFAULT_BASE.value):
         return "modal"
+    if (state or {}).get("wizard_config") is not None:
+        return "modal"
     if has_user_custom_image or task_runtime == Task.Runtime.PI:
         return "modal"
 
@@ -1012,7 +1015,7 @@ def _agent_egress_enrollment_config(
             _flag_payload(flags, AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG),
             team_id=context.team_id,
             skill_name=(context.state or {}).get("ai_agent_name"),
-            repository=context.repositories[0],
+            repositories=git_read_repositories(context.state or {}, context.repository),
         )
     ):
         return None
@@ -1022,12 +1025,18 @@ def _agent_egress_enrollment_config(
 def _agent_egress_git_enabled(
     context: TaskProcessingContext, enrollment: AgentEgressEnrollmentConfig | None, *, resumed: bool
 ) -> bool:
+    try:
+        repositories = git_read_repositories(context.state or {}, context.repository)
+        checkouts = (context.state or {}).get("repositories", [context.repository] if context.repository else [])
+        checkouts = validate_git_read_repositories(checkouts) if checkouts != [] else ()
+    except ValueError:
+        return False
     return bool(
         enrollment is not None
         and enrollment.route_git_reads
         and context.github_read_access
-        and len(context.repositories) == 1
-        and not is_public_sandbox_repo(context.repositories[0])
+        and {repository.lower() for repository in checkouts} <= {repository.lower() for repository in repositories}
+        and all(not is_public_sandbox_repo(repository) for repository in repositories)
         and not context.has_gitlab_credentials
         and context.mode != "interactive"
         and not context.custom_image_name
@@ -1160,6 +1169,14 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
                     )
             if profile is not None and sandbox_environment.internal:
                 allowed_domains = _profile_allowed_domains(profile.network)
+            elif profile is not None and NetworkAccess.FULL not in profile.network.levels:
+                raise TaskInvalidStateError(
+                    f"Task profile {profile.key} does not accept sandbox environment {sandbox_environment_id}",
+                    {"sandbox_environment_id": sandbox_environment_id, "profile": profile.key},
+                    cause=RuntimeError(
+                        f"Task profile {profile.key} limits network access, so its runs cannot use a picked environment"
+                    ),
+                )
             elif sandbox_environment.network_access_level == SandboxEnvironment.NetworkAccessLevel.FULL:
                 allowed_domains = None
             else:
@@ -1245,7 +1262,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     try:
         with StepTimer("agent_instructions"):
             instruction_updates, state_remove_keys = agent_instructions_state_update(
-                task, actor_user, ai_stage=state.get("ai_stage")
+                task, actor_user, ai_stage=state.get("ai_stage"), run_state=state
             )
         state_updates.update(instruction_updates)
     except Exception as e:

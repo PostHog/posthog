@@ -21,31 +21,33 @@ import type {
     TracePreviewApi,
 } from '../../generated/api.schemas'
 import {
-    CLOSED_TRACE_DRAWER,
-    DetailLoad,
     DiagnosticsDrawerParams,
     EntityRequest,
     EntitySeed,
-    RECENT_TRACES_LIMIT,
     ReadFor,
-    createPreviewReader,
-    detailLoadOf,
     drawerReadParams,
     entityKeyParam,
-    isReportedFailure,
-    latest,
-    readLoadOf,
     recentTracesLoadOf,
-    replaceableRead,
     rowWithKey,
-    scopedTracesHref,
     shownItem,
-    traceRowOf,
     valueFor,
 } from '../diagnostics/diagnosticsDrawerReads'
 import { diagnosticsTracking } from '../diagnostics/diagnosticsTracking'
 import { ListFilters, listFiltersLogic } from '../lists/listFiltersLogic'
 import { CellLoads, TraceCellLoad, withFailed, withLoaded, withRequested } from '../shared/cellLoads'
+import {
+    CLOSED_TRACE_DRAWER,
+    DetailLoad,
+    RECENT_TRACES_LIMIT,
+    createPreviewReader,
+    detailLoadOf,
+    isReportedFailure,
+    latest,
+    readLoadOf,
+    replaceableRead,
+    scopedTracesHref,
+    traceRowOf,
+} from '../shared/drawerReads'
 import { createPageCellReader } from '../shared/pageCellReader'
 import { rangeTooLongDetail } from '../shared/rangeTooLong'
 import { noEntries, toLoadFailure } from '../shared/readOrFailure'

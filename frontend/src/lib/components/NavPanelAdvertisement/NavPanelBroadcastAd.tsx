@@ -1,9 +1,14 @@
 import { BindLogic, useValues } from 'kea'
 import { useEffect } from 'react'
 
-import { captureBroadcastEvent } from './navPanelAdEvents'
+import { LemonButton } from 'lib/lemon-ui/LemonButton'
+import { isExternalLink } from 'lib/utils/url'
+
+import { LazyBroadcastHtml } from './LazyBroadcastHtml'
+import { broadcastCtaClickHandlers, captureBroadcastEvent } from './navPanelAdEvents'
 import { AdvertisementCard, BroadcastPayload, NavPanelPlacement, broadcastDismissKey } from './navPanelAdShared'
 import { navPanelAdvertisementLogic } from './NavPanelAdvertisementLogic'
+import { findProductPushDisplay } from './navPanelProductPushDisplay'
 
 export function NavPanelBroadcastAd({
     broadcast,
@@ -29,10 +34,30 @@ export function NavPanelBroadcastAd({
     return (
         <BindLogic logic={navPanelAdvertisementLogic} props={logicProps}>
             <AdvertisementCard
-                emoji={broadcast.emoji}
-                emojiLabel={broadcast.emojiLabel}
                 title={broadcast.title}
-                text={broadcast.text}
+                hero={findProductPushDisplay(broadcast.productKey)}
+                text={
+                    <div className="flex flex-col gap-2">
+                        {broadcast.html ? <LazyBroadcastHtml html={broadcast.html} /> : <div>{broadcast.text}</div>}
+                        {broadcast.ctas?.length ? (
+                            <div className="flex flex-wrap gap-1 pb-0.5">
+                                {broadcast.ctas.map((cta, index) => (
+                                    <LemonButton
+                                        key={index}
+                                        type={index === 0 ? 'primary' : 'secondary'}
+                                        size="xsmall"
+                                        to={cta.href}
+                                        targetBlank={isExternalLink(cta.href)}
+                                        {...broadcastCtaClickHandlers(broadcast, cta, index, placement)}
+                                        data-attr="nav-panel-broadcast-cta"
+                                    >
+                                        {cta.text}
+                                    </LemonButton>
+                                ))}
+                            </div>
+                        ) : null}
+                    </div>
+                }
                 onClose={() => captureBroadcastEvent('dismissed', broadcast, placement)}
             />
         </BindLogic>

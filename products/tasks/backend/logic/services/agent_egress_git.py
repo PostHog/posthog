@@ -1,4 +1,5 @@
 import re
+from collections.abc import Mapping
 from datetime import timedelta
 from uuid import UUID, uuid4
 
@@ -9,6 +10,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, Val
 
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
 from products.tasks.backend.models import AgentEgressRegistration, TaskRun
+
+MAX_GIT_READ_REPOSITORIES = 10
 
 
 class GitReadCredential(BaseModel):
@@ -53,10 +56,27 @@ class GitGrantUnavailable(RuntimeError):
     pass
 
 
+def validate_git_read_repositories(value: object) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)) or not 1 <= len(value) <= MAX_GIT_READ_REPOSITORIES:
+        raise ValueError("Invalid Git repository set")
+    if not all(isinstance(repository, str) for repository in value):
+        raise ValueError("Invalid Git repository set")
+    normalized = [GitReadCredential.validate_repository(repository.lower()) for repository in value]
+    if len(set(normalized)) != len(normalized):
+        raise ValueError("Duplicate Git repository")
+    return tuple(sorted(value, key=str.lower))
+
+
+def git_read_repositories(state: Mapping[str, object], repository: str | None) -> tuple[str, ...]:
+    return validate_git_read_repositories(
+        state.get("github_access_repositories", state.get("repositories", [repository] if repository else []))
+    )
+
+
 class GitReadGrant(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    credentials: tuple[GitReadCredential, ...] = Field(min_length=1, max_length=10, repr=False)
+    credentials: tuple[GitReadCredential, ...] = Field(min_length=1, max_length=MAX_GIT_READ_REPOSITORIES, repr=False)
 
     @field_validator("credentials")
     @classmethod

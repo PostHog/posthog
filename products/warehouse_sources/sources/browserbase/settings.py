@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from typing import Literal
 
 from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField
 
@@ -9,6 +10,9 @@ CURSOR_PARAM = "cursor"
 
 # Largest `limit` those endpoints accept, so a sync makes as few round trips as it can.
 MAX_PAGE_SIZE = 1000
+
+# The functions and downloads endpoints page with `offset`/`limit` and cap `limit` at 100.
+OFFSET_PAGE_SIZE = 100
 
 
 @dataclass(frozen=True)
@@ -23,16 +27,18 @@ class BrowserbaseEndpointConfig:
     # endpoints do accept `startAt`/`endAt`, but both filter on *creation* time while the rows
     # keep changing after creation — a run walks PENDING to RUNNING to COMPLETED, and an agent's
     # prompt can be edited — so a creation-time cursor would freeze every row at the state it
-    # had when it was first seen. Full refresh is the honest strategy.
+    # had when it was first seen. The downloads filter (`createdAfter`) applies per session, so a
+    # run still makes one request per session; it would save no requests. Full refresh is the
+    # honest strategy.
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
     should_sync_default: bool = True
     # jsonpath to the row list, for the endpoints that wrap rows in an envelope. None where the
     # whole response body is the rows.
     data_selector: str | None = None
-    # True for the endpoints that take `cursor`/`limit`. The rest return the whole collection in
-    # one response and accept no paging params.
-    paginated: bool = False
+    # "cursor" for the endpoints that take `cursor`/`limit`, "offset" for the ones that take
+    # `offset`/`limit`. None for the rest, which return the whole collection in one response.
+    pagination: Literal["cursor", "offset"] | None = None
     # `/projects/{id}/usage` answers with a single object rather than a row list, so the
     # fail-loud list-shape check does not apply to it.
     returns_object: bool = False
@@ -62,7 +68,7 @@ BROWSERBASE_ENDPOINTS: dict[str, BrowserbaseEndpointConfig] = {
         partition_key="createdAt",
         primary_keys=["agentId"],
         data_selector="data",
-        paginated=True,
+        pagination="cursor",
     ),
     "agent_runs": BrowserbaseEndpointConfig(
         name="agent_runs",
@@ -70,7 +76,7 @@ BROWSERBASE_ENDPOINTS: dict[str, BrowserbaseEndpointConfig] = {
         partition_key="createdAt",
         primary_keys=["runId"],
         data_selector="data",
-        paginated=True,
+        pagination="cursor",
     ),
     "project_usage": BrowserbaseEndpointConfig(
         name="project_usage",
@@ -106,6 +112,87 @@ BROWSERBASE_ENDPOINTS: dict[str, BrowserbaseEndpointConfig] = {
             # name keeps the primary key intact even for a row that omits it.
             include_from_parent=["id"],
             parent_field_renames={"id": "sessionId"},
+        ),
+    ),
+    "agent_run_messages": BrowserbaseEndpointConfig(
+        name="agent_run_messages",
+        path="/agents/runs/{run_id}/messages",
+        partition_key="createdAt",
+        # Message ids are only documented as a paging position within a run, so the run is part
+        # of the key.
+        primary_keys=["runId", "id"],
+        data_selector="data",
+        # One request per run, and tool results can carry whole files inline. Too heavy to turn on
+        # for everyone.
+        should_sync_default=False,
+        fanout=DependentEndpointConfig(
+            parent_name="agent_runs",
+            resolve_param="run_id",
+            resolve_field="runId",
+            include_from_parent=["runId"],
+            parent_field_renames={"runId": "runId"},
+            parent_params={"limit": MAX_PAGE_SIZE},
+            # `all` returns every message of the run in one response. The `since` cursor it
+            # replaces never turns null at the end, so it cannot end a page walk.
+            child_params={"all": "true"},
+        ),
+    ),
+    "functions": BrowserbaseEndpointConfig(
+        name="functions",
+        path="/functions",
+        partition_key="createdAt",
+        primary_keys=["id"],
+        data_selector="data",
+        pagination="offset",
+    ),
+    "function_invocations": BrowserbaseEndpointConfig(
+        name="function_invocations",
+        path="/functions/versions/{version_id}/invocations",
+        partition_key="createdAt",
+        primary_keys=["id"],
+        data_selector="results",
+        pagination="offset",
+        fanout=DependentEndpointConfig(
+            parent_name="function_versions",
+            resolve_param="version_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "versionId"},
+        ),
+    ),
+    "downloads": BrowserbaseEndpointConfig(
+        name="downloads",
+        # `sessionId` is a required query filter, so the session list drives the requests.
+        path="/downloads?sessionId={session_id}",
+        partition_key="createdAt",
+        primary_keys=["sessionId", "id"],
+        data_selector="downloads",
+        pagination="offset",
+        # One request per session, over a session list the API returns unpaginated.
+        should_sync_default=False,
+        fanout=DependentEndpointConfig(
+            parent_name="sessions",
+            resolve_param="session_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "sessionId"},
+        ),
+    ),
+}
+
+# Fan-out parents that are not tables of their own. Invocations can only be listed per function
+# version, and versions only per function.
+INTERMEDIATE_ENDPOINTS: dict[str, BrowserbaseEndpointConfig] = {
+    "function_versions": BrowserbaseEndpointConfig(
+        name="function_versions",
+        path="/functions/{function_id}/versions",
+        data_selector="results",
+        pagination="offset",
+        fanout=DependentEndpointConfig(
+            parent_name="functions",
+            resolve_param="function_id",
+            resolve_field="id",
+            include_from_parent=[],
         ),
     ),
 }

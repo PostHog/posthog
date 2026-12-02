@@ -11,7 +11,8 @@ import { HOGQL_GUIDE_ID, HOGQL_TABLES_GUIDE_ID } from '@/lib/instructions-format
 import { parseRequestProperties } from '@/lib/request-properties'
 import EXECUTE_SQL_REFERENCE from '@/templates/execute-sql-reference.md'
 import CATALOG_TRUST_DISCOVERY from '@/templates/sections/catalog-trust-discovery.md'
-import METRIC_DISCOVERY from '@/templates/sections/metric-discovery.md'
+
+import METRIC_DISCOVERY from 'products/data_catalog/mcp/instructions/metric-discovery.md'
 
 import { makeToolExecutorState } from '../shared/test-utils'
 

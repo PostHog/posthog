@@ -75,10 +75,9 @@ function scanErrorMessage(error: unknown, polling: boolean): string {
 }
 
 function sessionAnswer(session: ObservationRequestSessionApi): SessionAnswer | null {
-    const output = session.scanner_result?.model_output as Record<string, unknown> | null | undefined
-    const verdict = output?.verdict
-    return verdict === 'yes' || verdict === 'no' || verdict === 'inconclusive'
-        ? { sessionId: session.session_id, verdict, reasoning: String(output?.reasoning ?? '') }
+    const output = session.scanner_result?.model_output
+    return output && 'verdict' in output
+        ? { sessionId: session.session_id, verdict: output.verdict, reasoning: output.reasoning }
         : null
 }
 

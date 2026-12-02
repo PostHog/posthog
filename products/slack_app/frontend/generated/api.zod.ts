@@ -27,12 +27,14 @@ export const SlackAppSettingsChannelsUpdateBody = /* @__PURE__ */ zod.object({
     untagged_question_mode: zod
         .union([
             zod
-                .enum(['ask', 'never'])
-                .describe('\* `ask` - Asks before answering\n\* `never` - Only answers @-mentions'),
+                .enum(['auto', 'ask', 'never'])
+                .describe(
+                    '\* `auto` - Answers automatically\n\* `ask` - Asks before answering\n\* `never` - Only answers @-mentions'
+                ),
             zod.null(),
         ])
         .describe(
-            "What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.\n\n\* `ask` - Asks before answering\n\* `never` - Only answers @-mentions"
+            "What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.\n\n\* `auto` - Answers automatically\n\* `ask` - Asks before answering\n\* `never` - Only answers @-mentions"
         ),
 })
 

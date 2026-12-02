@@ -89,6 +89,31 @@ def get_event_metadata_summaries(
     )
 
 
+def get_definition_metadata(
+    kind: contracts.DefinitionKind, definition_ids: Sequence[UUID | str], *, using: str | None = None
+) -> dict[str, contracts.DefinitionMetadata]:
+    """The metadata of each of these definitions that people edited, by definition id."""
+    return definition_metadata.get_definition_metadata(kind, definition_ids, using=using)
+
+
+def update_definition_metadata(
+    kind: contracts.DefinitionKind,
+    definition_ids: Sequence[UUID | str],
+    change: Callable[[contracts.DefinitionMetadata], contracts.DefinitionMetadataChange | None],
+    *,
+    updated_by_id: int | None,
+    update_definitions: bool = False,
+) -> list[contracts.DefinitionMetadataWrite]:
+    """Write the metadata of these definitions in one transaction, and return each row written, before and after.
+
+    `change` gets each definition's current metadata, with its rows locked, and returns what to write or
+    None. Pass `update_definitions` when a change also sets fields of the definition row.
+    """
+    return definition_metadata.update_definition_metadata(
+        kind, definition_ids, change, updated_by_id=updated_by_id, update_definitions=update_definitions
+    )
+
+
 def copy_definition_metadata(kind: contracts.DefinitionKind, definition_ids: Sequence[UUID | str]) -> int:
     return definition_metadata.copy_definition_metadata(kind, definition_ids)
 

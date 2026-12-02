@@ -1,4 +1,4 @@
-import { Command as Commander, CommanderError, Option } from 'commander'
+import { Argument, Command as Commander, CommanderError, Option } from 'commander'
 import { win32 } from 'node:path'
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util'
 import { z } from 'zod'
@@ -10,6 +10,8 @@ import { resolveMode, type Mode, type OutputFormat } from '@/core/agent'
 import { inCIWithoutAPerson } from '@/core/approval'
 import {
     argumentSyntax,
+    findChild,
+    isListed,
     longFlag,
     optionFlags,
     parseOption,
@@ -18,6 +20,7 @@ import {
     type Group,
     type OptionSpec,
 } from '@/core/command'
+import { complete, COMPLETE_ARG, formatCompletions } from '@/core/completion'
 import { findConfig, loadConfig } from '@/core/config'
 import { Context } from '@/core/context'
 import {
@@ -197,7 +200,6 @@ interface RunState {
     debug?: boolean
     options?: string[]
     command?: string
-    properties?: Record<string, unknown>
 }
 
 // commander reads `--no-fail` as turning off an option named `fail`, so `noFail` is set from it.
@@ -229,7 +231,8 @@ function createProgram(runtime: Runtime, mode: Mode, state: RunState, telemetry:
     function addRunnable(command: Commander, node: Command, path: string): void {
         const argEntries = Object.entries(node.args ?? {})
         for (const [name, spec] of argEntries) {
-            command.argument(argumentSyntax(name, spec), spec.description)
+            const argument = new Argument(argumentSyntax(name, spec), spec.description)
+            command.addArgument(spec.choices ? argument.choices(spec.choices) : argument)
         }
         for (const [name, spec] of Object.entries(node.options ?? {})) {
             command.addOption(toOption(name, spec))
@@ -308,16 +311,15 @@ function createProgram(runtime: Runtime, mode: Mode, state: RunState, telemetry:
                 out.json(globals.raw && node.raw ? node.raw(result) : result)
             }
             state.exitCode = node.exitCode?.(result) ?? EXIT_SUCCESS
-            state.properties = {
+            telemetry.describeRun({
                 dry_run: options.dryRun === true,
                 ...node.telemetry?.({ result, args, options } as never),
-            }
+            })
         })
     }
 
     function addNode(parent: Commander, name: string, node: Command | Group, prefix = ''): void {
-        const hidden = node.kind === 'command' && node.hidden === true
-        const command = parent.command(name, { hidden }).description(node.description)
+        const command = parent.command(name, { hidden: !isListed(node) }).description(node.description)
         const path = prefix ? `${prefix} ${name}` : name
         switch (node.kind) {
             case 'group':
@@ -421,14 +423,12 @@ function resolveRoute(tokens: Token[]): ResolvedRoute {
         if (token.kind !== 'positional') {
             continue
         }
-        const entry = Object.entries(tree).find(
-            ([name, node]) => name === token.value || (node.kind === 'group' && node.aliases?.includes(token.value))
-        )
-        if (!entry) {
+        const node = findChild(tree, token.value)
+        if (!node) {
             break
         }
 
-        const [name, node] = entry
+        const name = Object.keys(tree).find((key) => tree[key] === node)!
         route.names.push(name)
         route.node = node
         if (node.kind !== 'group') {
@@ -627,6 +627,12 @@ function captureFailure(telemetry: Telemetry, command: string | undefined, error
 }
 
 export async function run(argv: readonly string[], baseRuntime: Runtime): Promise<number> {
+    if (argv[0] === COMPLETE_ARG) {
+        // The word under the cursor stays as typed, so `whoami<Tab>` isn't expanded to `auth status`.
+        const words = [...expandShortcut(argv.slice(1, -1)), ...argv.slice(-1)]
+        baseRuntime.writeStdout(formatCompletions(complete(COMMANDS, SHORTCUTS, words)))
+        return EXIT_SUCCESS
+    }
     const notices = new Notices(baseRuntime)
     const runtime: Runtime = { ...baseRuntime, fetch: notices.watch(baseRuntime.fetch) }
     const { format, debug, noFail, noTelemetry, tokens } = preParse(argv)
@@ -724,7 +730,7 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         error_code: failure?.code ?? null,
         duration_ms: runtime.now() - started,
         options: state.options ?? [],
-        ...state.properties,
+        ...telemetry.runProperties,
     })
     // A run that failed before its command started has no state.debug, but --debug still applies.
     await telemetry.flush(state.debug ?? (debug || safeEnvFlag(runtime.env, GLOBAL_OPTIONS.debug.env)))

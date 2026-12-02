@@ -13,7 +13,7 @@ use crate::modes::processing::redis_heal::HealGate;
 use crate::{
     core::config::build_pg_pool,
     error::UnhandledError,
-    modes::processing::batch_budget::budget_from_config,
+    modes::processing::batch_budget::{budget_from_config, MainLaneBudget},
     modes::processing::config::{init_global_state, ProcessingConfig},
     modes::processing::team_db_slots::TeamDbSlots,
     stages::adaptive_ingestion::AdaptiveIngestionRuntime,
@@ -67,7 +67,7 @@ pub struct AppContext {
     // for apps that never bound one. Lives here so it survives across batches.
     pub release_cache: ReleaseCache,
     pub team_db_slots: Option<Arc<TeamDbSlots>>,
-    pub main_lane_budget: Option<Duration>,
+    pub main_lane_budget: Option<MainLaneBudget>,
 }
 
 impl Drop for AppContext {

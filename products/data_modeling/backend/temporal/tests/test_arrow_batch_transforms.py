@@ -97,7 +97,7 @@ def _stored(table_path: Path, batch: pa.RecordBatch) -> list:
         ),
         pytest.param(
             _transform_unsupported_decimals,
-            pa.array([Decimal("12.5"), None], WIDE_DECIMAL),
+            pa.array([Decimal("12.5"), Decimal("1234567.1234567890"), Decimal("-99.0000000001"), None], WIDE_DECIMAL),
             NARROWED_DECIMAL,
             id="decimal256",
         ),
@@ -157,10 +157,28 @@ def test_columns_become_a_type_delta_stores(
     assert _stored(tmp_path, transformed) == column.to_pylist()
 
 
-def test_a_nested_decimal_too_wide_for_delta_fails_without_a_retry() -> None:
-    batch = pa.RecordBatch.from_arrays([pa.array([[Decimal("1" * 40)]], pa.list_(WIDE_DECIMAL))], names=["c"])
+@pytest.mark.parametrize(
+    "column",
+    [
+        pytest.param(pa.array([[Decimal("1" * 40)]], pa.list_(WIDE_DECIMAL)), id="nested_in_a_list"),
+        pytest.param(
+            pa.array([Decimal("12.5"), Decimal("12345678901234567890123456789.5")], WIDE_DECIMAL),
+            id="more_integer_digits_than_fit",
+        ),
+        pytest.param(
+            pa.array([Decimal("12.5"), Decimal("123456789012345678901234567890.1234567890")], WIDE_DECIMAL),
+            id="more_digits_than_fit",
+        ),
+        pytest.param(
+            pa.array([Decimal("0.12345678901234567890123456789012345678")], pa.decimal256(76, 38)),
+            id="more_decimal_places_than_fit",
+        ),
+    ],
+)
+def test_a_decimal_too_wide_for_delta_fails_without_a_retry(column: pa.Array) -> None:
+    batch = pa.RecordBatch.from_arrays([column], names=["amount"])
 
-    with pytest.raises(UnstorableDecimalError) as raised:
+    with pytest.raises(UnstorableDecimalError, match='Column "amount"') as raised:
         _transform_unsupported_decimals(batch)
 
     assert raised.value.non_retryable is True
