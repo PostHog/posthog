@@ -178,6 +178,8 @@ Backfill runs pin a copy of the kind hashes when they are created.
 
 When a kind hash moves, the same `UPDATE` that stores the new definition also clears that kind's readiness stamp.
 A composition-only edit, which moves no kind hash, clears the stamp of each kind Django decides to re-run.
+An edit that leaves a definition the processor excludes, such as a negated root, clears every readiness stamp and supersedes the cohort's in-flight runs of both kinds, because the processor no longer maintains its membership.
+No run stamps it again until an edit makes it eligible, because the run creators refuse an excluded cohort.
 While the cohort stays realtime and the maintenance succeeds, a stamp therefore never outlives the definition it was earned for.
 The maintenance is best effort: if hashing raises an error, Django logs it, saves the new definition anyway, and leaves the old stamps in place.
 An edit that takes the cohort out of realtime, a soft delete, a switch to static, or the size-cap clear skips this maintenance and leaves the stamps in place.

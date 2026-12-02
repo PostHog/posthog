@@ -1,3 +1,5 @@
+from typing import Any
+
 from posthog.test.base import BaseTest
 from unittest import mock
 
@@ -6,7 +8,14 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
-from products.cohorts.backend.models.backfill import CohortBackfillKind
+from products.cohorts.backend.models.backfill import (
+    CohortBackfillKind,
+    CohortBackfillRun,
+    CohortBackfillRunCohort,
+    CohortBackfillRunStatus,
+    CohortBackfillScope,
+    CohortBackfillTrigger,
+)
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.dependencies import (
     COHORT_BACKFILL_DEBOUNCE_SECONDS,
@@ -52,8 +61,9 @@ class TestBehavioralBackfillDependencies(BaseTest):
         group_type: str = "AND",
         cohort_ref: int | None = None,
         windowless: bool = False,
+        negated: tuple[str, ...] = (),
     ) -> dict:
-        values = []
+        values: list[dict[str, Any]] = []
         if window_days is not None:
             behavioral = {
                 "type": "behavioral",
@@ -90,6 +100,9 @@ class TestBehavioralBackfillDependencies(BaseTest):
                 )
         if cohort_ref is not None:
             values.append({"type": "cohort", "value": cohort_ref})
+        for leaf in values:
+            if leaf["type"] in negated:
+                leaf["negation"] = True
         return {"properties": {"type": group_type, "values": values}}
 
     def _cohort(self, window_days: int | None = 7, *, person_hash: str | None = None) -> Cohort:
@@ -558,6 +571,86 @@ class TestBehavioralBackfillDependencies(BaseTest):
         self.assertIsNone(cohort.last_backfill_person_properties_at)
         self.assertIsNone(cohort.last_realtime_cohort_calculation_at)
         self.assertEqual(self._orphan_count(), before + 1)
+
+    @parameterized.expand(
+        [
+            # The person hash moves in the same save. The person run then fires. The composition rule
+            # then asks for no behavioral repair.
+            (
+                "and_root_both_leaves_negated_and_person_value_changed",
+                {"window_days": 7, "person_hash": "person-a"},
+                {"window_days": 7, "person_hash": "person-b", "negated": ("behavioral", "person")},
+            ),
+            (
+                "or_root_person_leaf_negated_and_its_value_changed",
+                {"window_days": 7, "person_hash": "person-a", "group_type": "OR"},
+                {"window_days": 7, "person_hash": "person-b", "group_type": "OR", "negated": ("person",)},
+            ),
+            # A behavioral-only cohort can still hold a person stamp from before the kinds split.
+            (
+                "behavioral_only_leaf_negated_with_legacy_person_stamp",
+                {"window_days": 7},
+                {"window_days": 7, "negated": ("behavioral",)},
+            ),
+        ]
+    )
+    def test_edit_to_a_structurally_excluded_definition_clears_every_stamp_and_supersedes_both_kinds(
+        self, _name: str, before: dict, after: dict
+    ) -> None:
+        cohort = Cohort.objects.create(
+            team=self.team,
+            cohort_type=CohortType.REALTIME,
+            realtime_enabled_at=timezone.now(),
+            filters=self._filters(**before),
+        )
+        ready_at = timezone.now()
+        Cohort.objects.filter(id=cohort.id).update(
+            last_backfill_events_at=ready_at,
+            last_backfill_person_properties_at=ready_at,
+            last_realtime_cohort_calculation_at=ready_at,
+        )
+        cohort.refresh_from_db()
+        for kind in CohortBackfillKind:
+            run = CohortBackfillRun.objects.for_team(self.team.id).create(
+                team_id=self.team.id,
+                cohort=cohort,
+                backfill_kind=kind,
+                trigger_kind=CohortBackfillTrigger.COHORT_CREATED,
+                scope=CohortBackfillScope.COHORT,
+                status=CohortBackfillRunStatus.SEEDING,
+                timezone="UTC",
+            )
+            CohortBackfillRunCohort.objects.for_team(self.team.id).create(
+                run=run,
+                team_id=self.team.id,
+                cohort=cohort,
+                filters_shape_hash=cohort.filters_shape_hash,
+                pinned_filters=cohort.filters,
+            )
+
+        cohort.filters = self._filters(**after)
+        cohort.save(update_fields=["filters"])
+
+        cohort.refresh_from_db()
+        # `is_flag_compatible` reads false once the person stamp is null. The deployed flags routing
+        # policy reads the events stamp alone. The test therefore asserts each column.
+        self.assertEqual(
+            {
+                "events": cohort.last_backfill_events_at,
+                "person_properties": cohort.last_backfill_person_properties_at,
+                "calculation": cohort.last_realtime_cohort_calculation_at,
+            },
+            {"events": None, "person_properties": None, "calculation": None},
+        )
+        # A run left in flight would stamp the cleared columns again when it finalizes.
+        self.assertEqual(
+            dict(
+                CohortBackfillRun.objects.for_team(self.team.id)
+                .filter(cohort=cohort)
+                .values_list("backfill_kind", "status")
+            ),
+            {kind.value: CohortBackfillRunStatus.SUPERSEDED for kind in CohortBackfillKind},
+        )
 
     def test_adding_the_first_person_leaf_enqueues_only_the_person_run(self) -> None:
         # The person run already reconciles the whole cohort, so the composition rule must not add a

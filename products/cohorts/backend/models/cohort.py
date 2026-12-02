@@ -44,6 +44,7 @@ from products.cohorts.backend.models.leaf_shape import (
     extract_person_leaf_shape_hash,
 )
 from products.cohorts.backend.models.team_access import RealtimeCohortLevel
+from products.cohorts.backend.parity.eligibility import structural_exclusion
 from products.cohorts.backend.realtime_teams import is_processing_team, realtime_level, team_honors_readiness_stamps
 
 if TYPE_CHECKING:
@@ -477,6 +478,25 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             repair_kinds = current_shape.composition_repair_kinds(previous_shape, self.filters)
             behavioral_shape_changed |= "behavioral" in repair_kinds
             person_shape_changed |= "person_property" in repair_kinds
+            holds_readiness_stamp = any(
+                (
+                    self.last_backfill_events_at,
+                    self.last_backfill_person_properties_at,
+                    self.last_realtime_cohort_calculation_at,
+                )
+            )
+            if (
+                not self._state.adding
+                and (shape_hash_needs_update or holds_readiness_stamp)
+                and structural_exclusion(self.filters) is not None
+            ):
+                # The stream processor does not maintain membership for a cohort that its own tree excludes.
+                # No readiness stamp can vouch for such a definition. The repair kinds above can miss this case.
+                # A person hash that moves in the same save suppresses the behavioral repair. The flags service
+                # routes on the events stamp alone. Setting both kinds nulls every stamp. It also supersedes the
+                # in-flight runs, whose finalizer would otherwise stamp the cohort again.
+                behavioral_shape_changed = True
+                person_shape_changed = True
 
             self.filters_shape_hash = new_shape_hash
             self.behavioral_filters_shape_hash = new_behavioral_shape_hash
