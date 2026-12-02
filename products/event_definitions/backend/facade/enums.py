@@ -15,6 +15,13 @@ class PropertyDefinitionType(LabeledIntEnum):
     SESSION = 4, "session"
 
 
+class SchemaEnforcementMode(LabeledStrEnum):
+    """Whether ingestion lets through an event that breaks its schema. The model keeps its own copy, which `backend/tests/test_facade.py` keeps in step."""
+
+    ALLOW = "allow", "Allow"
+    REJECT = "reject", "Reject"
+
+
 class PropertyType(LabeledStrEnum):
     """The value type of a property.
 
