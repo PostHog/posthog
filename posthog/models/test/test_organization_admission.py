@@ -6,6 +6,7 @@ from collections.abc import Iterator
 
 import pytest
 
+from django.conf import settings as django_settings
 from django.db import OperationalError, connections
 from django.db.backends.signals import connection_created
 
@@ -58,17 +59,24 @@ def _loaded(clock: FakeClock | None = None, **kwargs) -> OrganizationAdmission:
     return admission
 
 
-def _add_alias(monkeypatch: pytest.MonkeyPatch, settings, alias: str, **overrides) -> None:
-    config = {**connections.settings["default"], **overrides}
-    monkeypatch.setitem(connections.settings, alias, config)
-    settings.DATABASES = {**settings.DATABASES, alias: config}
+@pytest.fixture(scope="module")
+def silent_port() -> Iterator[int]:
+    silent = socket.socket()
+    silent.bind(("127.0.0.1", 0))
+    silent.listen()
+    yield silent.getsockname()[1]
+    silent.close()
 
 
-@pytest.fixture
-def replica(monkeypatch: pytest.MonkeyPatch, settings) -> Iterator[str]:
-    _add_alias(monkeypatch, settings, REPLICA)
-    yield REPLICA
-    connections[REPLICA].close()
+@pytest.fixture(scope="module", autouse=True)
+def replica_alias(django_db_setup) -> Iterator[None]:
+    default = connections.settings["default"]
+    mirror = {**default, "TEST": {**default.get("TEST", {}), "MIRROR": "default"}}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(connections.settings, REPLICA, mirror)
+        patch.setitem(django_settings.DATABASES, REPLICA, mirror)
+        yield
+        connections[REPLICA].close()
 
 
 @pytest.mark.django_db
@@ -160,38 +168,38 @@ def test_an_unloaded_set_is_unavailable() -> None:
         OrganizationAdmission(clock=FakeClock()).check(team_id=1)
 
 
-@pytest.mark.django_db(transaction=True)
-def test_reads_the_replica_when_the_primary_fails(replica: str) -> None:
+@pytest.mark.django_db(transaction=True, databases=["default", REPLICA])
+def test_reads_the_replica_when_the_primary_fails() -> None:
     team = _team_in_organization(is_active=False)
 
     with connections["default"].execute_wrapper(PrimaryFault(failures=100)):
-        assert _loaded(replica=replica).check(team_id=team.id) == Admission.DEACTIVATED
+        assert _loaded(replica=REPLICA).check(team_id=team.id) == Admission.DEACTIVATED
 
 
-@pytest.mark.django_db(transaction=True)
-def test_a_stuck_primary_read_times_out_and_reads_the_replica(monkeypatch: pytest.MonkeyPatch, replica: str) -> None:
+@pytest.mark.django_db(transaction=True, databases=["default", REPLICA])
+def test_a_stuck_primary_read_times_out_and_reads_the_replica(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(organization_admission, "READ_TIMEOUT_MILLISECONDS", 200)
     team = _team_in_organization(is_active=False)
 
     started = time.monotonic()
     with connections["default"].execute_wrapper(StuckRead()):
-        admission = _loaded(replica=replica)
+        admission = _loaded(replica=REPLICA)
 
     assert time.monotonic() - started < 5
     assert admission.check(team_id=team.id) == Admission.DEACTIVATED
 
 
 @pytest.mark.django_db
-def test_a_primary_that_never_answers_the_connection_times_out(monkeypatch: pytest.MonkeyPatch, settings) -> None:
+def test_a_primary_that_never_answers_the_connection_times_out(
+    monkeypatch: pytest.MonkeyPatch, silent_port: int
+) -> None:
     monkeypatch.setattr(organization_admission, "CONNECT_TIMEOUT_SECONDS", 1)
-    silent = socket.socket()
-    silent.bind(("127.0.0.1", 0))
-    silent.listen()
-    _add_alias(monkeypatch, settings, "admission_test_silent", HOST="127.0.0.1", PORT=silent.getsockname()[1])
-    admission = OrganizationAdmission(clock=FakeClock(), primary="admission_test_silent", replica="absent")
+    admission = OrganizationAdmission(clock=FakeClock(), replica="absent")
     errors: list[Exception] = []
 
     def refresh() -> None:
+        connection = connections["default"]
+        connection.settings_dict = {**connection.settings_dict, "HOST": "127.0.0.1", "PORT": silent_port}
         try:
             admission.refresh()
         except OperationalError as error:
@@ -202,14 +210,13 @@ def test_a_primary_that_never_answers_the_connection_times_out(monkeypatch: pyte
     reload = threading.Thread(target=refresh, daemon=True)
     reload.start()
     reload.join(timeout=10)
-    silent.close()
 
     assert not reload.is_alive()
     assert len(errors) == 1
 
 
-@pytest.mark.django_db(transaction=True)
-def test_a_primary_read_that_never_returns_does_not_stop_the_reloads(replica: str) -> None:
+@pytest.mark.django_db(transaction=True, databases=["default", REPLICA])
+def test_a_primary_read_that_never_returns_does_not_stop_the_reloads() -> None:
     team = _team_in_organization(is_active=False)
     released = threading.Event()
 
@@ -222,7 +229,7 @@ def test_a_primary_read_that_never_returns_does_not_stop_the_reloads(replica: st
         if connection.alias == "default" and threading.current_thread().name == RELOAD_THREAD_NAME:
             connection.execute_wrappers.append(hold_forever)
 
-    admission = OrganizationAdmission(clock=FakeClock(), replica=replica, refresh_interval=0.05, read_deadline=0.5)
+    admission = OrganizationAdmission(clock=FakeClock(), replica=REPLICA, refresh_interval=0.05, read_deadline=0.5)
     outcomes: list[Exception | None] = []
     connection_created.connect(on_primary_connection, weak=False)
     try:
