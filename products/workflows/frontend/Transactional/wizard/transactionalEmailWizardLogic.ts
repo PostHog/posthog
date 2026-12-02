@@ -1,4 +1,5 @@
 import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, reducers, selectors } from 'kea'
+import { loaders } from 'kea-loaders'
 import { beforeUnload, router } from 'kea-router'
 import posthog from 'posthog-js'
 
@@ -10,6 +11,7 @@ import type { EmailTemplate } from 'scenes/hog-functions/email-templater/types'
 import { projectLogic } from 'scenes/projectLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
+import { userLogic } from 'scenes/userLogic'
 
 import type { IntegrationType } from '~/types'
 
@@ -19,10 +21,13 @@ import {
 } from 'products/messaging/frontend/generated/api'
 import type { MessageTemplateContentApi } from 'products/messaging/frontend/generated/api.schemas'
 
+import type { UserType } from '../../../../../frontend/src/types'
 import { sandboxSenderLogic } from '../../Channels/sandboxSenderLogic'
 import type { EmailSendingSuspensionStatusApi } from '../../generated/api.schemas'
 import { NEW_TEMPLATE } from '../../TemplateLibrary/constants'
+import { sendFromTestSender } from '../../TemplateLibrary/emailTestFlow'
 import { omitNullDesign } from '../../TemplateLibrary/omitNullDesign'
+import type { HogflowTestResult } from '../../Workflows/hogflows/steps/types'
 import { workflowsEmailSuspensionLogic } from '../../workflowsEmailSuspensionLogic'
 import { cleanVariableName, transactionalEditorGlobals, variablesInEmail } from './emailVariables'
 
@@ -102,6 +107,7 @@ export interface transactionalEmailWizardLogicValues {
     currentProjectId: number | null // projectLogic
     canAdoptSandbox: boolean // sandboxSenderLogic
     currentTeamIdStrict: number | string // teamLogic
+    user: UserType | null // userLogic
     suspensionStatus: EmailSendingSuspensionStatusApi | null // workflowsEmailSuspensionLogic
     addedVariables: string[]
     choseTestSender: boolean
@@ -118,6 +124,8 @@ export interface transactionalEmailWizardLogicValues {
     senders: IntegrationType[]
     sendsFromTestSender: boolean
     stepErrors: Record<TransactionalEmailWizardStep, string[]>
+    testSendResult: HogflowTestResult | null
+    testSendResultLoading: boolean
     testSenderOffered: boolean
     variables: string[]
 }
@@ -144,6 +152,21 @@ export interface transactionalEmailWizardLogicActions {
     }
     resetWizard: () => {
         value: true
+    }
+    sendTestEmail: () => any
+    sendTestEmailFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    sendTestEmailSuccess: (
+        testSendResult: HogflowTestResult,
+        payload?: any
+    ) => {
+        testSendResult: HogflowTestResult
+        payload?: any
     }
     setStep: (step: TransactionalEmailWizardStep) => {
         step: TransactionalEmailWizardStep
@@ -208,6 +231,8 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
             ['canAdoptSandbox'],
             workflowsEmailSuspensionLogic,
             ['suspensionStatus'],
+            userLogic,
+            ['user'],
         ],
     })),
     actions({
@@ -222,6 +247,22 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
         createTransactionalEmail: true,
         createTransactionalEmailFinished: (created: boolean) => ({ created }),
     }),
+    loaders(({ values }) => ({
+        testSendResult: [
+            null as HogflowTestResult | null,
+            {
+                sendTestEmail: async () =>
+                    await sendFromTestSender({
+                        name: values.draft.name,
+                        email: values.draft.email,
+                        templating: 'liquid',
+                        recipient: values.user?.email ?? '',
+                        variables: values.variables,
+                        surface: 'transactional_wizard',
+                    }),
+            },
+        ],
+    })),
     reducers({
         currentStep: [
             'name' as TransactionalEmailWizardStep,
@@ -397,6 +438,9 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
             }
             actions.createTransactionalEmailFinished(true)
             router.actions.replace(urls.transactionalTemplate(templateId))
+        },
+        sendTestEmailFailure: ({ error }) => {
+            lemonToast.error(error)
         },
         setStep: ({ step }) => {
             posthog.capture('transactional email wizard step viewed', { step })

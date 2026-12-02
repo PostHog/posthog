@@ -7,11 +7,29 @@ import { sandboxTestOutcome } from './sandboxTestResult'
 
 type EmailSenderKind = 'sandbox' | 'own_domain'
 
-export function reportEmailTest(workflow: HogFlow, actionId: string | null, result: HogflowTestResult): void {
+export interface EmailTestContext {
+    surface: 'broadcast' | 'transactional_wizard' | 'message_template'
+    source?: string
+}
+
+function contextProperties(context: EmailTestContext | undefined): Partial<EmailTestContext> {
+    if (!context) {
+        return {}
+    }
+    return context.source ? { surface: context.surface, source: context.source } : { surface: context.surface }
+}
+
+export function reportEmailTest(
+    workflow: HogFlow,
+    actionId: string | null,
+    result: HogflowTestResult,
+    context?: EmailTestContext
+): void {
     const action = workflow.actions?.find((candidate) => candidate.id === actionId)
     if (!isEmailStep(action) || result.mocked) {
         return
     }
+    const where = contextProperties(context)
     const onSandbox = action.type === 'email_sandbox'
     const sandboxOutcome = onSandbox ? sandboxTestOutcome(result) : null
     if (sandboxOutcome) {
@@ -19,6 +37,7 @@ export function reportEmailTest(workflow: HogFlow, actionId: string | null, resu
         posthog.capture('workflows sandbox test sent', {
             status: sandboxOutcome.status,
             reason: sandboxOutcome.reason ?? null,
+            ...where,
         })
     }
     const accepted = onSandbox
@@ -27,6 +46,6 @@ export function reportEmailTest(workflow: HogFlow, actionId: string | null, resu
     if (accepted) {
         const senderKind: EmailSenderKind = onSandbox ? 'sandbox' : 'own_domain'
         // pinned: analytics event name and properties, renaming breaks dashboards
-        posthog.capture('workflows test email sent', { step_type: action.type, sender_kind: senderKind })
+        posthog.capture('workflows test email sent', { step_type: action.type, sender_kind: senderKind, ...where })
     }
 }

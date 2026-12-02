@@ -1,4 +1,5 @@
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 
@@ -51,6 +52,17 @@ describe('messageTemplateTestSendLogic', () => {
                             config: { verified: true },
                         },
                     ],
+                },
+                '/api/projects/:team_id/workflow_email_sandbox/status/': {
+                    integration_id: 42,
+                    from_address: 'team-997@test-sender.example.com',
+                    display_name: 'Your team via PostHog',
+                    organization_blocked: false,
+                    adoption_enabled: true,
+                },
+                '/api/projects/:team_id/hog_flows/email_sending_suspension/': {
+                    email_sending_suspended: false,
+                    email_sending_suspension_reason: '',
                 },
             },
             post: {
@@ -199,6 +211,59 @@ describe('messageTemplateTestSendLogic', () => {
 
         logic.actions.setRecipientEmail('recipient@example.com')
         await expectLogic(logic).toMatchValues({ sendDisabledReason: undefined })
+    })
+
+    describe('with no verified sender', () => {
+        beforeEach(async () => {
+            useMocks({
+                get: { '/api/projects/:team_id/integrations/': { results: [] } },
+                post: {
+                    '/api/environments/:team_id/hog_flows/:id/invocations/': async ({
+                        request,
+                    }: {
+                        request: Request
+                    }) => {
+                        capturedBody = await request.json()
+                        return [200, { status: 'success', logs: [], execResult: { status: 'accepted' } }]
+                    },
+                },
+            })
+            integrationsLogic.actions.loadIntegrations()
+            await expectLogic(integrationsLogic).toDispatchActions(['loadIntegrationsSuccess'])
+            logic.actions.setModalOpen(true)
+        })
+
+        it('sends from the PostHog test sender and reports a template test', async () => {
+            const events: { event: string; properties: unknown }[] = []
+            jest.mocked(posthog.capture).mockImplementation((event, properties) => {
+                events.push({ event, properties })
+                return undefined
+            })
+
+            await expectLogic(logic, () => logic.actions.sendTestEmail()).toDispatchActions(['sendTestEmailSuccess'])
+
+            const testStep = capturedBody.configuration.actions.find(
+                (a: any) => a.id === capturedBody.current_action_id
+            )
+            expect(testStep).toMatchObject({
+                type: 'email_sandbox',
+                config: { inputs: { email: { value: { subject: 'Welcome', to: { email: 'john.doe@posthog.com' } } } } },
+            })
+            expect(events.filter(({ event }) => event === 'workflows test email sent')).toEqual([
+                {
+                    event: 'workflows test email sent',
+                    properties: { step_type: 'email_sandbox', sender_kind: 'sandbox', surface: 'message_template' },
+                },
+            ])
+            expect(mockToast.success).toHaveBeenCalledWith('Test email sent to john.doe@posthog.com')
+            expect(logic.values.isModalOpen).toBe(false)
+        })
+
+        it('does not offer the PostHog test sender for a sensitive template', async () => {
+            templateLogic.actions.setTemplateValue('sensitive', true)
+
+            await expectLogic(logic).toMatchValues({ sendDisabledReason: 'Connect an email sender first' })
+        })
     })
 
     it('does not crash when a template has no email content, and disables sending', async () => {
