@@ -26,11 +26,7 @@ from pydantic import BaseModel, Field
 from posthog.models.integration import SlackIntegration
 
 from products.mcp_store.backend.facade.api import slack_link_connects_slack_mcp, slack_mcp_installation_id
-from products.slack_app.backend.feature_flags import (
-    is_slack_app_daily_focus_enabled,
-    is_slack_app_link_search_scopes_enabled,
-    is_slack_app_slack_mcp_enabled,
-)
+from products.slack_app.backend.feature_flags import is_slack_app_daily_focus_enabled
 from products.slack_app.backend.logic.daily_focus import DailyFocusAccess, person_zone, resolve_daily_focus
 from products.slack_app.backend.logic.onboarding.step import OnboardingContext
 from products.slack_app.backend.logic.onboarding.work_focus import (
@@ -132,13 +128,9 @@ def _agent_owner(integration: WorkspaceIntegration, slack_user_id: str) -> tuple
         return DailyFocusAccess.NONE, None
     if _slack_mcp(integration, slack_user_id, user.id):
         return DailyFocusAccess.READY, user.id
-    # A new account link connects the Slack MCP only while both gates are on, and never fixes a connection with its
-    # own token or one the person turned off, so only then does linking again help.
-    if (
-        is_slack_app_link_search_scopes_enabled(integration, user.distinct_id)
-        and is_slack_app_slack_mcp_enabled(integration, user.distinct_id)
-        and slack_link_connects_slack_mcp(integration.team_id, user.id)
-    ):
+    # A new account link never fixes a connection with its own token or one the person turned off, so only then
+    # does linking again help.
+    if slack_link_connects_slack_mcp(integration.team_id, user.id):
         return DailyFocusAccess.RELINK, None
     return DailyFocusAccess.NONE, None
 
