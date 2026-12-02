@@ -21,7 +21,9 @@ from .enums import (
     HogAccessory,
     ImpactNumberKey,
     KeyClauseRole,
+    PlaceItemKind,
     PulseSlotStatus,
+    RailDisplay,
     SeasonalActionKind,
     SeasonalItemIcon,
 )
@@ -290,3 +292,73 @@ class SeasonalProgress:
     campaign: str
     completed_keys: list[str]
     dismissed: bool
+
+
+@dataclass(frozen=True)
+class PlaceItem:
+    id: str
+    kind: PlaceItemKind
+    label: str
+    href: str | None = None
+    type: str | None = None
+    icon_type: str | None = None
+    icon_color: list[str] | None = None
+    name: str | None = None
+    icon: str | None = None
+
+
+@dataclass(frozen=True)
+class PlaceLinkTarget:
+    href: str
+    label: str
+    type: str | None = None
+    icon_type: str | None = None
+    icon_color: list[str] | None = None
+
+
+@dataclass(frozen=True)
+class Place:
+    id: str
+    name: str
+    icon: str
+    items: list[PlaceItem]
+    show_pinned: bool = True
+    show_recents: bool = True
+    all_products: bool = False
+    builtin: str | None = None
+    home_href: str | None = None
+    link: PlaceLinkTarget | None = None
+
+
+@dataclass(frozen=True)
+class Places:
+    places: list[Place] | None
+    rail_display: RailDisplay
+    version: int
+
+
+@dataclass(frozen=True)
+class PlaceItemDraft:
+    kind: PlaceItemKind
+    label: str
+    href: str | None = None
+    type: str | None = None
+    icon: str | None = None
+
+
+class PlacesNotStarted(Exception):
+    """The person has not opened the new navigation yet, so no places are stored to change."""
+
+
+class PlaceNotFound(Exception):
+    pass
+
+
+class PlacesConflict(Exception):
+    def __init__(self, current: Places) -> None:
+        super().__init__("The places changed since they were read.")
+        self.current = current
+
+
+class PlacesInvalid(Exception):
+    pass

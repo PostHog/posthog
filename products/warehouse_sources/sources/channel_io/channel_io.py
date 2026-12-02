@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 from urllib.parse import quote
 
@@ -7,10 +7,13 @@ from requests import PreparedRequest
 
 from products.warehouse_sources.sources.channel_io._config import ChannelIOSourceConfig
 from products.warehouse_sources.sources.channel_io.settings import (
+    CALL_LOG_RANGE,
     CHANNEL_IO_BASE_URL,
     ENDPOINTS,
     MAX_FILTER_RANGE,
     PAGE_LIMIT,
+    RECIPIENT_STATE,
+    RECIPIENT_TIMESTAMP_KEYS,
     USER_CHAT_STATES,
     ChannelIOEndpoint,
 )
@@ -47,6 +50,9 @@ class ChannelIOResumeConfig:
     # The range the run reads, pinned so a resumed attempt reads the same segments.
     window_start_ms: int | None = None
     started_at_ms: int | None = None
+    # Recipients: the parents whose recipients are not all written, with the first one's next recipient page.
+    pending_parent_ids: list[str] | None = None
+    recipient_cursor: str | None = None
 
 
 @frozen
@@ -186,9 +192,9 @@ def list_resource(
     return resource
 
 
-def time_ranges(start_ms: int, end_ms: int) -> list[TimeRange]:
-    """Consecutive ranges of at most 30 days, the most `from` and `to` may span, covering [start, end)."""
-    window_ms = int(MAX_FILTER_RANGE.total_seconds() * 1000)
+def time_ranges(start_ms: int, end_ms: int, window: timedelta = MAX_FILTER_RANGE) -> list[TimeRange]:
+    """Consecutive ranges of at most `window`, the most `from` and `to` may span, covering [start, end)."""
+    window_ms = int(window.total_seconds() * 1000)
     ranges: list[TimeRange] = []
     low = start_ms
     while low < end_ms:
@@ -408,6 +414,96 @@ def message_rows(
         manager.safe_point()
 
 
+def recipient_rows(
+    client: RESTClient,
+    endpoint: ChannelIOEndpoint,
+    resume: ChannelIOResumeConfig | None,
+    manager: ResumableSourceManager[ChannelIOResumeConfig],
+) -> Iterator[Rows]:
+    """The recipients of each campaign or one-time message.
+
+    The parents are listed in full before the first recipient request. Their list is ordered by update time,
+    so a parent updated during the run would shift the pages under a cursor. A parent deleted after it was
+    listed answers 404 and is skipped.
+    """
+    skip_missing_parent = create_response_hooks([{"status_code": 404, "action": "ignore"}], resource_name=endpoint.name)
+    if resume is not None and resume.pending_parent_ids is not None:
+        parent_ids = resume.pending_parent_ids
+        first_cursor = resume.recipient_cursor
+    else:
+        parent = ENDPOINTS[str(endpoint.parent)]
+        parent_ids = []
+        for parent_page in paginate_with_cursor(client, parent.path, {"limit": PAGE_LIMIT}, parent.data_key, None):
+            # A draft has never been sent, so it has no recipients.
+            parent_ids.extend(
+                str(row["id"]) for row in parent_page.rows if row.get("id") and row.get("state") != "draft"
+            )
+            manager.safe_point()
+        first_cursor = None
+
+    for index, parent_id in enumerate(parent_ids):
+        manager.save_state(ChannelIOResumeConfig(pending_parent_ids=parent_ids[index:], recipient_cursor=first_cursor))
+        manager.safe_point()
+        for page in paginate_with_cursor(
+            client,
+            endpoint.path.replace("{parent_id}", quote(parent_id, safe="")),
+            {"state": RECIPIENT_STATE, "sortOrder": "asc", "limit": PAGE_LIMIT},
+            endpoint.data_key,
+            first_cursor,
+            hooks=skip_missing_parent,
+        ):
+            if page.next_cursor:
+                manager.save_state(
+                    ChannelIOResumeConfig(pending_parent_ids=parent_ids[index:], recipient_cursor=page.next_cursor)
+                )
+            else:
+                manager.save_state(ChannelIOResumeConfig(pending_parent_ids=parent_ids[index + 1 :]))
+            if page.rows:
+                yield [normalize_recipient(row) for row in page.rows]
+            else:
+                manager.safe_point()
+        first_cursor = None
+
+
+def normalize_recipient(row: dict[str, Any]) -> dict[str, Any]:
+    for key in RECIPIENT_TIMESTAMP_KEYS:
+        if row.get(key) is not None:
+            row[key] = to_datetime(row[key])
+    return row
+
+
+def call_log_rows(
+    client: RESTClient,
+    endpoint: ChannelIOEndpoint,
+    resume: ChannelIOResumeConfig | None,
+    manager: ResumableSourceManager[ChannelIOResumeConfig],
+) -> Iterator[Rows]:
+    """Every call from the channel's creation to the start of the run, one window per request."""
+    run = run_range(client, None, resume)
+    windows = time_ranges(run.from_ms, run.to_ms, CALL_LOG_RANGE)
+    start = resume.segment if resume is not None else 0
+    for index in range(start, len(windows)):
+        window = windows[index]
+        manager.save_state(
+            ChannelIOResumeConfig(segment=index + 1, window_start_ms=run.from_ms, started_at_ms=run.to_ms)
+        )
+        rows = next(
+            iter(
+                client.paginate(
+                    path=endpoint.path,
+                    params={"from": window.from_ms, "to": window.to_ms},
+                    paginator=SinglePagePaginator(),
+                    data_selector_required=True,
+                )
+            ),
+            [],
+        )
+        if rows:
+            yield [normalize_row(row) for row in rows]
+        else:
+            manager.safe_point()
+
+
 def channel_io_source(
     config: ChannelIOSourceConfig,
     inputs: SourceInputs,
@@ -426,6 +522,18 @@ def channel_io_source(
         return SourceResponse(
             name=endpoint.name,
             items=lambda: resource,
+            primary_keys=list(endpoint.primary_keys),
+            on_complete=manager.clear_state,
+            **partitioning,
+        )
+
+    if endpoint.kind in ("recipients", "call_logs"):
+        resume = manager.load_state() if manager.can_resume() else None
+        fan_out_client = make_client(config, api_version)
+        read_full = recipient_rows if endpoint.kind == "recipients" else call_log_rows
+        return SourceResponse(
+            name=endpoint.name,
+            items=lambda: read_full(fan_out_client, endpoint, resume, manager),
             primary_keys=list(endpoint.primary_keys),
             on_complete=manager.clear_state,
             **partitioning,
