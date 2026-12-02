@@ -25,9 +25,9 @@ import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.se
 import { AttachmentUploads, MessageBodySizing, SendRefusal } from '../messaging/attachment-uploads'
 import { EMAIL_QUEUE_PRIORITY } from '../messaging/email-priority'
 import {
-    EmailSkipReason,
     EmailStatusService,
     EmailStatusUpdate,
+    RefusedSendReason,
     isKeyedMessageId,
     jobTriggerEvent,
     messageCreatedAtOf,
@@ -134,15 +134,14 @@ const writeStatus = (
     void emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, update.messageId))
 }
 
-// The refusals that the email worker records as a skipped send when it finds the same problem. A quota limit and an
-// inactive workflow are not skipped sends, because the caller can send again after it waits or fixes the workflow.
-const isSkippedSendRefusal = (
-    refusal: TransactionalSendRefusal
-): refusal is TransactionalSendRefusal & EmailSkipReason =>
-    refusal === 'sending_suspended' ||
-    refusal === 'sending_paused' ||
-    refusal === 'recipient_suppressed' ||
-    refusal === 'recipient_unreachable'
+const LOGGED_REFUSALS: Partial<Record<TransactionalSendRefusal, RefusedSendReason>> = {
+    sending_suspended: 'sending_suspended',
+    sending_paused: 'sending_paused',
+    recipient_suppressed: 'recipient_suppressed',
+    recipient_unreachable: 'recipient_unreachable',
+    not_sendable: 'transactional_email_paused',
+    sandbox_recipient_not_member: 'sandbox_recipient_not_member',
+}
 
 // The intake consumer counts the queued email and writes its status once it inserts the run, so a retry counts once.
 const producedResult = (
@@ -358,13 +357,14 @@ export class TransactionalSends {
             ? 'invalid_scheduled_at'
             : await this.refusalWithinBudget(team.id, hogFlow, recipients, senderKind)
         if (refusal) {
-            if (isSkippedSendRefusal(refusal)) {
+            const reason = LOGGED_REFUSALS[refusal]
+            if (reason) {
                 this.deps.emailStatus.queueRefusedSend({
                     teamId: team.id,
                     messageId: invocation.id,
                     recipient: to,
                     functionId: hogFlow.id,
-                    reason: refusal,
+                    reason,
                     messageCreatedAt: messageCreatedAtOf(invocation.state.event),
                 })
                 void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, invocation.id))
@@ -429,22 +429,12 @@ export class TransactionalSends {
             (quotaLimited): BatchChecks => checksOf(lookups, quotaLimited, requests.length)
         )
         if (checks.refusal) {
+            await this.recordRefusedBatch(team, hogFlow, requests, senderKind, checks.refusal)
             return { refused: checks.refusal }
         }
 
         stages.start('build')
-        const runs = requests.map((request) => {
-            const invocation = this.buildInvocation(team, hogFlow, request, request.send, senderKind)
-            const fingerprint = transactionalEmailFingerprint(
-                this.deps.encryptedFields,
-                hogFlow.id,
-                request,
-                request.send,
-                null
-            )
-            invocation.id = transactionalEmailRunId(team.id, request.idempotency_key)
-            return { invocation, fingerprint }
-        })
+        const runs = this.batchRuns(team, hogFlow, requests, senderKind)
         stages.start('idempotency')
         const recalled = await this.deps.runIntake.recallAllWithin(
             runs.map(({ invocation, fingerprint }) => ({ runId: invocation.id, fingerprint: fingerprint.current })),
@@ -497,6 +487,49 @@ export class TransactionalSends {
         }
     }
 
+    private batchRuns(
+        team: Team,
+        hogFlow: HogFlow,
+        requests: KeyedTransactionalEmailRequest[],
+        senderKind: SenderKind | undefined
+    ) {
+        return requests.map((request) => {
+            const invocation = this.buildInvocation(team, hogFlow, request, request.send, senderKind)
+            const fingerprint = transactionalEmailFingerprint(
+                this.deps.encryptedFields,
+                hogFlow.id,
+                request,
+                request.send,
+                null
+            )
+            invocation.id = transactionalEmailRunId(team.id, request.idempotency_key)
+            return { invocation, fingerprint }
+        })
+    }
+
+    private async recordRefusedBatch(
+        team: Team,
+        hogFlow: HogFlow,
+        requests: KeyedTransactionalEmailRequest[],
+        senderKind: SenderKind | undefined,
+        refusal: TransactionalSendRefusal
+    ): Promise<void> {
+        if (!LOGGED_REFUSALS[refusal]) {
+            return
+        }
+        const runs = this.batchRuns(team, hogFlow, requests, senderKind)
+        const recalled = await this.deps.runIntake.recallAllWithin(
+            runs.map(({ invocation, fingerprint }) => ({ runId: invocation.id, fingerprint: fingerprint.current })),
+            'transactional-email'
+        )
+        this.recordRefusedRecipients(
+            hogFlow,
+            requests,
+            runs,
+            recalled.map((found) => (found.status === 'absent' ? { outcome: refusal } : null))
+        )
+    }
+
     private recordRefusedRecipients(
         hogFlow: HogFlow,
         requests: KeyedTransactionalEmailRequest[],
@@ -505,14 +538,15 @@ export class TransactionalSends {
     ): void {
         let recorded = false
         results.forEach((result, i) => {
-            if (result && 'outcome' in result && isSkippedSendRefusal(result.outcome as TransactionalSendRefusal)) {
+            const reason = result && 'outcome' in result && LOGGED_REFUSALS[result.outcome as TransactionalSendRefusal]
+            if (reason) {
                 const { invocation } = runs[i]
                 this.deps.emailStatus.queueRefusedSend({
                     teamId: invocation.teamId,
                     messageId: invocation.id,
                     recipient: requests[i].to,
                     functionId: hogFlow.id,
-                    reason: result.outcome as TransactionalSendRefusal & EmailSkipReason,
+                    reason,
                     messageCreatedAt: messageCreatedAtOf(invocation.state.event),
                 })
                 recorded = true

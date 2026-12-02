@@ -49,6 +49,8 @@ export type EmailStatusReason =
     // A send that was skipped. The first four are also the codes the transactional email API
     // returns when it refuses a send before it queues the run.
     | EmailSkipReason
+    | 'transactional_email_paused'
+    | 'sandbox_recipient_not_member'
     // A sent email that went out with open and click tracking off, so it never records an open or a click. It and
     // `clicks_untracked` are the only reasons a `sent` row carries, so a reader must not show them as a failure.
     | 'untracked'
@@ -69,6 +71,8 @@ export type EmailSkipReason =
     | 'missing_recipient'
     | 'recipient_opted_out'
     | 'frequency_capped'
+
+export type RefusedSendReason = EmailSkipReason | 'transactional_email_paused' | 'sandbox_recipient_not_member'
 
 // The rank is the high part of `version`, so a message's status only moves forward in the
 // ReplacingMergeTree, whatever order the rows arrive in. `failed` ranks below `sent` so that a
@@ -278,7 +282,7 @@ export class EmailStatusService {
         messageId: string
         recipient: string
         functionId: string
-        reason: EmailSkipReason
+        reason: RefusedSendReason
         messageCreatedAt: Date | undefined
     }): void {
         const { reason, ...row } = send

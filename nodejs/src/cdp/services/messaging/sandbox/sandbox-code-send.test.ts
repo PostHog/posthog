@@ -505,6 +505,11 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                 },
             ])
             expect(intakeJobIds()).toEqual([res.body.results[1].body.invocation_id])
+            await waitForExpect(() =>
+                expect(deliveryStatuses(res.body.results[0].body.invocation_id)).toEqual([
+                    { status: 'failed', reason: 'sandbox_recipient_not_member' },
+                ])
+            )
         })
 
         it('refuses the whole batch when the sandbox sender is paused', async () => {
@@ -808,6 +813,16 @@ describe('a transactional email sent from code on the sandbox sender', () => {
         expect(res.status).toEqual(422)
         expect(res.body).toEqual({ error: 'sandbox_recipient_not_member' })
         expect(queued).toEqual([])
+        await waitForExpect(() =>
+            expect(
+                recordsAtKafka<{ recipient: string; status: string; reason: string }>(KAFKA_EMAIL_STATUS)
+                    .filter((row) => row.recipient === recipient)
+                    .map(({ status, reason }) => ({ status, reason }))
+            ).toEqual([
+                { status: 'queued', reason: '' },
+                { status: 'failed', reason: 'sandbox_recipient_not_member' },
+            ])
+        )
     })
 
     it.each<[string, (senderId: number) => Record<string, unknown>]>([
