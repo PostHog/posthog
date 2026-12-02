@@ -449,6 +449,9 @@
         "signals-scout-logs": {
             "audience": "scout"
         },
+        "signals-scout-mcp-agent-struggles": {
+            "audience": "scout"
+        },
         "signals-scout-mcp-tool-calls": {
             "audience": "scout"
         },
