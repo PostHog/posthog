@@ -470,7 +470,7 @@ start:
         hidden: true
     start:worker:
         bin_script: start-worker
-        description: Launch all background workers (Celery worker, beat scheduler, nodejs, ingestion)
+        description: Launch the background workers (Celery worker, beat scheduler, nodejs); event ingestion runs under hogli start
         # Workers run AI / billing / ingestion code paths that touch external
         # providers — they need the runtime keys resolved.
         needs_secrets: true
