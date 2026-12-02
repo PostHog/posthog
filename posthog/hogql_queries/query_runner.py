@@ -2852,8 +2852,10 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                     # anonymous principal (SharedLinkUser) the share link is its authorization, unless
                     # the runner opts into validate_shared_link_access checking the creator.
                     # We're capturing the error for analytics purposes, but we reraise the same one
-                    if isinstance(user, SharedLinkUser):
-                        self.validate_shared_link_access(user)
+                    # `user` is typed Optional[User] but shared renders pass a SharedLinkUser at runtime.
+                    share_viewer = cast("Optional[User | SharedLinkUser]", user)
+                    if isinstance(share_viewer, SharedLinkUser):
+                        self.validate_shared_link_access(share_viewer)
                     elif user is not None and not user.is_anonymous:
                         try:
                             self.validate_query_runner_access(user)
