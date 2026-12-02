@@ -63,7 +63,8 @@ export default function CyclotronJobInputTaskSandboxEnvironment({
                 renderButtonContent={(leaf) =>
                     leaf?.label ?? (environments === null ? 'Loading...' : 'Environment no longer available')
                 }
-                onChange={(newValue) => onChange(newValue)}
+                // Undefined drops the value from the saved inputs; the API refuses a null input value.
+                onChange={(newValue) => onChange(newValue ?? undefined)}
                 options={[
                     {
                         options: [
