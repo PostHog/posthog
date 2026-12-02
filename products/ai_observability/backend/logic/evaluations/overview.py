@@ -345,8 +345,9 @@ def attention_reasons(
     change: contracts.ResultChange | None,
     existed_in_period: bool,
 ) -> list[contracts.AttentionReason]:
-    # An evaluation created after the period ended had nothing to do in it, whatever its status now.
-    if not existed_in_period:
+    # An evaluation created after the period ended had nothing to do in it, whatever its status now, unless a backfill
+    # graded the period, so it can still have got worse.
+    if not existed_in_period and graded_count == 0:
         return []
     # The error status also disables the evaluation, and that pause was not the user's choice, so it still asks for
     # attention. Its missing results follow from the error, so it is never also silent or worse.
