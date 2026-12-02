@@ -168,12 +168,11 @@ def test_an_agent_run_is_counted_once_with_its_final_outcome(workspace_integrati
 
 
 @pytest.mark.parametrize(
-    "linked, slack_mcp, daily_flag, slack_mcp_flag, expected",
+    "linked, slack_mcp, daily_flag, link_flags, expected",
     [
         (True, True, True, True, DailyFocusAccess.READY),
-        # No Slack MCP yet, and a new link would connect it.
         (True, False, True, True, DailyFocusAccess.RELINK),
-        # A new link would not connect it either, so there is nothing to prompt.
+        # A new link asks for no Slack MCP scopes, so it would not connect one and there is nothing to prompt.
         (True, False, True, False, DailyFocusAccess.NONE),
         (True, True, False, True, DailyFocusAccess.NONE),
         (False, True, True, True, DailyFocusAccess.NONE),
@@ -182,12 +181,16 @@ def test_an_agent_run_is_counted_once_with_its_final_outcome(workspace_integrati
 )
 @pytest.mark.django_db
 def test_daily_focus_access_tells_a_relink_from_no_access(
-    org_team_user, workspace_integration, link_user, linked, slack_mcp, daily_flag, slack_mcp_flag, expected
+    org_team_user, workspace_integration, link_user, linked, slack_mcp, daily_flag, link_flags, expected
 ) -> None:
     _, _, user = org_team_user
     if linked:
         link_user(user, user_scopes="users:read")
-    flags = {"slack-app-daily-focus-agent": daily_flag, "slack-app-slack-mcp": slack_mcp_flag}
+    flags = {
+        "slack-app-daily-focus-agent": daily_flag,
+        "slack-app-link-search-scopes": link_flags,
+        "slack-app-slack-mcp": True,
+    }
 
     with (
         patch("posthoganalytics.feature_enabled", side_effect=lambda key, *a, **k: flags[key]),

@@ -48,18 +48,12 @@ def find_slack_app_work_focus_activity(inputs: SlackAppWorkFocusInputs) -> str:
 @activity.defn
 def run_slack_app_daily_focus_agent_activity(inputs: SlackAppWorkFocusInputs) -> str:
     from products.slack_app.backend.logic.daily_focus import person_zone, report_daily_focus_run
-    from products.slack_app.backend.logic.onboarding.daily_focus_agent import (
-        run_daily_focus_agent,
-        run_work_focus_agent,
-    )
+    from products.slack_app.backend.logic.onboarding.daily_focus_agent import run_daily_focus_agent
     from products.slack_app.backend.services.workspace_integrations import get_workspace_integration
 
     integration = get_workspace_integration(inputs.integration_id, inputs.slack_team_id)
-    if integration is None:
+    if integration is None or inputs.since is None or inputs.run_at is None:
         return "integration_gone"
-    # Inputs without a claimed run are the work focus after the account link, which stores its own outcome.
-    if inputs.since is None or inputs.run_at is None:
-        return run_work_focus_agent(integration, inputs.slack_user_id)
     outcome = run_daily_focus_agent(
         integration,
         inputs.slack_user_id,
@@ -69,6 +63,17 @@ def run_slack_app_daily_focus_agent_activity(inputs: SlackAppWorkFocusInputs) ->
     )
     report_daily_focus_run(integration, inputs.slack_user_id, outcome)
     return outcome
+
+
+@activity.defn
+def run_slack_app_work_focus_agent_activity(inputs: SlackAppWorkFocusInputs) -> str:
+    from products.slack_app.backend.logic.onboarding.daily_focus_agent import run_work_focus_agent
+    from products.slack_app.backend.services.workspace_integrations import get_workspace_integration
+
+    integration = get_workspace_integration(inputs.integration_id, inputs.slack_team_id)
+    if integration is None:
+        return "integration_gone"
+    return run_work_focus_agent(integration, inputs.slack_user_id)
 
 
 @activity.defn

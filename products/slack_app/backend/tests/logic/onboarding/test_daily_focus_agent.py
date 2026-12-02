@@ -355,9 +355,37 @@ def test_the_first_work_focus_runs_the_agent_and_never_sends_twice(post_fails, o
     posts = bot.return_value.client.chat_postMessage.call_args_list
     assert len(posts) == 1
     blocks = posts[0].kwargs["blocks"]
-    # The first DM turns the daily work focus on and carries its footer.
     assert action_ids(blocks)[-1] == DAILY_FOCUS_OFF_ACTION_ID
     assert resolve_daily_focus(SLACK_TEAM_ID, SLACK_USER_ID).enabled is True
     assert "I read your Slack since Friday with your access" in all_block_text(blocks)
     state = resolve_onboarding(SLACK_TEAM_ID, SLACK_USER_ID)
     assert state is not None and state.work_focus_outcome == ("sending" if post_fails else "sent")
+
+
+@pytest.mark.parametrize("runner", ["onboarding", "daily"])
+@pytest.mark.django_db
+def test_a_queued_run_starts_no_agent_once_consent_is_withdrawn(runner, org_team_user, link_user) -> None:
+    org, team, user = org_team_user
+    integration = _install(team)
+    link_user(user, user_scopes="users:read")
+    _turn_on_daily(integration)
+    update_onboarding(SLACK_TEAM_ID, SLACK_USER_ID, work_focus_outcome="agent_started")
+    # The admin withdrew consent after the run was queued.
+    org.is_ai_data_processing_approved = False
+    org.save()
+
+    with (
+        patch(f"{AGENT}.agent_owner_id", return_value=user.id),
+        patch(f"{AGENT}.slack_mcp_installation_id", return_value="slack-installation"),
+        patch(f"{AGENT}.MultiTurnSession.start", new=AsyncMock()) as start,
+    ):
+        if runner == "onboarding":
+            outcome = run_work_focus_agent(integration, SLACK_USER_ID)
+        else:
+            outcome = run_daily_focus_agent(integration, SLACK_USER_ID, since=SINCE, run_at=RUN_AT, zone=PRAGUE)
+
+    assert outcome == "no_ai_consent"
+    start.assert_not_called()
+    # The onboarding claim stays open, so granting consent again starts the work focus.
+    state = resolve_onboarding(SLACK_TEAM_ID, SLACK_USER_ID)
+    assert state is not None and state.work_focus_outcome == "agent_started"

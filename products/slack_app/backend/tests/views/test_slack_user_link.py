@@ -267,7 +267,6 @@ class TestCallbackView:
 
         self._assert_settings_redirect_success(response)
         assert exchange.call_args.kwargs["search_scopes"] is search_scopes
-        # The agent reads Slack through the Slack MCP, so the work focus starts only after the link connected it.
         assert [call[0] for call in calls.mock_calls][-1] == "start_work_focus"
         assert connect_slack_mcp.called is (search_scopes and slack_mcp and project_access)
         assert mock_refresh_card.call_args.args[1] == SLACK_USER_ID

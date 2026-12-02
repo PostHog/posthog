@@ -30,7 +30,7 @@ from products.slack_app.backend.logic.onboarding.work_focus import (
     work_focus_blocks,
 )
 from products.slack_app.backend.models import SlackDailyFocus
-from products.slack_app.backend.services.slack_settings import resolve_onboarding
+from products.slack_app.backend.services.slack_settings import resolve_onboarding, update_onboarding
 from products.slack_app.backend.services.workspace_integrations import (
     WorkspaceIntegration,
     require_workspace_integration,
@@ -85,17 +85,23 @@ def test_the_first_work_focus_starts_the_agent_once_and_only_when_it_can_run(
     if not available:
         agent["owner"].return_value = None
 
+    claims: list = []
+    # The agent run can start before the dispatch returns, so the claim it reads must already be stored.
+    agent["onboarding"].side_effect = lambda *_: claims.append(resolve_onboarding(SLACK_TEAM_ID, SLACK_USER_ID))
+
     with patch(f"{WORK_FOCUS}._start_workflow") as started:
         start_work_focus(integration, SLACK_USER_ID)
     first = find_and_send_work_focus(integration, SLACK_USER_ID)
+    # An open claim starts the agent again, which finds the same run by its id or retries one that failed.
     second = find_and_send_work_focus(integration, SLACK_USER_ID)
 
     assert started.called is available
     state = resolve_onboarding(SLACK_TEAM_ID, SLACK_USER_ID)
     if available:
-        assert (first, second) == ("agent_started", "already_done")
-        agent["onboarding"].assert_called_once_with(integration, SLACK_USER_ID)
-        assert state is not None and state.work_focus_outcome == "agent_started"
+        assert (first, second) == ("agent_started", "agent_started")
+        assert [claim.work_focus_outcome for claim in claims] == ["agent_started", "agent_started"]
+        update_onboarding(SLACK_TEAM_ID, SLACK_USER_ID, work_focus_outcome="sent")
+        assert find_and_send_work_focus(integration, SLACK_USER_ID) == "already_done"
     else:
         # Nothing is stored, so a later trigger can still run it once the flag is on and the Slack MCP works.
         assert (first, second) == ("agent_unavailable", "agent_unavailable")

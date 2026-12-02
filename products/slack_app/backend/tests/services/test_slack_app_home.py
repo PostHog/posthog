@@ -722,7 +722,6 @@ def _slack_mcp(installed: bool) -> Iterator[None]:
     agent = "products.slack_app.backend.logic.onboarding.daily_focus_agent"
     with (
         patch(f"{agent}.slack_mcp_installation_id", return_value="slack-installation" if installed else None),
-        # A new link asks for the Slack MCP's scopes, so linking again would connect it.
         patch(f"{agent}.slack_mcp_user_scopes", return_value=("search:read.public",)),
     ):
         yield

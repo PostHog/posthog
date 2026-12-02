@@ -14,6 +14,7 @@ from products.slack_app.backend.temporal.activities.slack_app_work_focus import 
     find_slack_app_work_focus_activity,
     index_slack_app_daily_summary_activity,
     run_slack_app_daily_focus_agent_activity,
+    run_slack_app_work_focus_agent_activity,
 )
 from products.slack_app.backend.temporal.types import SlackAppDailySummaryIndexInputs, SlackAppWorkFocusInputs
 
@@ -94,7 +95,7 @@ class SlackAppWorkFocusWorkflow(PostHogWorkflow):
 
 @workflow.defn(name="slack-app-daily-focus-agent")
 class SlackAppDailyFocusAgentWorkflow(PostHogWorkflow):
-    """One person's work focus as an agent run, started by the daily run or the run after the account link."""
+    """One person's daily work focus as an agent run, started by the daily run."""
 
     @staticmethod
     def parse_inputs(inputs: list[str]) -> SlackAppWorkFocusInputs:
@@ -109,6 +110,27 @@ class SlackAppDailyFocusAgentWorkflow(PostHogWorkflow):
             # Each attempt starts a sandbox, so a failed run is tried once more and then left for tomorrow.
             retry_policy=RetryPolicy(maximum_attempts=2),
             summary="run the daily focus agent",
+        )
+        workflow.set_current_details(outcome)
+
+
+@workflow.defn(name="slack-app-work-focus-agent")
+class SlackAppWorkFocusAgentWorkflow(PostHogWorkflow):
+    """The work focus after the account link as an agent run. Its own workflow and activity types keep it off
+    workers that run older code, which would end the run without sending."""
+
+    @staticmethod
+    def parse_inputs(inputs: list[str]) -> SlackAppWorkFocusInputs:
+        return SlackAppWorkFocusInputs(**json.loads(inputs[0]))
+
+    @workflow.run
+    async def run(self, inputs: SlackAppWorkFocusInputs) -> None:
+        outcome = await workflow.execute_activity(
+            run_slack_app_work_focus_agent_activity,
+            inputs,
+            start_to_close_timeout=SLACK_APP_DAILY_FOCUS_AGENT_TIMEOUT,
+            retry_policy=RetryPolicy(maximum_attempts=2),
+            summary="run the work focus agent",
         )
         workflow.set_current_details(outcome)
 

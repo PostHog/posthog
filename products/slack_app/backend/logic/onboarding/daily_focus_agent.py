@@ -12,7 +12,7 @@ import asyncio
 import functools
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -26,7 +26,11 @@ from pydantic import BaseModel, Field
 from posthog.models.integration import SlackIntegration
 
 from products.mcp_store.backend.facade.api import slack_mcp_installation_id, slack_mcp_user_scopes
-from products.slack_app.backend.feature_flags import is_slack_app_daily_focus_enabled, is_slack_app_slack_mcp_enabled
+from products.slack_app.backend.feature_flags import (
+    is_slack_app_daily_focus_enabled,
+    is_slack_app_link_search_scopes_enabled,
+    is_slack_app_slack_mcp_enabled,
+)
 from products.slack_app.backend.logic.daily_focus import DailyFocusAccess, person_zone, resolve_daily_focus
 from products.slack_app.backend.logic.onboarding.step import OnboardingContext
 from products.slack_app.backend.logic.onboarding.work_focus import (
@@ -39,6 +43,7 @@ from products.slack_app.backend.logic.onboarding.work_focus import (
     WorkFocus,
     WorkFocusSuggestion,
     WorkFocusSummaryItem,
+    blocked_reason,
     previous_workday,
     send_daily_focus,
     send_onboarding_focus,
@@ -127,9 +132,12 @@ def _agent_owner(integration: WorkspaceIntegration, slack_user_id: str) -> tuple
         return DailyFocusAccess.NONE, None
     if _slack_mcp(integration, slack_user_id, user.id):
         return DailyFocusAccess.READY, user.id
-    # A new account link asks for the Slack MCP's scopes and connects it, so linking again fixes a missing one.
-    if is_slack_app_slack_mcp_enabled(integration, user.distinct_id) and slack_mcp_user_scopes(
-        integration.team_id, user.id
+    # A new account link asks for the Slack MCP's scopes and connects it only while both gates are on, so linking
+    # again fixes a missing one only then.
+    if (
+        is_slack_app_link_search_scopes_enabled(integration, user.distinct_id)
+        and is_slack_app_slack_mcp_enabled(integration, user.distinct_id)
+        and slack_mcp_user_scopes(integration.team_id, user.id)
     ):
         return DailyFocusAccess.RELINK, None
     return DailyFocusAccess.NONE, None
@@ -147,8 +155,13 @@ def start_daily_focus_agent(
 ) -> None:
     """Starts the agent workflow for one claimed run. The id names the run, so a retry of the daily activity finds
     the workflow it started instead of starting a second agent."""
+    from products.slack_app.backend.temporal.slack_app_work_focus import (  # noqa: PLC0415
+        SlackAppDailyFocusAgentWorkflow,
+    )
+
     run_at_seconds = int(run_at.timestamp())
     _start_agent_workflow(
+        SlackAppDailyFocusAgentWorkflow.run,
         integration,
         slack_user_id,
         since=int(since.timestamp()),
@@ -158,9 +171,12 @@ def start_daily_focus_agent(
 
 
 def start_work_focus_agent(integration: WorkspaceIntegration, slack_user_id: str) -> None:
-    """Starts the agent workflow for the work focus after the account link. Its inputs carry no claimed run, which
-    tells the activity that this is the run after the link."""
+    """Starts the agent workflow for the work focus after the account link. The id names the person, so a second
+    start while the run is open finds the same run."""
+    from products.slack_app.backend.temporal.slack_app_work_focus import SlackAppWorkFocusAgentWorkflow  # noqa: PLC0415
+
     _start_agent_workflow(
+        SlackAppWorkFocusAgentWorkflow.run,
         integration,
         slack_user_id,
         since=None,
@@ -170,6 +186,7 @@ def start_work_focus_agent(integration: WorkspaceIntegration, slack_user_id: str
 
 
 def _start_agent_workflow(
+    workflow_run: Any,
     integration: WorkspaceIntegration,
     slack_user_id: str,
     *,
@@ -182,9 +199,6 @@ def _start_agent_workflow(
 
     from posthog.temporal.common.client import sync_connect  # noqa: PLC0415
 
-    from products.slack_app.backend.temporal.slack_app_work_focus import (
-        SlackAppDailyFocusAgentWorkflow,  # noqa: PLC0415
-    )
     from products.slack_app.backend.temporal.types import SlackAppWorkFocusInputs  # noqa: PLC0415
 
     inputs = SlackAppWorkFocusInputs(
@@ -196,7 +210,7 @@ def _start_agent_workflow(
     )
     asyncio.run(
         sync_connect().start_workflow(
-            SlackAppDailyFocusAgentWorkflow.run,
+            workflow_run,
             inputs,
             id=workflow_id,
             task_queue=settings.TASKS_TASK_QUEUE,
@@ -299,6 +313,9 @@ def run_daily_focus_agent(
         return "superseded"
     if daily.already_sent:
         return "already_sent"
+    # Checked again because consent or access can change while the run waits for its workflow.
+    if blocked := blocked_reason(integration, slack_user_id):
+        return blocked
     focus = _agent_focus(integration, slack_user_id, since=since, zone=zone)
     if focus is None:
         return "agent_unavailable"
@@ -307,18 +324,21 @@ def run_daily_focus_agent(
 
 def run_work_focus_agent(integration: WorkspaceIntegration, slack_user_id: str) -> str:
     """The work focus after the account link, from the messages since the previous workday. The stored outcome
-    guards the send, so a retry never sends twice."""
+    guards the send, so a retry never sends twice. A run that cannot finish now keeps the claim open, so a later
+    trigger starts the agent again."""
     state = resolve_onboarding(integration.integration_id, slack_user_id)
     # Any other outcome means the DM went out or started to, or the work focus was cleared after this run started.
     if state is None or state.work_focus_outcome != AGENT_STARTED:
         return "already_done"
+    # Checked again because consent or access can change while the run waits for its workflow.
+    if blocked := blocked_reason(integration, slack_user_id):
+        return blocked
     zone = person_zone(integration, slack_user_id)
     since = previous_workday(zone)
     focus = _agent_focus(integration, slack_user_id, since=since, zone=zone)
     if focus is None:
-        outcome = "agent_unavailable"
-    else:
-        outcome = send_onboarding_focus(integration, slack_user_id, focus, since=since, zone=zone)
+        return "agent_unavailable"
+    outcome = send_onboarding_focus(integration, slack_user_id, focus, since=since, zone=zone)
     update_onboarding(integration.integration_id, slack_user_id, work_focus_outcome=outcome)
     return outcome
 

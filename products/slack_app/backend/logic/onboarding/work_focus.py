@@ -34,7 +34,7 @@ from products.slack_app.backend.logic.onboarding.actions import WORK_FOCUS_START
 from products.slack_app.backend.logic.onboarding.checks import has_ai_approval, out_of_ai_credits
 from products.slack_app.backend.logic.onboarding.step import OnboardingContext, read_action_value
 from products.slack_app.backend.services.slack_messages import context_block, section_block
-from products.slack_app.backend.services.slack_settings import resolve_onboarding, update_onboarding
+from products.slack_app.backend.services.slack_settings import OnboardingState, resolve_onboarding, update_onboarding
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
 
 logger = structlog.get_logger(__name__)
@@ -48,7 +48,8 @@ WORK_FOCUS_SUGGESTION_BLOCK_PREFIX = "work_focus_suggestion_"
 WorkFocusFlow = Literal["slack_app_onboarding", "slack_app_daily_focus"]
 # pinned: analytics property values, renaming breaks dashboards
 _FLOW_MODES: dict[WorkFocusFlow, str] = {"slack_app_onboarding": "onboarding", "slack_app_daily_focus": "daily"}
-# The onboarding run stores this until the agent ends, so a second trigger finds the work focus taken.
+# The onboarding claim before the agent runs. A claim the agent never resolves stays open, so a later trigger starts
+# the agent again, while the outcome stored before the send keeps the DM to one.
 AGENT_STARTED = "agent_started"
 
 MAX_SUGGESTIONS = 3
@@ -72,7 +73,6 @@ class WorkFocusSummaryItem:
     text: str
     channel_id: str
     permalink: str | None
-    # A DM whose items carry a section shows them under its heading.
     section: Literal["for_you", "news"] | None = None
 
 
@@ -88,7 +88,7 @@ def find_and_send_work_focus(integration: WorkspaceIntegration, slack_user_id: s
     person, and the agent stores its own outcome when it ends."""
     slack_workspace_id = integration.integration_id
     state = resolve_onboarding(slack_workspace_id, slack_user_id)
-    if state is not None and state.work_focus_at:
+    if _work_focus_done(state):
         return "already_done"
     # Imported here because the agent module builds on this one.
     from products.slack_app.backend.logic.onboarding.daily_focus_agent import (  # noqa: PLC0415
@@ -101,11 +101,12 @@ def find_and_send_work_focus(integration: WorkspaceIntegration, slack_user_id: s
         return "agent_unavailable"
     # Not stored either, so the work focus can still run once the person can reach the project, and the organization
     # allows AI data processing and has credits.
-    if blocked := _blocked_reason(integration, slack_user_id):
+    if blocked := blocked_reason(integration, slack_user_id):
         return blocked
-    # The workflow id names the person, so a retry after a failed write finds the agent it started.
+    # Stored before the start, so the agent run always finds its claim, also when it starts before this returns.
+    if state is None or state.work_focus_outcome != AGENT_STARTED:
+        update_onboarding(slack_workspace_id, slack_user_id, work_focus_outcome=AGENT_STARTED)
     start_work_focus_agent(integration, slack_user_id)
-    update_onboarding(slack_workspace_id, slack_user_id, work_focus_outcome=AGENT_STARTED)
     return AGENT_STARTED
 
 
@@ -133,7 +134,7 @@ def find_and_send_daily_focus(
     # A task started from the DM reads its thread with the bot, so suggestions need the bot's DM scope.
     if SlackIntegration(integration).missing_scopes(frozenset({"im:history"})):
         return "missing_bot_scope"
-    if blocked := _blocked_reason(integration, slack_user_id):
+    if blocked := blocked_reason(integration, slack_user_id):
         return blocked
     zone = person_zone(integration, slack_user_id)
     reschedule_daily_focus(integration, slack_user_id, zone)
@@ -180,7 +181,11 @@ def send_daily_focus(
     return _post(integration, slack_user_id, focus, blocks, flow="slack_app_daily_focus")
 
 
-def _blocked_reason(integration: WorkspaceIntegration, slack_user_id: str) -> str | None:
+def _work_focus_done(state: OnboardingState | None) -> bool:
+    return state is not None and bool(state.work_focus_at) and state.work_focus_outcome != AGENT_STARTED
+
+
+def blocked_reason(integration: WorkspaceIntegration, slack_user_id: str) -> str | None:
     """Why a work focus must not spend the project's AI credits now, or None. An organization member can link their
     Slack account without access to this project, and a Slack link outlives an organization membership."""
     if not OnboardingContext(integration=integration, slack_user_id=slack_user_id).has_project_access:
@@ -396,8 +401,7 @@ def start_work_focus(integration: WorkspaceIntegration, slack_user_id: str) -> N
     """Starts the work focus when the agent can run for the person and their organization allows AI data processing.
     Never raises, so a failed start never fails the account link or a click."""
     try:
-        state = resolve_onboarding(integration.integration_id, slack_user_id)
-        if state is not None and state.work_focus_at:
+        if _work_focus_done(resolve_onboarding(integration.integration_id, slack_user_id)):
             return
         # Imported here because the agent module builds on this one.
         from products.slack_app.backend.logic.onboarding.daily_focus_agent import agent_owner_id  # noqa: PLC0415
