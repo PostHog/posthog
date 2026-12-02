@@ -50,6 +50,9 @@ class BillingAlertDestinationCreateDataSerializer(serializers.Serializer):
     )
 
     def validate(self, attrs: dict) -> dict:
+        # A PATCH validates this nested serializer in partial mode, which skips the required check on `type`.
+        if "type" not in attrs:
+            raise ValidationError({"type": "This field is required."})
         attrs["type"] = DestinationType(attrs["type"])
         data = cast(AlertDestinationData, attrs)
         webhook_url = attrs.get("webhook_url")

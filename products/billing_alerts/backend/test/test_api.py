@@ -24,6 +24,7 @@ from products.alerts_platform.backend.facade.contracts import (
 from products.billing_alerts.backend.facade.contracts import MAX_DESTINATIONS_PER_ALERT
 from products.billing_alerts.backend.platform_source_config import MAX_ALERTS_PER_TEAM
 from products.billing_alerts.backend.presentation.serializers import (
+    BillingAlertConfigurationSerializer,
     BillingAlertDestinationChangesSerializer,
     BillingAlertDestinationCreateDataSerializer,
 )
@@ -320,3 +321,11 @@ class TestBillingAlertDestinationValidation(SimpleTestCase):
 
         assert serializer.is_valid() is False
         assert "create" in serializer.errors
+
+    def test_a_partial_update_refuses_a_destination_without_a_type(self) -> None:
+        serializer = BillingAlertConfigurationSerializer(
+            data={"destination_changes": {"create": [{"webhook_url": "https://example.com/x"}]}}, partial=True
+        )
+
+        assert serializer.is_valid() is False
+        assert "type" in str(serializer.errors)
