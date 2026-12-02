@@ -83,7 +83,7 @@ TIED_SENDS = 30
 SENDS_PAST_THE_CAP = 10_001
 QUERY_SIZE_FOR_EVERY_CAPPED_SEND = 4 * 1024 * 1024
 SENDS_PAST_ONE_QUERY = 120
-EXPIRED_MINUTES_AGO = 31 * 24 * 60
+EXPIRED_MINUTES_AGO = 30 * 24 * 60 + 60
 
 
 def _wire_timestamp(value: datetime) -> str:
@@ -433,6 +433,9 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
     def test_a_persons_emails_say_which_sends_their_send_page_opens(self, _flag):
         restricted = create_workflow_for_test(team_id=self.team.id, name="Payroll").id
         sent = [("sent", 1, "")]
+        send_delay_minutes = 24 * 60
+        expired_send_asset_minutes_ago = EXPIRED_MINUTES_AGO - send_delay_minutes
+        delayed_sent = [("sent", send_delay_minutes * 60 + 1, "")]
         three_hours_ago = self._send(180, "jane@example.com", sent)
         sends: dict[str, tuple[int, str, str | None]] = {
             "keyed a week ago": (7 * 24 * 60, self._send(7 * 24 * 60, "jane@example.com", sent, keyed=True), None),
@@ -451,13 +454,13 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
             "of a denied workflow": (20, self._send(20, "jane@example.com", sent, workflow_id=restricted), restricted),
             "only opened, no delivery status": (40, self._send(40, "jane@example.com", [], first="opened"), None),
             "past the log's 30 days, still stored": (
-                EXPIRED_MINUTES_AGO,
-                self._send(EXPIRED_MINUTES_AGO, "jane@example.com", sent),
+                expired_send_asset_minutes_ago,
+                self._send(EXPIRED_MINUTES_AGO, "jane@example.com", delayed_sent),
                 None,
             ),
             "keyed, past the log's 30 days, still stored": (
-                EXPIRED_MINUTES_AGO,
-                self._send(EXPIRED_MINUTES_AGO, "jane@example.com", sent, keyed=True),
+                expired_send_asset_minutes_ago,
+                self._send(EXPIRED_MINUTES_AGO, "jane@example.com", delayed_sent, keyed=True),
                 None,
             ),
             "workflow email": (
