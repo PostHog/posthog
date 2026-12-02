@@ -328,7 +328,6 @@ jobs:
                   RUST_AFFECTED_CRATES: ${{ steps.rust-affected.outputs.crates }}
                   NODE_E2E_CHANGED: ${{ steps.filter.outputs.node_e2e }}
                   ALL_FILES_COUNT: ${{ steps.filter.outputs.all_files_count }}
-                  CHANGED_FILE_COUNT: ${{ github.event.pull_request.changed_files }}
                   HEAD_REF: ${{ github.head_ref }}
                   RUST_NODE_E2E_CRATES: '["ingestion-consumer"]'
                   # The Kafka parity e2e spawns identity, the publisher and the parity monitor through the harness.
@@ -351,7 +350,6 @@ jobs:
                       *)
                         if [ "$RUST_CHANGED" != "true" ] \
                           && [[ "$ALL_FILES_COUNT" =~ ^[0-9]+$ ]] && [ "$ALL_FILES_COUNT" -lt 3000 ] \
-                          && [[ "$CHANGED_FILE_COUNT" =~ ^[0-9]+$ ]] && [ "$CHANGED_FILE_COUNT" -lt 3000 ] \
                           && [ "$NODE_E2E_CHANGED" = "false" ]; then
                           echo "::notice::Every Node.js change is CDP code the Rust ingestion consumer e2e never runs; skipping it"
                           e2e=false

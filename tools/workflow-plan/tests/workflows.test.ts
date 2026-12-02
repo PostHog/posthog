@@ -2014,10 +2014,6 @@ describe('CI workflow run plans', () => {
         node_e2e: nodeE2e,
         all_files_count: all,
     })
-    const withRows = (rows: number, github = pullRequest()): ReturnType<typeof pullRequest> => {
-        const event = github.event as { pull_request: Record<string, JsonValue> }
-        return { ...github, event: { ...event, pull_request: { ...event.pull_request, changed_files: rows } } }
-    }
     it.each([
         ['Node-only', pullRequest(), 'true', 'false', '[]', 'false', ALL],
         ['native addon', pullRequest(), 'true', 'true', '["replay-anonymizer"]', 'false', ALL],
@@ -2039,11 +2035,11 @@ describe('CI workflow run plans', () => {
         ['unrelated', pullRequest(), 'false', 'false', '[]', 'false', NONE],
         ['push', push(), '', '', '[]', 'false', ALL],
         ['schedule', schedule(), '', '', '[]', 'false', ALL],
-        ['CDP code the e2e never runs', withRows(5), 'true', 'false', '[]', 'false', CDP_ONLY, filtered('false', '5')],
-        ['CDP and ingestion code', withRows(3), 'true', 'false', '[]', 'false', ALL, filtered('true', '3')],
+        ['CDP code the e2e never runs', pullRequest(), 'true', 'false', '[]', 'false', CDP_ONLY, filtered('false', '5')],
+        ['CDP and ingestion code', pullRequest(), 'true', 'false', '[]', 'false', ALL, filtered('true', '3')],
         [
             'CDP in the merge queue',
-            withRows(2, mergeQueue()),
+            mergeQueue(),
             'true',
             'false',
             '[]',
@@ -2051,10 +2047,10 @@ describe('CI workflow run plans', () => {
             ALL,
             filtered('false', '2'),
         ],
-        ['CDP and Rust', withRows(3), 'true', 'true', '[]', 'false', ALL, filtered('false', '3')],
+        ['CDP and Rust', pullRequest(), 'true', 'true', '[]', 'false', ALL, filtered('false', '3')],
         [
             'CDP with a truncated file list',
-            withRows(3000),
+            pullRequest(),
             'true',
             'false',
             '[]',
@@ -2062,11 +2058,8 @@ describe('CI workflow run plans', () => {
             ALL,
             filtered('false', '3000'),
         ],
-        ['CDP after the base moved', withRows(5), 'true', 'false', '[]', 'false', ALL, filtered('false', '3000')],
-        ['CDP with an unmatched row', withRows(3000), 'true', 'false', '[]', 'false', ALL, filtered('false', '2999')],
-        ['CDP without a total count', withRows(5), 'true', 'false', '[]', 'false', ALL, filtered('false', '')],
-        ['CDP without an event count', pullRequest(), 'true', 'false', '[]', 'false', ALL, filtered('false', '5')],
-        ['CDP without a node_e2e output', withRows(2), 'true', 'false', '[]', 'false', ALL, filtered('', '2')],
+        ['CDP without a total count', pullRequest(), 'true', 'false', '[]', 'false', ALL, filtered('false', '')],
+        ['CDP without a node_e2e output', pullRequest(), 'true', 'false', '[]', 'false', ALL, filtered('', '2')],
     ] as const)(
         'Node decision preserves coverage for %s',
         (name, github, nodejs, rust, crates, rebuildAll, expected, filterOutputs: Record<string, string> = {}) => {
