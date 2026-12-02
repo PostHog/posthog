@@ -22,7 +22,13 @@ from posthog.models.user_integration import UserIntegration
 
 from products.signals.backend.facade import report_tasks
 from products.slack_app.backend.api import SlackUserContext
-from products.slack_app.backend.models import SlackSettings, SlackThreadJoin, SlackThreadTaskMapping, ThreadJoinMode
+from products.slack_app.backend.models import (
+    SlackChannelSettings,
+    SlackSettings,
+    SlackThreadJoin,
+    SlackThreadTaskMapping,
+    ThreadJoinMode,
+)
 from products.slack_app.backend.services.run_preferences import SLACK_DEFAULT_MODEL
 from products.slack_app.backend.services.slack_messages import (
     SlackFileRef,
@@ -1152,6 +1158,52 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
         assert task.description.startswith("<slack_thread_context>")
         assert "</slack_thread_context>" in task.description
         assert task.description.endswith(expected_prompt)
+
+    @parameterized.expand([("flag_on", True), ("flag_off", False)])
+    @patch("products.slack_app.backend.services.channel_settings.is_slack_app_web_settings_enabled")
+    @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
+    @patch("posthog.models.integration.SlackIntegration")
+    def test_channel_task_instructions_lead_the_description(
+        self, _name, flag_on, mock_slack_cls, mock_execute_workflow, mock_flag
+    ):
+        mock_flag.return_value = flag_on
+        mock_slack_instance = MagicMock()
+        mock_slack_instance.client.chat_getPermalink.return_value = {
+            "ok": True,
+            "permalink": "https://slack.example.com/thread",
+        }
+        mock_slack_cls.return_value = mock_slack_instance
+        SlackChannelSettings.objects.create(
+            slack_workspace_id="T_SLACK",
+            slack_channel_id="C123",
+            organization=self.org,
+            task_instructions="Most work here is in the billing service.",
+        )
+
+        create_posthog_code_task_for_repo_activity(
+            _make_inputs(self.integration.id, self.user.id),
+            "C123",
+            "1234.5678",
+            "U_ALICE",
+            self.user.id,
+            {"channel": "C123", "ts": "1234.5678", "user": "U_ALICE", "text": "<@BOT> do something"},
+            [
+                SlackThreadMessage(user="alice", user_id="U_ALICE", text="preamble", ts="1.000"),
+                SlackThreadMessage(user="alice", user_id="U_ALICE", text="do something", ts="1234.5678"),
+            ],
+            None,
+        )
+
+        description = self.Task.objects.get(team=self.team).description
+        if flag_on:
+            instructions, rest = description.split("</slack_channel_instructions>\n\n")
+            assert instructions.startswith("<slack_channel_instructions>")
+            assert "Most work here is in the billing service." in instructions
+            assert rest.startswith("<slack_thread_context>")
+        else:
+            assert "slack_channel_instructions" not in description
+            assert "billing service" not in description
+        assert description.endswith("do something")
 
     @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
     @patch("posthog.models.integration.SlackIntegration")

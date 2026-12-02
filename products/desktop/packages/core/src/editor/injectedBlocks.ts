@@ -12,7 +12,8 @@ export type InjectedBlockKind =
   | "posthog-context"
   | "custom-instructions"
   | "onboarding-brief"
-  | "slack-thread";
+  | "slack-thread"
+  | "slack-channel-instructions";
 
 export interface InjectedBlock {
   kind: InjectedBlockKind;
@@ -62,6 +63,7 @@ const INJECTED_BLOCK_SPECS: readonly InjectedBlockSpec[] = [
   }),
   spec("onboarding-brief", ["onboarding_brief"]),
   spec("slack-thread", ["slack_thread_context"]),
+  spec("slack-channel-instructions", ["slack_channel_instructions"]),
 ];
 
 function parseAttrs(raw: string): Record<string, string> {

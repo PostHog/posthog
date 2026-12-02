@@ -397,6 +397,7 @@ class TestSlackAppSettings(APIBaseTest):
                 "default_integration_id": self.integration.id,
                 "default_repository": "example/web-app",
                 "untagged_question_mode": "auto",
+                "task_instructions": "  Keep replies short.  ",
             },
             format="json",
         )
@@ -412,14 +413,20 @@ class TestSlackAppSettings(APIBaseTest):
                 c["untagged_question_mode"],
                 c["approved_by_name"],
                 c["approved_at"] is not None,
+                c["task_instructions"],
             )
             for c in channels
-        ] == [("example/web-app", self.integration.id, "auto", "Robin", True)]
+        ] == [("example/web-app", self.integration.id, "auto", "Robin", True, "Keep replies short.")]
         assert SlackChannelSettings.objects.get(organization=other_organization).default_repository == "other/secret"
 
         cleared = self.client.put(
             self._url("channels/C111/"),
-            {"default_integration_id": None, "default_repository": None, "untagged_question_mode": None},
+            {
+                "default_integration_id": None,
+                "default_repository": None,
+                "untagged_question_mode": None,
+                "task_instructions": "   ",
+            },
             format="json",
         )
 
@@ -492,10 +499,11 @@ class TestSlackAppSettings(APIBaseTest):
             ("project_of_another_organization", "other_organization", None, "C111", None),
             ("repository_not_owner_slash_name", None, "web-app", "C111", None),
             ("not_a_channel_id", None, None, "general", None),
+            ("task_instructions_too_long", None, None, "C111", "x" * 2001),
         ]
     )
     def test_channel_settings_refuse_bad_values(
-        self, _name: str, project: str | None, repository: str | None, channel_id: str, mode: str | None
+        self, _name: str, project: str | None, repository: str | None, channel_id: str, instructions: str | None
     ) -> None:
         other_team = Team.objects.create(organization=self.organization)
         projects = {"other_workspace": self._slack_install(other_team, "T999")}
@@ -509,7 +517,8 @@ class TestSlackAppSettings(APIBaseTest):
             {
                 "default_integration_id": projects[project].id if project else None,
                 "default_repository": repository,
-                "untagged_question_mode": mode,
+                "untagged_question_mode": None,
+                "task_instructions": instructions,
             },
             format="json",
         )
