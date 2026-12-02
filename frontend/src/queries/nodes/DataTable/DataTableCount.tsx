@@ -22,8 +22,8 @@ export function DataTableCount({ nouns }: { nouns?: [string, string] }): JSX.Ele
 
     const entityType = nouns ? { singular: nouns[0], plural: nouns[1] } : getEntityType(query)
     const displayFilteredCount = filteredCount !== null ? filteredCount : 0
-    // The persons total is an estimate, see PERSONS_COUNT_QUERY in dataNodeLogic.
-    const approximately = isActorsQuery(query) ? 'about ' : ''
+    // The persons total is an estimate, see PERSONS_COUNT_QUERY in dataNodeLogic. An empty project gets no label.
+    const approximately = isActorsQuery(query) && totalCount > 0 ? 'about ' : ''
 
     const text = hasActiveFilters
         ? `${pluralize(displayFilteredCount, entityType.singular, entityType.plural)} matched out of ${approximately}${totalCount.toLocaleString()}`
