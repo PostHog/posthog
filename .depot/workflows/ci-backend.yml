@@ -725,25 +725,24 @@ jobs:
                         - 'products/desktop/packages/api-client/package.json'
                         - 'products/desktop/packages/api-client/scripts/**'
                         - 'bin/build-desktop-api-client.sh'
-            # run-ci-backend buys one full run. Every job in this run reads the label from the
-            # event payload, so removing it here does not narrow this run. The removal happens in
-            # this short job because a push that supersedes the run cancels its later jobs, and a
-            # removal in a later job would then never run.
             - name: Mint full-run label token
               id: full-run-label-token
               if: >-
                   ${{ github.event_name == 'pull_request'
                   && !startsWith(github.head_ref, 'trunk-merge/')
+                  && github.run_attempt == 1
                   && contains(github.event.pull_request.labels.*.name, 'run-ci-backend') }}
               continue-on-error: true
+              timeout-minutes: 1
               uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
                   permission-pull-requests: write
-            - name: Remove the run-ci-backend label
+            - name: Remove the run-ci-backend label once this run has read it from the event
               if: ${{ steps.full-run-label-token.outputs.token != '' }}
               continue-on-error: true
+              timeout-minutes: 1
               env:
                   GH_TOKEN: ${{ steps.full-run-label-token.outputs.token }}
                   REPO: ${{ github.repository }}

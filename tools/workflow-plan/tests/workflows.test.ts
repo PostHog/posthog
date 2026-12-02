@@ -894,6 +894,11 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
             { name: `ready PR labeled ${label}`, github: pullRequest({ labels: [label] }), runs: true },
             { name: `draft PR labeled ${label}`, github: pullRequest({ draft: true, labels: [label] }), runs: true },
             { name: 'unlabeled ready PR', github: pullRequest(), runs: false },
+            {
+                name: `re-run of a PR labeled ${label}`,
+                github: { ...pullRequest({ labels: [label] }), run_attempt: '2' },
+                runs: false,
+            },
             { name: `merge queue labeled ${label}`, github: mergeQueue({ labels: [label] }), runs: false },
             { name: `fork PR labeled ${label}`, github: pullRequest({ fork: true, labels: [label] }), runs: false },
             { name: 'master push', github: push(), runs: false },
@@ -902,17 +907,35 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
             file,
             job: 'changes',
             step,
-            scenario: {
-                name,
-                github,
-                steps: {
-                    ...allFiltersChanged(workflow(file)),
-                    ...(file === DEPOT_BACKEND ? backendSelectors : frontendSelectors),
-                },
-            },
+            scenario: { name, github, steps: allFiltersChanged(workflow(file)) },
             runs,
         }))
     ),
+    ...[
+        {
+            name: 'bot baseline push labeled run-ci-frontend',
+            github: { ...pullRequest({ labels: ['run-ci-frontend'] }), actor: 'posthog-bot' },
+            frontend: 'true',
+        },
+        {
+            name: 'backend-only push labeled run-ci-frontend',
+            github: pullRequest({ labels: ['run-ci-frontend'] }),
+            frontend: 'false',
+        },
+    ].map(({ name, github, frontend }) => {
+        const filters = allFiltersChanged(workflow('ci-frontend.yml'))
+        const steps = {
+            ...filters,
+            changes: { ...filters.changes, filter: { outputs: { ...filters.changes?.filter?.outputs, frontend } } },
+        }
+        return {
+            file: 'ci-frontend.yml',
+            job: 'changes',
+            step: 'full-run-label',
+            scenario: { name, github, steps },
+            runs: false,
+        }
+    }),
     ...(
         [
             {

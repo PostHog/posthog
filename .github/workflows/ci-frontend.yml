@@ -7,7 +7,8 @@ on:
         # When selection can't be trusted, a ready PR falls back to the full matrix
         # and a draft skips jest instead, deferring to its ready run. To force the
         # full matrix on a PR's next run, add the `run-ci-frontend` label; the
-        # `changes` job of that run removes it, so later pushes select again. The `no-ci` label
+        # `changes` job of the first human push that changes frontend paths removes
+        # it, so later pushes select again. The `no-ci` label
         # does the opposite: it silences this workflow on a draft entirely
         # (prototypes).
         # No labeled/unlabeled triggers: GitHub cannot filter a label trigger by
@@ -367,21 +368,19 @@ jobs:
               with:
                   token: ${{ steps.app-token.outputs.token || github.token }}
                   filters: ${{ runner.temp }}/frontend-exclude.yml
-            # run-ci-frontend buys one full run, as run-ci-backend does in Backend CI. This run
-            # and ci-storybook.yml's run for the same event read the label from the event payload,
-            # and paths-filter reads blocking labels from that payload too, so removing it here
-            # narrows neither run. The removal happens in this short job because a push that
-            # supersedes the run cancels its later jobs, and a removal in a later job would then
-            # never run. github.token makes the removal: its label events start no workflow, so
-            # the workflows that run on `unlabeled` do not start for it.
-            - name: Remove the run-ci-frontend label
+            - name: Remove the run-ci-frontend label once this run has read it from the event
               id: full-run-label
               if: >-
                   ${{ github.event_name == 'pull_request'
                   && github.event.pull_request.head.repo.full_name == github.repository
                   && !startsWith(github.head_ref, 'trunk-merge/')
-                  && contains(github.event.pull_request.labels.*.name, 'run-ci-frontend') }}
+                  && github.run_attempt == 1
+                  && !endsWith(github.actor, '[bot]') && github.actor != 'posthog-bot'
+                  && contains(github.event.pull_request.labels.*.name, 'run-ci-frontend')
+                  && steps.filter.outputs.frontend == 'true'
+                  && (steps.exclude.outputs.outside_node_product_workspaces || 'true') == 'true' }}
               continue-on-error: true
+              timeout-minutes: 1
               env:
                   GH_TOKEN: ${{ github.token }}
                   PR_NUMBER: ${{ github.event.pull_request.number }}
