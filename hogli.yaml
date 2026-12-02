@@ -77,6 +77,8 @@ metadata:
           title: Git worktrees and admin
         - key: devbox
           title: Remote development environment (devbox)
+        - key: tasks
+          title: Local Tasks runs on Modal (tasks)
         - key: environment
           title: Environment and shell
     services:
@@ -278,6 +280,13 @@ devbox:
     devbox:config:rm:
         click: hogli_commands.devbox.cli:devbox_config_rm
         description: Clear saved devbox configuration items
+tasks:
+    tasks:
+        click: hogli_commands.tasks.help:tasks_help
+        description: Show the tasks commands in the order you use them
+    tasks:setup:
+        click: hogli_commands.tasks.setup:tasks_setup
+        description: Configure your env files so local Tasks runs use Modal sandboxes (plans first, asks before writing)
 devenv:
     dev:setup:
         click: hogli_commands.devenv.cli:dev_setup
@@ -1285,9 +1294,6 @@ environment:
     sandbox:
         bin_script: sandbox
         description: Manage isolated dev sandboxes
-    tasks:setup:
-        click: hogli_commands.tasks.setup:tasks_setup
-        description: Configure your env files so local Tasks runs use Modal sandboxes (plans first, asks before writing)
     start:stripe:mock:
         bin_script: start-stripe-mock
         description: 'Start the local Stripe mock API server'
