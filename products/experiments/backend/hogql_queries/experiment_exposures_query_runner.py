@@ -470,15 +470,13 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
 
     @cached_property
     def _billing_limits(self) -> BillingLimits | None:
-        # A limit in force now says nothing about the run of an ended experiment, and no check reads a rule yet.
-        if not self.experiment.is_running or self._rule is not None:
+        # A limit in force now says nothing about the run of an ended experiment.
+        if not self.experiment.is_running:
             return None
         return load_billing_limits(self.team)
 
     def _evaluate_health(self, exposures: ExposureTotals, exposure_params: ExposureQueryParams) -> ExperimentHealth:
-        if self._rule is not None:
-            # The checks read the release conditions and the variants of a v1 flag, and none reads a rule yet.
-            return not_checked_health(EXPOSURE_HEALTH_CHECKS, NOT_ON_FLAG_RULE)
+        on_flag_rule = self._rule is not None
         reader_access = self._reader_access()
         # The cache key carries the reader's property access rules, so an answer that depends on them is not shared
         # with a reader who has other rules.
@@ -489,20 +487,22 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             can_read_flag_calls=reader_access is not None and flag_calls_readable(reader_access),
             billing_limits=self._billing_limits,
         )
-        if reads_flag_history(context) and reader_access is not None:
+        # The flag history, the segments and the count for `zero_exposures` feed only checks that don't run on a rule.
+        if not on_flag_rule and reads_flag_history(context) and reader_access is not None:
             context = replace(context, flag_history=load_split_history(self.experiment, reader_access=reader_access))
         # These queries run for every reader, a userless run included. The findings depend on them, and the cache key
         # doesn't say who computed the answer, so every reader with the same key shares it.
-        if reads_segments(context):
+        if not on_flag_rule and reads_segments(context):
             segments = self._segments(exposure_params, segments_first_exposed_after(context))
             exposures = replace(exposures, segments=segments)
             context = replace(context, exposures=exposures)
         if exposures.filters_test_accounts and (
-            reads_exposed_without_test_account_filter(context) or reads_share_kept_by_test_account_filter(context)
+            (not on_flag_rule and reads_exposed_without_test_account_filter(context))
+            or reads_share_kept_by_test_account_filter(context)
         ):
             exposed = self._exposed_without_test_account_filter(exposure_params)
             context = replace(context, exposures=replace(exposures, exposed_without_test_account_filter=exposed))
-        return evaluate_health(context, EXPOSURE_HEALTH_CHECKS)
+        return evaluate_health(context, EXPOSURE_HEALTH_CHECKS, on_flag_rule=on_flag_rule)
 
     def _evaluate_warehouse_native_health(self, exposures: ExposureTotals) -> ExperimentHealth:
         """The checks that read the counts of a warehouse-native run. The other exposure checks keep "not checked",
