@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { useMemo } from 'react'
 
 import { TimeSeriesLineChart, type TimeSeriesLineChartConfig } from '@posthog/quill-charts'
@@ -22,7 +23,7 @@ export function LineViz({ frames }: { frames: DataFrame[]; options: NoOptions })
     const onDateRangeZoom = useZoomToTimeRange(labels, frames[0]?.meta?.interval)
     // A drag on the plot zooms, so it must not also move a headerless tile.
     return (
-        <div className={onDateRangeZoom ? 'TileGrid__zoomable contents' : 'contents'}>
+        <div className={clsx('ChartPanel__zoom-wrapper', onDateRangeZoom && 'TileGrid__zoomable')}>
             <TimeSeriesLineChart series={series} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom} />
         </div>
     )

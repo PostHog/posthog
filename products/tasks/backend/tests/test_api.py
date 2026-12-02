@@ -24,6 +24,7 @@ from django.utils import timezone as django_timezone
 from django.utils.html import escape
 
 import jwt
+import responses
 import posthoganalytics
 from parameterized import parameterized
 from prometheus_client import REGISTRY
@@ -10385,11 +10386,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
             task=task, team=self.team, status=run_status, environment=TaskRun.Environment.LOCAL
         )
 
-        with patch(
-            "products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload",
-            return_value={"user": "enforce"},
-        ):
-            response = self.client.post(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/heartbeat/")
+        response = self.client.post(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/heartbeat/")
 
         self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
         run.refresh_from_db()
@@ -13189,6 +13186,50 @@ class TestTaskRunCancelAPI(BaseTaskAPITest):
         self.assertIsNotNone(run.completed_at)
         self.assertEqual(run.error_message, "Stopped by user")
         self.assertFalse(run.state["cancel_fallback_cleanup_complete"])
+
+    @parameterized.expand(
+        [
+            ("user_created_task", Task.OriginProduct.USER_CREATED, TaskRun.Status.CANCELLED),
+            (
+                "task_analysis_whose_status_a_person_cannot_set",
+                Task.OriginProduct.TASK_ANALYSIS,
+                TaskRun.Status.IN_PROGRESS,
+            ),
+        ]
+    )
+    @patch("products.tasks.backend.facade.api.create_sandbox_connection_token", return_value="token")
+    @patch("products.tasks.backend.facade.api.send_cancel")
+    @patch("products.tasks.backend.facade.cancellation._signal_complete_task", return_value="workflow_gone")
+    def test_cancel_revokes_gateway_tokens_when_workflow_gone(
+        self, _name, origin_product, status_after_cancel, _mock_signal, _mock_send_cancel, _mock_token
+    ):
+        token_hash = "a" * 64
+        task = self.create_task()
+        Task.objects.filter(id=task.id).update(origin_product=origin_product)
+        run = self._create_run(task, state={"sandbox_id": "sandbox-123", "gateway_token_hashes": [token_hash]})
+        sandbox = MagicMock()
+        sandbox.stop_agent_server.return_value.exit_code = 0
+        assert reset_task_run_stream(str(run.id))
+
+        with (
+            override_settings(
+                SANDBOX_AI_GATEWAY_URL="https://ai-gateway.example.com", SANDBOX_AI_GATEWAY_MINT_KEY="phs_test_mint"
+            ),
+            patch(
+                "products.tasks.backend.temporal.process_task.activities.cleanup_sandbox.get_sandbox_class_for_sandbox_id",
+                **{"return_value.get_by_id.return_value": sandbox},
+            ),
+            responses.RequestsMock(assert_all_requests_are_fired=False) as gateway,
+        ):
+            gateway.post("https://ai-gateway.example.com/v1/tokens/revoke", json={"revoked": True})
+            response = self.client.post(self._cancel_url(task, run), {}, format="json")
+            revoke_requests = [json.loads(call.request.body) for call in gateway.calls]
+
+        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
+        run.refresh_from_db()
+        assert run.status == status_after_cancel
+        assert revoke_requests == [{"token_hashes": [token_hash]}]
+        assert "gateway_token_hashes" not in run.state
 
     @patch("products.tasks.backend.facade.api.create_sandbox_connection_token", return_value="token")
     @patch("products.tasks.backend.facade.api.send_cancel")
@@ -16173,7 +16214,6 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
             ),
         ]
     )
-    @patch("products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload")
     @patch("products.tasks.backend.presentation.views.api.http_requests.post")
     def test_command_that_starts_a_turn_is_refused_on_a_done_task(
         self,
@@ -16182,9 +16222,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         method: str,
         params: dict,
         mock_post: MagicMock,
-        mock_payload: MagicMock,
     ) -> None:
-        mock_payload.return_value = {"user": "enforce"}
         task = self.create_task(runtime=runtime)
         run = self._create_run_with_sandbox(task)
         Task.objects.filter(pk=task.pk).update(
@@ -16201,11 +16239,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         mock_post.assert_not_called()
 
     @parameterized.expand([("run", "run/", {}), ("bootstrap", "runs/", {"environment": "cloud"})])
-    @patch("products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload")
-    def test_run_and_bootstrap_return_conflict_on_a_done_task(
-        self, _name: str, path: str, body: dict, mock_payload: MagicMock
-    ) -> None:
-        mock_payload.return_value = {"user": "enforce"}
+    def test_run_and_bootstrap_return_conflict_on_a_done_task(self, _name: str, path: str, body: dict) -> None:
         task = self.create_task()
         Task.objects.filter(pk=task.pk).update(
             profile="user", status=Task.Status.DONE, status_reason=Task.StatusReason.CLOSED
