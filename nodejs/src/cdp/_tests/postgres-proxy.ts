@@ -1,41 +1,59 @@
 import { AddressInfo, Socket, createConnection, createServer } from 'net'
 
+export type HeldConnection = {
+    held: Promise<void>
+    release: () => void
+}
+
 export type PostgresProxy = {
     url: string
     connections: () => number
-    requestContaining: (fragment: string) => Promise<void>
+    hold: (fragment: string) => HeldConnection
     stall: () => Promise<void>
     serverClosed: () => Promise<void>
     resume: () => void
     close: () => Promise<void>
 }
 
+type Connection = {
+    sent: string
+    requestedWhileStalled: boolean
+    heldReplies?: Buffer[]
+    downstream: Socket
+}
+
 export const startPostgresProxy = async (databaseUrl: string): Promise<PostgresProxy> => {
     const target = new URL(databaseUrl)
     const sockets: Socket[] = []
-    const waiters: { fragment: string; resolve: () => void }[] = []
+    const holds: { fragment: string; connection?: Connection; resolve: () => void }[] = []
     let stalled = false
     let requestWhileStalled: (() => void) | undefined
     const serverCloseWaiters: (() => void)[] = []
     let connections = 0
     const server = createServer((downstream) => {
         connections++
-        let sent = ''
+        const connection: Connection = { sent: '', requestedWhileStalled: false, downstream }
         const upstream = createConnection(Number(target.port || 5432), target.hostname)
         sockets.push(downstream, upstream)
         downstream.on('data', (chunk: Buffer) => {
-            upstream.write(chunk)
-            sent += chunk.toString('latin1')
-            for (const waiter of waiters.filter((w) => sent.includes(w.fragment))) {
-                waiters.splice(waiters.indexOf(waiter), 1)
-                waiter.resolve()
+            connection.sent += chunk.toString('latin1')
+            for (const hold of holds) {
+                if (!hold.connection && connection.sent.includes(hold.fragment)) {
+                    hold.connection = connection
+                    connection.heldReplies = []
+                    hold.resolve()
+                }
             }
+            upstream.write(chunk)
             if (stalled) {
+                connection.requestedWhileStalled = true
                 requestWhileStalled?.()
             }
         })
-        upstream.on('data', (chunk) => {
-            if (!stalled) {
+        upstream.on('data', (chunk: Buffer) => {
+            if (connection.heldReplies) {
+                connection.heldReplies.push(chunk)
+            } else if (!stalled) {
                 downstream.write(chunk)
             }
         })
@@ -48,7 +66,9 @@ export const startPostgresProxy = async (databaseUrl: string): Promise<PostgresP
         })
         upstream.on('close', () => {
             if (stalled) {
-                serverCloseWaiters.splice(0).forEach((resolve) => resolve())
+                if (connection.requestedWhileStalled) {
+                    serverCloseWaiters.splice(0).forEach((resolve) => resolve())
+                }
             } else {
                 downstream.destroy()
             }
@@ -61,7 +81,24 @@ export const startPostgresProxy = async (databaseUrl: string): Promise<PostgresP
     return {
         url: url.toString(),
         connections: () => connections,
-        requestContaining: (fragment) => new Promise<void>((resolve) => waiters.push({ fragment, resolve })),
+        hold: (fragment) => {
+            const hold: (typeof holds)[number] = { fragment, resolve: () => undefined }
+            const held = new Promise<void>((resolve) => {
+                hold.resolve = resolve
+            })
+            holds.push(hold)
+            return {
+                held,
+                release: () => {
+                    holds.splice(holds.indexOf(hold), 1)
+                    const connection = hold.connection
+                    if (connection?.heldReplies) {
+                        connection.heldReplies.forEach((chunk) => connection.downstream.write(chunk))
+                        connection.heldReplies = undefined
+                    }
+                },
+            }
+        },
         stall: () => {
             stalled = true
             return new Promise<void>((resolve) => {

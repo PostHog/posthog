@@ -34,6 +34,7 @@ export function parseDeactivatedOrganizationsMode(value: string): DeactivatedOrg
 export const ORGANIZATION_ACTIVE_QUERY_TAG = '/* nodejs:fetch-organization-active */'
 const SHADOW_LOOKUP_TIMEOUT_MS = 5_000
 const CLIENT_DEADLINE_MARGIN_MS = 1_000
+const LOOKUP_LOCK_TIMEOUT_MS = 100
 const MIN_LOOKUP_TIMEOUT_MS = 100
 const MAX_LOOKUP_TIMEOUT_MS = 60_000
 
@@ -139,7 +140,7 @@ export class OrganizationAdmission {
         client.on('error', onClientError)
         try {
             await run(
-                `BEGIN; SET LOCAL statement_timeout = ${this.lookupTimeoutMs}; SET LOCAL idle_in_transaction_session_timeout = ${this.lookupTimeoutMs}`
+                `BEGIN; SET LOCAL lock_timeout = ${LOOKUP_LOCK_TIMEOUT_MS}; SET LOCAL statement_timeout = ${this.lookupTimeoutMs}; SET LOCAL idle_in_transaction_session_timeout = ${this.lookupTimeoutMs}`
             )
             const { rows } = await run<{ id: number; is_active: boolean | null }>(
                 `SELECT t.id, o.is_active FROM posthog_team t

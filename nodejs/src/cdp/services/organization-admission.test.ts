@@ -87,11 +87,18 @@ describe('OrganizationAdmission', () => {
             admission.count([warmTeam.id], (teamId) => teamId, 'hog_function_dispatch')
             await admission.settled()
 
-            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
-            const requestArrived = proxy.stall()
+            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask', 'hrtime'] })
+            let requestArrived = false
+            void proxy.stall().then(() => {
+                requestArrived = true
+            })
             admission.count([laterTeam.id], (teamId) => teamId, 'hog_function_dispatch')
             await jest.advanceTimersByTimeAsync(defaultConfig.LAZY_LOADER_DEFAULT_BUFFER_MS)
-            await requestArrived
+            const waitUntil = process.hrtime.bigint() + 5_000_000_000n
+            while (!requestArrived && process.hrtime.bigint() < waitUntil) {
+                await new Promise((resolve) => setImmediate(resolve))
+            }
+            expect(requestArrived).toBe(true)
             let settled = false
             void admission.settled().then(() => {
                 settled = true

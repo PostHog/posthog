@@ -102,7 +102,7 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         lockHolder.release(true)
     }
 
-    it('keeps delivering on a one-connection pool while the team query of the count waits on the lock', async () => {
+    it('keeps delivering on a one-connection pool while the team query of the count gets no reply', async () => {
         const fn = await insertFetchFunction()
         const uncached = await insertFetchFunction()
         const countBefore = await deactivatedWorkCount()
@@ -123,36 +123,43 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
             createCdpConsumerDeps(onePoolHub),
             createMockJobQueue()
         )
-        const lockHolder = await lockOrganizationTable('30s')
+        const lookup = proxy.hold(`${ORGANIZATION_ACTIVE_QUERY_TAG} SELECT`)
 
         const results = []
-        let lockHeldAfterDelivery = false
-        const lookupSent = proxy.requestContaining(`${ORGANIZATION_ACTIVE_QUERY_TAG} SELECT`)
-        let lookupDeadline: NodeJS.Timeout | undefined
+        let lookupSettled = false
+        let releasedByDeadline = false
+        let lookupSettledDuringDelivery = true
+        let deadline: NodeJS.Timeout | undefined
         try {
             results.push(...(await worker.processInvocations([queuedFor(fn)])))
+            void worker.organizationAdmission.settled().then(() => {
+                lookupSettled = true
+            })
             await Promise.race([
-                lookupSent,
+                lookup.held,
                 new Promise((_, reject) => {
-                    lookupDeadline = setTimeout(
-                        () => reject(new Error('the team query never reached Postgres')),
-                        10_000
-                    )
+                    deadline = setTimeout(() => reject(new Error('the team query never reached Postgres')), 10_000)
                 }),
             ])
+            clearTimeout(deadline)
+            deadline = setTimeout(() => {
+                releasedByDeadline = true
+                lookup.release()
+            }, 10_000)
             for (const hogFunction of [fn, uncached]) {
                 results.push(...(await worker.processInvocations([queuedFor(hogFunction)])))
             }
-            lockHeldAfterDelivery = await isAlive(lockHolder)
+            lookupSettledDuringDelivery = lookupSettled
         } finally {
-            clearTimeout(lookupDeadline)
-            await releaseLock(lockHolder)
+            clearTimeout(deadline)
+            lookup.release()
             await worker.organizationAdmission.settled()
             await closeHub(onePoolHub)
             await proxy.close()
         }
 
-        expect(lockHeldAfterDelivery).toBe(true)
+        expect(releasedByDeadline).toBe(false)
+        expect(lookupSettledDuringDelivery).toBe(false)
         expect(results.map((x) => [x.invocation.functionId, x.finished, x.error])).toEqual([
             [fn.id, true, undefined],
             [fn.id, true, undefined],
@@ -162,21 +169,30 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
     })
 
-    it('ends a team query of the count that waits on the lock past its statement timeout, and counts again later', async () => {
-        const admission = createOrganizationAdmission('shadow', hub.postgres, 200)
+    it('ends a team query of the count that waits on the lock well before its statement timeout, and counts again later', async () => {
+        const admission = createOrganizationAdmission('shadow', hub.postgres, 60_000)
         const countBefore = await deactivatedWorkCount()
         const skippedBefore = await skippedCount()
         const lockHolder = await lockOrganizationTable('15s')
 
+        let settledInTime = false
         let lockHeldWhenSettled = false
         let waitingWhenSettled = -1
+        let deadline: NodeJS.Timeout | undefined
         try {
             admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
-            await admission.settled()
+            settledInTime = await Promise.race([
+                admission.settled().then(() => true),
+                new Promise<boolean>((resolve) => {
+                    deadline = setTimeout(() => resolve(false), 3_000)
+                }),
+            ])
             lockHeldWhenSettled = await isAlive(lockHolder)
             waitingWhenSettled = await teamQueriesWaitingOnLock()
         } finally {
+            clearTimeout(deadline)
             await releaseLock(lockHolder)
+            await admission.settled()
         }
         const countWhileLocked = (await deactivatedWorkCount()) - countBefore
         const skippedWhileLocked = (await skippedCount()) - skippedBefore
@@ -184,6 +200,7 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
         await admission.settled()
 
+        expect(settledInTime).toBe(true)
         expect(lockHeldWhenSettled).toBe(true)
         expect(waitingWhenSettled).toEqual(0)
         expect(countWhileLocked).toEqual(0)
