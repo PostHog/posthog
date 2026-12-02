@@ -4615,10 +4615,10 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                             const responseLoading = mountedDataLogic?.values.responseLoading ?? false
 
                             if (!responseLoading && !response) {
-                                actions.runQuery()
+                                actions.runQuery(undefined, undefined, false, true)
                             }
                         } else {
-                            actions.runQuery()
+                            actions.runQuery(undefined, undefined, false, true)
                         }
                     }
                     tabAdded = true
