@@ -20,8 +20,8 @@ GATEWAY_URL = "https://ai-gateway.us.posthog.com"
 GATEWAY_PRODUCT = "posthog_code"
 ALL_PRODUCTS = "*"
 TOKEN_KEY = "SANDBOX_AI_GATEWAY_DEV_TOKEN"
-TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
-TOKEN_REFRESH_WINDOW = timedelta(days=1)
+TOKEN_TTL_SECONDS = 24 * 60 * 60
+TOKEN_REFRESH_WINDOW = timedelta(hours=2)
 MODAL_KEYS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal")
 LEGACY_KEYS = ("SANDBOX_LLM_GATEWAY_URL", "SANDBOX_AI_GATEWAY_WORKER_URL")
@@ -97,7 +97,7 @@ def _token_problem(token: str) -> str | None:
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)
     if expires_at - datetime.now(UTC) < TOKEN_REFRESH_WINDOW:
-        return "expires within a day"
+        return "expires within 2 hours"
     return None
 
 

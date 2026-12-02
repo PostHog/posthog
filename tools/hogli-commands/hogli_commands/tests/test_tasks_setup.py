@@ -35,7 +35,7 @@ class Sandbox:
     op_installed: bool = True
     op_accounts: str = '[{"url": "posthog.1password.com"}]'
     op_calls: list[dict[str, Any]] = field(default_factory=list)
-    token_expires_in: timedelta = timedelta(days=5)
+    token_expires_in: timedelta = timedelta(hours=12)
     token_remaining_usd: float | None = None
     terminal: bool = False
     minted: list[int | None] = field(default_factory=list)
@@ -64,7 +64,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
         return subprocess.CompletedProcess(command, 0, box.op_accounts, "")
 
     def token_status(_host: str, token: str) -> dict[str, Any]:
-        expires = datetime.now(UTC) + (timedelta(days=7) if token == _NEW_TOKEN else box.token_expires_in)
+        expires = datetime.now(UTC) + (timedelta(hours=24) if token == _NEW_TOKEN else box.token_expires_in)
         remaining_usd = None if token == _NEW_TOKEN else box.token_remaining_usd
         return {"status": "live", "expires_at": expires.isoformat(), "remaining_usd": remaining_usd}
 
@@ -263,7 +263,7 @@ def test_new_keys_are_appended_to_env_local_under_a_header(sandbox: Sandbox) -> 
         f"SANDBOX_AI_GATEWAY_PRODUCTS=*\nSANDBOX_API_URL=https://{_DNS}\n"
         f"SANDBOX_MCP_URL=https://{_DNS}:10000/mcp\nSANDBOX_AI_GATEWAY_DEV_TOKEN={_NEW_TOKEN}\n"
     )
-    assert sandbox.minted == [7 * 24 * 60 * 60]
+    assert sandbox.minted == [24 * 60 * 60]
 
 
 def test_backup_is_taken_once_from_the_original(sandbox: Sandbox) -> None:
@@ -406,7 +406,7 @@ def test_missing_op_still_lists_both_modal_keys_in_the_plan(
 
 
 @pytest.mark.parametrize("args,exit_code", [(("--non-interactive",), 1), (("--json",), 0)])
-@pytest.mark.parametrize("expires_in,remaining_usd", [(timedelta(hours=3), None), (timedelta(days=5), 0.0)])
+@pytest.mark.parametrize("expires_in,remaining_usd", [(timedelta(hours=1), None), (timedelta(hours=12), 0.0)])
 def test_unattended_runs_list_the_token_mint_instead_of_opening_a_browser(
     sandbox: Sandbox, args: tuple[str, ...], exit_code: int, expires_in: timedelta, remaining_usd: float | None
 ) -> None:
@@ -534,7 +534,7 @@ def test_colour_follows_the_terminal_and_no_color(
 
 def test_json_reports_the_plan_checks_and_steps_with_secrets_masked(sandbox: Sandbox) -> None:
     sandbox.write(".env", _CONFIGURED.replace(f"SANDBOX_API_URL=https://{_DNS}\n", ""))
-    sandbox.token_expires_in = timedelta(hours=3)
+    sandbox.token_expires_in = timedelta(hours=1)
 
     result = sandbox.run("--json", "--yes", "--non-interactive")
 
