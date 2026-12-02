@@ -5575,6 +5575,48 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             )
             self.assertNotIn("Private cohort", response.content.decode())
 
+    @parameterized.expand(
+        [
+            ("enable_raced_by_disable", "enable", True, 400),
+            ("resend_raced_by_group_edit", "resend", True, 400),
+            ("restore_raced_by_delete", "restore", True, 400),
+            ("viewable_enable_raced_by_disable", "enable", False, 200),
+        ]
+    )
+    def test_cohort_view_check_decides_on_the_locked_flag(
+        self, _name: str, race: str, hidden: bool, expected_status: int
+    ) -> None:
+        cohort = self._cohort_of_another_member(hidden=hidden)
+        cohort_group = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}], "rollout_percentage": 100}
+        flag = FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="raced-flag", filters={"groups": [cohort_group]}
+        )
+        flag_url = f"/api/projects/{self.team.id}/feature_flags/{flag.id}/"
+        # Each request is allowed against the flag it validates on. A concurrent writer then changes the
+        # flag before the update takes the row lock.
+        request_data, concurrent_change = {
+            "enable": ({"active": True}, {"active": False}),
+            "resend": (
+                {"filters": self.client.get(flag_url).json()["filters"]},
+                {"filters": {"groups": [{**cohort_group, "rollout_percentage": 10}]}},
+            ),
+            "restore": ({"deleted": False}, {"deleted": True}),
+        }[race]
+        validate = FeatureFlagSerializer.validate
+
+        def validate_then_race(serializer: FeatureFlagSerializer, attrs: dict[str, Any]) -> dict[str, Any]:
+            attrs = validate(serializer, attrs)
+            FeatureFlag.objects_including_soft_deleted.filter(pk=flag.pk).update(**concurrent_change)
+            return attrs
+
+        with patch.object(FeatureFlagSerializer, "validate", validate_then_race):
+            response = self.client.patch(flag_url, request_data, format="json")
+
+        assert response.status_code == expected_status, response.json()
+        if expected_status == 400:
+            assert response.json()["code"] == "cohort_access_denied"
+            assert cohort.name not in response.json()["detail"]
+
     @parameterized.expand([("list", []), ("object", {})])
     def test_restore_with_an_invalid_deleted_value_is_a_field_error(self, _name: str, deleted: Any) -> None:
         cohort = self._cohort_of_another_member()

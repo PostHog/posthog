@@ -1398,6 +1398,18 @@ def _changes_matching_inputs(instance: FeatureFlag, values: Mapping[str, Any]) -
     )
 
 
+def _cohort_guard_inputs(flag: FeatureFlag) -> tuple[Any, ...]:
+    return (
+        flag.active,
+        flag.deleted,
+        flag.archived,
+        flag.key,
+        flag.bucketing_identifier,
+        flag.ensure_experience_continuity,
+        copy.deepcopy(flag.filters),
+    )
+
+
 def _filters_matching_key(filters: Mapping[str, Any]) -> str:
     """Return a key that is equal for two filters whose top-level keys, other than groups and payloads, match.
 
@@ -1927,7 +1939,7 @@ class FeatureFlagSerializer(
         # Fallback to database query if annotation is not available
         return teams_gating_replay_on_flag(feature_flag, key=feature_flag.key).exists()
 
-    def _validate_stored_references(self, attrs: Mapping[str, JsonValue]) -> None:
+    def _validate_stored_references(self, attrs: Mapping[str, JsonValue], instance: FeatureFlag | None) -> None:
         """Check stored references when a write that omits filters turns the flag on, brings it back, or rebuckets it.
 
         Turning the flag on, including restoring a flag that comes back active, checks its flag
@@ -1939,26 +1951,26 @@ class FeatureFlagSerializer(
         """
         # A v2 document cannot be walked as v1; enabling one validates the stored document
         # strictly under the lock instead, and that validator admits no flag or cohort reference.
-        if self.instance is None or self._checked_filter_references or self._v2_write:
+        if instance is None or self._checked_filter_references or self._v2_write:
             return
 
-        enabling = attrs.get("active") is True and not self.instance.active
+        enabling = attrs.get("active") is True and not instance.active
         # The cohort delete guard skips deleted and archived flags. Once a flag is neither, a writer
         # that skips this serializer can enable it. Survey resume is one such writer.
-        returning = (self.instance.deleted or self.instance.archived) and not (
-            attrs.get("deleted", self.instance.deleted) or attrs.get("archived", self.instance.archived)
+        returning = (instance.deleted or instance.archived) and not (
+            attrs.get("deleted", instance.deleted) or attrs.get("archived", instance.archived)
         )
-        restoring = self.instance.deleted and attrs.get("deleted") is False
+        restoring = instance.deleted and attrs.get("deleted") is False
         reviving = enabling or returning or restoring
-        changes_matching = _changes_matching_inputs(self.instance, attrs)
+        changes_matching = _changes_matching_inputs(instance, attrs)
         if not (reviving or changes_matching):
             return
 
         try:
-            if reviving and attrs.get("active", self.instance.active):
-                self._validate_dependency_formats(self.instance.filters or {}, traverse=True)
+            if reviving and attrs.get("active", instance.active):
+                self._validate_dependency_formats(instance.filters or {}, traverse=True)
             validate_stored_cohort_references(
-                self.instance,
+                instance,
                 self.context.get("request"),
                 require_view=changes_matching,
                 allow_deleted=not (enabling or returning),
@@ -1992,7 +2004,10 @@ class FeatureFlagSerializer(
         self._validate_device_bucketing_with_persist_auth(attrs)
         self._validate_encrypted_payloads_require_remote_config(attrs)
         self._validate_archived_flags_are_disabled(attrs)
-        self._validate_stored_references(attrs)
+        if self.instance is not None and not self._v2_write:
+            self._guard_inputs = _cohort_guard_inputs(self.instance)
+            self._guarded_attrs = dict(attrs)
+        self._validate_stored_references(attrs, self.instance)
         self._validate_flag_limits()
 
         # Materialize the remote-config 100% rollout default here, before the approval gate runs in
@@ -2249,6 +2264,11 @@ class FeatureFlagSerializer(
     # A form-encoded request parses any `filters` value as empty, and _validate_filters_inner then returns
     # without the cohort checks. _validate_stored_references runs those checks unless this flag is set.
     _checked_filter_references = False
+    # The cohort checks decide on the flag loaded before update() locks its row. These hold what
+    # update() needs to decide again when another writer changed the flag in between.
+    _guard_inputs: tuple[Any, ...] | None = None
+    _guarded_attrs: dict[str, Any] | None = None
+    _hidden_cohort_exemption: tuple[list[_FlagFilterProperty], Mapping[str, Any]] | None = None
 
     @functools.cached_property
     def _v2_write(self) -> bool:
@@ -2750,7 +2770,9 @@ class FeatureFlagSerializer(
             if located.prop.get("type") == "cohort":
                 cohort_conditions.append(located)
 
-        for initial_cohort in self._validate_condition_cohorts(cohort_conditions, merged, stored_filters):
+        for initial_cohort in self._validate_condition_cohorts(
+            cohort_conditions, merged, stored_filters, self.instance
+        ):
             # Static cohorts (including one-time snapshots) hold a
             # materialised person list.  The populating criteria may
             # still be stored on the record, but they are inert – the
@@ -2804,9 +2826,22 @@ class FeatureFlagSerializer(
         except serializers.ValidationError:
             return empty
 
-    def _requests_matching_change(self) -> bool:
+    def _requests_matching_change(self, instance: FeatureFlag) -> bool:
         requested = {field: value for field in _MATCHING_INPUT_FIELDS if (value := self._requested(field)) is not empty}
-        return self.instance is not None and _changes_matching_inputs(self.instance, requested)
+        return _changes_matching_inputs(instance, requested)
+
+    def _decide_cohort_access_on_locked_flag(self, locked: FeatureFlag) -> None:
+        """Repeat the cohort checks against the locked row when another writer changed the flag after validation."""
+        if self._guard_inputs is None or _cohort_guard_inputs(locked) == self._guard_inputs:
+            return
+        if self._guarded_attrs is not None:
+            self._validate_stored_references(self._guarded_attrs, locked)
+        if self._hidden_cohort_exemption is not None:
+            cohort_conditions, merged = self._hidden_cohort_exemption
+            try:
+                self._validate_condition_cohorts(cohort_conditions, merged, locked.filters or {}, locked)
+            except serializers.ValidationError as exc:
+                raise serializers.ValidationError({"filters": exc.detail}) from exc
 
     def _keeps_stored_matching(self, merged: Mapping[str, Any], stored_filters: Mapping[str, Any]) -> bool:
         """Return whether `merged` matches the same people as the stored filters, with the same variants.
@@ -2861,7 +2896,11 @@ class FeatureFlagSerializer(
         )
 
     def _validate_condition_cohorts(
-        self, cohort_conditions: list[_FlagFilterProperty], merged: Mapping[str, Any], stored_filters: Mapping[str, Any]
+        self,
+        cohort_conditions: list[_FlagFilterProperty],
+        merged: Mapping[str, Any],
+        stored_filters: Mapping[str, Any],
+        instance: FeatureFlag | None,
     ) -> list[Cohort]:
         """Return the cohort each cohort condition targets, or raise if a condition can't be saved."""
         if not cohort_conditions:
@@ -2870,16 +2909,16 @@ class FeatureFlagSerializer(
             [located.prop.get("value") for located in cohort_conditions], self.context["project_id"]
         )
         viewable_ids = _viewable_cohort_ids(cohorts_by_id.values(), self.context.get("request"))
-        require_view = not (
+        exempt = bool(
             cohorts_by_id.keys() - viewable_ids
-            and self.instance is not None
-            and not self._requests_matching_change()
+            and instance is not None
+            and not self._requests_matching_change(instance)
             and self._keeps_stored_matching(merged, stored_filters)
         )
+        if exempt:
+            self._hidden_cohort_exemption = (cohort_conditions, copy.deepcopy(merged))
         return [
-            _validate_cohort_reference(
-                located.prop.get("value"), cohorts_by_id, viewable_ids, require_view=require_view
-            )
+            _validate_cohort_reference(located.prop.get("value"), cohorts_by_id, viewable_ids, require_view=not exempt)
             for located in cohort_conditions
         ]
 
@@ -3240,6 +3279,7 @@ class FeatureFlagSerializer(
                 # V1 cleanup must not strip unknown keys from a v2 document before validation.
                 if not self._v2_write:
                     self._apply_stored_filter_rules(validated_data, locked_instance, request)
+                    self._decide_cohort_access_on_locked_flag(locked_instance)
 
                 # NOW check for conflicts after all transformations
                 if self._v2_write:
