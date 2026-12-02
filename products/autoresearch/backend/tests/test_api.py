@@ -1177,6 +1177,37 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
+            ("refresh", "refresh", status.HTTP_200_OK),
+            ("search_hands_back_to_verdicts", "search", status.HTTP_200_OK),
+            ("waiting_is_set_by_evidence_only", "waiting_for_outcomes", status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_a_person_sets_the_research_mode(self, _name: str, research_mode: str, expected_status: int):
+        pipeline = self._make_pipeline(status=AutoresearchPipeline.Status.RUNNING)
+        pipeline.research_mode = AutoresearchPipeline.ResearchMode.NEEDS_ATTENTION
+        pipeline.research_mode_source = AutoresearchPipeline.ResearchModeSource.AGENT
+        pipeline.research_mode_reason = "The target event stopped arriving."
+        pipeline.save()
+
+        resp = self.client.patch(f"{self.base_url}/{pipeline.id}/", {"research_mode": research_mode}, format="json")
+
+        assert resp.status_code == expected_status, resp.json()
+        pipeline.refresh_from_db()
+        if expected_status == status.HTTP_200_OK:
+            body = resp.json()
+            assert (body["research_mode"], body["research_mode_source"], body["research_mode_reason"]) == (
+                research_mode,
+                "person",
+                None,
+            )
+            assert body["research_mode_changed_at"] is not None
+            assert pipeline.research_mode == research_mode
+        else:
+            assert resp.json()["attr"] == "research_mode"
+            assert pipeline.research_mode == AutoresearchPipeline.ResearchMode.NEEDS_ATTENTION
+
+    @parameterized.expand(
+        [
             ("live_run", AutoresearchPipeline.Status.RUNNING, True),
             ("paused", AutoresearchPipeline.Status.PAUSED, False),
         ]

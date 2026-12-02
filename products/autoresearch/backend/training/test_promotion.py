@@ -57,10 +57,11 @@ class TestCompleteTrainingRun(TeamScopedTestMixin, BaseTest):
             iteration_budget_remaining=10,
         )
 
-    def _run(self) -> AutoresearchTrainingRun:
+    def _run(self, kickoff_reason: str | None = None) -> AutoresearchTrainingRun:
         return AutoresearchTrainingRun.objects.create(
             pipeline=self.pipeline,
             status=AutoresearchTrainingRun.Status.RUNNING,
+            kickoff_reason=kickoff_reason,
             iteration_budget=10,
             started_at=django_timezone.now(),
         )
@@ -762,3 +763,71 @@ class TestCompleteTrainingRun(TeamScopedTestMixin, BaseTest):
         assert run.status == AutoresearchTrainingRun.Status.COMPLETED
         assert "research_evidence" not in run.summary
         assert self._champion().holdout_score == 0.8
+
+    @parameterized.expand(
+        [
+            (
+                "refresh_only_after_three_runs_without_a_gain",
+                "scheduled",
+                2,
+                None,
+                "refresh_only",
+                "refresh",
+                "agent",
+                True,
+            ),
+            ("refresh_only_after_one_run_changes_nothing", "scheduled", 0, None, "refresh_only", "search", None, False),
+            ("needs_attention_stops_research", "explore", 0, None, "needs_attention", "needs_attention", "agent", True),
+            ("a_manual_run_is_advice_only", "manual", 0, None, "needs_attention", "search", None, False),
+            ("a_persons_mode_wins", "scheduled", 0, "refresh", "continue", "refresh", "person", False),
+        ]
+    )
+    def test_completion_applies_a_supported_verdict_to_the_research_mode(
+        self,
+        _name,
+        kickoff_reason,
+        prior_runs,
+        person_mode,
+        verdict,
+        expected_mode,
+        expected_source,
+        expected_applied,
+    ):
+        for _ in range(prior_runs):
+            prior = self._run(AutoresearchTrainingRun.KickoffReason.SCHEDULED)
+            self._iteration(prior, number=0, holdout=0.8)
+            complete_training_run(prior)
+        if person_mode is not None:
+            self.pipeline.research_mode = person_mode
+            self.pipeline.research_mode_source = AutoresearchPipeline.ResearchModeSource.PERSON
+            self.pipeline.save()
+        run = self._run(kickoff_reason)
+        self._iteration(run, number=0, holdout=0.5 if prior_runs else 0.8)
+
+        complete_training_run(run, verdict=verdict, verdict_reason="The target event stopped arriving.")
+
+        run.refresh_from_db()
+        self.pipeline.refresh_from_db()
+        assert run.summary["verdict_applied"] is expected_applied
+        assert (self.pipeline.research_mode, self.pipeline.research_mode_source) == (expected_mode, expected_source)
+        if expected_source == "agent":
+            assert self.pipeline.research_mode_reason == "The target event stopped arriving."
+            assert self.pipeline.research_mode_changed_at is not None
+
+    def test_a_failed_verdict_application_never_fails_completion(self):
+        def failing_apply(*args, **kwargs):
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1 / 0")
+
+        run = self._run(AutoresearchTrainingRun.KickoffReason.EXPLORE)
+        self._iteration(run, number=0, holdout=0.8)
+        with patch(
+            "products.autoresearch.backend.training.promotion.research_mode.apply_verdict", side_effect=failing_apply
+        ):
+            result = complete_training_run(run, verdict="needs_attention")
+
+        assert result["promoted"] is True
+        run.refresh_from_db()
+        assert run.status == AutoresearchTrainingRun.Status.COMPLETED
+        assert "verdict_applied" not in run.summary
+        assert "research_evidence" in run.summary

@@ -5751,6 +5751,10 @@
                     "key": "agent_reasoning_effort"
                 },
                 {
+                    "param": "research_mode",
+                    "key": "research_mode"
+                },
+                {
                     "param": "success_auc",
                     "key": "success_auc"
                 },
@@ -5840,6 +5844,8 @@
                     "training_phase",
                     "next_research_at",
                     "research_backoff_failed_runs",
+                    "research_mode",
+                    "research_mode_source",
                     "last_scored_at",
                     "created_at",
                     "updated_at"
@@ -6099,6 +6105,10 @@
                 {
                     "param": "agent_reasoning_effort",
                     "key": "agent_reasoning_effort"
+                },
+                {
+                    "param": "research_mode",
+                    "key": "research_mode"
                 },
                 {
                     "param": "success_auc",
@@ -6921,6 +6931,9 @@
                     "iteration_budget",
                     "iteration_count",
                     "best_holdout_score",
+                    "verdict",
+                    "verdict_reason",
+                    "verdict_applied",
                     "error",
                     "task_id",
                     "task_run_id",
