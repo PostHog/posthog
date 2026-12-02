@@ -670,16 +670,27 @@ describe('action.conditional_branch', () => {
             expect(result.scheduledAt).toEqual(DateTime.utc().plus({ minutes: 30 }))
         })
 
-        it('counts a wait whose condition only matched once max_wait_duration elapsed', async () => {
+        it.each([
             // Nothing re-checks a wait any more, so a match at the ceiling means the condition became
             // true earlier and no stream woke the run. That is the signal that replaces the poll.
+            {
+                name: 'counts a wait whose condition only matched once max_wait_duration elapsed',
+                late: { seconds: 5 },
+                expected: 1,
+            },
+            // A backed-up queue ran the ceiling minutes late, and the condition may have turned true in
+            // that gap, so the match is not evidence of a missed wake.
+            { name: 'does not count a match evaluated minutes after the ceiling', late: { minutes: 5 }, expected: 0 },
+        ])('$name', async ({ late, expected }) => {
             waitAction.config.condition = {
                 filters: {
                     bytecode: ['_H', 1, 32, 'test', 32, 'event', 1, 1, 11],
                     events: [{ id: 'test', name: 'test', type: 'events', order: 0 }],
                 },
             }
-            waitInvocation.state.currentAction!.startedAtTimestamp = DateTime.utc().minus({ hours: 5 }).toMillis()
+            waitInvocation.state.currentAction!.startedAtTimestamp = DateTime.utc()
+                .minus({ hours: 4, ...late })
+                .toMillis()
             waitInvocation.state.currentAction!.parkedMaxWaitDuration = '4h'
             waitAction.config.max_wait_duration = '4h'
 
@@ -690,12 +701,14 @@ describe('action.conditional_branch', () => {
             })
 
             expect(result.nextAction).toEqual(findActionById(waitInvocation.hogFlow, 'matched_target'))
-            expect(await lateAdvanceCount()).toBe(1)
-            // Must name the flow, not the run: attributing the residual is the counter's whole job.
-            expect(await lateAdvanceLabels()).toEqual({
-                team_id: waitInvocation.hogFlow.team_id,
-                hog_flow_id: waitInvocation.hogFlow.id,
-            })
+            expect(await lateAdvanceCount()).toBe(expected)
+            if (expected) {
+                // Must name the flow, not the run: attributing the residual is the counter's whole job.
+                expect(await lateAdvanceLabels()).toEqual({
+                    team_id: waitInvocation.hogFlow.team_id,
+                    hog_flow_id: waitInvocation.hogFlow.id,
+                })
+            }
         })
 
         it('does not count a wait that matched before its ceiling', async () => {
@@ -729,7 +742,9 @@ describe('action.conditional_branch', () => {
                     events: [{ id: 'test', name: 'test', type: 'events', order: 0 }],
                 },
             }
-            waitInvocation.state.currentAction!.startedAtTimestamp = DateTime.utc().minus({ hours: 5 }).toMillis()
+            waitInvocation.state.currentAction!.startedAtTimestamp = DateTime.utc()
+                .minus({ hours: 4, seconds: 5 })
+                .toMillis()
             waitInvocation.state.currentAction!.parkedMaxWaitDuration = '7d'
             waitAction.config.max_wait_duration = '4h'
 
@@ -789,7 +804,9 @@ describe('action.conditional_branch', () => {
             expect(parkResult.scheduledAt).toEqual(DateTime.utc().plus({ hours: 4 }))
 
             waitAction.config.condition = { filters: current }
-            waitInvocation.state.currentAction!.startedAtTimestamp = DateTime.utc().minus({ hours: 5 }).toMillis()
+            waitInvocation.state.currentAction!.startedAtTimestamp = DateTime.utc()
+                .minus({ hours: 4, seconds: 5 })
+                .toMillis()
             const result = await handler.execute({
                 invocation: waitInvocation,
                 action: waitAction,
@@ -802,7 +819,9 @@ describe('action.conditional_branch', () => {
 
         it('does not count a timeout, which takes the continue edge rather than matching', async () => {
             // The default condition never matches, so reaching the ceiling is an ordinary timeout.
-            waitInvocation.state.currentAction!.startedAtTimestamp = DateTime.utc().minus({ hours: 5 }).toMillis()
+            waitInvocation.state.currentAction!.startedAtTimestamp = DateTime.utc()
+                .minus({ hours: 4, seconds: 5 })
+                .toMillis()
             waitAction.config.max_wait_duration = '4h'
 
             await handler.execute({
@@ -823,7 +842,9 @@ describe('action.conditional_branch', () => {
                     events: [{ id: 'test', name: 'test', type: 'events', order: 0 }],
                 },
             }
-            waitInvocation.state.currentAction!.startedAtTimestamp = DateTime.utc().minus({ hours: 5 }).toMillis()
+            waitInvocation.state.currentAction!.startedAtTimestamp = DateTime.utc()
+                .minus({ hours: 4, seconds: 5 })
+                .toMillis()
             waitInvocation.state.currentAction!.parkedMaxWaitDuration = '4h'
             waitAction.config.max_wait_duration = '4h'
             waitInvocation.state.currentAction!.recheckWake = true
