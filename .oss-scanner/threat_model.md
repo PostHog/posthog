@@ -77,11 +77,11 @@ Most:
 - AI agents and the MCP server: each tool call must enforce the end user's own authorization, and untrusted content in the model context must not cause data egress or a side effect that the user did not confirm.
 - The activity log. An attacker must not be able to suppress or falsify the record of who did what, with which credential.
 - Workflows in `.github/` that a pull request from a fork can trigger, and workflows that publish a package, an image or a release.
-- Security-relevant defaults in `posthog/settings/` for both Cloud and self-hosted deployments.
+- Security-relevant defaults in `posthog/settings/` that PostHog Cloud runs with.
 
 Least:
 
-- Tests, fixtures, Storybook stories, demo data generators, benchmarks, and developer tooling (`tools/`, `bin/`).
+- Tests, fixtures, Storybook stories, demo data generators, benchmarks, and developer tooling (`tools/`, and the scripts in `bin/` that no deployment runs). The entrypoints in `bin/`, such as `bin/docker-server`, `bin/docker-worker-celery` and `bin/migrate`, are production code.
 - Code that no route, task, consumer, workflow or command can reach, and code behind `DEBUG`, `TEST` or `E2E_TESTING` settings, unless a production deployment can enable that code by accident. Code behind a feature flag that is off is not in this group: see "Latent code" below.
 - `docs/` and other generated or published documentation content.
 - The client SDKs and the AI gateway. They live in other repositories. The gateway's callers in this repository, such as `posthog/llm/gateway_client.py`, are in scope.
@@ -137,7 +137,7 @@ Confidence grades how sure you are that it is real.
 Keep the two apart: a Low can have confidence 5, and a Critical can have confidence 3.
 
 - Rate a finding by what an attacker reaches, with the lowest position that works.
-- Treat PostHog Cloud as the reference deployment. When a finding applies only to self-hosted instances, say so and rate the impact on one such instance.
+- Treat PostHog Cloud as the reference deployment. This scan is for the code that PostHog Cloud runs. Report a finding that applies only to self-hosted instances only when it is Critical on such an instance, and say that PostHog Cloud is not affected.
 - When the repository does not show how sensitive a value is, rate its worst plausible content. A secret that leaves the server is a credential unless the code proves that the value is public. The same rule applies to a destination, a permission or a trigger that you cannot see. Lower the confidence for what you cannot see, never the severity.
 - Before you drop a finding because the actor is the owner of a credential, test it again with a thief who holds that credential: a leaked key, or a token that a prompt injection sent out of a sandbox.
 
@@ -180,9 +180,9 @@ Confidence, from 1 to 5:
 - Denial of service through volume alone. A missing rate limit is a finding only where it defeats an authentication control, such as 2FA codes, password reset or login, or where it meets the defense-in-depth rule above.
 - Raw SSRF to internal addresses or cloud metadata from code that goes through the outbound request controls. PostHog Cloud also sends that traffic through a filtering proxy. Report paths that skip those controls, paths that trust the response of an attacker-controlled server, and paths in workers that have direct egress.
 - Actions of a verified staff user in Django admin or during impersonation. Report these only when a non-staff user reaches them or when impersonation exceeds its documented limits.
-- What an organization owner or admin can do to their own organization, and what the operator of a self-hosted instance can configure. Insecure defaults are in scope.
+- What an organization owner or admin can do to their own organization, and what the operator of a self-hosted instance can configure. An insecure default is in scope when PostHog Cloud also runs with it.
 - Prompt injection that only changes an agent's tone, quality or refusals, without data egress, an unauthorized action or a privilege change.
-- Vulnerable dependencies without a reachable path through PostHog code, and vendored third-party code.
+- Vulnerable dependencies and vendored third-party code, when no PostHog route, task, consumer or page reaches the vulnerable part.
 - Missing security headers and missing cookie flags without an exploit chain.
 - Self-XSS, clickjacking on pages with no sensitive action, and reports that need a compromised browser or device.
 - Proposals to add validation, logging or monitoring without a specific bypass or scenario, and a dangerous function that only ever receives a constant.
@@ -197,15 +197,16 @@ Behavior that is by design:
 - A customer's Hog function, destination or batch export sends that project's data to any external host that the customer chooses.
 - A staff user can impersonate a customer's user.
 
-Choices made only for this image.
-Do not report them, and do not use them as a step in a finding:
+Choices of this image and defaults of the self-hosted deploy.
+PostHog Cloud runs with none of them.
+Do not report them, and use one as a step only in a finding that is Critical on a self-hosted instance:
 
 - The development ClickHouse users, the `posthog` PostgreSQL superuser and its password, Redis and Kafka without authentication, and the durability settings that the build turns off.
-- The credentials and settings in `.env.services`, and the development defaults that the application uses when a secret is not set.
+- The credentials and settings in `.env.services` and in the docker compose files, which the self-hosted deploy also uses, and the development defaults that the application uses when a secret is not set.
 - Services that listen on all interfaces of the container.
 - The empty `frontend/dist` pages and the debug builds of the Rust services.
 
-A default secret is a finding only when a production deployment can start with it and nothing stops the start.
+A default secret is a finding only when PostHog Cloud can start with it and nothing stops the start.
 
 ## How reports should be grouped
 
