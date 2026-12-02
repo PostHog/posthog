@@ -7946,8 +7946,8 @@ class TestTaskPublicCreateAPI(BaseTaskAPITest):
         [
             ("origin_omitted", {}, "user"),
             ("user_created", {"origin_product": "user_created"}, "user"),
-            ("error_tracking", {"origin_product": "error_tracking"}, "error_tracking"),
-            ("loop", {"origin_product": "loop"}, "loop"),
+            ("mcp_analytics", {"origin_product": "mcp_analytics"}, "mcp_analytics"),
+            ("hogdesk", {"origin_product": "hogdesk"}, "hogdesk"),
             ("posthog_ai", {"origin_product": "posthog_ai"}, "posthog_ai"),
         ]
     )
@@ -7961,8 +7961,7 @@ class TestTaskPublicCreateAPI(BaseTaskAPITest):
         self.assertEqual((task.profile, task.options, task.source_kind), (profile_key, None, None))
 
     def test_an_origin_only_create_without_a_public_profile_is_refused_like_a_reserved_origin(self) -> None:
-        with patch("products.tasks.backend.presentation.serializers.public_profile_for_origin", return_value=None):
-            response = self._create(origin_product="error_tracking")
+        response = self._create(origin_product="error_tracking")
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
         self.assertEqual(response.json()["attr"], "origin_product")
@@ -12618,6 +12617,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     '{"notification":{"method":"_posthog/legacy_event","params":{"source":"ancestor"}}}',
                     '{"notification":{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message"}}}}',
                 ],
+                "logs/",
             ),
             (
                 "unchained_returns_only_own_log",
@@ -12625,6 +12625,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 {},
                 '{"hello":"world"}\n',
                 ['{"hello":"world"}'],
+                "logs/",
             ),
             (
                 "skips_missing_ancestor_logs",
@@ -12632,6 +12633,15 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 {"a": None},
                 '{"only":"b"}\n',
                 ['{"only":"b"}'],
+                "logs/",
+            ),
+            (
+                "run_scope_returns_only_own_log",
+                True,
+                {"a": '{"source":"ancestor"}\n'},
+                '{"source":"own"}\n',
+                ['{"source":"own"}'],
+                "log_entries?scope=run",
             ),
         ]
     )
@@ -12643,6 +12653,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         ancestor_logs: dict[str, str | None],
         own_log: str,
         expected_lines: list[str],
+        path: str,
         mock_read,
     ):
         task = self.create_task()
@@ -12659,7 +12670,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
 
         mock_read.side_effect = fake_read
 
-        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{target.id}/logs/")
+        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{target.id}/{path}")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.content.decode("utf-8").splitlines(), expected_lines)
 
