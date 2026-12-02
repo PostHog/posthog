@@ -944,7 +944,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
         report_user_action(
             cast(User, self.request.user),
             "mcp_store install blocked",
-            properties={"server_url": url, "reason": reason},
+            properties={"server_url": mcp_url_origin(url), "reason": reason},
             team=self.team,
             request=self.request,
         )
@@ -1049,7 +1049,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             "mcp_store server uninstalled",
             properties={
                 "server_name": _installation_name(installation),
-                "server_url": installation.url,
+                "server_url": mcp_url_origin(installation.url),
                 "auth_type": installation.auth_type,
             },
             team=self.team,
@@ -1079,7 +1079,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
         server_url: str = "",
         scope_allowlist: list[str] | tuple[str, ...] | None = None,
     ) -> DcrClientRegistration:
-        log_context = {"error": ""} if not server_url else {"server_url": server_url, "error": ""}
+        log_context = {"error": ""} if not server_url else {"server_url": mcp_url_origin(server_url), "error": ""}
         try:
             return register_dcr_client(metadata, redirect_uri, scope_allowlist)
         except ValueError as e:
@@ -1199,7 +1199,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                 "mcp_store server toggled",
                 properties={
                     "server_name": _installation_name(installation),
-                    "server_url": installation.url,
+                    "server_url": mcp_url_origin(installation.url),
                     "auth_type": installation.auth_type,
                     "is_enabled": data["is_enabled"],
                 },
@@ -1266,7 +1266,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             "mcp_store server shared",
             properties={
                 "server_name": _installation_name(installation),
-                "server_url": installation.url,
+                "server_url": mcp_url_origin(installation.url),
                 "auth_type": installation.auth_type,
             },
             team=self.team,
@@ -1315,7 +1315,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             "mcp_store server unshared",
             properties={
                 "server_name": _installation_name(installation),
-                "server_url": installation.url,
+                "server_url": mcp_url_origin(installation.url),
                 "auth_type": installation.auth_type,
             },
             team=self.team,
@@ -1801,7 +1801,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             logger.info(
                 "MCP server installed via API key",
                 server_name=name,
-                server_url=url,
+                server_url=mcp_url_origin(url),
                 install_source=install_source,
                 team_id=self.team_id,
             )
@@ -1810,7 +1810,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                 "mcp_store server installed",
                 properties={
                     "server_name": name,
-                    "server_url": url,
+                    "server_url": mcp_url_origin(url),
                     "auth_type": "api_key",
                     "install_source": install_source,
                     "source": "custom",
@@ -1874,7 +1874,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
         try:
             metadata = discover_oauth_metadata(mcp_url)
         except Exception as e:
-            logger.exception("OAuth discovery failed", server_url=mcp_url, error=str(e))
+            logger.exception("OAuth discovery failed", server_url=mcp_url_origin(mcp_url), error=str(e))
             if created:
                 installation.delete()
             return Response({"detail": _oauth_discovery_failed_detail(e)}, status=status.HTTP_400_BAD_REQUEST)
@@ -1896,7 +1896,9 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                     metadata, has_client_secret=bool(user_client_secret)
                 )
             except ValueError as e:
-                logger.warning("OAuth token endpoint auth method unsupported", server_url=mcp_url, error=str(e))
+                logger.warning(
+                    "OAuth token endpoint auth method unsupported", server_url=mcp_url_origin(mcp_url), error=str(e)
+                )
                 if created:
                     installation.delete()
                 return Response(
@@ -2339,7 +2341,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                 "mcp_store tool approval changed",
                 properties={
                     "server_name": _installation_name(installation),
-                    "server_url": installation.url,
+                    "server_url": mcp_url_origin(installation.url),
                     "tool_name": tool.tool_name,
                     "approval_state": new_state,
                 },
@@ -2496,7 +2498,7 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
         if not code:
             logger.warning(
                 "OAuth redirect: missing authorization code",
-                server_url=installation.url,
+                server_url=mcp_url_origin(installation.url),
                 install_source=install_source,
             )
             return self._build_oauth_redirect(
@@ -2517,7 +2519,7 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
         except OAuthTokenExchangeError:
             logger.exception(
                 "OAuth redirect: token exchange failed",
-                server_url=installation.url,
+                server_url=mcp_url_origin(installation.url),
                 installation_id=str(installation.id),
             )
             report_user_action(
@@ -2547,7 +2549,7 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
         logger.info(
             "MCP server installed via OAuth",
             server_name=server_name,
-            server_url=installation.url,
+            server_url=mcp_url_origin(installation.url),
             install_source=install_source,
             team_id=installation.team_id,
         )
@@ -2558,7 +2560,7 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
                 "server_name": server_name,
                 "template_id": str(template.id) if template else "",
                 "installation_id": str(installation.id),
-                "server_url": installation.url,
+                "server_url": mcp_url_origin(installation.url),
                 "auth_type": "oauth",
                 "install_source": install_source,
                 "source": "template" if template else "custom",
