@@ -423,7 +423,7 @@ fn looks_like_token_in_url(token: &str) -> bool {
 fn looks_like_token_part(part: &str) -> bool {
     let decoded = decode_escapes(part);
     part.len() >= 16
-        || decoded.iter().any(|byte| b"._~+/=-".contains(byte))
+        || decoded.iter().any(|byte| b".~+/=".contains(byte))
         || (decoded.iter().any(u8::is_ascii_digit) && decoded.iter().any(u8::is_ascii_alphabetic))
 }
 
@@ -983,6 +983,7 @@ mod tests {
             ("bearer_with_encoded_plus_in_url", "GET https://example.com/?h=Bearer%20abc%2Bdef done", "GET https://example.com/?h=[REDACTED] done"),
             ("bearer_token_after_a_short_word_and_plus_in_url", "GET https://example.com/?h=Bearer%20ab+cd3.ef4 done", "GET https://example.com/?h=[REDACTED] done"),
             ("mixed_case_bearer_token_in_prose", "sent Bearer aBcDeFgHiJkLmNoPqRs ok", "sent [REDACTED] ok"),
+            ("bearer_search_of_joined_words_kept", "GET https://example.com/search?q=bearer+corporate-bond+fixed_rate done", "GET https://example.com/search?q=bearer+corporate-bond+fixed_rate done"),
             ("bearer_search_of_a_year_kept", "GET https://example.com/search?q=bearer+2026 done", "GET https://example.com/search?q=bearer+2026 done"),
             ("empty", "", ""),
         ];
