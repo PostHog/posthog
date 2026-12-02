@@ -232,9 +232,18 @@ class NotionClient:
         self._clock = clock
         self._last_request_at: float | None = None
 
-    def check_token(self) -> None:
-        """Raise `NotionAuthError` when Notion refuses the token. One attempt, so an API request can call it."""
-        self._request("GET", "/v1/users/me", max_attempts=1, timeout=NOTION_TOKEN_CHECK_TIMEOUT_SECONDS)
+    def check_token(self) -> str:
+        """
+        Return the name of the workspace or integration behind the token, or an empty string when Notion gives none.
+
+        Raise `NotionAuthError` when Notion refuses the token. One attempt, so an API request can call it.
+        """
+        data, _size = self._request("GET", "/v1/users/me", max_attempts=1, timeout=NOTION_TOKEN_CHECK_TIMEOUT_SECONDS)
+        bot = data.get("bot")
+        for name in ((bot.get("workspace_name") if isinstance(bot, dict) else None), data.get("name")):
+            if isinstance(name, str) and name.strip():
+                return name.strip()[:NOTION_MAX_TITLE_CHARS]
+        return ""
 
     def iter_pages(self, *, limit: int) -> Iterator[NotionPage]:
         """Yield the pages shared with the integration, most recently edited first."""

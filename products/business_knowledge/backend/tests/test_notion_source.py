@@ -11,13 +11,14 @@ from django.test import SimpleTestCase
 import responses
 from parameterized import parameterized
 
+from posthog.integrations import IntegrationInUse, IntegrationManager
+
 from products.business_knowledge.backend import logic, notion
 from products.business_knowledge.backend.api.notion_serializers import CreateNotionSourceSerializer
 from products.business_knowledge.backend.models import (
     KnowledgeChunk,
     KnowledgeDocument,
     KnowledgeSource,
-    KnowledgeSourceCredential,
     RefreshStatus,
     SafetyVerdict,
     SourceStatus,
@@ -154,6 +155,19 @@ class TestNotionClient(SimpleTestCase):
         assert len(responses.calls) == 1
         assert self.sleeps == []
 
+    @parameterized.expand(
+        [
+            ("workspace_name", {"name": "Docs bot", "bot": {"workspace_name": " Acme "}}, "Acme"),
+            ("bot_name", {"name": "Docs bot", "bot": {}}, "Docs bot"),
+            ("no_name", {"bot": {"workspace_name": None}}, ""),
+        ]
+    )
+    @responses.activate
+    def test_token_check_returns_the_name_notion_gives(self, _name: str, body: dict[str, Any], expected: str) -> None:
+        responses.add(responses.GET, f"{notion.NOTION_API_URL}/v1/users/me", json=body)
+
+        assert self.notion_client.check_token() == expected
+
     def test_token_that_cannot_be_a_header_is_refused_without_a_wait(self) -> None:
         client = notion.NotionClient("ntn_a\nb", sleep=self.sleeps.append, clock=lambda: 0.0)
 
@@ -248,14 +262,16 @@ class _FakeNotionClient:
         self.error: notion.NotionError | None = None
         self.tokens: list[str] = []
         self.fetched: list[str] = []
+        self.workspace_name = "Acme"
 
     def __call__(self, token: str, **_kwargs: Any) -> "_FakeNotionClient":
         self.tokens.append(token)
         return self
 
-    def check_token(self) -> None:
+    def check_token(self) -> str:
         if self.error is not None:
             raise self.error
+        return self.workspace_name
 
     def iter_pages(self, *, limit: int) -> Iterator[notion.NotionPage]:
         if self.error is not None:
@@ -437,6 +453,33 @@ class TestNotionSourceSync(APIBaseTest):
         assert source.status == SourceStatus.ERROR
         assert source.error_message == logic.NOTION_NO_PAGES_MESSAGE
 
+    def test_token_row_cannot_be_deleted_while_its_source_uses_it(self) -> None:
+        self.fake.pages = [_page("p1", "Refund policy")]
+        self.fake.bodies = {"p1": "Refunds take five days."}
+        source = self._synced_source()
+        [row] = IntegrationManager.notion.token.list(self.team.id)
+
+        with self.assertRaises(IntegrationInUse) as raised:
+            IntegrationManager.notion.any.delete(self.team.id, row.id)
+
+        assert [(usage.type, usage.id) for usage in raised.exception.usages] == [("knowledge_source", str(source.id))]
+        assert IntegrationManager.notion.token.exists(self.team.id)
+
+    def test_sync_after_the_token_row_is_deleted_ends_in_error(self) -> None:
+        self.fake.pages = [_page("p1", "Refund policy")]
+        self.fake.bodies = {"p1": "Refunds take five days."}
+        source = self._synced_source()
+        [row] = IntegrationManager.notion.token.list(self.team.id)
+        IntegrationManager.notion.any.delete(self.team.id, row.id, ignore_usages=True)
+
+        refreshed = logic.refresh_source(source_id=source.id, team_id=self.team.id)
+
+        assert refreshed is not None
+        assert refreshed.credentials_integration_id is None
+        assert refreshed.last_refresh_status == RefreshStatus.ERROR
+        assert refreshed.last_refresh_error == logic.NOTION_TOKEN_MISSING_MESSAGE
+        assert self.fake.tokens == [_TOKEN, _TOKEN]
+
     def test_notion_sources_do_not_share_a_refresh_slot(self) -> None:
         for name in ("First", "Second"):
             self.fake.pages = [_page("p1", "Page")]
@@ -474,9 +517,20 @@ class TestNotionSourceAPI(APIBaseTest):
         assert response.json()["crawl_mode"] == "notion"
         assert response.json()["status"] == SourceStatus.PROCESSING
         assert _TOKEN not in response.content.decode()
-        credential = KnowledgeSourceCredential.objects.unscoped().get(source_id=response.json()["id"])
-        assert credential.token == _TOKEN
-        assert credential.team_id == self.team.id
+        source = KnowledgeSource.objects.unscoped().get(id=response.json()["id"])
+        [row] = IntegrationManager.notion.token.list(self.team.id)
+        assert row.access_token == _TOKEN
+        assert row.integration_id == str(source.id)
+        assert row.display_name == "Acme"
+        assert source.credentials_integration_id == row.reference
+
+    def test_delete_removes_the_stored_token(self, _start_ingest: Any, _ff: Any) -> None:
+        source_id = self._create().json()["id"]
+
+        response = self.client.delete(f"{self.url}{source_id}/")
+
+        assert response.status_code == 204, response.content
+        assert not IntegrationManager.notion.any.exists(self.team.id)
 
     def test_create_with_a_token_notion_refuses_is_rejected(self, _start_ingest: Any, _ff: Any) -> None:
         self.fake.error = notion.NotionAuthError(notion.INVALID_TOKEN_MESSAGE)
@@ -487,6 +541,7 @@ class TestNotionSourceAPI(APIBaseTest):
         assert response.json()["attr"] == "notion_token"
         assert response.json()["detail"] == notion.INVALID_TOKEN_MESSAGE
         assert not KnowledgeSource.objects.unscoped().filter(team_id=self.team.id).exists()
+        assert not IntegrationManager.notion.any.exists(self.team.id)
 
     def test_create_while_another_source_is_processing_does_not_call_notion(self, _start_ingest: Any, _ff: Any) -> None:
         assert self._create().status_code == 201

@@ -11253,6 +11253,7 @@ export namespace Schemas {
       S3Compatible: 's3-compatible',
       Snowflake: 'snowflake',
       Motherduck: 'motherduck',
+      Notion: 'notion',
       YoutubeAnalytics: 'youtube-analytics',
       TwitterAds: 'twitter-ads',
     } as const;
@@ -70524,6 +70525,7 @@ export namespace Schemas {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -70583,6 +70585,7 @@ export namespace Schemas {
       LinkedinAds: 'linkedin-ads',
       MetaAds: 'meta-ads',
       Motherduck: 'motherduck',
+      Notion: 'notion',
       Pardot: 'pardot',
       PinterestAds: 'pinterest-ads',
       Postgresql: 'postgresql',
@@ -70642,6 +70645,7 @@ export namespace Schemas {
        * * `linkedin-ads` - Linkedin Ads
        * * `meta-ads` - Meta Ads
        * * `motherduck` - Motherduck
+       * * `notion` - Notion
        * * `pardot` - Pardot
        * * `pinterest-ads` - Pinterest Ads
        * * `postgresql` - Postgresql
@@ -70812,6 +70816,7 @@ export namespace Schemas {
        * * `linkedin-ads` - Linkedin Ads
        * * `meta-ads` - Meta Ads
        * * `motherduck` - Motherduck
+       * * `notion` - Notion
        * * `pardot` - Pardot
        * * `pinterest-ads` - Pinterest Ads
        * * `postgresql` - Postgresql
@@ -154382,6 +154387,7 @@ export namespace Schemas {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -154452,6 +154458,7 @@ export namespace Schemas {
       LinkedinAds: 'linkedin-ads',
       MetaAds: 'meta-ads',
       Motherduck: 'motherduck',
+      Notion: 'notion',
       Pardot: 'pardot',
       PinterestAds: 'pinterest-ads',
       Postgresql: 'postgresql',

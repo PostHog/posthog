@@ -1,1 +1,1 @@
-0032_knowledge_source_credential
+0032_knowledgesource_credentials_integration_id

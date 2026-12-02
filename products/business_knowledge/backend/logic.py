@@ -57,8 +57,9 @@ from posthog.models.team.team import Team
 from posthog.ph_client import feature_enabled_or_false
 from posthog.security.url_validation import is_url_allowed
 from posthog.sync import database_sync_to_async
+from posthog.uuidt import uuid7
 
-from . import billing, crawl, discover, file_parse, html_parse, llm_telemetry, notion, url_fetch
+from . import billing, crawl, discover, file_parse, html_parse, llm_telemetry, notion, source_credentials, url_fetch
 from .constants import (
     BK_DRILLDOWN_DEFAULT_RADIUS,
     BK_DRILLDOWN_MAX_RADIUS,
@@ -122,7 +123,6 @@ from .models import (
     KnowledgeLibrarySource,
     KnowledgeRunCitation,
     KnowledgeSource,
-    KnowledgeSourceCredential,
     RefreshInterval,
     SafetyVerdict,
     SourceStatus,
@@ -1312,6 +1312,7 @@ def delete_source(source_id: UUID, team_id: int) -> bool:
     except KnowledgeSource.DoesNotExist:
         return False
     _ensure_editable_text_source(source)
+    source_credentials.delete_source_credentials(team_id=team_id, reference=source.credentials_integration_id)
     source.delete()
     return True
 
@@ -2465,13 +2466,15 @@ def claim_notion_source(
     with transaction.atomic():
         _check_source_quota_locked(team_id, reject_if_processing=True)
     try:
-        notion.NotionClient(token).check_token()
+        workspace_name = notion.NotionClient(token).check_token()
     except notion.NotionError as exc:
         raise InvalidNotionTokenError(str(exc)) from exc
 
     with transaction.atomic():
         _check_source_quota_locked(team_id, reject_if_processing=True)
+        source_id = uuid7()
         source = KnowledgeSource.objects.create(
+            id=source_id,
             team_id=team_id,
             created_by_id=created_by_id,
             name=name,
@@ -2480,11 +2483,17 @@ def claim_notion_source(
             source_url=NOTION_SOURCE_URL,
             crawl_mode=CrawlMode.NOTION,
             crawl_config={"max_pages": min(max_pages or DEFAULT_MAX_PAGES, NOTION_MAX_PAGES)},
+            credentials_integration_id=source_credentials.store_notion_token(
+                team_id=team_id,
+                source_id=source_id,
+                token=token,
+                display_name=workspace_name or name,
+                created_by_id=created_by_id,
+            ),
             refresh_interval=refresh_interval or RefreshInterval.MANUAL,
             always_include=always_include,
             processing_claim_id=uuid.uuid4(),
         )
-        KnowledgeSourceCredential.objects.create(team_id=team_id, source=source, token=token)
     return source
 
 
@@ -2689,14 +2698,14 @@ def _sync_notion_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSo
     if source.status != SourceStatus.PROCESSING:
         return source
 
-    credential = KnowledgeSourceCredential.objects.filter(team_id=team_id, source_id=source.id).first()
-    if credential is None:
+    token = source_credentials.read_notion_token(team_id=team_id, reference=source.credentials_integration_id)
+    if token is None:
         return _finish_notion_sync(
             source=source, team_id=team_id, refresh_status=RefreshStatus.ERROR, error=NOTION_TOKEN_MISSING_MESSAGE
         )
 
     client = notion.NotionClient(
-        credential.token,
+        token,
         deadline=time.monotonic() + NOTION_SYNC_TIME_BUDGET.total_seconds(),
         max_page_bytes=NOTION_MAX_PAGE_RESPONSE_BYTES,
     )
