@@ -8,7 +8,6 @@ set_template_enabled action). Servers with no row follow the team's
 `default_servers_enabled` posture."""
 
 import uuid
-from urllib.parse import urlsplit
 
 from django.db.models import Exists, OuterRef, Q
 
@@ -28,6 +27,7 @@ from .models import (
     MCPServiceAccountServerAccess,
     TeamMCPGatewayConfig,
 )
+from .url_policy import mcp_url_origin
 
 logger = structlog.get_logger(__name__)
 
@@ -59,12 +59,6 @@ def mcp_url_for_viewer(url: str, *, may_see_full_url: bool) -> str:
     so a viewer who did not supply it and is not a project admin gets only the
     origin, which is enough to derive a brand icon."""
     return url if may_see_full_url else mcp_url_origin(url)
-
-
-def mcp_url_origin(url: str) -> str:
-    """Scheme, host and port of an MCP server URL, safe to show anyone and to use as a fallback name."""
-    parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
 
 
 def gateway_server_url_for_viewer(server: MCPGatewayServer, *, viewer_id: int | None, viewer_is_admin: bool) -> str:

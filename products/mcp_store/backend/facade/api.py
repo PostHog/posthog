@@ -51,7 +51,6 @@ from products.mcp_store.backend.gateway import (
     agent_grant_proxy_path,
     installation_for_agent_access,
     link_installation_to_gateway,
-    mcp_url_origin,
     reachable_agent_grants,
     server_disabled_reason,
 )
@@ -91,7 +90,10 @@ from products.mcp_store.backend.tools import (
 # Re-exported for the presentation layer (Hoglint's `presentation-uses-facade`
 # rule): the single MCP URL policy entry point — shared SSRF
 # validation, overridden only by the exact team-scoped internal allowlist.
-from products.mcp_store.backend.url_policy import check_mcp_url_policy as check_mcp_url_policy
+from products.mcp_store.backend.url_policy import (
+    check_mcp_url_policy as check_mcp_url_policy,
+    mcp_url_origin,
+)
 
 logger = structlog.get_logger(__name__)
 

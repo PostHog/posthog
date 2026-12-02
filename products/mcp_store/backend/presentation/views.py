@@ -56,7 +56,6 @@ from ..gateway import (
     is_project_admin,
     link_installation_to_gateway,
     mcp_url_for_viewer,
-    mcp_url_origin,
     members_can_manage_agent_access,
     server_disabled_reason,
 )
@@ -103,6 +102,7 @@ from ..proxy import (
 )
 from ..tasks import sync_installation_tools_task
 from ..tools import ToolCallError, ToolsFetchError, call_upstream_tool, sync_installation_tools
+from ..url_policy import mcp_url_origin
 from .run_scope import request_run_installation_allowlist
 
 
@@ -1067,7 +1067,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
     def _validate_mcp_url_or_error_response(self, mcp_url: str) -> Response | None:
         allowed, reason = check_mcp_url_policy(mcp_url, self.team_id)
         if not allowed:
-            logger.warning("SSRF blocked MCP server URL", url=mcp_url, reason=reason)
+            logger.warning("SSRF blocked MCP server URL", url=mcp_url_origin(mcp_url), reason=reason)
             return Response({"detail": "Server URL blocked by security policy"}, status=status.HTTP_400_BAD_REQUEST)
         return None
 
