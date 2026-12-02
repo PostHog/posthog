@@ -928,6 +928,7 @@ class TestSourceBackedOauthMetadataBinding(BaseTest):
                 pkce_verifier="pkce-verifier",
                 redirect_uri="https://app.posthog.com/callback",
                 is_https=lambda url: url.startswith("https://"),
+                expected_token_endpoint="https://slack.com/api/oauth.v2.user.access",
             )
 
         mock_post.assert_not_called()
@@ -958,6 +959,7 @@ class TestSourceBackedOauthMetadataBinding(BaseTest):
                     pkce_verifier="pkce-verifier",
                     redirect_uri="https://app.posthog.com/callback",
                     is_https=lambda url: url.startswith("https://"),
+                    expected_token_endpoint="https://slack.com/api/oauth.v2.user.access",
                 )
             else:
                 refresh_installation_token(installation)
@@ -1018,6 +1020,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         assert result["access_token"] == "abc"
@@ -1052,6 +1055,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         assert result["access_token"] == "abc"
@@ -1080,6 +1084,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         sent_form = mock_post.call_args[1]["data"]
@@ -1108,6 +1113,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         sent_form = mock_post.call_args.kwargs["data"]
@@ -1139,6 +1145,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         assert mock_post.call_args.kwargs["data"]["resource"] == "https://mcp.custom.example.com/"
@@ -1155,6 +1162,7 @@ class TestExchangeOauthToken(BaseTest):
                 pkce_verifier="",
                 redirect_uri="https://app.posthog.com/callback",
                 is_https=lambda url: url.startswith("https://"),
+                expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
             )
 
     @parameterized.expand(
@@ -1191,6 +1199,7 @@ class TestExchangeOauthToken(BaseTest):
                     pkce_verifier="pkce-verifier",
                     redirect_uri="https://app.posthog.com/callback",
                     is_https=lambda url: url.startswith("https://"),
+                    expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
                 )
         else:
             result = exchange_oauth_token(
@@ -1199,6 +1208,7 @@ class TestExchangeOauthToken(BaseTest):
                 pkce_verifier="pkce-verifier",
                 redirect_uri="https://app.posthog.com/callback",
                 is_https=lambda url: url.startswith("https://"),
+                expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
             )
             assert result["access_token"] == "abc"
 

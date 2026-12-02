@@ -36,6 +36,7 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
+from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.permissions import (
     FEATURE_FLAG_REQUIRED_ERROR_CODE,
@@ -417,6 +418,39 @@ class TestUserScopeTenantPermissions(SimpleTestCase):
             ("project_denied", {"team_id": 1}, None, [2], [], True, False),
             ("organization_denied", {"team_id": 1}, None, [], ["other"], True, False),
             ("policy_denied", {"team_id": 1}, None, [], [], False, False),
+            (
+                "service_account",
+                {"team_id": 1},
+                None,
+                [],
+                [],
+                False,
+                True,
+                OrganizationMembership.Level.MEMBER,
+                UserType.SERVICE_ACCOUNT,
+            ),
+            (
+                "service_account_project_denied",
+                {"team_id": 1},
+                None,
+                [2],
+                [],
+                False,
+                False,
+                OrganizationMembership.Level.MEMBER,
+                UserType.SERVICE_ACCOUNT,
+            ),
+            (
+                "service_account_organization_denied",
+                {"team_id": 1},
+                None,
+                [],
+                ["other"],
+                False,
+                False,
+                OrganizationMembership.Level.MEMBER,
+                UserType.SERVICE_ACCOUNT,
+            ),
             ("effective_admin", {"team_id": 1}, None, [], [], False, True, OrganizationMembership.Level.ADMIN),
             ("allowed", {"team_id": 1}, None, [1], None, True, True),
             ("current_team_denied", {}, "team_id", [2], [], True, False),
@@ -432,6 +466,7 @@ class TestUserScopeTenantPermissions(SimpleTestCase):
         keys_allowed: bool,
         expected: bool,
         effective_level: OrganizationMembership.Level = OrganizationMembership.Level.MEMBER,
+        user_type: UserType = UserType.HUMAN,
     ) -> None:
         organization = Organization(
             id=uuid4(),
@@ -444,7 +479,7 @@ class TestUserScopeTenantPermissions(SimpleTestCase):
             scoped_teams=scoped_teams,
             scoped_organizations=scoped_organizations if scoped_organizations is not None else [str(organization.id)],
         )
-        request = SimpleNamespace(successful_authenticator=authenticator, method="GET", user=User(id=1))
+        request = SimpleNamespace(successful_authenticator=authenticator, method="GET", user=User(id=1, type=user_type))
         view = SimpleNamespace(
             scope_object="user",
             action="list",

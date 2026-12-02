@@ -64,7 +64,7 @@ Capture checks each event on its own. A 200 carries one result per event uuid ([
 - A problem with one event is a per-event `drop`, not a failed request: a missing or too long `event`, a missing or too large `distinct_id`, a bad `timestamp`, `properties` that is not an object, unreadable `options`, or an event that is too big.
 - An event over its product's quota is a per-event `drop` (`events_over_quota`, `exceptions_over_quota`, `survey_responses_over_quota` or `llm_events_over_quota`), and exception, survey and AI events count only against their own product's quota.
 - `duplicates_dropped` counts later copies of the same uuid in the batch.
-- Any `retry` result adds `Retry-After: 1`.
+- Any `retry` result adds `Retry-After: 1`. CORS exposes `Retry-After`, so browser clients can read it.
 
 A whole-request error ([`error.rs`](error.rs)) is a 400 (missing or invalid headers, a body that is not valid JSON, an empty or invalid batch, an invalid `uuid`), 401, 402 (quotas leave no event in the request to store, no `Retry-After`), 404, 408, 413, 415 or 5xx.
 408 and 5xx carry `Retry-After`.

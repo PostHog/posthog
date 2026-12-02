@@ -2729,7 +2729,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         tags: ['beta'],
         iconType: 'business_knowledge',
         iconColor: ['var(--color-product-business-knowledge-light)', 'var(--color-product-business-knowledge-dark)'],
-        flag: FEATURE_FLAGS.PRODUCT_BUSINESS_KNOWLEDGE,
         sceneKey: 'BusinessKnowledge',
         sceneKeys: [
             'BusinessKnowledge',
@@ -3554,7 +3553,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconType: 'transactional',
         iconColor: ['var(--color-product-workflows-light)', 'var(--color-product-workflows-dark)'],
         sceneKey: 'Transactional',
-        flag: FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API,
         sceneKeys: [
             'Workflows',
             'Workflow',

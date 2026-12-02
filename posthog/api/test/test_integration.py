@@ -8580,7 +8580,25 @@ class TestPosthogConnectAuthorize:
         response = self._authorize(client, region="EU", scopes="task:read,task:write")
         assert response.status_code == status.HTTP_302_FOUND
         assert response.headers["Location"].startswith("https://eu.posthog.com/oauth/authorize?")
-        assert client.cookies.get("ph_oauth_state") is not None
+        assert any(name.startswith("ph_oauth_state_") for name in client.cookies)
+
+    @override_settings(
+        POSTHOG_CONNECT_BASE_URL_EU="https://eu.posthog.com",
+        POSTHOG_CONNECT_OAUTH_CLIENT_ID_EU="eu-client-id",
+        POSTHOG_CONNECT_OAUTH_CLIENT_SECRET_EU="eu-secret",
+    )
+    def test_parallel_flows_keep_their_own_state_cookie(self, client: HttpClient):
+        client.force_login(self.user)
+        tokens = []
+        for _ in range(2):
+            response = self._authorize(client, region="EU", scopes="task:read")
+            assert response.status_code == status.HTTP_302_FOUND
+            state = parse_qs(urlparse(response.headers["Location"]).query)["state"][0]
+            tokens.append(parse_qs(state)["token"][0])
+
+        assert tokens[0] != tokens[1]
+        for token in tokens:
+            assert client.cookies[f"ph_oauth_state_{token[:16]}"].value == token
 
     @override_settings(
         POSTHOG_CONNECT_BASE_URL_EU="https://eu.posthog.com",

@@ -1,8 +1,8 @@
 from dataclasses import field
 from datetime import timedelta
-from typing import Optional
+from typing import Literal, Optional
 
-from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType, frozen
+from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType, SortMode, frozen
 
 
 @frozen
@@ -43,6 +43,9 @@ class CheckmarxFanOutConfig:
     # Query param that carries the parent id. None means the id fills the `{parent_id}`
     # placeholder in the child endpoint's path instead.
     id_param: Optional[str] = None
+    # Only parents whose `engines` list holds this scanner are requested, so a per-engine endpoint
+    # is not called for scans that never ran that engine. Parents without an `engines` list are kept.
+    parent_engine: Optional[str] = None
 
 
 @frozen
@@ -57,12 +60,21 @@ class CheckmarxEndpointConfig:
     # Stable datetime field used for Delta partitioning (never an updated-at style field).
     partition_key: Optional[str] = None
     page_size: int = 100
+    # "offset" sends offset/limit and stops on a short page. "page" sends page/per_page (1-based) and
+    # follows the response's `has_next` flag.
+    pagination: Literal["offset", "page"] = "offset"
     # Query params sent on every request to this endpoint.
     params: dict[str, str] = field(default_factory=dict)
     # False for endpoints that return their whole collection in one response.
     paginated: bool = True
     # Set when the endpoint returns an array of bare strings: each one becomes a row under this column.
     scalar_row_field: Optional[str] = None
+    # Set when the endpoint returns one JSON object (not a list): the object becomes a single row.
+    single_object: bool = False
+    # Set when the endpoint returns a {key: [values]} tag map: each key/value pair becomes a row.
+    tag_map: bool = False
+    # Treat a 404 as no rows, for per-scan endpoints that have nothing for some scans.
+    ignore_not_found: bool = False
     # Query param carrying the incremental watermark, on the endpoints that accept one.
     from_date_param: Optional[str] = None
     # Set to request this endpoint once per row of a parent endpoint.
@@ -72,15 +84,19 @@ class CheckmarxEndpointConfig:
     # re-pulling a window of recent scans picks up results of scans that were still running (and
     # recent triage/state changes); merge dedupes the re-pulled rows on the primary key.
     incremental_lookback: Optional[timedelta] = None
+    # Order of incremental rows. The scans list (and the fan-outs that follow it) is newest-first;
+    # None where the API documents no order.
+    incremental_sort_mode: Optional[SortMode] = "desc"
     should_sync_default: bool = True
 
 
-def _scans_fan_out(id_param: str) -> CheckmarxFanOutConfig:
+def _scans_fan_out(id_param: Optional[str], parent_engine: Optional[str] = None) -> CheckmarxFanOutConfig:
     return CheckmarxFanOutConfig(
         parent="scans",
         parent_id_field="scan_id",
         parent_created_at_field="scan_created_at",
         id_param=id_param,
+        parent_engine=parent_engine,
     )
 
 
@@ -92,6 +108,17 @@ def _scalar_list(name: str, path: str) -> CheckmarxEndpointConfig:
         paginated=False,
         scalar_row_field="value",
         primary_keys=["value"],
+    )
+
+
+def _tag_list(name: str, path: str) -> CheckmarxEndpointConfig:
+    return CheckmarxEndpointConfig(
+        name=name,
+        path=path,
+        data_key=None,
+        paginated=False,
+        tag_map=True,
+        primary_keys=["key", "value"],
     )
 
 
@@ -197,6 +224,70 @@ CHECKMARX_ENDPOINTS: dict[str, CheckmarxEndpointConfig] = {
         data_key=None,
         paginated=False,
         params={"include-deleted": "true"},
+    ),
+    # SAST scan metadata: lines of code and file counts scanned, the query preset, and whether the
+    # scan was incremental. One row per scan that ran the SAST engine.
+    "sast_scan_metadata": CheckmarxEndpointConfig(
+        name="sast_scan_metadata",
+        path="/api/sast-metadata",
+        data_key="scans",
+        paginated=False,
+        primary_keys=["scan_id"],
+        partition_key="scan_created_at",
+        incremental_fields=[_SCAN_CREATED_AT_INCREMENTAL_FIELD],
+        fan_out=_scans_fan_out("scan-ids", parent_engine="sast"),
+        incremental_lookback=timedelta(days=7),
+        ignore_not_found=True,
+    ),
+    # SAST engine metrics per scan: memory use and scanned files and lines of code per language.
+    "sast_scan_metrics": CheckmarxEndpointConfig(
+        name="sast_scan_metrics",
+        path="/api/sast-metadata/{parent_id}/metrics",
+        data_key=None,
+        paginated=False,
+        single_object=True,
+        primary_keys=["scan_id"],
+        partition_key="scan_created_at",
+        incremental_fields=[_SCAN_CREATED_AT_INCREMENTAL_FIELD],
+        fan_out=_scans_fan_out(None, parent_engine="sast"),
+        incremental_lookback=timedelta(days=7),
+        ignore_not_found=True,
+    ),
+    # Tag maps return {key: [values]}; a tag without a value has the single value "".
+    "project_tags": _tag_list("project_tags", "/api/projects/tags"),
+    "application_tags": _tag_list("application_tags", "/api/applications/tags"),
+    # The audit events API replaces the deprecated /api/audit. It filters on event time with
+    # `startDate` and keeps 365 days of events. It documents no sort order.
+    "audit_events": CheckmarxEndpointConfig(
+        name="audit_events",
+        path="/api/audit-events",
+        data_key="events",
+        primary_keys=["eventID"],
+        partition_key="eventDate",
+        page_size=1000,
+        from_date_param="startDate",
+        incremental_fields=[
+            {
+                "label": "eventDate",
+                "type": IncrementalFieldType.DateTime,
+                "field": "eventDate",
+                "field_type": IncrementalFieldType.DateTime,
+            },
+        ],
+        incremental_sort_mode=None,
+    ),
+    # API Security risks found per scan. Rows already carry scan_id; risk_id is unique per scan.
+    "api_security_risks": CheckmarxEndpointConfig(
+        name="api_security_risks",
+        path="/api/apisec/static/api/risks/{parent_id}",
+        data_key="entries",
+        pagination="page",
+        primary_keys=["scan_id", "risk_id"],
+        partition_key="scan_created_at",
+        incremental_fields=[_SCAN_CREATED_AT_INCREMENTAL_FIELD],
+        fan_out=_scans_fan_out(None, parent_engine="apisec"),
+        incremental_lookback=timedelta(days=7),
+        ignore_not_found=True,
     ),
 }
 
