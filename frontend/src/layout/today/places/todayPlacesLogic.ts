@@ -342,7 +342,11 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
     listeners(({ actions, values, cache }) => ({
         loadPlaces: async (_, breakpoint) => {
             await breakpoint(100)
-            if (!values.placesEnabled || cache.saving) {
+            if (!values.placesEnabled) {
+                return
+            }
+            if (cache.saving) {
+                cache.reloadAfterSave = true
                 return
             }
             if (cache.unsaved) {
@@ -490,6 +494,10 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                 }, 'placesSaveRetry')
             } finally {
                 cache.saving = false
+            }
+            if (cache.reloadAfterSave) {
+                cache.reloadAfterSave = false
+                actions.loadPlaces()
             }
         },
         setPlaces: ({ places, undoLabel }, _, __, previousState) => {
