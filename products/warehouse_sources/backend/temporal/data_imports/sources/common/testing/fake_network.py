@@ -1,4 +1,5 @@
 import io
+import os
 import sys
 import json
 import time
@@ -332,7 +333,12 @@ def fake_environment(responder: Responder, request_limit: int = _REQUEST_LIMIT) 
     def memory_redis(_manager: Any) -> Iterator[_MemoryRedis]:
         yield redis
 
+    # `requests` reads proxy settings from the environment, and a proxy changes which exception a
+    # scripted network error surfaces as. Clear them so a test gets the same result in every shell.
+    environment_without_proxies = {key: value for key, value in os.environ.items() if "proxy" not in key.lower()}
+
     patches: list[Any] = [
+        mock.patch.dict(os.environ, environment_without_proxies, clear=True),
         mock.patch.object(HTTPConnection, "connect", connect),
         mock.patch.object(HTTPSConnection, "connect", connect),
         mock.patch.object(socket.socket, "connect", blocked_connection),

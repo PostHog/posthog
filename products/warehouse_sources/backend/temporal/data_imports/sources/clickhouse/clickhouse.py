@@ -20,7 +20,7 @@ from clickhouse_connect.driver.exceptions import ClickHouseError, ProgrammingErr
 from dlt.common.normalizers.naming.snake_case import NamingConvention
 from structlog.types import FilteringBoundLogger
 from urllib3 import PoolManager
-from urllib3.response import HTTPResponse
+from urllib3.response import BaseHTTPResponse
 
 from posthog.exceptions_capture import capture_exception
 
@@ -181,6 +181,9 @@ _TRANSIENT_CONNECT_DROP_SUBSTRINGS = (
     # connection without response'))"). Same proxy-side blip as the TimeoutError case above, just
     # a different socket-layer shape, so it gets the same in-process re-dial.
     "Cannot connect to proxy.', RemoteDisconnected",
+    # urllib3 2 words the proxy connect timeout as "Unable to connect to proxy". A proxy that hangs up
+    # before answering the CONNECT surfaces as "Connection aborted", which is already listed above.
+    "Unable to connect to proxy', ConnectTimeoutError",
 )
 
 
@@ -265,11 +268,11 @@ class _NoRedirectPoolManager(PoolManager):
     over a pool-level default.
     """
 
-    # The urllib3 1.26 stub types `urlopen` with the generic `RequestMethods` parameters and
-    # omits `redirect`, even though it is the real third parameter of `PoolManager.urlopen`.
-    # Declaring the stub's parameters instead would forward `encode_multipart` down to
+    # urllib3 types `urlopen` on its `RequestMethods` base with generic parameters that omit
+    # `redirect`, even though it is the real third parameter of `PoolManager.urlopen`. Declaring
+    # the base's parameters instead would forward `encode_multipart` down to
     # `HTTPConnectionPool.urlopen`, which rejects it, so match the runtime signature.
-    def urlopen(self, method: str, url: str, redirect: bool = True, **kw: Any) -> HTTPResponse:  # type: ignore[override]
+    def urlopen(self, method: str, url: str, redirect: bool = True, **kw: Any) -> BaseHTTPResponse:  # type: ignore[override]
         return super().urlopen(method, url, redirect=False, **kw)
 
 

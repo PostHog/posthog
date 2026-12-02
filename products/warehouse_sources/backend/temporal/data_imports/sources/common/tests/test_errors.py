@@ -1,4 +1,12 @@
+import socket
+import contextlib
+
 import pytest
+from unittest import mock
+
+import requests
+from urllib3.connection import HTTPConnection
+from urllib3.exceptions import ConnectTimeoutError
 
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.errors import (
     is_transient_egress_proxy_error,
@@ -34,6 +42,33 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.err
 )
 def test_matches_transient_egress_proxy_failures(message: str) -> None:
     assert is_transient_egress_proxy_error(message)
+
+
+def _closed_local_port() -> int:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
+
+
+@pytest.mark.parametrize(
+    "connect_error",
+    [None, ConnectTimeoutError(None, "Connection to 127.0.0.1 timed out. (connect timeout=1)")],
+    ids=["refused", "connect_timeout"],
+)
+def test_matches_proxy_failures_in_the_wording_urllib3_builds(connect_error: Exception | None) -> None:
+    session = requests.Session()
+    session.trust_env = False
+    proxies = {"https": f"http://127.0.0.1:{_closed_local_port()}"}
+
+    with (
+        mock.patch.object(HTTPConnection, "_new_conn", side_effect=connect_error)
+        if connect_error
+        else contextlib.nullcontext()
+    ):
+        with pytest.raises(requests.exceptions.ProxyError) as raised:
+            session.get("https://api.example.com/v1/things", proxies=proxies, timeout=1)
+
+    assert is_transient_egress_proxy_error(str(raised.value))
 
 
 @pytest.mark.parametrize(

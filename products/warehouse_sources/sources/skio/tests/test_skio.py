@@ -28,14 +28,11 @@ from products.warehouse_sources.sources.skio.skio import (
 )
 from products.warehouse_sources.sources.skio.source import SkioSource
 
-# A read timeout is injected as what the socket raises, so urllib3 and `requests` build the real
-# `requests.ReadTimeout` and its message. Do not inject `requests.ReadTimeout` directly, because it
-# is an `OSError` and urllib3 wraps an `OSError` raised mid-request as a `ProtocolError`.
+# Errors are injected as what the socket raises, so urllib3 and `requests` build the real exception
+# and its message. Do not inject a `requests` exception directly, because it is an `OSError` and
+# urllib3 wraps an `OSError` raised mid-request as a `ProtocolError`.
 READ_TIMEOUT = TimeoutError("timed out")
-# Verbatim message shape `requests` raises for a dropped connection against the live host.
-CONNECTION_ERROR = requests.ConnectionError(
-    "HTTPSConnectionPool(host='graphql.skio.com', port=443): Max retries exceeded with url: /v1/graphql"
-)
+CONNECTION_ERROR = ConnectionResetError(104, "Connection reset by peer")
 
 TOKEN = "test-token"
 
