@@ -30,7 +30,9 @@ export const ContentAutopilotDataFreshness = (): JSX.Element | null => {
             ) : null}
             {schedules.length > 0 ? (
                 <Tooltip>
-                    <TooltipTrigger render={<span className="inline-flex" aria-label="Engine schedules" />}>
+                    <TooltipTrigger
+                        render={<span tabIndex={0} className="inline-flex" aria-label="Engine schedules" />}
+                    >
                         <AiVisibilityTag type="muted" data-attr="content-autopilot-engine-cadence">
                             <IconClock />
                         </AiVisibilityTag>
