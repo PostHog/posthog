@@ -29,7 +29,9 @@ import { urls } from 'scenes/urls'
 import type { AEOPromptApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
 import { AiVisibilityBanner } from './AiVisibilityBanner'
+import { AiVisibilityCard } from './AiVisibilityCard'
 import { promptsTabFilters } from './aiVisibilityFilters'
+import { AiVisibilityLabelledChip } from './AiVisibilityLabelledChip'
 import { AiVisibilityTable } from './AiVisibilityTable'
 import { AiVisibilityTag } from './AiVisibilityTag'
 import { aiVisibilityTopicsLogic } from './aiVisibilityTopicsLogic'
@@ -151,7 +153,7 @@ const SelectPromptCheckbox = ({ prompt }: { prompt: AEOPromptApi }): JSX.Element
     )
 }
 
-const PromptLimitCount = (): JSX.Element | null => {
+const PromptLimitChip = (): JSX.Element | null => {
     const { setupContext } = useValues(contentAutopilotPromptsLogic)
     if (!setupContext) {
         return null
@@ -159,20 +161,16 @@ const PromptLimitCount = (): JSX.Element | null => {
     return (
         <Tooltip>
             <TooltipTrigger
-                render={
-                    <Text
-                        size="xs"
-                        variant="muted"
-                        render={<span className="whitespace-nowrap" />}
-                        tabIndex={0}
-                        data-attr="content-autopilot-prompt-limit"
-                    />
-                }
+                render={<span className="whitespace-nowrap tabular-nums" />}
+                tabIndex={0}
+                data-attr="content-autopilot-prompt-limit"
             >
-                {`${setupContext.active_prompts} of ${setupContext.max_active_prompts} prompts tracked`}
+                <AiVisibilityLabelledChip label="Prompt limit">
+                    <span translate="no">{`${setupContext.active_prompts} / ${setupContext.max_active_prompts}`}</span>
+                </AiVisibilityLabelledChip>
             </TooltipTrigger>
-            <TooltipContent>
-                Each tracked prompt is checked by every enabled AI assistant on its schedule.
+            <TooltipContent className="max-w-80">
+                {`While AI visibility is in alpha, a project can have up to ${setupContext.max_active_prompts} active prompts. Each one is checked by every enabled engine on its schedule.`}
             </TooltipContent>
         </Tooltip>
     )
@@ -270,14 +268,7 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
             <div className="flex flex-wrap items-center gap-2">
                 <ContentAutopilotFilterBar tab="prompts" filters={promptsTabFilters(needsImprovement)} />
                 <PromptsFilterMenu />
-                <div className="ml-auto flex flex-wrap items-center gap-2">
-                    <PromptLimitCount />
-                </div>
             </div>
-            <Text size="xs" variant="muted" className="m-0 max-w-3xl">
-                PostHog sends each active prompt to AI assistants on each engine's schedule and records whether the
-                answer cites your site. Open a prompt to see the answers, edit it, or archive it.
-            </Text>
             <ContentAutopilotPromptsSelectionBar />
             <ContentAutopilotPromptsSetTopicDialog />
 
@@ -306,127 +297,138 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
                     </EmptyContent>
                 </Empty>
             ) : (
-                <AiVisibilityTable
-                    dataSource={prompts?.results ?? []}
-                    rowKey="id"
-                    // Before the first page arrives, placeholder rows hold the table's shape.
-                    loading={promptsLoading || prompts === null || waitingForTopics}
-                    loadingSkeletonRows={LOADING_ROWS}
-                    emptyState={
-                        <Empty>
-                            <EmptyHeader>
-                                <EmptyTitle>
-                                    {needsImprovement
-                                        ? 'No prompts need improvement'
-                                        : 'No prompts match these filters'}
-                                </EmptyTitle>
-                                {needsImprovement ? (
-                                    <EmptyDescription>
-                                        A prompt shows here when an AI assistant answered it in the selected date range
-                                        without citing your site.
-                                    </EmptyDescription>
-                                ) : null}
-                            </EmptyHeader>
-                            {narrowed ? (
-                                <EmptyContent>
-                                    <Button
-                                        variant="outline"
-                                        onClick={clearFilters}
-                                        data-attr="content-autopilot-prompts-empty-clear-filters"
-                                    >
-                                        Clear filters
-                                    </Button>
-                                </EmptyContent>
-                            ) : null}
-                        </Empty>
-                    }
-                    pagination={{
-                        controlled: true,
-                        pageSize: PROMPTS_PAGE_SIZE,
-                        currentPage: promptsPage,
-                        entryCount: count,
-                        onForward:
-                            promptsPage * PROMPTS_PAGE_SIZE < count ? () => setPromptsPage(promptsPage + 1) : undefined,
-                        onBackward: promptsPage > 1 ? () => setPromptsPage(promptsPage - 1) : undefined,
-                    }}
-                    columns={[
-                        {
-                            title: <SelectPageCheckbox />,
-                            key: 'select',
-                            className: 'w-0',
-                            render: (_, prompt) => <SelectPromptCheckbox prompt={prompt} />,
-                        },
-                        {
-                            title: 'Prompt',
-                            key: 'prompt',
-                            render: (_, prompt) => (
-                                <div className="py-2 min-w-60 break-words">
-                                    {/* A prompt is a sentence, so the link wraps instead of truncating like a name. */}
-                                    <Button
-                                        variant="link-foreground"
-                                        size="inline"
-                                        nativeButton={false}
-                                        render={
-                                            <LinkPrimitive to={urls.webAnalyticsContentAutopilotPrompt(prompt.id)} />
-                                        }
-                                        className="whitespace-normal text-left font-semibold"
-                                        data-attr="content-autopilot-prompt-open-detail"
-                                    >
-                                        {prompt.prompt}
-                                    </Button>
-                                    {prompt.branded ? (
-                                        <AiVisibilityTag
-                                            type="muted"
-                                            className="ml-2 align-middle"
-                                            title="This prompt names your brand, so answers to it almost always mention you."
-                                        >
-                                            Branded
-                                        </AiVisibilityTag>
+                <AiVisibilityCard
+                    title="Prompts"
+                    description="PostHog sends each active prompt to AI assistants on each engine's schedule and records whether the answer cites your site. Open a prompt to see the answers, edit it, or archive it."
+                    actions={<PromptLimitChip />}
+                >
+                    <AiVisibilityTable
+                        size="small"
+                        dataSource={prompts?.results ?? []}
+                        rowKey="id"
+                        // Before the first page arrives, placeholder rows hold the table's shape.
+                        loading={promptsLoading || prompts === null || waitingForTopics}
+                        loadingSkeletonRows={LOADING_ROWS}
+                        emptyState={
+                            <Empty>
+                                <EmptyHeader>
+                                    <EmptyTitle>
+                                        {needsImprovement
+                                            ? 'No prompts need improvement'
+                                            : 'No prompts match these filters'}
+                                    </EmptyTitle>
+                                    {needsImprovement ? (
+                                        <EmptyDescription>
+                                            A prompt shows here when an AI assistant answered it in the selected date
+                                            range without citing your site.
+                                        </EmptyDescription>
                                     ) : null}
-                                    <PromptSearchesLine prompt={prompt} />
-                                </div>
-                            ),
-                        },
-                        {
-                            title: 'Topic',
-                            key: 'topic',
-                            render: (_, { topic }) =>
-                                topic ? (
-                                    <span className="whitespace-nowrap">{topic}</span>
-                                ) : (
-                                    <MutedCell>No topic</MutedCell>
+                                </EmptyHeader>
+                                {narrowed ? (
+                                    <EmptyContent>
+                                        <Button
+                                            variant="outline"
+                                            onClick={clearFilters}
+                                            data-attr="content-autopilot-prompts-empty-clear-filters"
+                                        >
+                                            Clear filters
+                                        </Button>
+                                    </EmptyContent>
+                                ) : null}
+                            </Empty>
+                        }
+                        pagination={{
+                            controlled: true,
+                            pageSize: PROMPTS_PAGE_SIZE,
+                            currentPage: promptsPage,
+                            entryCount: count,
+                            onForward:
+                                promptsPage * PROMPTS_PAGE_SIZE < count
+                                    ? () => setPromptsPage(promptsPage + 1)
+                                    : undefined,
+                            onBackward: promptsPage > 1 ? () => setPromptsPage(promptsPage - 1) : undefined,
+                        }}
+                        columns={[
+                            {
+                                title: <SelectPageCheckbox />,
+                                key: 'select',
+                                className: 'w-0',
+                                render: (_, prompt) => <SelectPromptCheckbox prompt={prompt} />,
+                            },
+                            {
+                                title: 'Prompt',
+                                key: 'prompt',
+                                render: (_, prompt) => (
+                                    <div className="py-2 min-w-60 break-words">
+                                        {/* A prompt is a sentence, so the link wraps instead of truncating like a name. */}
+                                        <Button
+                                            variant="link-foreground"
+                                            size="inline"
+                                            nativeButton={false}
+                                            render={
+                                                <LinkPrimitive
+                                                    to={urls.webAnalyticsContentAutopilotPrompt(prompt.id)}
+                                                />
+                                            }
+                                            className="whitespace-normal text-left font-semibold"
+                                            data-attr="content-autopilot-prompt-open-detail"
+                                        >
+                                            {prompt.prompt}
+                                        </Button>
+                                        {prompt.branded ? (
+                                            <AiVisibilityTag
+                                                type="muted"
+                                                className="ml-2 align-middle"
+                                                title="This prompt names your brand, so answers to it almost always mention you."
+                                            >
+                                                Branded
+                                            </AiVisibilityTag>
+                                        ) : null}
+                                        <PromptSearchesLine prompt={prompt} />
+                                    </div>
                                 ),
-                        },
-                        ...promptEngines.map((engine) => ({
-                            title: <ContentAutopilotEngineLabel engine={engine} />,
-                            tooltip: isNoSearchEngine(engine)
-                                ? `Whether ${engineLabel(engine)}'s last answer named your brand. It answers without searching the web, so it never links to your site.`
-                                : `Whether ${engineLabel(engine)}'s last answer linked to a page on your site.`,
-                            key: `engine-${engine}`,
-                            render: (_: unknown, prompt: AEOPromptApi) => checkTag(prompt, engine),
-                        })),
-                        {
-                            title: 'Last checked',
-                            key: 'last_checked_at',
-                            render: (_, { last_checked_at }) =>
-                                last_checked_at ? (
-                                    <TZLabel time={last_checked_at} className="whitespace-nowrap" />
-                                ) : (
-                                    <MutedCell>Never</MutedCell>
-                                ),
-                        },
-                        {
-                            title: 'Active',
-                            key: 'active',
-                            render: (_, { id, active, archived_at }) =>
-                                archived_at ? (
-                                    <AiVisibilityTag type="muted">Archived</AiVisibilityTag>
-                                ) : (
-                                    <ContentAutopilotPromptActiveSwitch promptId={id} active={active} />
-                                ),
-                        },
-                    ]}
-                />
+                            },
+                            {
+                                title: 'Topic',
+                                key: 'topic',
+                                render: (_, { topic }) =>
+                                    topic ? (
+                                        <span className="whitespace-nowrap">{topic}</span>
+                                    ) : (
+                                        <MutedCell>No topic</MutedCell>
+                                    ),
+                            },
+                            ...promptEngines.map((engine) => ({
+                                title: <ContentAutopilotEngineLabel engine={engine} />,
+                                tooltip: isNoSearchEngine(engine)
+                                    ? `Whether ${engineLabel(engine)}'s last answer named your brand. It answers without searching the web, so it never links to your site.`
+                                    : `Whether ${engineLabel(engine)}'s last answer linked to a page on your site.`,
+                                key: `engine-${engine}`,
+                                render: (_: unknown, prompt: AEOPromptApi) => checkTag(prompt, engine),
+                            })),
+                            {
+                                title: 'Last checked',
+                                key: 'last_checked_at',
+                                render: (_, { last_checked_at }) =>
+                                    last_checked_at ? (
+                                        <TZLabel time={last_checked_at} className="whitespace-nowrap" />
+                                    ) : (
+                                        <MutedCell>Never</MutedCell>
+                                    ),
+                            },
+                            {
+                                title: 'Active',
+                                key: 'active',
+                                render: (_, { id, active, archived_at }) =>
+                                    archived_at ? (
+                                        <AiVisibilityTag type="muted">Archived</AiVisibilityTag>
+                                    ) : (
+                                        <ContentAutopilotPromptActiveSwitch promptId={id} active={active} />
+                                    ),
+                            },
+                        ]}
+                    />
+                </AiVisibilityCard>
             )}
         </section>
     )

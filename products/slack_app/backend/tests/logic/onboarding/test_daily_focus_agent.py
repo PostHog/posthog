@@ -258,8 +258,12 @@ def test_a_daily_run_hands_the_person_to_the_agent_workflow(org_team_user, link_
     [
         (DailyFocusAgentOutput(intro="👀 Release day.", suggestions=[_offer(1)]), "sent"),
         (DailyFocusAgentOutput(intro="👀 Quiet."), "nothing_actionable"),
+        (
+            DailyFocusAgentOutput(slack_unavailable="not_authorized", intro="👀 Release day.", suggestions=[_offer(1)]),
+            "slack_unavailable",
+        ),
     ],
-    ids=["sends once", "quiet day"],
+    ids=["sends once", "quiet day", "slack refused the reads"],
 )
 @pytest.mark.django_db
 def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(answer, expected, org_team_user, link_user) -> None:
