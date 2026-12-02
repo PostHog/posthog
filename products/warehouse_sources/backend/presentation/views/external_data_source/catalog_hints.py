@@ -7,7 +7,7 @@ from typing import Any, cast
 
 from drf_spectacular.utils import OpenApiResponse
 from rest_framework import serializers
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import Throttled, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
@@ -133,7 +133,7 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
         # bucket that the source's editors share.
         throttle = CatalogHintsSourceThrottle()
         if not throttle.allow_request(request, self):
-            self.throttled(request, throttle.wait())
+            raise Throttled(wait=throttle.wait())
         try:
             saved = save_description_hints(
                 team_id=source.team_id, source_id=source.id, hints=hints, user=cast(User, request.user)
