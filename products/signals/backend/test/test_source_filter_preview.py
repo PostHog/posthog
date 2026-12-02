@@ -19,6 +19,7 @@ from posthog.models.organization import OrganizationMembership
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.signals.backend.emission.linear_issues import EXTRA_FIELDS, LINEAR_ISSUES_CONFIG, linear_issue_emitter
+from products.signals.backend.emission.registry import _SIGNAL_TABLE_CONFIGS
 from products.signals.backend.filter_catalog import SignalFilterSourceDefinition
 from products.signals.backend.filter_catalog_seeds import LINEAR_ISSUE_SEED
 from products.signals.backend.models import SignalSourceConfig
@@ -104,12 +105,18 @@ class TestSourceFilterPreview(ClickhouseTestMixin, _LinearSourceFilterTest):
     def _preview(self, expression: str, **extra_body: object) -> dict:
         return self._post("filter_preview", expression, **extra_body)
 
-    def _linear_issues(self, rows: list[list[object]], columns: dict[str, dict[str, str | bool]] = _COLUMNS) -> None:
+    def _linear_issues(
+        self,
+        rows: list[list[object]],
+        columns: dict[str, dict[str, str | bool]] = _COLUMNS,
+        schema_name: str = "issues",
+        table_name: str = "linear_issues",
+    ) -> None:
         create_synced_table_from_rows(
             self.team,
             source_type=ExternalDataSourceType.LINEAR,
-            schema_name="issues",
-            table_name="linear_issues",
+            schema_name=schema_name,
+            table_name=table_name,
             columns=columns,
             rows=rows,
             descriptions={},
@@ -158,6 +165,60 @@ class TestSourceFilterPreview(ClickhouseTestMixin, _LinearSourceFilterTest):
             "other-project": (False, ["project_name = 'Core'"]),
             "malformed": (True, ["project_name = 'Core'"]),
         }
+
+    @parameterized.expand(
+        [
+            ("every_table", 20, 4, ["main-new", "archive-completed", "archive-other-team"], 0),
+            ("capped_to_the_latest_synced", 1, 3, ["archive-completed", "archive-other-team", "archive-oldest"], 1),
+        ]
+    )
+    def test_preview_reads_every_table_in_one_query_each(
+        self, _name: str, max_tables: int, expected_total: int, expected_passing: list[str], expected_skipped: int
+    ) -> None:
+        SignalSourceConfig.objects.create(
+            team=self.team, source_product="linear", source_type="issue", config={"linear_team_ids": [_ALLOWED_TEAM]}
+        )
+        archive_config = LINEAR_ISSUES_CONFIG.model_copy(
+            update={"where_clause": None, "scope_field": None, "scope_config_key": None}
+        )
+        self._linear_issues(
+            [
+                _issue("main-new"),
+                _issue("main-completed", state_type="completed"),
+                _issue("main-other-team", linear_team="linear-team-b"),
+            ]
+        )
+        self._linear_issues(
+            [
+                _issue("archive-completed", days_ago=2, state_type="completed"),
+                _issue("archive-other-team", days_ago=3, linear_team="linear-team-b"),
+                _issue("archive-oldest", days_ago=4),
+            ],
+            schema_name="issues_archive",
+            table_name="linear_issues_archive",
+        )
+        ExternalDataSchema.objects.filter(team=self.team, name="issues").update(
+            last_synced_at=timezone.now() - timedelta(hours=2)
+        )
+        ExternalDataSchema.objects.filter(team=self.team, name="issues_archive").update(
+            last_synced_at=timezone.now() - timedelta(hours=1)
+        )
+
+        with (
+            patch.dict(
+                _SIGNAL_TABLE_CONFIGS, {(ExternalDataSourceType.LINEAR.value, "issues_archive"): archive_config}
+            ),
+            patch("products.signals.backend.source_filter_preview.PREVIEW_MAX_TABLES", max_tables),
+            patch("products.signals.backend.source_filter_preview.PREVIEW_SAMPLE_LIMIT", 3),
+            self.capture_select_queries() as queries,
+        ):
+            preview = self._preview("")
+
+        assert preview["status"] == "ok", preview
+        assert preview["total_count"] == expected_total
+        assert [record["id"] for record in preview["passing"]] == expected_passing
+        assert preview["skipped_table_count"] == expected_skipped
+        assert len(queries) == 2
 
     def test_preview_lists_failed_conditions_only_for_a_top_level_and(self) -> None:
         self._linear_issues([_issue("assigned", assignee='{"id": "u1"}')])

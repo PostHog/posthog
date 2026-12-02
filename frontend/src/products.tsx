@@ -169,6 +169,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/customer_analytics/configuration': ['CustomerAnalyticsConfiguration', 'customerAnalyticsConfiguration'],
     '/data-management/warehouse-properties': ['WarehouseProperties', 'warehouseProperties'],
     '/data-management/warehouse-properties/:tab': ['WarehouseProperties', 'warehouseProperties'],
+    '/dashboards-v2': ['DashboardV2List', 'dashboardsV2'],
     '/dashboard-v2': ['DashboardV2', 'dashboardV2'],
     '/dashboard-v2/:uid': ['DashboardV2', 'dashboardV2'],
     '/data-catalog': ['DataCatalog', 'dataCatalog'],
@@ -948,6 +949,7 @@ export const productConfiguration: Record<string, any> = {
         iconType: 'data_warehouse',
     },
     DashboardV2: { name: 'Dashboard v2', projectBased: true },
+    DashboardV2List: { name: 'Dashboards v2', projectBased: true },
     DataCatalog: {
         projectBased: true,
         name: 'Data catalog',
@@ -1717,6 +1719,7 @@ export const productUrls = {
     dashboardSubscription: (id: string | number, subscriptionId: string): string =>
         `/dashboard/${id}/subscriptions/${subscriptionId}`,
     sharedDashboard: (shareToken: string): string => `/shared_dashboard/${shareToken}`,
+    dashboardsV2: (): string => '/dashboards-v2',
     dashboardV2: (uid?: string): string => (uid ? `/dashboard-v2/${encodeURIComponent(uid)}` : '/dashboard-v2'),
     dataCatalog: (tab?: string): string => `/data-catalog${tab ? `?tab=${tab}` : ''}`,
     dataCatalogNewMetric: (): string => '/data-catalog/new-metric',
@@ -3553,7 +3556,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconType: 'transactional',
         iconColor: ['var(--color-product-workflows-light)', 'var(--color-product-workflows-dark)'],
         sceneKey: 'Transactional',
-        flag: FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API,
         sceneKeys: [
             'Workflows',
             'Workflow',
