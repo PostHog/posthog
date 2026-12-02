@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.core.cache import cache
 from django.db import router, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 import structlog
@@ -13,6 +14,7 @@ import structlog
 from posthog.github.installations import installation_team_ids
 from posthog.ingress.dispatch.database import bounded_statement_timeout
 from posthog.models.github_integration_base import GitHubIntegrationBase
+from posthog.models.team import Team
 
 from products.signals.backend.artefact_attribution import ArtefactAttribution
 from products.signals.backend.artefact_schemas import PullRequestLink
@@ -457,14 +459,16 @@ def record_pull_request_comment(payload: Mapping[str, Any]) -> None:
     number = issue.get("number")
     if not repository or not isinstance(number, int):
         return
-    try:
-        team_ids = installation_team_ids(dict(payload))
-        with bounded_statement_timeout(
-            _COMMENT_WRITE_TIMEOUT_MS, aliases=[router.db_for_write(SignalReportPullRequest)]
-        ):
-            for team_id in sorted(set(team_ids)):
-                SignalReportPullRequest.objects.for_team(team_id).filter(
-                    repository=repository.lower(), number=number
-                ).update(updated_at=timezone.now())
-    except Exception:
-        logger.exception("github_issue_comment_webhook_pull_request_touch_failed", pr_url=issue.get("html_url"))
+    team_ids = installation_team_ids(dict(payload))
+    if not team_ids:
+        return
+    # A linked row belongs to the root project, so the id of an environment stands for its parent.
+    parent_ids = Team.objects.filter(pk__in=team_ids, parent_team_id__isnull=False).values("parent_team_id")
+    # A failure is left to reach the dispatcher. It then releases its mark on the delivery, so a
+    # redelivery runs this write again; a caught failure would count as an accepted delivery.
+    with bounded_statement_timeout(_COMMENT_WRITE_TIMEOUT_MS, aliases=[router.db_for_write(SignalReportPullRequest)]):
+        # One statement covers every project on the installation, so the time a delivery takes
+        # does not grow with their number.
+        SignalReportPullRequest.objects.unscoped().filter(
+            Q(team_id__in=team_ids) | Q(team_id__in=parent_ids), repository=repository.lower(), number=number
+        ).update(updated_at=timezone.now())

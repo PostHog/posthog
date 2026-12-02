@@ -92,6 +92,18 @@ def _comment_payload(
     }
 
 
+def _comment_delivery(**payload_fields: Any) -> WebhookDelivery:
+    return WebhookDelivery(
+        provider="github",
+        app="posthog",
+        delivery_id="delivery-comment",
+        event_type="issue_comment",
+        payload=_comment_payload(**payload_fields),
+        received_at=_COMMENTED_AT,
+        context={},
+    )
+
+
 class TestRecordPullRequestComment(BaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -103,7 +115,7 @@ class TestRecordPullRequestComment(BaseTest):
             )
             pull_requests.update(updated_at=_LAST_TOUCHED)
         patcher = patch("products.signals.backend.pull_requests.installation_team_ids", return_value=[self.team.id])
-        patcher.start()
+        self.installation_team_ids = patcher.start()
         self.addCleanup(patcher.stop)
 
     def _last_touched(self, team: Team) -> datetime:
@@ -121,23 +133,23 @@ class TestRecordPullRequestComment(BaseTest):
     def test_only_a_new_comment_from_a_person_counts_as_pull_request_activity(
         self, _name: str, payload_fields: dict[str, Any], counts: bool
     ) -> None:
-        delivery = WebhookDelivery(
-            provider="github",
-            app="posthog",
-            delivery_id="delivery-comment",
-            event_type="issue_comment",
-            payload=_comment_payload(**payload_fields),
-            received_at=_COMMENTED_AT,
-            context={},
-        )
-
         with time_machine.travel(_COMMENTED_AT, tick=False):
-            accept_github_issue_comment(delivery)
+            accept_github_issue_comment(_comment_delivery(**payload_fields))
 
         assert self._last_touched(self.team) == (_COMMENTED_AT if counts else _LAST_TOUCHED)
         assert self._last_touched(self.other_team) == _LAST_TOUCHED
 
-    def test_issue_comment_delivery_on_the_github_endpoint_reaches_the_pull_request(self) -> None:
+    def test_comment_reaches_the_project_through_one_of_its_environments(self) -> None:
+        environment = Team.objects.create(organization=self.organization, parent_team=self.team)
+        self.installation_team_ids.return_value = [environment.id]
+
+        with time_machine.travel(_COMMENTED_AT, tick=False):
+            accept_github_issue_comment(_comment_delivery())
+
+        assert self._last_touched(self.team) == _COMMENTED_AT
+        assert self._last_touched(self.other_team) == _LAST_TOUCHED
+
+    def _serve_the_github_endpoint(self) -> None:
         # The registry is cached for the process and the dedup marks sit in the cache; both would
         # otherwise carry another test's state into this one.
         reset_consumer_registry()
@@ -153,9 +165,10 @@ class TestRecordPullRequestComment(BaseTest):
             patcher = patch(target)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def _post_comment_delivery(self) -> int:
         body = json.dumps(_comment_payload()).encode("utf-8")
         signature = "sha256=" + hmac.new(_WEBHOOK_SECRET.encode("utf-8"), body, hashlib.sha256).hexdigest()
-
         with override_settings(GITHUB_WEBHOOK_SECRET=_WEBHOOK_SECRET), time_machine.travel(_COMMENTED_AT, tick=False):
             response = self.client.post(
                 "/webhooks/github",
@@ -167,6 +180,21 @@ class TestRecordPullRequestComment(BaseTest):
                     "X-Hub-Signature-256": signature,
                 },
             )
+        return response.status_code
 
-        assert response.status_code == 202
+    def test_issue_comment_delivery_on_the_github_endpoint_reaches_the_pull_request(self) -> None:
+        self._serve_the_github_endpoint()
+
+        assert self._post_comment_delivery() == 202
+        assert self._last_touched(self.team) == _COMMENTED_AT
+
+    def test_redelivery_records_the_comment_after_the_first_write_failed(self) -> None:
+        self._serve_the_github_endpoint()
+        self.installation_team_ids.side_effect = RuntimeError("database unavailable")
+        self._post_comment_delivery()
+        assert self._last_touched(self.team) == _LAST_TOUCHED
+
+        self.installation_team_ids.side_effect = None
+        self._post_comment_delivery()
+
         assert self._last_touched(self.team) == _COMMENTED_AT
