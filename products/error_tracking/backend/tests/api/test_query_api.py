@@ -24,6 +24,7 @@ from products.access_control.backend.facade.api import upsert_property_access_co
 from products.access_control.backend.facade.contracts import PropertyAccessLevel, UpsertPropertyAccessControlInput
 from products.error_tracking.backend.facade.query_utils import (
     ISSUE_BREAKDOWN_TOP_VALUES,
+    MAX_MISSING_SYMBOLS_FRAME_IDS,
     MAX_STACK_FRAMES,
     BreakdownRange,
     breakdown_query_date_range,
@@ -36,6 +37,7 @@ from products.error_tracking.backend.facade.query_utils import (
     map_issue_breakdown,
     normalize_stacktrace,
     resolve_breakdown_range,
+    unresolved_in_app_frame_ids,
 )
 from products.error_tracking.backend.hogql_queries.error_tracking_query_runner import ErrorTrackingQueryRunner
 from products.error_tracking.backend.models import (
@@ -151,6 +153,21 @@ def test_normalize_stacktrace_does_not_mark_a_short_stack() -> None:
 
     assert stacktrace is not None
     assert "frames_omitted" not in stacktrace
+
+
+def test_unresolved_in_app_frame_ids_keeps_the_distinct_frames_closest_to_the_error() -> None:
+    frames = [
+        {"raw_id": f"frame_{index}/0", "in_app": True, "resolved": False}
+        for index in range(MAX_MISSING_SYMBOLS_FRAME_IDS + 20)
+    ]
+    recursion = {"raw_id": "recursion/0", "in_app": True, "resolved": False}
+    stacktrace = {"frames": [*frames, recursion, recursion, recursion]}
+
+    frame_ids = unresolved_in_app_frame_ids({"$exception_list": [{"stacktrace": stacktrace}]})
+
+    assert len(frame_ids) == MAX_MISSING_SYMBOLS_FRAME_IDS
+    assert frame_ids[0] == "recursion/0"
+    assert frame_ids[-1] == "frame_21/0"
 
 
 def test_dedupe_repeated_stacktraces_references_the_first_copy_of_the_stack() -> None:

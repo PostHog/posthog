@@ -22,6 +22,8 @@ from products.error_tracking.backend.facade.contracts import (
 
 MAX_NORMALIZED_TEXT_CHARS = 1000
 MAX_STACK_FRAMES = 50
+# Bounds the frame lookup on each issue read, because a client can send any number of distinct frames.
+MAX_MISSING_SYMBOLS_FRAME_IDS = 1000
 # The issue detail tool returns the full description, so list rows keep only a preview.
 MAX_LIST_DESCRIPTION_CHARS = 300
 
@@ -589,13 +591,15 @@ def build_top_in_app_frame(issue: dict[str, object], event_properties: dict[str,
 
 
 def unresolved_in_app_frame_ids(event_properties: dict[str, object]) -> list[str]:
-    """The IDs of the in-app frames that failed to resolve. Only these can miss symbols that an upload adds."""
-    frame_ids = []
-    for frame in get_frames(event_properties.get("$exception_list")):
+    """The distinct IDs of the unresolved in-app frames, nearest the error first. Only these can miss symbols."""
+    frame_ids: dict[str, None] = {}
+    for frame in reversed(get_frames(event_properties.get("$exception_list"))):
         raw_id = frame.get("raw_id")
         if frame.get("in_app") is True and frame.get("resolved") is False and isinstance(raw_id, str):
-            frame_ids.append(raw_id)
-    return frame_ids
+            frame_ids[raw_id] = None
+            if len(frame_ids) == MAX_MISSING_SYMBOLS_FRAME_IDS:
+                break
+    return list(frame_ids)
 
 
 def build_missing_symbols(
