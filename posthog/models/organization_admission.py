@@ -14,6 +14,7 @@ from posthog.models.organization import Organization
 
 REFRESH_INTERVAL_SECONDS = 30.0
 READ_TIMEOUT_MILLISECONDS = 5_000
+CONNECT_TIMEOUT_SECONDS = 3
 RELOAD_THREAD_NAME = "organization-admission-reload"
 
 _Read = TypeVar("_Read")
@@ -113,6 +114,7 @@ class OrganizationAdmission:
 
 
 def _load_deactivated(database: str) -> tuple[frozenset[uuid.UUID], frozenset[int]]:
+    _bound_connect(database)
     with transaction.atomic(using=database):
         with connections[database].cursor() as cursor:
             cursor.execute("SELECT set_config('statement_timeout', %s, true)", [str(READ_TIMEOUT_MILLISECONDS)])
@@ -120,6 +122,16 @@ def _load_deactivated(database: str) -> tuple[frozenset[uuid.UUID], frozenset[in
     organization_ids = frozenset(organization_id for organization_id, _ in rows)
     team_ids = frozenset(team_id for _, team_id in rows if team_id is not None)
     return organization_ids, team_ids
+
+
+def _bound_connect(database: str) -> None:
+    connection = connections[database]
+    options = connection.settings_dict.get("OPTIONS", {})
+    if "connect_timeout" not in options:
+        connection.settings_dict = {
+            **connection.settings_dict,
+            "OPTIONS": {**options, "connect_timeout": CONNECT_TIMEOUT_SECONDS},
+        }
 
 
 def _parse_uuid(value: uuid.UUID | str | None) -> uuid.UUID | None:
