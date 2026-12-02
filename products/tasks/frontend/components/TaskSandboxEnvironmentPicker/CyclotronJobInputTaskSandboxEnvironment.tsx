@@ -61,7 +61,12 @@ export default function CyclotronJobInputTaskSandboxEnvironment({
                 // Trusted sources still registers as a change and clears it.
                 value={typeof value === 'string' && value !== '' ? value : null}
                 renderButtonContent={(leaf) =>
-                    leaf?.label ?? (environments === null ? 'Loading...' : 'Environment no longer available')
+                    leaf?.label ??
+                    (environmentsFailed
+                        ? 'Saved cloud environment'
+                        : environments === null
+                          ? 'Loading...'
+                          : 'Environment no longer available')
                 }
                 // Undefined drops the value from the saved inputs; the API refuses a null input value.
                 onChange={(newValue) => onChange(newValue ?? undefined)}
