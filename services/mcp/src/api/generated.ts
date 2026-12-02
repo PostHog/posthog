@@ -127852,6 +127852,11 @@ export namespace Schemas {
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
       /**
+         * Instructions that the agent gets with every task started in this channel. Null when none are set.
+         * @nullable
+         */
+      task_instructions: string | null;
+      /**
          * First name of the person who last changed this channel's settings. Null when unknown.
          * @nullable
          */
@@ -127896,6 +127901,12 @@ export namespace Schemas {
        * * `ask` - Asks before answering
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
+      /**
+         * Instructions that the agent gets with every task started in this channel, such as where the code lives or how to format answers. They do not override the request or each person's own instructions. Null or blank removes them.
+         * @maxLength 2000
+         * @nullable
+         */
+      task_instructions?: string | null;
     }
 
     export interface SlackAppDefaultProject {
@@ -160769,6 +160780,14 @@ export namespace Schemas {
      */
     before?: number;
     /**
+     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log and to every slice.
+     *
+     * * `chain` - chain
+     * * `run` - run
+     * @minLength 1
+     */
+    scope?: TasksRunsLogsRetrieveScope;
+    /**
      * With tail_bytes, return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. When those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start.
      * @minimum 0
      */
@@ -160787,6 +160806,14 @@ export namespace Schemas {
      */
     view?: TasksRunsLogsRetrieveView;
     };
+
+    export type TasksRunsLogsRetrieveScope = typeof TasksRunsLogsRetrieveScope[keyof typeof TasksRunsLogsRetrieveScope];
+
+
+    export const TasksRunsLogsRetrieveScope = {
+      Chain: 'chain',
+      Run: 'run',
+    } as const;
 
     export type TasksRunsLogsRetrieveView = typeof TasksRunsLogsRetrieveView[keyof typeof TasksRunsLogsRetrieveView];
 
