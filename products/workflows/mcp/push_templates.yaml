@@ -43,8 +43,7 @@ tools:
         operation: messaging_templates_make_transactional_create
         enabled: true
         scopes:
-            - messaging:write
-            - hog_flow:read
+            - hog_flow:write
         annotations:
             readOnly: false
             destructive: true
