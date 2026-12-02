@@ -195,7 +195,6 @@
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'npm non-major',
-      // Tuesdays from 00:00 to 11:59 UTC
       schedule: ['* 0-11 * * 2'],
     },
     // The frontend and Node manifests share the root lock file, so an update of both cannot be split by merge queue lane.
@@ -231,18 +230,25 @@
       matchFileNames: ['products/desktop/**', 'packages/agent/**'],
       additionalReviewers: ['team:team-surfaces', 'team:team-agent-infrastructure'],
     },
+    // These actions run a committed `dist/index.js` that bundles their dependencies, and Renovate cannot rebuild it.
+    // A person opens the PR from the dashboard and commits the rebuilt bundle to it
+    {
+      matchManagers: ['npm'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchFileNames: ['.github/actions/**', '.depot/actions/**'],
+      groupName: 'bundled actions non-major',
+      dependencyDashboardApproval: true,
+    },
     {
       matchManagers: ['pep621'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'python non-major',
-      // Thursdays from 12:00 to 23:59 UTC
       schedule: ['* 12-23 * * 4'],
     },
     {
       matchManagers: ['cargo'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'cargo non-major',
-      // Thursdays from 00:00 to 11:59 UTC
       schedule: ['* 0-11 * * 4'],
     },
     // The CLI has its own release. The hog worker pins its crates to the versions in `cli/Cargo.lock`,
@@ -262,7 +268,7 @@
       matchManagers: ['gomod'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'go non-major',
-      // Tuesdays from 12:00 to 23:59 UTC, the same window as the CI group. The two are small enough to share one
+      // The same window as the CI group. One run has time for both
       schedule: ['* 12-23 * * 2'],
     },
     // Each of these packages has a patch that pnpm applies to one exact version. A bump leaves the patch unused,
@@ -408,6 +414,9 @@
         // 12.43 changes `AnimatePresence` ordering
         'framer-motion',
         'motion',
+        // `canvas_builder` pins both to the release that its `framer-motion` was built against
+        'motion-dom',
+        'motion-utils',
         // 0.4 does not fetch emoji data under jsdom, which fails the `EmojiPickerPanel` tests
         'frimousse',
         // 7.4 and 7.5 change match scores, which reorders settings search results
@@ -638,7 +647,6 @@
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'ci non-major',
       dependencyDashboardApproval: false,
-      // Tuesdays from 12:00 to 23:59 UTC
       schedule: ['* 12-23 * * 2'],
     },
     // Each of these workflow pins is held. The comment above each name gives the reason.
