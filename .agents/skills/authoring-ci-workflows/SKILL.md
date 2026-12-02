@@ -503,11 +503,12 @@ Each label buys one full run, not one per push.
 The `changes` job of the first run that carries the label removes it, and events GitHub creates after that select tests again.
 A push that lands before the removal carries the label too, so its run is also full.
 The run that removes the label still runs the full matrix, because every job reads labels from the event payload, not from the live PR.
-`ci-storybook.yml` runs for the same event and reads the same payload, so its run is full too.
+`ci-storybook.yml` reads the same payload for the same event, so when that event renders stories, it renders every story.
 `ci-frontend.yml` and `ci-storybook.yml` each remove `run-ci-frontend` only in a run whose own suite runs: Jest for a `frontend_code` diff, Storybook for a diff its `frontend` output accepts, which excludes a Visual Review baseline commit.
 A push that runs neither suite keeps the label.
 A push that runs only one suite removes the label for both, so a later push that needs the other suite's full run needs the label again.
 A re-run never removes a label, because its payload can predate a label someone added again.
+Both frontend workflows remove it through `.github/scripts/remove-full-run-label.mjs`, which keeps a label someone added after the event the run reads, such as after the other suite removed it.
 The removal sits in `changes`, not in the gate, because a push that supersedes a run cancels its later jobs, and a label left in place forces the full matrix on every following push.
 A run that is superseded, or that cancels itself on a deterministic failure, has still used the label.
 Add the label again for another full run.

@@ -9,7 +9,6 @@ on:
         # touch is never captured, and a reviewer has nothing to approve into
         # `frontend/snapshots.yml`. The label widens a run that happens anyway: a PR that
         # changes no path the `changes` job watches builds no Storybook, label or not.
-        # The first run that renders every story with the label removes it.
         # The `no-ci` label does the opposite: it silences this workflow on a draft
         # entirely (prototypes).
         # No labeled/unlabeled triggers: GitHub cannot filter a label trigger by name,
@@ -152,6 +151,7 @@ jobs:
               with:
                   sparse-checkout: |
                       .github/actions/paths-filter
+                      .github/scripts/remove-full-run-label.mjs
                       bin/frontend-exclude-filter
                       pnpm-workspace.yaml
                   sparse-checkout-cone-mode: false
@@ -297,15 +297,9 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
                   PR_NUMBER: ${{ github.event.pull_request.number }}
-              run: |
-                  if err=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels/run-ci-frontend" --method DELETE --silent 2>&1); then
-                      echo "Removed run-ci-frontend. This run still renders every story. Add the label again to force another full run."
-                  elif [[ "$err" == *"HTTP 404"* ]]; then
-                      echo "run-ci-frontend is already gone. An earlier run of this pull request removed it."
-                  else
-                      echo "$err"
-                      echo "::warning::Could not remove the run-ci-frontend label. Later pushes keep rendering every story until it is removed."
-                  fi
+                  LABEL: run-ci-frontend
+                  EVENT_UPDATED_AT: ${{ github.event.pull_request.updated_at }}
+              run: node .github/scripts/remove-full-run-label.mjs
 
     build-storybook:
         name: Build Storybook (depot-ubuntu-24.04)

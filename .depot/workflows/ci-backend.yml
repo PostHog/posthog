@@ -233,7 +233,7 @@ jobs:
             || startsWith(github.head_ref, 'trunk-merge/')
             || !contains(github.event.pull_request.labels.*.name, 'no-ci')))
         runs-on: depot-ubuntu-24.04
-        timeout-minutes: 5
+        timeout-minutes: 7
         name: Determine need to run backend and migration checks
         # Set job outputs to values from filter step
         outputs:
