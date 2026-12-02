@@ -80,8 +80,8 @@ const claimFor = (
         ? { runId: transactionalEmailRunId(teamId, idempotencyKey), fingerprint: fingerprint.current }
         : undefined
 
-// `published` leaves out the unkeyed hash, which must never leave this process.
-type TransactionalEmailFingerprint = { current: string; alsoMatches: string[]; published: string[] }
+// `published` holds only sealed-key signatures: the unkeyed hash and shared-key signatures must never leave this process.
+type TransactionalEmailFingerprint = { current: string; alsoMatches: string[]; published?: string[] }
 
 const claimedBySameRequest = (fingerprint: TransactionalEmailFingerprint, claimed: string | undefined): boolean =>
     claimed !== undefined && fingerprint.alsoMatches.includes(claimed)
@@ -99,7 +99,8 @@ const transactionalEmailFingerprint = (
     hogFlowId: string,
     { to, distinct_id, variables }: TransactionalEmailRequest,
     send: AcceptedSend | undefined,
-    scheduledAt: Date | null
+    scheduledAt: Date | null,
+    sealedSigner?: EncryptedFields
 ): TransactionalEmailFingerprint => {
     const request: unknown[] = [hogFlowId, to, distinct_id, variables]
     const schedule: unknown[] = scheduledAt ? [SCHEDULED_AT_FINGERPRINT_MARKER, scheduledAt.toISOString()] : []
@@ -112,7 +113,12 @@ const transactionalEmailFingerprint = (
           ]
         : [...request, ...schedule]
     const fingerprints = fingerprintsOf(encryptedFields, shape)
-    return { current: fingerprints[0], alsoMatches: fingerprints, published: fingerprints.slice(0, -1) }
+    const unkeyed = fingerprints[fingerprints.length - 1]
+    return {
+        current: fingerprints[0],
+        alsoMatches: fingerprints,
+        published: sealedSigner?.signatures(FINGERPRINT_PURPOSE, unkeyed),
+    }
 }
 
 const warnTelemetryFlushFailed = (error: unknown, invocationId: string): void => {
@@ -184,6 +190,8 @@ const recipientOf = (job: CyclotronJobInvocation): string | undefined => {
 export type TransactionalSendsDeps = {
     siteUrl: string
     encryptedFields: EncryptedFields
+    // Signs with the sealed state keys only. Unset, a published claim carries no other fingerprints.
+    sealedFingerprintSigner?: EncryptedFields
     runIntake: RunIntake
     emailStatus: EmailStatusService
     teamWorkflowsConfig: TeamWorkflowsConfigService
@@ -328,7 +336,8 @@ export class TransactionalSends {
             hogFlow.id,
             request,
             send,
-            requestedAt
+            requestedAt,
+            this.deps.sealedFingerprintSigner
         )
         const claim = claimFor(team.id, idempotencyKey, fingerprint)
         if (claim) {
@@ -445,7 +454,8 @@ export class TransactionalSends {
                 hogFlow.id,
                 request,
                 request.send,
-                null
+                null,
+                this.deps.sealedFingerprintSigner
             )
             invocation.id = transactionalEmailRunId(team.id, request.idempotency_key)
             return { invocation, fingerprint }
