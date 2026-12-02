@@ -2,7 +2,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Literal, Optional, Union, cast
+from typing import Any, Literal, Optional, Union, cast
 
 import structlog
 
@@ -140,11 +140,8 @@ class WebStatsTableQueryRunner(WebAnalyticsQueryRunner[WebStatsTableQueryRespons
     preaggregated_query_builder: StatsTablePreAggregatedQueryBuilder
     used_preaggregated_tables: bool
 
-    def __init__(self, *args, use_v2_tables: bool = True, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        # Determine table version from team property, fallback to parameter for compatibility
-        team_version = getattr(self.team, "web_analytics_pre_aggregated_tables_version", None)
-        self.use_v2_tables = team_version == "v2" if team_version is not None else use_v2_tables
         self.used_preaggregated_tables = False
         # None = not yet checked (e.g. EXPLAIN paths); set by `_calculate` before execution.
         self._session_id_set_selectivity_ok: Optional[bool] = None
@@ -170,11 +167,6 @@ class WebStatsTableQueryRunner(WebAnalyticsQueryRunner[WebStatsTableQueryRespons
             and self.preaggregated_query_builder.can_use_preaggregated_tables()
         )
 
-    def _can_serve_preaggregated(self) -> bool:
-        return bool(
-            self.modifiers and self.modifiers.useWebAnalyticsPreAggregatedTables and self._is_preaggregated_shape()
-        )
-
     def _preaggregated_strategy(
         self, builder: StatsTablePreAggregatedQueryBuilder, prefix: str
     ) -> ResolvedStatsTableStrategy:
@@ -193,8 +185,6 @@ class WebStatsTableQueryRunner(WebAnalyticsQueryRunner[WebStatsTableQueryRespons
     def _resolve_strategy(self) -> ResolvedStatsTableStrategy:
         if self.dimensional_query_builder is not None:
             return self._preaggregated_strategy(self.dimensional_query_builder, "stats_table_dimensional")
-        if self._can_serve_preaggregated():
-            return self._preaggregated_strategy(self.preaggregated_query_builder, "stats_table_preaggregated")
 
         strategy = self._get_strategy()
         return ResolvedStatsTableStrategy(
@@ -849,7 +839,7 @@ WHERE and(
                 field = "bounce_rate"
         return field, direction
 
-    def _calculate(self):
+    def _calculate(self) -> WebStatsTableQueryResponse:
         self.dimensional_query_builder = None
         live_blocking_error: Exception | None = None
         if self._is_preaggregated_shape():
@@ -887,18 +877,14 @@ WHERE and(
             if lazy_result is not None:
                 return self._build_response_from_lazy(lazy_result)
 
-        if live_blocking_error is not None and not self._can_serve_preaggregated():
+        if live_blocking_error is not None:
             raise live_blocking_error
         return self._calculate_from_query()
 
     def _calculate_from_query(self) -> WebStatsTableQueryResponse:
         # Preflight only when the live query will actually run as the id-set
         # shape — pre-aggregated serving must not pay a discarded events scan.
-        if (
-            self.should_use_session_id_set
-            and self.dimensional_query_builder is None
-            and not self._can_serve_preaggregated()
-        ):
+        if self.should_use_session_id_set and self.dimensional_query_builder is None:
             self._session_id_set_selectivity_ok = self._check_session_id_set_selectivity()
 
         builder = self.dimensional_query_builder

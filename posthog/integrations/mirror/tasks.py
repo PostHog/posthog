@@ -26,7 +26,7 @@ from posthog.integrations.mirror.metrics import (
     MIRROR_TASK_RETRIES,
 )
 from posthog.integrations.mirror.snapshot import MirrorRow, MirrorUpsert, RefusedRow, read_snapshot
-from posthog.integrations.rollout import RolloutUnavailable, fresh_dual_write_enabled
+from posthog.integrations.rollout import RolloutUnavailable, dual_write_enabled, fresh_dual_write_enabled
 from posthog.scoping_audit import skip_team_scope_audit
 
 logger = structlog.get_logger(__name__)
@@ -62,10 +62,15 @@ def mirror_row(
     """Mirrors the current state of one row. On a key conflict with another mirrored row, mirrors that row first.
 
     When the service loses a race on that row, the result is the holder's retryable result.
-    Raises `RefusedRow` for a row that the task must not send.
+    Raises `RefusedRow` for a row that the task must not send. Returns a `dual_write_off` result, and sends
+    nothing, for an upsert of a kind that the rollout flag does not cover for the team. A delete is always sent.
     """
-    client = client or MirrorClient()
     row = read_snapshot(team_id=team_id, kind=kind, legacy_id=legacy_id)
+    # The current kind of the row, not the queued one: the kind can change before the task runs.
+    if isinstance(row, MirrorUpsert) and not dual_write_enabled(team_id, row.kind):
+        MIRROR_ROWS.labels(kind=row.kind, outcome=MirrorOutcome.DUAL_WRITE_OFF.value).inc()
+        return MirrorResult(legacy_id=legacy_id, outcome=MirrorOutcome.DUAL_WRITE_OFF)
+    client = client or MirrorClient()
     result = _send(client, team_id, row, origin, force)
     if (
         isinstance(row, MirrorUpsert)
@@ -169,6 +174,8 @@ def mirror_integration_row(
         )
         return
     else:
+        if result.outcome == MirrorOutcome.DUAL_WRITE_OFF:
+            return
         _observe_lag(committed_at)
         retry = _retry_reason(result, ids)
         if retry is None:

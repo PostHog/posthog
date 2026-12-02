@@ -20,18 +20,13 @@ from posthog.models.tagged_item import TaggedItem
 from products.replay_vision.backend.activity_log_config import replay_scanner_machine_fields
 from products.replay_vision.backend.api.scanners.scanner_serializer import ReplayScannerSerializer
 from products.replay_vision.backend.experiment_launch import start_scanners_of_launched_experiments
+from products.replay_vision.backend.facade.enums import ScannerProvider
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
     ReplayObservation,
 )
-from products.replay_vision.backend.models.replay_scanner import (
-    ReplayScanner,
-    ScannerModel,
-    ScannerOrigin,
-    ScannerProvider,
-    ScannerType,
-)
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerOrigin, ScannerType
 from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.queries.scanner_candidate_query import SETTLE_INTERVAL
 from products.replay_vision.backend.scanner_access import recording_viewer_access
@@ -84,7 +79,9 @@ class TestReplayScannerViewSet(_VisionAPITestCase):
         )
         self.assertEqual(resp.status_code, 201, resp.json())
         scanner = ReplayScanner.objects.get(pk=resp.json()["id"])
-        self.assertAlmostEqual(scanner.created_at - scanner.last_swept_at, SETTLE_INTERVAL, delta=timedelta(seconds=5))
+        self.assertAlmostEqual(
+            scanner.created_at - scanner.sweep_state.last_swept_at, SETTLE_INTERVAL, delta=timedelta(seconds=5)
+        )
 
     @parameterized.expand(["name", "scanner_type", "scanner_config", "model"])
     def test_create_validates_required_field(self, missing_field: str) -> None:
@@ -723,18 +720,19 @@ class TestReplayScannerViewSet(_VisionAPITestCase):
         # again, while an unrelated edit leaves the stamp alone.
         scanner = self._create_scanner()
         stamp = datetime(2026, 8, 1, tzinfo=UTC)
-        ReplayScanner.objects.filter(pk=scanner.pk).update(credit_limit=500, limit_notified_period_start=stamp)
+        ReplayScanner.objects.filter(pk=scanner.pk).update(credit_limit=500)
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(limit_notified_period_start=stamp)
         url = f"{self.scanners_url}{scanner.id}/"
 
         resp = self.client.patch(url, data={"name": "renamed, limit untouched"}, format="json")
         self.assertEqual(resp.status_code, 200, resp.json())
         scanner.refresh_from_db()
-        self.assertEqual(scanner.limit_notified_period_start, stamp)
+        self.assertEqual(scanner.sweep_state.limit_notified_period_start, stamp)
 
         resp = self.client.patch(url, data={"credit_limit": 1_000}, format="json")
         self.assertEqual(resp.status_code, 200, resp.json())
         scanner.refresh_from_db()
-        self.assertIsNone(scanner.limit_notified_period_start)
+        self.assertIsNone(scanner.sweep_state.limit_notified_period_start)
 
     def test_create_accepts_valid_query(self) -> None:
         resp = self.client.post(
