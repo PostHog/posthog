@@ -7,8 +7,6 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import psycopg
 
-from posthog.dataclasses import frozen
-
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ReplaceScopeRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.producer import (
     PostgresProducer,
@@ -144,6 +142,24 @@ class TestPostgresProducerSendBatch:
         assert metadata["cdc_table_mode"] == "merge"
         assert metadata["replace_scope"] == {"column": "_file_name", "manifest_path": "s3://bucket/manifest.parquet"}
         assert metadata["timestamp_ns"] == 123456789
+
+    @pytest.mark.parametrize(
+        "source_type, expected_metadata",
+        [
+            ("Stripe", {"source_type": "Stripe"}),
+            (None, {}),
+        ],
+    )
+    def test_metadata_carries_the_source_type_when_known(
+        self, source_type: str | None, expected_metadata: dict[str, str]
+    ) -> None:
+        producer = _make_producer(source_type=source_type)
+
+        producer.send_batch_notification(_make_batch_result(batch_index=1))
+
+        params = _mock_conn(producer).execute.call_args[0][1]
+        metadata = json.loads(params["metadata"])
+        assert {key: value for key, value in metadata.items() if key == "source_type"} == expected_metadata
 
 
 class TestPostgresProducerFlush:
@@ -383,7 +399,7 @@ class TestPostgresProducerHeldBatch:
 
         query, params = _mock_conn(producer).execute.call_args.args
         assert "batch_index + 1, cumulative_row_count" in query
-        assert params == {"job_id": "job-1", "run_uuid": "workflow-run-a1", "source_type": None}
+        assert params == {"job_id": "job-1", "run_uuid": "workflow-run-a1"}
 
     def test_a_zero_batch_continuation_fails_if_the_previous_queue_run_is_missing(self) -> None:
         producer = _make_producer()
@@ -418,56 +434,12 @@ def queue_db_url(django_db_setup: None) -> str:
     return url
 
 
-@frozen
-class _StoredBatch:
-    batch_index: int
-    is_final_batch: bool
-    source_type: str | None
-
-
-def _stored_batches(url: str) -> list[_StoredBatch]:
-    with psycopg.Connection.connect(url, autocommit=True) as conn:
-        rows = conn.execute(
-            f"SELECT batch_index, is_final_batch, source_type FROM {BATCH_TABLE} ORDER BY created_at, is_final_batch"
-        ).fetchall()
-    return [_StoredBatch(batch_index=row[0], is_final_batch=row[1], source_type=row[2]) for row in rows]
-
-
 @pytest.mark.django_db(transaction=True)
-class TestPostgresProducerSourceType:
+class TestPostgresProducerResumedRunCopy:
     @pytest.mark.parametrize("source_type", ["Stripe", None])
-    def test_a_new_batch_row_stores_the_source_type(self, queue_db_url: str, source_type: str | None) -> None:
-        producer = PostgresProducer(
-            **_default_kwargs(database_url=queue_db_url, is_resume=True, source_type=source_type)
-        )
-        try:
-            producer.send_batch_notification(_make_batch_result(batch_index=0))
-        finally:
-            producer.close()
-
-        assert _stored_batches(queue_db_url) == [
-            _StoredBatch(batch_index=0, is_final_batch=False, source_type=source_type)
-        ]
-
-    @pytest.mark.parametrize(
-        "earlier_source_type, producer_source_type, expected",
-        [
-            ("Stripe", "Stripe", "Stripe"),
-            # A row from before the column existed is NULL; the copy fills it from the producer.
-            (None, "Stripe", "Stripe"),
-            ("Stripe", None, "Stripe"),
-            (None, None, None),
-        ],
-    )
-    def test_the_resumed_run_final_copy_keeps_the_source_type(
-        self,
-        queue_db_url: str,
-        earlier_source_type: str | None,
-        producer_source_type: str | None,
-        expected: str | None,
-    ) -> None:
+    def test_the_final_copy_keeps_the_source_type_in_metadata(self, queue_db_url: str, source_type: str | None) -> None:
         earlier = PostgresProducer(
-            **_default_kwargs(database_url=queue_db_url, is_resume=True, source_type=earlier_source_type)
+            **_default_kwargs(database_url=queue_db_url, is_resume=True, source_type=source_type)
         )
         try:
             earlier.send_batch_notification(_make_batch_result(batch_index=0))
@@ -475,16 +447,15 @@ class TestPostgresProducerSourceType:
             earlier.close()
 
         continuation = PostgresProducer(
-            **_default_kwargs(
-                database_url=queue_db_url, run_uuid="run-2", is_resume=True, source_type=producer_source_type
-            )
+            **_default_kwargs(database_url=queue_db_url, run_uuid="run-2", is_resume=True, source_type=source_type)
         )
         try:
             continuation.send_final_batch_for_resumed_run("run-1")
         finally:
             continuation.close()
 
-        assert _stored_batches(queue_db_url) == [
-            _StoredBatch(batch_index=0, is_final_batch=False, source_type=earlier_source_type),
-            _StoredBatch(batch_index=0, is_final_batch=True, source_type=expected),
-        ]
+        with psycopg.Connection.connect(queue_db_url, autocommit=True) as conn:
+            rows = conn.execute(
+                f"SELECT is_final_batch, metadata->>'source_type' FROM {BATCH_TABLE} ORDER BY is_final_batch"
+            ).fetchall()
+        assert rows == [(False, source_type), (True, source_type)]

@@ -1632,7 +1632,6 @@ class BatchQueue:
         is_resume: bool,
         is_first_ever_sync: bool,
         metadata: dict[str, Any],
-        source_type: str | None = None,
     ) -> str:
         """Insert a batch row into the queue. Returns the new batch id."""
         row = await conn.execute(
@@ -1641,13 +1640,13 @@ class BatchQueue:
                 id, team_id, schema_id, source_id, job_id, run_uuid,
                 batch_index, s3_path, row_count, byte_size, is_final_batch,
                 total_batches, total_rows, sync_type, cumulative_row_count,
-                resource_name, source_type, is_resume, is_first_ever_sync, metadata, created_at
+                resource_name, is_resume, is_first_ever_sync, metadata, created_at
             ) VALUES (
                 gen_random_uuid(),
                 %(team_id)s, %(schema_id)s, %(source_id)s, %(job_id)s, %(run_uuid)s,
                 %(batch_index)s, %(s3_path)s, %(row_count)s, %(byte_size)s, %(is_final_batch)s,
                 %(total_batches)s, %(total_rows)s, %(sync_type)s, %(cumulative_row_count)s,
-                %(resource_name)s, %(source_type)s, %(is_resume)s, %(is_first_ever_sync)s, %(metadata)s, now()
+                %(resource_name)s, %(is_resume)s, %(is_first_ever_sync)s, %(metadata)s, now()
             )
             RETURNING id
             """,
@@ -1667,7 +1666,6 @@ class BatchQueue:
                 "sync_type": sync_type,
                 "cumulative_row_count": cumulative_row_count,
                 "resource_name": resource_name,
-                "source_type": source_type,
                 "is_resume": is_resume,
                 "is_first_ever_sync": is_first_ever_sync,
                 "metadata": json.dumps(metadata),
