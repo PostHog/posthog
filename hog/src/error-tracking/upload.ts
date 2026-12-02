@@ -423,7 +423,7 @@ export class SymbolSetClient {
                 primaryTransportErrors = 0
             }
             if (!response.ok) {
-                throw new StorageFailure(response.status, await storageFailure(response, target))
+                throw new StorageFailure(response.status, await storageFailureMessage(response, target))
             }
             if (useFallback && primaryTransportErrors >= 2 && fallbackTransportErrors === 0 && !this.preferFallback) {
                 this.preferFallback = true
@@ -473,7 +473,7 @@ export class SymbolSetClient {
 
 // A presigned URL carries temporary storage credentials in its query, and S3 can echo them back in
 // an error's Message or CanonicalRequest. The failure keeps only the path, the Code and the RequestId.
-async function storageFailure(response: Response, target: Target): Promise<string> {
+async function storageFailureMessage(response: Response, target: Target): Promise<string> {
     const url = target.kind === 'put' ? target.url : target.form.url
     const summary = storageErrorSummary(await response.text())
     return `Object storage answered ${response.status} for ${withoutQuery(url)}${summary ? ` (${summary})` : ''}.`
@@ -494,19 +494,8 @@ function storageErrorSummary(body: string): string | undefined {
 // Like wrapFailure, but keeps the HTTP status PostHog or object storage answered with in `details`, so
 // telemetry can tell failures apart by code and status alone. Their messages can hold paths and URLs.
 function uploadFailure(code: string, context: string, cause: unknown, hint?: string): HogError {
-    const failure = wrapFailure(code, context, cause, hint)
     const status = cause instanceof ApiFailure || cause instanceof StorageFailure ? cause.status : undefined
-    if (failure.code !== code || status === undefined) {
-        return failure
-    }
-    return new HogError(
-        code,
-        failure.message,
-        failure.hint,
-        failure.exitCode,
-        { ...failure.details, http_status: status },
-        failure.serverDetail
-    )
+    return wrapFailure(code, context, cause, hint, status === undefined ? undefined : { http_status: status })
 }
 
 function startFailure(error: unknown): Error {
