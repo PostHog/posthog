@@ -15,7 +15,11 @@ export const ACCENT_COLORS: Record<AccentColor, { label: string; css: string }> 
 /** A custom color is saved as a hex code, so it can be checked as plain data. */
 export const HEX_COLOR = /^#[0-9a-f]{6}$/i
 
+function isAccentColor(color: string): color is AccentColor {
+    return Object.hasOwn(ACCENT_COLORS, color)
+}
+
 /** A named color's CSS, or a custom hex color as it is. */
 export function colorCss(color: string): string {
-    return color in ACCENT_COLORS ? ACCENT_COLORS[color as AccentColor].css : color
+    return isAccentColor(color) ? ACCENT_COLORS[color].css : color
 }

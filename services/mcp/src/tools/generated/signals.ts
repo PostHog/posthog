@@ -1699,6 +1699,7 @@ const InboxSteeringInstructionsUpdateSchema = () => {
         pull_request_label: true,
         implementation_repositories: true,
         anomaly_scoring_enabled: true,
+        auto_close_inactive_reports_after_days: true,
     })
 }
 
@@ -1935,6 +1936,7 @@ const scoutConfigList = (): ToolBase<
                           'description',
                           'scout_origin',
                           'scout_role',
+                          'run_billing',
                           'enabled',
                           'status',
                           'pause_reason',
@@ -1956,6 +1958,7 @@ const scoutConfigList = (): ToolBase<
                               'description',
                               'scout_origin',
                               'scout_role',
+                              'run_billing',
                               'enabled',
                               'status',
                               'pause_reason',
@@ -3335,6 +3338,9 @@ const scoutSlackChannelCreate = (): ToolBase<
         }
         if (params.channel_ids !== undefined) {
             body['channel_ids'] = params.channel_ids
+        }
+        if (params.goal !== undefined) {
+            body['goal'] = params.goal
         }
         if (params.steer !== undefined) {
             body['steer'] = params.steer
