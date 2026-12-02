@@ -45,9 +45,9 @@ def capture_event(
     properties: dict[str, Any],
     timestamp: Optional[Union[datetime, str]] = None,
     distinct_id: Optional[str] = None,
-) -> Optional[str]:
+) -> None:
     """
-    Captures a single event. Returns the event UUID, or None when the client did not send it.
+    Captures a single event.
     """
     if timestamp and isinstance(timestamp, str):
         try:
@@ -75,7 +75,7 @@ def capture_event(
             organization_id=organization_id,
         )
 
-        return pha_client.capture(
+        pha_client.capture(
             distinct_id=distinct_id,
             event=name,
             properties={**properties, "scope": "user", "$update_person_last_seen_at": False},
@@ -83,7 +83,7 @@ def capture_event(
             timestamp=timestamp,
         )
     else:
-        return pha_client.capture(
+        pha_client.capture(
             distinct_id=get_machine_id(),
             event=name,
             properties={**properties, "scope": "machine", "$update_person_last_seen_at": False},
