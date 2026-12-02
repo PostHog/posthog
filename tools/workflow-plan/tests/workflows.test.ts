@@ -665,9 +665,9 @@ const pathsFilterJobs = workflowFiles.flatMap((file) =>
 
 const LABEL_REMOVAL_EXPECTATIONS: StepExpectation[] = [
     ...[
-        { file: DEPOT_BACKEND, label: 'run-ci-backend', step: 'full-run-label-token' },
-        { file: 'ci-frontend.yml', label: 'run-ci-frontend', step: 'full-run-label' },
-    ].flatMap(({ file, label, step }) =>
+        { file: DEPOT_BACKEND, label: 'run-ci-backend', job: 'remove-full-run-label', step: 'full-run-label-token' },
+        { file: 'ci-frontend.yml', label: 'run-ci-frontend', job: 'changes', step: 'full-run-label' },
+    ].flatMap(({ file, label, job, step }) =>
         [
             { name: `ready PR labeled ${label}`, github: pullRequest({ labels: [label] }), runs: true },
             { name: `draft PR labeled ${label}`, github: pullRequest({ draft: true, labels: [label] }), runs: true },
@@ -684,7 +684,7 @@ const LABEL_REMOVAL_EXPECTATIONS: StepExpectation[] = [
         ].map(
             ({ name, github, runs }): StepExpectation => ({
                 file,
-                job: 'changes',
+                job,
                 step,
                 scenario: { name, github, steps: allFiltersChanged(workflow(file)) },
                 runs,
@@ -743,12 +743,12 @@ const LABEL_REMOVAL_EXPECTATIONS: StepExpectation[] = [
         const filters = allFiltersChanged(workflow(DEPOT_BACKEND))
         return {
             file: DEPOT_BACKEND,
-            job: 'changes',
+            job: 'remove-full-run-label',
             step: 'full-run-label',
             scenario: {
                 name,
                 github: pullRequest({ labels: ['run-ci-backend'] }),
-                steps: { ...filters, changes: { ...filters.changes, 'full-run-label-token': token } },
+                steps: { ...filters, 'remove-full-run-label': { 'full-run-label-token': token } },
             },
             runs,
         }
@@ -2235,17 +2235,17 @@ ${script}
 
 describe('run-ci label removal', () => {
     const removals = [
-        { file: DEPOT_BACKEND, label: 'run-ci-backend' },
-        { file: 'ci-frontend.yml', label: 'run-ci-frontend' },
+        { file: DEPOT_BACKEND, label: 'run-ci-backend', job: 'remove-full-run-label' },
+        { file: 'ci-frontend.yml', label: 'run-ci-frontend', job: 'changes' },
     ]
     const removalSteps = (file: string, label: string): NonNullable<Workflow['jobs'][string]['steps']> =>
         Object.values(workflow(file).jobs).flatMap((job) =>
             (job.steps ?? []).filter((step) => String(step.run ?? '').includes(`labels/${label}`))
         )
 
-    it.each(removals)('$file deletes $label from one step of its changes job', ({ file, label }) => {
+    it.each(removals)('$file deletes $label from one step of its $job job', ({ file, label, job }) => {
         expect(removalSteps(file, label)).toEqual(
-            workflow(file).jobs.changes?.steps?.filter((step) => String(step.run ?? '').includes(`labels/${label}`))
+            workflow(file).jobs[job]?.steps?.filter((step) => String(step.run ?? '').includes(`labels/${label}`))
         )
         expect(removalSteps(file, label)).toHaveLength(1)
         expect(
@@ -2253,33 +2253,81 @@ describe('run-ci label removal', () => {
         ).toEqual([file])
     })
 
+    it('mints the PostHog tests App token in a backend job that runs no pull request code', () => {
+        const steps = workflow(DEPOT_BACKEND).jobs['remove-full-run-label']?.steps ?? []
+        expect(steps.flatMap((step) => (step.uses ? [step.uses.split('@')[0]] : []))).toEqual([
+            'actions/create-github-app-token',
+        ])
+    })
+
+    const EVENT_UPDATED_AT = '2026-12-01T10:00:00Z'
+    const OTHER_HEAD_SHA = 'f'.repeat(40)
+    const applied = { labeledAt: '2026-11-30T08:00:00Z\n2026-12-01T09:00:00Z' }
+    const removed = ['GET pulls', 'GET events', 'DELETE labels']
+
     it.each(
         removals.flatMap(({ file, label }) =>
             [
-                { response: 'removed', stderr: '', status: 0, output: `Removed ${label}.` },
+                { answer: 'removed', ...applied, output: `Removed ${label}.`, requests: removed },
                 {
-                    response: 'already removed',
-                    stderr: 'gh: Label does not exist (HTTP 404)',
-                    status: 1,
+                    answer: 'already removed',
+                    ...applied,
+                    deleteError: 'gh: Label does not exist (HTTP 404)',
                     output: `${label} is already gone.`,
+                    requests: removed,
                 },
                 {
-                    response: 'not found',
-                    stderr: 'gh: Not Found (HTTP 404)',
-                    status: 1,
+                    answer: 'not found',
+                    ...applied,
+                    deleteError: 'gh: Not Found (HTTP 404)',
                     output: `::warning::Could not remove the ${label} label.`,
+                    requests: removed,
                 },
                 {
-                    response: 'forbidden',
-                    stderr: 'gh: Resource not accessible by integration (HTTP 403)',
-                    status: 1,
+                    answer: 'forbidden',
+                    ...applied,
+                    deleteError: 'gh: Resource not accessible by integration (HTTP 403)',
                     output: `::warning::Could not remove the ${label} label.`,
+                    requests: removed,
+                },
+                {
+                    answer: 'newer head',
+                    ...applied,
+                    liveHead: OTHER_HEAD_SHA,
+                    output: `A newer push is the head of this pull request, so its run removes ${label}.`,
+                    requests: ['GET pulls'],
+                },
+                {
+                    answer: 'label added again after the event',
+                    labeledAt: '2026-11-30T08:00:00Z\n2026-12-01T11:00:00Z',
+                    output: `${label} was added again after the event of this run, so it stays for the next push.`,
+                    requests: ['GET pulls', 'GET events'],
+                },
+                {
+                    answer: 'unreadable pull request',
+                    ...applied,
+                    pullError: 'gh: Bad credentials (HTTP 401)',
+                    output: `::warning::Could not read this pull request, so ${label} stays`,
+                    requests: ['GET pulls'],
+                },
+                {
+                    answer: 'unreadable label history',
+                    ...applied,
+                    eventsError: 'gh: Bad credentials (HTTP 401)',
+                    output: `::warning::Could not read the label history of this pull request, so ${label} stays`,
+                    requests: ['GET pulls', 'GET events'],
                 },
             ].map((answer) => ({ file, label, ...answer }))
         )
-    )('$file sends one DELETE for $label and reports a $response answer', ({ file, label, stderr, status, output }) => {
-        const github: Context = { ...pullRequest({ labels: [label] }), token: 'workflow-token' }
-        const prNumber = (github.event as unknown as { pull_request: { number: number } }).pull_request.number
+    )('$file removal of $label on a $answer answer', (testCase) => {
+        const { file, label, output, requests } = testCase
+        const base = pullRequest({ labels: [label] })
+        const event = base.event as unknown as { pull_request: { number: number; head: { sha: string } } }
+        const github: Context = {
+            ...base,
+            event: { ...event, pull_request: { ...event.pull_request, updated_at: EVENT_UPDATED_AT } },
+            token: 'workflow-token',
+        }
         const context = { github, steps: { 'full-run-label-token': { outputs: { token: 'app-token' } } } }
         const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
         const [step] = removalSteps(file, label)
@@ -2294,25 +2342,62 @@ describe('run-ci label removal', () => {
             const calls = path.join(dir, 'calls')
             writeFileSync(
                 path.join(dir, 'gh'),
-                `#!/bin/sh\n[ "$1" = api ] || { echo "unknown command $1" >&2; exit 2; }\nprintf '%s\\n' "token=$GH_TOKEN" "$@" >> '${calls}'\n[ -n '${stderr}' ] && echo '${stderr}' >&2\nexit ${status}\n`,
+                [
+                    '#!/bin/bash',
+                    '[ "$1" = api ] || { echo "unknown command $1" >&2; exit 2; }',
+                    'line="token=$GH_TOKEN"; for arg in "$@"; do line+=$\'\\t\'"$arg"; done; echo "$line" >> "$FAKE_CALLS"',
+                    'case "$2" in',
+                    '    */pulls/*) [ -z "$FAKE_PULL_ERROR" ] || { echo "$FAKE_PULL_ERROR" >&2; exit 1; }; echo "$FAKE_LIVE_HEAD" ;;',
+                    '    */events) [ -z "$FAKE_EVENTS_ERROR" ] || { echo "$FAKE_EVENTS_ERROR" >&2; exit 1; }; echo "$FAKE_LABELED_AT" ;;',
+                    '    */labels/*) [ -z "$FAKE_DELETE_ERROR" ] || { echo "$FAKE_DELETE_ERROR" >&2; exit 1; } ;;',
+                    '    *) echo "unexpected endpoint $2" >&2; exit 2 ;;',
+                    'esac',
+                    '',
+                ].join('\n'),
                 { mode: 0o755 }
             )
             const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', String(step!.run)], {
-                env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: String(github.repository), ...env },
+                env: {
+                    PATH: `${dir}:${process.env.PATH}`,
+                    GITHUB_REPOSITORY: String(github.repository),
+                    FAKE_CALLS: calls,
+                    FAKE_LIVE_HEAD: 'liveHead' in testCase ? testCase.liveHead : event.pull_request.head.sha,
+                    FAKE_LABELED_AT: testCase.labeledAt,
+                    FAKE_PULL_ERROR: 'pullError' in testCase ? testCase.pullError : '',
+                    FAKE_EVENTS_ERROR: 'eventsError' in testCase ? testCase.eventsError : '',
+                    FAKE_DELETE_ERROR: 'deleteError' in testCase ? testCase.deleteError : '',
+                    ...env,
+                },
                 encoding: 'utf8',
             })
             expect(result.status, result.stderr).toBe(0)
             expect(result.stdout).toContain(output)
-            const args = readFileSync(calls, 'utf8').split('\n').filter(Boolean)
-            expect({
-                calls: args.filter((arg) => arg.startsWith('token=')),
-                method: args[args.indexOf('--method') + 1],
-                target: args.find((arg) => arg.startsWith('repos/')),
-            }).toEqual({
-                calls: [file === DEPOT_BACKEND ? 'token=app-token' : 'token=workflow-token'],
-                method: 'DELETE',
-                target: `repos/${String(github.repository)}/issues/${prNumber}/labels/${label}`,
-            })
+            const prefix = `repos/${String(github.repository)}/`
+            const made = readFileSync(calls, 'utf8')
+                .split('\n')
+                .filter(Boolean)
+                .map((line) => line.split('\t'))
+            expect(new Set(made.map(([token]) => token))).toEqual(
+                new Set([file === DEPOT_BACKEND ? 'token=app-token' : 'token=workflow-token'])
+            )
+            expect(
+                made.map((fields) => {
+                    const target = fields.find((field) => field.startsWith(prefix)) ?? ''
+                    const method = fields.includes('--method') ? fields[fields.indexOf('--method') + 1] : 'GET'
+                    return `${method} ${target.slice(prefix.length)}`
+                })
+            ).toEqual(
+                requests.map((request) => {
+                    const [method, kind] = request.split(' ')
+                    const n = event.pull_request.number
+                    const targets: Record<string, string> = {
+                        pulls: `pulls/${n}`,
+                        events: `issues/${n}/events`,
+                        labels: `issues/${n}/labels/${label}`,
+                    }
+                    return `${method} ${targets[kind!]}`
+                })
+            )
         } finally {
             rmSync(dir, { recursive: true, force: true })
         }
