@@ -560,11 +560,10 @@ export const ExternalSourcesConnected: Story = {
     args: { externalConnections: true },
 }
 
-/** Linear opened with source filters on: the teams line, then the button that opens the filter editor. */
+/** Linear opened with a filter catalog: the teams line, then the button that opens the filter editor. */
 export const LinearSourceFilter: Story = {
     args: { linearConnected: true },
     parameters: {
-        featureFlags: [FEATURE_FLAGS.SIGNALS_SOURCE_FILTERS],
         testOptions: { snapshotBrowsers: [] },
     },
     play: async ({ canvasElement }) => {

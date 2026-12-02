@@ -492,6 +492,7 @@ Run it once in each region after a change to a seed.
 An unchanged catalog creates no version, and a changed one becomes the next active version.
 It sets the rollout state and filter eligibility only when it creates a source, so a rerun keeps any later rollout decision.
 A seed starts ineligible unless it sets `initial_filter_query_eligible`.
+A source accepts filters only once it is eligible and its rollout state is `enabled`, so a seed that starts at `internal` stays closed until someone sets it to `enabled`.
 
 ```bash
 uv run manage.py publish_signal_filter_catalogs

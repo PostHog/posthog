@@ -658,9 +658,9 @@ class TestSignalSourceConfigAPI(APIBaseTest):
         config.refresh_from_db()
         assert config.config == {}
 
-    def _linear_filter_catalog(self, *, eligible: bool = True) -> None:
+    def _linear_filter_catalog(self, *, eligible: bool = True, rollout_state: str = "enabled") -> None:
         source = SignalFilterSourceDefinition.objects.create(
-            source_product="linear", source_type="issue", adapter_kind="warehouse", rollout_state="internal"
+            source_product="linear", source_type="issue", adapter_kind="warehouse", rollout_state=rollout_state
         )
         version = SignalFilterCatalogVersion.objects.create(
             source=source,
@@ -684,8 +684,7 @@ class TestSignalSourceConfigAPI(APIBaseTest):
         source.filter_query_eligible = eligible
         source.save()
 
-    @patch("products.signals.backend.source_filters.feature_enabled_or_false", return_value=True)
-    def test_hogql_filter_is_pinned_to_the_catalog_version(self, _flag: object) -> None:
+    def test_hogql_filter_is_pinned_to_the_catalog_version(self) -> None:
         self._linear_filter_catalog()
         config = SignalSourceConfig.objects.create(team=self.team, source_product="linear", source_type="issue")
 
@@ -707,14 +706,15 @@ class TestSignalSourceConfigAPI(APIBaseTest):
         config.refresh_from_db()
         assert config.config == {"hogql_filter": saved, "steering": "Skip"}
 
-    @parameterized.expand([("writable", True, True), ("flag_off", False, True), ("not_eligible", True, False)])
+    @parameterized.expand(
+        [("writable", "enabled", True), ("internal", "internal", True), ("not_eligible", "enabled", False)]
+    )
     def test_filter_catalogs_list_only_sources_this_project_can_filter(
-        self, _name: str, flag_enabled: bool, eligible: bool
+        self, _name: str, rollout_state: str, eligible: bool
     ) -> None:
-        self._linear_filter_catalog(eligible=eligible)
+        self._linear_filter_catalog(eligible=eligible, rollout_state=rollout_state)
 
-        with patch("products.signals.backend.source_filters.feature_enabled_or_false", return_value=flag_enabled):
-            response = self.client.get(f"{self._url()}filter_catalogs/")
+        response = self.client.get(f"{self._url()}filter_catalogs/")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         expected = (
@@ -730,27 +730,24 @@ class TestSignalSourceConfigAPI(APIBaseTest):
                     "preview_supported": True,
                 }
             ]
-            if flag_enabled and eligible
+            if rollout_state == "enabled" and eligible
             else []
         )
         assert response.json() == {"results": expected}
 
     @parameterized.expand(
         [
-            ("flag_off", False, "project_name = 'Core'"),
-            ("unknown_field", True, "category = 'Core'"),
-            ("not_boolean", True, "project_name"),
-            ("client_pinned_version", True, {"expression": "true", "catalog_version": 1}),
+            ("internal", "internal", "project_name = 'Core'"),
+            ("unknown_field", "enabled", "category = 'Core'"),
+            ("not_boolean", "enabled", "project_name"),
+            ("client_pinned_version", "enabled", {"expression": "true", "catalog_version": 1}),
         ]
     )
-    def test_invalid_hogql_filter_is_rejected(self, _name: str, flag_enabled: bool, value: object) -> None:
-        self._linear_filter_catalog()
+    def test_invalid_hogql_filter_is_rejected(self, _name: str, rollout_state: str, value: object) -> None:
+        self._linear_filter_catalog(rollout_state=rollout_state)
         config = SignalSourceConfig.objects.create(team=self.team, source_product="linear", source_type="issue")
 
-        with patch("products.signals.backend.source_filters.feature_enabled_or_false", return_value=flag_enabled):
-            response = self.client.patch(
-                self._url(str(config.id)), {"config_set": {"hogql_filter": value}}, format="json"
-            )
+        response = self.client.patch(self._url(str(config.id)), {"config_set": {"hogql_filter": value}}, format="json")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         config.refresh_from_db()
@@ -876,24 +873,14 @@ class TestSignalSourceConfigAPI(APIBaseTest):
 class TestSourceFilterWriteGate(SimpleTestCase):
     @parameterized.expand(
         [
-            ("enabled", "enabled", True, False, True),
-            ("internal_with_flag", "internal", True, True, True),
-            ("internal_without_flag", "internal", True, False, False),
-            ("disabled_with_flag", "disabled", True, True, False),
-            ("not_eligible", "enabled", False, True, False),
+            ("enabled", "enabled", True, True),
+            ("internal", "internal", True, False),
+            ("disabled", "disabled", True, False),
+            ("not_eligible", "enabled", False, False),
         ]
     )
-    def test_writes_open(
-        self, _name: str, rollout_state: str, eligible: bool, internal_flag_enabled: bool, expected: bool
-    ) -> None:
-        assert (
-            writes_open(
-                SignalFilterSourceDefinition.RolloutState(rollout_state),
-                eligible=eligible,
-                internal_flag_enabled=internal_flag_enabled,
-            )
-            is expected
-        )
+    def test_writes_open(self, _name: str, rollout_state: str, eligible: bool, expected: bool) -> None:
+        assert writes_open(SignalFilterSourceDefinition.RolloutState(rollout_state), eligible=eligible) is expected
 
 
 class TestSignalSourceConfigSerializerValidation(SimpleTestCase):

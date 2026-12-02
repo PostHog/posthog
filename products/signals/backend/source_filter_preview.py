@@ -119,12 +119,10 @@ def preview_source_filter(
 
     `scope_ids` replaces the source's saved allowlist when it is not None. Pass validated, stripped ids.
 
-    Raises `FilterValidationError("not_available")` when this organization cannot write the source's filter.
+    Raises `FilterValidationError("not_available")` when the source's filter cannot be written.
     The query runs as `user`, under warehouse access control, unlike emission, which reads as the system.
     """
-    source = writable_source(
-        organization_id=str(team.organization_id), source_product=source_product, source_type=source_type
-    )
+    source = writable_source(source_product=source_product, source_type=source_type)
     if not preview_supported(source_product, source_type):
         raise FilterValidationError("not_available", "Filters cannot be previewed for this source.")
 

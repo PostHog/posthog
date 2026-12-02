@@ -1,8 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react'
 import { waitFor } from '@testing-library/dom'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-
 import type {
     SourceFilterPreviewRecordApi,
     SourceFilterPreviewResponseApi,
@@ -111,7 +109,6 @@ const meta: Meta<typeof SourceFilterPreviewPanel> = {
         layout: 'padded',
         viewMode: 'story',
         mockDate: NOW,
-        featureFlags: [FEATURE_FLAGS.SIGNALS_SOURCE_FILTERS],
         testOptions: { snapshotBrowsers: [] },
     },
 }

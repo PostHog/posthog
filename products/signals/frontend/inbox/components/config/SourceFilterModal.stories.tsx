@@ -1,8 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react'
 import { within } from '@testing-library/dom'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-
 import { mswDecorator } from '~/mocks/browser'
 
 import type {
@@ -164,7 +162,6 @@ const meta: Meta<typeof SourceFilterModal> = {
         layout: 'fullscreen',
         viewMode: 'story',
         mockDate: '2026-11-16',
-        featureFlags: [FEATURE_FLAGS.SIGNALS_SOURCE_FILTERS],
         testOptions: { waitForSelector: '[data-attr="signal-source-filter-save"]', snapshotBrowsers: [] },
     },
 }

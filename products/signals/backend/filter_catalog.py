@@ -75,6 +75,7 @@ class SignalFilterSourceDefinition(InternalCatalogModel):
 
     class RolloutState(models.TextChoices):
         DISABLED = "disabled"
+        # Published but closed to every organization, so a new source stays hidden until it is set to ENABLED.
         INTERNAL = "internal"
         ENABLED = "enabled"
 
