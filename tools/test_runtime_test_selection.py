@@ -56,6 +56,7 @@ def select(changes: list[ChangedPath]) -> frozenset[str] | None:
             {"posthog/test/test_snob_pick.py"},
         ),
         ("file read at collection runs everything", [ChangedPath("M", "posthog/settings/flags.yaml")], None),
+        ("ClickHouse version change runs everything", [ChangedPath("M", ".github/clickhouse-versions.json")], None),
         (
             "added file selects directory listers",
             [ChangedPath("A", "posthog/fixtures/new.json")],

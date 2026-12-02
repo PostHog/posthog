@@ -10,8 +10,8 @@ top-level functions, methods, class bodies and module bodies.
 - A changed file that is not Python selects the test files that read it.
   An added or deleted file also selects the test files that listed its directory.
 - A changed test file always runs.
-- A changed config file, a file that does not parse, or a file that is not Python and was read
-  during collection requests a full run.
+- A changed config file, a file that matches one of snob's full-run patterns, a file that does not parse,
+  or a file that is not Python and was read during collection requests a full run.
 - A changed file that is not Python and that no test read falls back to snob's selection when one is given.
 
 Print the selection in the shape `tools/test_selection_verdict.py` reads:
@@ -38,6 +38,7 @@ from typing import Any
 import numpy as np
 
 from tools.runtime_test_map import LISTDIR_UNIT, MODULE_UNIT, READ_UNIT, read_record, records_reads
+from tools.snob_backend_test_selection_shadow import FULL_RUN_PATTERNS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_ROOTS = ("posthog", "ee", "products", "common", "dags")
@@ -96,6 +97,10 @@ def changed_paths(base: str, head: str) -> list[ChangedPath]:
 def is_test_file(path: str) -> bool:
     name = PurePosixPath(path).name
     return path.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+
+
+def full_run_pattern(path: str) -> str | None:
+    return next((pattern for pattern in FULL_RUN_PATTERNS if pattern in path), None)
 
 
 def is_backend_path(path: str) -> bool:
@@ -322,6 +327,10 @@ class RuntimeSelector:
         selection = RuntimeSelection()
         for change in changes:
             path = change.path
+            pattern = full_run_pattern(path)
+            if pattern is not None and not is_test_file(path):
+                selection.reasons.append(f"config:{path} matches {pattern}")
+                continue
             if not is_backend_path(path):
                 continue
             if change.status in ADDED_OR_DELETED:
