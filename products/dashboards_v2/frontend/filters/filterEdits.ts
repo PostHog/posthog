@@ -2,9 +2,11 @@ import type { Dashboard, SavedFilter } from '../dashboard/document/dashboardType
 
 /** Edits to which filters a dashboard has. A filter's value is not an edit: each viewer picks their own. */
 export type FilterEdit =
-    | { edit: 'setAllowFilters'; allowed: boolean }
+    | { edit: 'setShowFilterBar'; shown: boolean }
     | { edit: 'addFilter'; filter: Omit<SavedFilter, 'id'> }
     | { edit: 'removeFilter'; id: string }
+    /** Locks the filter to `value` for viewers who can't edit. Left out, it unlocks the filter. */
+    | { edit: 'setFilterLocked'; id: string; value?: unknown }
 
 // Random rather than counted: a viewer's value is kept by id, so a reused id would hand a removed filter's value to
 // the filter added after it.
@@ -20,11 +22,22 @@ function newFilterId(filters: SavedFilter[]): string {
 export function applyFilterEdit(dashboard: Dashboard, edit: FilterEdit): Dashboard {
     const filters = dashboard.filters ?? []
     switch (edit.edit) {
-        case 'setAllowFilters':
-            return { ...dashboard, allowFilters: edit.allowed }
+        case 'setShowFilterBar':
+            return { ...dashboard, showFilterBar: edit.shown }
         case 'addFilter':
             return { ...dashboard, filters: [...filters, { ...edit.filter, id: newFilterId(filters) }] }
         case 'removeFilter':
             return { ...dashboard, filters: filters.filter((filter) => filter.id !== edit.id) }
+        case 'setFilterLocked':
+            return {
+                ...dashboard,
+                filters: filters.map((filter) => {
+                    if (filter.id !== edit.id) {
+                        return filter
+                    }
+                    const { locked: _locked, value: _value, ...unlocked } = filter
+                    return edit.value === undefined ? unlocked : { ...unlocked, locked: true, value: edit.value }
+                }),
+            }
     }
 }

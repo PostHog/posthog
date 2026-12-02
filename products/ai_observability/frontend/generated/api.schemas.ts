@@ -657,6 +657,17 @@ export interface ExperimentScoreApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -700,6 +711,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -2377,6 +2393,27 @@ export interface TraceClusterApi {
 export interface TraceClustersApi {
     /** The clusters that list the trace: for each clustering job, the newest scheduled run that lists it. Manual runs are left out. Clusters come before outliers, then newest first. */
     clusters: TraceClusterApi[]
+}
+
+export interface DistributedTraceLinkApi {
+    /** The distributed trace, as lowercase hex. Tracing stores at least one span of it. */
+    traceId: string
+}
+
+export interface StepDistributedTraceLinkApi {
+    /** The tree node of the step: its event uuid. */
+    nodeId: string
+    /** The distributed trace, as lowercase hex. Tracing stores at least one span of it. */
+    traceId: string
+    /** The step's span in that trace, as lowercase hex. Null when the step sent no valid span id. */
+    spanId: string | null
+}
+
+export interface TraceDistributedTracesApi {
+    /** The distributed trace the AI trace as a whole links to: its own id when Tracing stores it, else its trace event's, else the earliest step's that Tracing stores. Null when none holds spans or the viewer cannot view Tracing. */
+    trace: DistributedTraceLinkApi | null
+    /** One link per step whose distributed trace Tracing stores, in time order. At most 20 distinct traces are checked per AI trace: the AI trace's own, its trace event's, then its steps' by time. */
+    steps: StepDistributedTraceLinkApi[]
 }
 
 export type TraceEvaluationResultOutcomeEnumApi =
@@ -8496,6 +8533,13 @@ export type AiObservabilityTracesClustersRetrieveParams = {
      * When the trace started, as the trace resource's createdAt. Bounds which clustering runs are read.
      */
     created_at: string
+}
+
+export type AiObservabilityTracesDistributedTracesRetrieveParams = {
+    /**
+     * When the trace happened, as carried by links into it. Lets a trace older than the AI events retention load from the shared events table.
+     */
+    timestamp_hint?: string
 }
 
 export type AiObservabilityTracesExportsContentRetrieveParams = {

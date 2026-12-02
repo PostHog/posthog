@@ -712,6 +712,8 @@ def get_rows(
     if config.kind == "single":
         url = _build_url(base_url, config.path, dict(config.params))
         items = _extract_items(_fetch_json(session, url, logger), config.data_path, url)
+        if config.excluded_fields:
+            items = [{k: v for k, v in item.items() if k not in config.excluded_fields} for item in items]
         if items:
             yield items
         return

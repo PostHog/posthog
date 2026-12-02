@@ -10,7 +10,7 @@ levels up.
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.test import Client, override_settings
 
@@ -260,11 +260,14 @@ class TestCallbackView:
             patch("products.slack_app.backend.analytics.ph_background_capture") as mock_ph,
             patch("products.slack_app.backend.views.slack_user_link.request_onboarding") as mock_refresh_card,
         ):
+            calls = MagicMock()
+            calls.attach_mock(connect_slack_mcp, "connect_slack_mcp")
+            calls.attach_mock(work_focus, "start_work_focus")
             response = client.get(f"/complete/slack-link/?code=abc&state={state}")
 
         self._assert_settings_redirect_success(response)
         assert exchange.call_args.kwargs["search_scopes"] is search_scopes
-        assert work_focus.called is search_scopes
+        assert [call[0] for call in calls.mock_calls][-1] == "start_work_focus"
         assert connect_slack_mcp.called is (search_scopes and slack_mcp and project_access)
         assert mock_refresh_card.call_args.args[1] == SLACK_USER_ID
         mock_ph.return_value.alias.assert_called_once_with(
@@ -348,16 +351,25 @@ class TestCallbackView:
         client = Client()
         client.force_login(outsider)
         state = self._state_for(outsider, workspace_integration.team_id)
+        slack_posts: list[dict] = []
+        slack_client = MagicMock(chat_postMessage=MagicMock(side_effect=lambda **sent: slack_posts.append(sent)))
 
         with (
             patch("products.slack_app.backend.views.slack_user_link.is_slack_app_oauth_enabled", return_value=True),
             patch("products.slack_app.backend.views.slack_user_link.exchange_code", return_value=self._identity()),
             patch("products.slack_app.backend.views.slack_user_link.capture_slack_event") as mock_capture,
+            patch("posthog.models.integration.slack.WebClient", return_value=slack_client),
         ):
             response = client.get(f"/complete/slack-link/?code=abc&state={state}")
 
         self._assert_settings_redirect_error(response, "org_mismatch")
         assert not UserIntegration.objects.filter(user=outsider).exists()
+        # The browser only shows an error, so Slack tells the person how to get an invite.
+        [posted] = slack_posts
+        assert posted["channel"] == SLACK_USER_ID
+        assert "outsider@example.com" in posted["text"]
+        action_ids = [element["action_id"] for element in posted["blocks"][1]["elements"]]
+        assert action_ids == ["slack_onboarding:invite_request", "slack_onboarding:link_again"]
         # The session check has passed here, so the failure keys to the same distinct id
         # a later success would use; otherwise one person's linking funnel splits in two.
         mock_capture.assert_called_once()
