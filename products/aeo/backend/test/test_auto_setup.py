@@ -545,8 +545,15 @@ class TestAEOSetupAPI(ClickhouseTestMixin, APIBaseTest):
         # The first run's task is mocked, so nothing clears the queued marker the way the finished run would.
         run_stop.clear_run_queued(self.team.id)
 
-        assert self.client.post(f"{self.url}reset/").status_code == status.HTTP_204_NO_CONTENT
+        with (
+            patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value="shadow"),
+            patch("products.aeo.backend.shadow.capture_internal") as reviewed,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            assert self.client.post(f"{self.url}reset/").status_code == status.HTTP_204_NO_CONTENT
 
+        # The reset relabels setup's brands, which is no person's verdict on them.
+        assert not reviewed.called
         kept = [(row.prompt, row.archived_at is not None) for row in AEOPrompt.objects.for_team(self.team.id)]
         assert kept == [("is earlier cited?", True)]
         assert not AEOKeyword.objects.for_team(self.team.id).exists()

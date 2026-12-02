@@ -110,12 +110,10 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
         section,
         failedTagSaves,
     } = useValues(logic)
-    const transactionalEmailsEnabled = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_EMAIL_API')
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const sceneMenuBarEnabled = useFeatureFlag('SCENE_MENU_BAR')
-    const sendLinks = useFeatureFlag('WORKFLOWS_EMAIL_SEND_LINKS')
     const impact = useFeatureFlag('WORKFLOWS_EMAIL_IMPACT')
-    const showTransactional = transactionalEmailsEnabled && props.id !== 'new'
+    const showTransactional = props.id !== 'new'
 
     const { setIsSaveTemplateModalOpen } = useActions(emailTemplaterLogic)
     // The editor remounts when the template loads again, and stays the same email until the person leaves the page.
@@ -153,7 +151,7 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
 
     const isLoaded = props.id === 'new' || originalTemplate.id === props.id
     // Only the saved template tells its type, and the two types have different headers.
-    if (!isLoaded && templateLoading && transactionalEmailsEnabled && section !== 'transactional') {
+    if (!isLoaded && templateLoading && section !== 'transactional') {
         return <SpinnerOverlay sceneLevel />
     }
 
@@ -237,11 +235,7 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
     )
 
     const activeTab =
-        !sendLinks && transactionalTab === 'sends'
-            ? 'runs'
-            : (!impact || !transactionalHogFlowId) && transactionalTab === 'impact'
-              ? 'design'
-              : transactionalTab
+        (!impact || !transactionalHogFlowId) && transactionalTab === 'impact' ? 'design' : transactionalTab
     const tabs = (
         <LemonTabs
             activeKey={activeTab}
@@ -257,7 +251,9 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                 { key: 'design', label: 'Design', content: editor, keepMounted: true },
                 impact &&
                     !!transactionalHogFlowId &&
-                    impactTab(transactionalHogFlowId, { alwaysSensitive: !!originalTemplate.sensitive }),
+                    impactTab(transactionalHogFlowId, {
+                        sensitive: originalTemplate.sensitive ? 'every-send' : 'none',
+                    }),
                 ...(transactionalHogFlowId
                     ? [
                           {
@@ -267,22 +263,18 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                                   <WorkflowMetrics
                                       id={transactionalHogFlowId}
                                       transactional
-                                      onEmailMetricClick={sendLinks ? openEmailMetricSends : undefined}
+                                      onEmailMetricClick={openEmailMetricSends}
                                   />
                               ),
                           },
-                          ...(sendLinks
-                              ? [
-                                    {
-                                        key: 'sends' as const,
-                                        label: 'Sends',
-                                        content: <TransactionalEmailLog workflowId={transactionalHogFlowId} />,
-                                    },
-                                ]
-                              : []),
+                          {
+                              key: 'sends' as const,
+                              label: 'Sends',
+                              content: <TransactionalEmailLog workflowId={transactionalHogFlowId} />,
+                          },
                           {
                               key: 'runs' as const,
-                              label: sendLinks ? 'Run logs' : 'Sends',
+                              label: 'Run logs',
                               content: <WorkflowInvocations id={transactionalHogFlowId} />,
                           },
                           {
@@ -315,7 +307,9 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                                             <p className="text-secondary text-sm m-0 mt-1">
                                                 For emails with login codes or reset links. PostHog keeps no copy of
                                                 what each email contained, turns link click tracking off by default, and
-                                                records only the site address when click tracking is on.
+                                                records only the site address when click tracking is on. With the
+                                                project's link tracking also on, links to your sending domain without a
+                                                query can still get the run tag, so Impact can count their sessions.
                                             </p>
                                         </div>
                                     </div>

@@ -35,8 +35,7 @@ from products.replay_vision.backend.models.team_replay_vision_config import Team
 from products.replay_vision.backend.temporal.activities.refresh_learned_rules import refresh_team_learned_rules_activity
 from products.replay_vision.backend.temporal.learned_rules_types import RefreshTeamLearnedRulesInputs
 from products.replay_vision.backend.temporal.snapshots import ScannerSnapshot
-from products.replay_vision.backend.tests.helpers import snapshot_for
-from products.replay_vision.backend.tests.test_api import _VisionAPITestCase
+from products.replay_vision.backend.tests.helpers import _VisionAPITestCase, snapshot_for
 
 _GENERATE_PATH = "products.replay_vision.backend.learned_rules._generate"
 

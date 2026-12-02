@@ -1,0 +1,7 @@
+# BuildKit uses this file in place of the root .dockerignore for .oss-scanner/Dockerfile.
+# The root file is an allowlist for the production images. It removes the tests, .github/, .agents/ and
+# several services, and the scanner must audit all of them.
+# The scanner builds from a new clone. These entries keep local secrets out of a build from a developer checkout.
+**/.env
+**/.env.local
+**/.env.*.local

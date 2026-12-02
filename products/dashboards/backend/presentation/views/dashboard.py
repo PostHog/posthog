@@ -104,6 +104,7 @@ from posthog.models.group_type_mapping import (
     get_group_type_mapping_dashboard_ids,
 )
 from posthog.models.quick_filter import QuickFilter
+from posthog.models.tag import tagify_filter
 from posthog.models.tagged_item import TaggedItem
 from posthog.models.user import User
 from posthog.permissions import dashboard_v2_enabled
@@ -130,7 +131,6 @@ from products.access_control.backend.presentation.access_control import (
     UserAccessControlSerializerMixin,
 )
 from products.ai_observability.backend.facade import api as ai_observability_api
-from products.alerts.backend.facade.api import insight_alerts_prefetch
 from products.dashboards.backend.facade.access import (
     dashboard_access_method,
     record_dashboard_access,
@@ -252,7 +252,7 @@ from products.notifications.backend.facade.api import (
     create_notification,
     has_been_dispatched,
 )
-from products.product_analytics.backend.facade.api import insight_variables_for_team
+from products.product_analytics.backend.facade.api import insight_serializer_alerts_prefetch, insight_variables_for_team
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import (
     INCLUDE_DASHBOARDS_PARAMETER,
@@ -487,6 +487,20 @@ def _compact_tile_layouts(tiles: list[DashboardTile]) -> set[int]:
     return changed
 
 
+def _hogql_of(query: Any) -> str | None:
+    """The HogQL a tile runs, when its insight is a SQL insight."""
+    if not isinstance(query, dict):
+        return None
+    if query.get("kind") == "DataVisualizationNode":
+        query = query.get("source")
+        if not isinstance(query, dict):
+            return None
+    if query.get("kind") != "HogQLQuery":
+        return None
+    sql = query.get("query")
+    return sql if isinstance(sql, str) else None
+
+
 def tile_insight_prefetches() -> list[Prefetch]:
     """Prefetches every tile-serializing path needs on its tiles queryset. InsightSerializer reads
     `prefetched_tags` and `_prefetched_alerts` off each insight — a path that skips the alerts
@@ -501,7 +515,7 @@ def tile_insight_prefetches() -> list[Prefetch]:
             queryset=TaggedItem.objects.select_related("tag"),
             to_attr="prefetched_tags",
         ),
-        insight_alerts_prefetch(to_attr="_prefetched_alerts", insight_path="insight"),
+        insight_serializer_alerts_prefetch(insight_path="insight"),
     ]
 
 
@@ -3149,7 +3163,16 @@ class DashboardSerializer(DashboardMetadataSerializer):
         request_user = getattr(self.context.get("request"), "user", None)
         with (
             task_chain_context() if chained_tile_refresh_enabled else nullcontext(),
-            shared_tile_work(team, request_user if isinstance(request_user, User) else None),
+            shared_tile_work(
+                team,
+                request_user if isinstance(request_user, User) else None,
+                # Tiles served without results build no cache keys, so their names would be looked up for nothing.
+                ()
+                if self.context.get("omit_insight_results")
+                else (
+                    sql for tile in sorted_tiles if tile.insight is not None and (sql := _hogql_of(tile.insight.query))
+                ),
+            ),
         ):
             # Handle case where there are no tiles
             if not sorted_tiles:
@@ -3408,7 +3431,7 @@ class DashboardsViewSet(
 
         tags = self.request.query_params.getlist("tags")
         if tags:
-            queryset = queryset.filter(tagged_items__tag__name__in=tags).distinct()
+            queryset = queryset.filter(tagged_items__tag__name__in=tagify_filter(tags)).distinct()
 
         folder = self.request.query_params.get("folder")
         if folder is not None:

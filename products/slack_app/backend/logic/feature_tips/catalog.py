@@ -23,6 +23,7 @@ from posthog.models.user_integration import UserIntegration
 from posthog.slack.formatting import channel_id_from_target
 
 from products.mcp_store.backend.facade.api import get_active_installations, has_slack_mcp_connected
+from products.slack_app.backend.analytics import capture_setting_changed
 from products.slack_app.backend.feature_flags import is_slack_app_assistant_enabled, is_slack_app_forking_enabled
 from products.slack_app.backend.inbox_channel import (
     _get_team_channel,
@@ -158,6 +159,14 @@ class ThreadFollowupTip(TipFeature):
 
     def apply_action(self, integration: WorkspaceIntegration, slack_user_id: str) -> str:
         set_untagged_followup_mode(integration.integration_id, slack_user_id, UntaggedFollowupMode.AUTO)
+        capture_setting_changed(
+            integration,
+            slack_user_id=slack_user_id,
+            scope="personal",
+            setting="untagged_replies",
+            source="feature_tip",
+            value=UntaggedFollowupMode.AUTO.value,
+        )
         return (
             "✅ Done. I'll pick up your replies in threads you start with me. "
             "You can change this in the PostHog app Home tab."
@@ -481,6 +490,14 @@ class UnpromptedAnswersTip(TipFeature):
 
     def apply_action(self, integration: WorkspaceIntegration, slack_user_id: str) -> str:
         set_untagged_question_mode(integration.integration_id, slack_user_id, UntaggedFollowupMode.AUTO)
+        capture_setting_changed(
+            integration,
+            slack_user_id=slack_user_id,
+            scope="personal",
+            setting="untagged_questions",
+            source="feature_tip",
+            value=UntaggedFollowupMode.AUTO.value,
+        )
         return (
             "✅ Done. I'll answer your questions about PostHog in channels, also when you don't tag me. "
             "You can change this in the PostHog app Home tab."

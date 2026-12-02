@@ -18,12 +18,11 @@ import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ProductKey } from '~/queries/schema/schema-general'
 
 import { LabeledRow } from '../components/LabeledRow'
-import { readResult } from '../components/ObservationCard'
 import { ObservationProgressBar } from '../components/ObservationProgressBar'
 import { ObservationPrompt } from '../components/ObservationPrompt'
 import { ReplayVisionFeedbackButton } from '../components/ReplayVisionFeedbackButton'
 import { configFromSnapshot } from '../replay_scanners/types'
-import { scannerLabel } from '../utils/observation'
+import { readModelOutput, scannerLabel } from '../utils/observation'
 import { recordingTimeline } from '../utils/recordingTimeline'
 import { parseNumericParam } from '../utils/urlParams'
 import { ConfidenceBadge } from './ConfidenceBadge'
@@ -140,8 +139,8 @@ export function ReplayObservationSceneComponent(): JSX.Element {
 
     const playerKey = `vision-observation-${observation.id}`
     const snapshot = observation.scanner_snapshot
-    const result = readResult(observation)
-    const reasoning = result && typeof result.reasoning === 'string' ? result.reasoning : null
+    const result = readModelOutput(observation)
+    const reasoning = result?.reasoning ?? null
     const reasoningSegments = result?.reasoning_segments
     const scannerType = snapshot?.scanner_type
     const scannerName = scannerLabel(observation)

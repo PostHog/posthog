@@ -105,9 +105,8 @@ def _prepare(input: AgentEgressExecutionInput) -> AgentEgressPrepared:
         )
 
 
-@activity.defn
 @asyncify
-def initialize_agent_egress_git_grant(input: AgentEgressExecutionInput) -> None:
+def _initialize_git_grant(input: AgentEgressExecutionInput) -> None:
     with lifecycle(input) as session:
         if isinstance(session.config, AgentEgressRunConfig) and session.config.publish_git_read_grant:
             if input.probe.sandbox_id is None:
@@ -123,6 +122,12 @@ def initialize_agent_egress_git_grant(input: AgentEgressExecutionInput) -> None:
                 session.configure_git_read()
             except DatabaseError:
                 raise GitGrantUnavailable("Git grant storage unavailable") from None
+
+
+@activity.defn
+async def initialize_agent_egress_git_grant(input: AgentEgressExecutionInput) -> None:
+    async with Heartbeater(factor=5):
+        await _initialize_git_grant(input)
 
 
 @activity.defn

@@ -1,4 +1,13 @@
+import { MOCK_TEAM_ID } from 'lib/api.mock'
+
 import { expectLogic } from 'kea-test-utils'
+
+import {
+    claimLogoutScopedStorage,
+    clearLogoutScopedStorage,
+    readLogoutScoped,
+    writeLogoutScoped,
+} from 'lib/utils/logoutScopedStorage'
 
 import { initKeaTests } from '~/test/init'
 import { AccessControlLevel, AccessControlResourceType, AppContext } from '~/types'
@@ -52,6 +61,7 @@ describe('metricsOverviewLogic', () => {
 
     afterEach(() => {
         logic?.unmount()
+        window.localStorage.clear()
     })
 
     it('loads the overview on mount', async () => {
@@ -61,6 +71,42 @@ describe('metricsOverviewLogic', () => {
         await expectLogic(logic).toDispatchActions(['loadOverviewSuccess']).toMatchValues({
             overview: OVERVIEW_FIXTURE,
         })
+    })
+
+    it.each([
+        ['shows the last overview of the same team', MOCK_TEAM_ID, OVERVIEW_FIXTURE],
+        ['hides the last overview of another team', MOCK_TEAM_ID + 1, null],
+    ])('%s while the first load runs', async (_name, storedTeamId, expected) => {
+        writeLogoutScoped(`metrics-overview:${storedTeamId}`, OVERVIEW_FIXTURE)
+        jest.mocked(metricsOverviewRetrieve).mockReturnValue(new Promise(() => {}))
+        logic = metricsOverviewLogic()
+        logic.mount()
+
+        await expectLogic(logic).toMatchValues({ overview: null, overviewLoading: true, shownOverview: expected })
+    })
+
+    it('stores a loaded overview for the next visit until logout', async () => {
+        logic = metricsOverviewLogic()
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadOverviewSuccess'])
+
+        expect(readLogoutScoped(`metrics-overview:${MOCK_TEAM_ID}`)).toEqual(OVERVIEW_FIXTURE)
+
+        window.localStorage.setItem('unrelated-key', 'kept')
+        clearLogoutScopedStorage()
+        expect(readLogoutScoped(`metrics-overview:${MOCK_TEAM_ID}`)).toBeNull()
+        expect(window.localStorage.getItem('unrelated-key')).toEqual('kept')
+    })
+
+    it('drops the stored overview when a different user loads, and keeps it for the same user', () => {
+        claimLogoutScopedStorage('user-a')
+        writeLogoutScoped(`metrics-overview:${MOCK_TEAM_ID}`, OVERVIEW_FIXTURE)
+
+        claimLogoutScopedStorage('user-a')
+        expect(readLogoutScoped(`metrics-overview:${MOCK_TEAM_ID}`)).toEqual(OVERVIEW_FIXTURE)
+
+        claimLogoutScopedStorage('user-b')
+        expect(readLogoutScoped(`metrics-overview:${MOCK_TEAM_ID}`)).toBeNull()
     })
 
     it('flags a failed load and clears the flag when a retry succeeds', async () => {

@@ -44,7 +44,7 @@ const isNumber = (item: unknown): item is number => typeof item === 'number'
 /** Which kind of miss the message answers. Stamped on the errored `$mcp_tool_call`
  *  so "agents asking the store for a built-in skill" is its own line in the data,
  *  rather than hiding among the typos in one undifferentiated 404 count. */
-export type SkillLookupMissKind = 'builtin' | 'unknown' | 'file' | 'version'
+export type SkillLookupMissKind = 'builtin' | 'unknown' | 'file' | 'version' | 'not_served'
 
 export interface SkillLookupMiss {
     message: string

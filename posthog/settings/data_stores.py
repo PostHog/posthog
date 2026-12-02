@@ -565,9 +565,6 @@ if get_from_env("POSTHOG_REPLAY_VISION_REDIS_HOST", ""):
         os.getenv("POSTHOG_REPLAY_VISION_REDIS_PORT", "6379"),
     )
 
-# The LLM gateway caches per-team quota state in its own Redis (llm_gateway/services/quota_resolver.py).
-# The central-Redis default only suits single-Redis setups; cloud must point this at the gateway's instance.
-LLM_GATEWAY_REDIS_URL = os.getenv("LLM_GATEWAY_REDIS_URL", REDIS_URL)
 
 if not REDIS_URL:
     raise ImproperlyConfigured(
@@ -717,6 +714,15 @@ WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRETS = get_list(
     get_from_env(
         "WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRET",
         "local-dev-workflow-message-opt-out-jwt" if DEBUG or TEST else "",
+    )
+)
+
+# Signs the tokens a workflow's "Message team member on Slack" step calls back with. The dev/test
+# value must match the plugin server's minting default.
+WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRETS = get_list(
+    get_from_env(
+        "WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRET",
+        "local-dev-workflow-slack-dm-team-member-jwt" if DEBUG or TEST else "",
     )
 )
 

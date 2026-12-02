@@ -116,7 +116,6 @@ tools:
             - confirmed_digest
         inject_body:
             expected_type: email
-        feature_flag: workflows-transactional-email-api
         response:
             exclude:
                 - content
@@ -216,7 +215,6 @@ tools:
                     start a new person when nobody has it, so pass the ID your app uses for this recipient to see the
                     email on their person. No events are captured when the project's engagement events setting is off or
                     when tracking turns engagement off for this send. The email goes out either way.
-        feature_flag: workflows-email-from-code
         confirmed_action:
             message: >
                 About to send the email '{subject}' to {to}. If this project has no verified sending domain, PostHog may
@@ -265,7 +263,6 @@ tools:
                     start a new person when nobody has it, so pass the ID your app uses for this recipient to see the
                     email on their person. No events are captured when the project's engagement events setting is off.
                     The email goes out either way.
-        feature_flag: workflows-transactional-email-api
         confirmed_action:
             message: |
                 About to send email template '{template_id}' to {to}. Reply 'confirm' to send it.
