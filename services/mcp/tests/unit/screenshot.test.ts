@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient } from '@/api/client'
 import { handleToolError, MCPToolResultError } from '@/lib/errors'
-import screenshot, { BAND_HEIGHT } from '@/tools/screenshot/screenshot'
+import screenshot from '@/tools/screenshot/screenshot'
 import { toolResultImages } from '@/tools/tool-utils'
 import type { Context } from '@/tools/types'
 
@@ -25,7 +25,7 @@ function makeContext(
     const responses = [...exportResponses]
     const request = vi.fn(async (opts: Request) => {
         if (opts.path.endsWith('/content/')) {
-            return band(Math.round(Number(opts.query?.crop_top) / BAND_HEIGHT), height)
+            return band(Math.floor(Number(opts.query?.crop_top) / 1100), height)
         }
         if (opts.path.includes('/insights/')) {
             return { id: 42, short_id: 'AaVQ8Ijw' }
@@ -95,16 +95,16 @@ describe('screenshot', () => {
         },
         {
             params: { type: 'insight' as const, id: 'AaVQ8Ijw' },
-            height: 7000,
+            height: 5000,
             exportTarget: { insight: 42 },
             bands: [
                 [0, 1500],
-                [1400, 1900],
-                [3200, 1900],
-                [5000, 1900],
+                [1400, 1267],
+                [2567, 1267],
+                [3734, 1267],
             ],
             summary:
-                'Rendered insight AaVQ8Ijw at 1568 x 7000 px, as 4 images that run from top to bottom and overlap by 100 px. Only the top 6900 px are included.',
+                'Rendered insight AaVQ8Ijw at 1568 x 5000 px, as 4 images that run from top to bottom and overlap by 100 px. The render stops at 5000 px, so anything below that is not shown.',
             url: 'https://app.example.com/project/7/insights/AaVQ8Ijw',
         },
     ])(
