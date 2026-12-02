@@ -114,23 +114,28 @@ def new_events_schema_for_request(enabled: bool = True) -> Iterator[None]:
 # id and region. Both cloud regions evaluate the same flag definitions, so a share for one region needs a
 # condition on region.
 EVENTS_TABLE_ROLLOUT_FLAG = "new-events-table-rollout"
-# The browser also evaluates this flag, to show the setting, and it hashes a different project key. Open it to
-# every project or to projects listed by id, never to a percentage, or the browser and the API disagree.
+# The browser also evaluates this flag, to show the setting. It hashes a different project key and sends no region.
+# Open the flag to every project or to projects listed by id, never to a percentage or a region, or the browser and
+# the API disagree.
 EVENTS_TABLE_SELF_SERVE_FLAG = "new-events-table-self-serve"
 
 
 def _flag_enabled_for_project(flag: str, team_id: int) -> bool:
     # The flag is evaluated in this process and keyed on the project id, so the query path makes no network call.
-    # A release condition is matched only against the group properties passed here. A condition on any other
-    # property never matches.
+    # Local evaluation does not fetch stored group properties, so a release condition can filter only on the
+    # properties passed here and on the `$group_key` that the SDK adds.
     if not is_cloud():
         return False
+    properties = {"id": str(team_id)}
+    region = get_instance_region()
+    if region:
+        properties["region"] = region
     return bool(
         posthoganalytics.feature_enabled(
             flag,
             str(team_id),
             groups={"project": str(team_id)},
-            group_properties={"project": {"id": str(team_id), "region": get_instance_region()}},
+            group_properties={"project": properties},
             only_evaluate_locally=True,
             send_feature_flag_events=False,
         )
