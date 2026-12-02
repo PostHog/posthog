@@ -1561,6 +1561,8 @@ jobs:
               run: |
                   set +e
                   unset GITHUB_TOKEN # reserved var injected by Depot CI; can't override via env: (see workflow env note)
+                  # Depot CI injects DEPOT_TOKEN, a registry credential that only the Docker steps above use, so the tests must not inherit it.
+                  unset DEPOT_TOKEN
                   # Enable retries only when the checkout includes retry diagnostics.
                   if grep -qF '"posthog.runner_name"' posthog/conftest.py; then
                       export PYTEST_ADDOPTS="$PYTEST_ADDOPTS --force-reruns 1 --reruns-delay 1 -r fEsxXR"
@@ -1743,6 +1745,8 @@ jobs:
               shell: bash
               run: |
                   unset GITHUB_TOKEN # reserved var injected by Depot CI; can't override via env: (see workflow env note)
+                  # Depot CI injects DEPOT_TOKEN, a registry credential that only the Docker steps above use, so the tests must not inherit it.
+                  unset DEPOT_TOKEN
                   if [[ "$PERSON_ON_EVENTS_V2_ENABLED" == "true" ]] && ! grep -qF "marker: product-poe-default" .depot/workflows/ci-backend.yml; then
                       export PERSON_ON_EVENTS_V2_ENABLED=false
                   fi
