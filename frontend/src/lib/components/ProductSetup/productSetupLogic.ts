@@ -79,7 +79,11 @@ export interface productSetupLogicActions {
     unmarkTaskAsSkipped: (taskIdOrIds: SetupTaskId | SetupTaskId[]) => {
         taskIdOrIds: SetupTaskId | SetupTaskId[]
     } // globalSetupLogic
-    showInviteModal: (source?: InviteSource) => {
+    showInviteModal: (
+        source?: InviteSource | undefined,
+        dashboardId?: number | undefined
+    ) => {
+        dashboardId: number | null
         source: InviteSource | null
     } // inviteLogic
     dismissSetup: () => {

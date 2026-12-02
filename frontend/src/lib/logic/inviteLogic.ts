@@ -337,19 +337,22 @@ export interface inviteLogicMeta {
         ) => boolean
         showsInviteAccessSummary: (inviteSource: InviteSource | null) => boolean
         showsInviteAccessStep: (
-            showsInviteAccessSummary: any,
+            showsInviteAccessSummary: boolean,
             preflight: PreflightStatus | null,
-            accessControlAvailable: any
+            accessControlAvailable: boolean
         ) => boolean
-        inviteAccessConfigured: (showsInviteAccessStep: any, inviteAccessStep: any) => boolean | null
+        inviteAccessConfigured: (showsInviteAccessStep: boolean, inviteAccessStep: InviteAccessStep) => boolean | null
         inviteDashboardAccess: (
-            inviteDashboardId: any,
-            dashboardAccessControls: any,
-            dashboardAccessControlsLoading: any
+            inviteDashboardId: number | null,
+            dashboardAccessControls: {
+                access: InviteDashboardAccess | null
+                dashboardId: number
+            } | null,
+            dashboardAccessControlsLoading: boolean
         ) => InviteDashboardAccess | 'unknown' | null
         inviteAccessSummaries: (
             invitesToSend: InviteRowState[],
-            accessControlAvailable: any,
+            accessControlAvailable: boolean,
             availableProjects: any[],
             currentTeamId: number | null,
             projectAccessControls: Record<
@@ -358,7 +361,7 @@ export interface inviteLogicMeta {
                     access_level: string
                 }
             >,
-            inviteDashboardAccess: any
+            inviteDashboardAccess: InviteDashboardAccess | 'unknown' | null
         ) => InviteAccessSummary[]
         isInviting: (invitedTeamMembersInternalLoading: boolean) => boolean
         messageError: (inviteFieldError: InviteFieldError | null) => string | null

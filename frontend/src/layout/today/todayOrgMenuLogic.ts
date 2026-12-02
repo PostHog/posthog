@@ -44,7 +44,11 @@ export interface todayOrgMenuLogicActions {
     showCreateOrganizationModal: () => {
         value: true
     } // globalModalsLogic
-    showInviteModal: (source?: InviteSource) => {
+    showInviteModal: (
+        source?: InviteSource | undefined,
+        dashboardId?: number | undefined
+    ) => {
+        dashboardId: number | null
         source: InviteSource | null
     } // inviteLogic
     closeOrgSwitcher: () => {
