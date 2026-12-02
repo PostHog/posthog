@@ -30,14 +30,14 @@ Then open Tasks in PostHog and create a task, or keep using `hogli tasks:run "<p
 Most of us work on [Coder devboxes](coder-workspaces.md). The stack runs on the box, and the Funnel runs on your laptop, because devboxes have no Tailscale. Run everything from your laptop with `--devbox`:
 
 ```bash
-hogli tasks:funnel up --devbox <name>    # also runs tasks:setup on the box, with your gateway token
+hogli tasks:funnel up --devbox <name>    # lends your tokens to the box and runs tasks:setup there
 hogli tasks:doctor --devbox <name>
 hogli tasks:run --smoke --devbox <name>
 hogli tasks:logs <run-id> --devbox <name>
 ```
 
-`tasks:funnel up --devbox` lists what is left on the box, such as re-activating flox and running `hogli stop && hogli up -d` there.
-If it reports that the box has no Modal token, copy the two values into the box's `.env` by hand (see [Modal token](#modal-token)) and re-run `hogli tasks:funnel up --devbox <name>`.
+`tasks:funnel up --devbox` lends the dev token and the Modal token to the box with [`devbox:secrets:push`](coder-workspaces.md): in memory only, for 12 hours, only to your own unshared box, together with anything you already lend. Nothing is written to the box's env files, and old copies there get commented out.
+Then, on the box, re-activate flox and start the stack with the lent secrets: `hogli stop && devbox-secrets run -- hogli up -d`. Re-run `tasks:funnel up --devbox` when the lend expires.
 
 ### Why `MODAL_DOCKER`
 
@@ -66,7 +66,7 @@ Sandbox runs call the production gateway at `https://ai-gateway.us.posthog.com` 
 
 - `hogli tasks:setup` mints a 7-day token through `hogli gateway:token`, which you approve in your browser at `https://us.posthog.com/settings/user-ai-gateway-dev-mode`.
 - The token has a spend cap, lasts at most 7 days, is attributed to you, and can be revoked on that settings page.
-- Every sandbox shares it and can spend up to its cap, so keep the cap small (`hogli gateway:token --cap 10 --ttl 7d | hogli tasks:setup --token-stdin --yes`) and don't run untrusted repositories or content while it is set. See [Which gateway a sandbox run uses](#which-gateway-a-sandbox-run-uses) for what dev token runs skip.
+- Every sandbox shares it and can spend up to its cap, so keep the cap small (`hogli gateway:token --cap 10 --ttl 7d`, then put the token in `SANDBOX_AI_GATEWAY_DEV_TOKEN`) and don't run untrusted repositories or content while it is set. See [Which gateway a sandbox run uses](#which-gateway-a-sandbox-run-uses) for what dev token runs skip.
 - It is stored in `SANDBOX_AI_GATEWAY_DEV_TOKEN`, a dev-only setting. With `DEBUG` on the worker passes it straight to the sandbox; with `DEBUG` off the worker refuses to provision runs.
 - When it expires, run `hogli tasks:setup --refresh-token`, then re-activate flox and run `hogli stop && hogli up -d`. Restarting only the worker keeps the old token, because the stack takes its env from the flox shell.
 
@@ -99,7 +99,6 @@ It plans, asks, then writes these keys:
 | `--json`              | Print the plan, checks and steps as JSON for agents. Never prompts; add `--yes` to apply |
 | `--non-interactive`   | Never prompt or open a browser, and exit 1 when manual steps remain                      |
 | `--refresh-token`     | Mint a new dev token even if the current one is live                                     |
-| `--token-stdin`       | Read a live dev token from stdin instead of minting one (`tasks:funnel` uses this)       |
 | `--funnel-host <dns>` | Point the Funnel URLs at another machine, such as your laptop                            |
 | `--products <a,b>`    | Write this product list instead of `*`, to reproduce production routing                  |
 
@@ -139,7 +138,7 @@ Modal sandboxes run in the cloud and can't reach `localhost`. `hogli tasks:funne
 | `443`       | API     | The token gate, a loopback-only Caddy listener on `8011` |
 | `10000`     | MCP     | The MCP server on `8787`                                 |
 
-- `up` starts both Funnels. With `--devbox <name>` it also supervises a `coder port-forward` from laptop ports `28011` and `28787` to the box, and runs `hogli tasks:setup --yes --json --token-stdin --funnel-host <laptop>` on the box. The gateway token travels over SSH stdin, never in arguments or output. `--dry-run` changes nothing, and it exits 1 when steps remain.
+- `up` starts both Funnels. With `--devbox <name>` it also supervises a `coder port-forward` from laptop ports `28011` and `28787` to the box, lends the dev token and the Modal token to the box's memory, and runs `hogli tasks:setup --yes --json --funnel-host <laptop>` there under `devbox-secrets run`. The tokens never appear in arguments, output or the box's env files. `--dry-run` changes nothing, and it exits 1 when steps remain.
 - `down` removes only the Funnels and port forward that `up` started. `--dry-run` shows what it would remove.
 - `status` shows the Funnels, the port forward and the gate probes. `--json` prints the same. It exits 1 when anything is unhealthy.
 
@@ -177,7 +176,7 @@ Run `hogli tasks:funnel down` when you're done.
 ### `hogli tasks:doctor`
 
 It is read-only and prints pass (`✓`), warn (`!`), fail (`✗`) or skip (`-`) for each check, then the commands that fix the problems.
-It exits 1 when a check fails; warnings don't fail it. `--json` prints the same report for agents, and `--devbox <name>` checks a devbox's env files and the port forward from your laptop.
+It exits 1 when a check fails; warnings don't fail it. `--json` prints the same report for agents, and `--devbox <name>` runs the doctor on the box (with any lent secrets) and adds the laptop's port forward and Funnel checks. Without a Modal token in the env, the `modal` check uses `~/.modal.toml`.
 
 | Check              | What it checks                                                                                                                     |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
