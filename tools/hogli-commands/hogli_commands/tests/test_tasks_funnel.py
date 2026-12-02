@@ -25,6 +25,7 @@ _FORWARD_PID = 4242
 _GATE = "http://127.0.0.1:8011"
 _REMOTE_OK = json.dumps({"writes": [], "remaining": [], "restart": None})
 _MCP = "http://127.0.0.1:8787"
+_LAPTOP_ENV = f"SANDBOX_API_URL=https://{_DNS}\nSANDBOX_MCP_URL=https://{_DNS}:10000/mcp\n"
 
 
 def _listener(port: int, proxy: str) -> dict[str, Any]:
@@ -182,7 +183,7 @@ def test_up_refuses_to_clobber_foreign_funnels(system: System, serve: dict[str, 
 
 
 def test_up_on_a_laptop_serves_the_gate_and_mcp_and_a_rerun_changes_nothing(system: System) -> None:
-    (system.root / ".env").write_text(f"SANDBOX_API_URL=https://{_DNS}\n")
+    (system.root / ".env").write_text(_LAPTOP_ENV)
 
     first = system.run("up")
     after_first = len(system.mutating())
@@ -194,8 +195,24 @@ def test_up_on_a_laptop_serves_the_gate_and_mcp_and_a_rerun_changes_nothing(syst
     assert len(system.mutating()) == after_first
 
 
+@pytest.mark.parametrize(
+    "env",
+    [
+        f"SANDBOX_MCP_URL=https://{_DNS}:10000/mcp\n",
+        f"SANDBOX_API_URL=https://{_DNS}\nSANDBOX_MCP_URL=https://old.ngrok.app/mcp\n",
+    ],
+)
+def test_up_on_a_laptop_asks_for_setup_until_both_urls_point_at_the_funnel(system: System, env: str) -> None:
+    (system.root / ".env").write_text(env)
+
+    result = system.run("up")
+
+    assert result.exit_code == 1
+    assert funnel.SETUP_STEP in " ".join(result.stdout.split())
+
+
 def test_identical_listener_made_by_hand_is_kept_but_not_claimed(system: System) -> None:
-    (system.root / ".env").write_text(f"SANDBOX_API_URL=https://{_DNS}\n")
+    (system.root / ".env").write_text(_LAPTOP_ENV)
     system.serve = _listener(443, _GATE)
 
     up = system.run("up")
@@ -313,7 +330,7 @@ def test_devbox_with_an_outdated_checkout_asks_to_update_it(system: System, stde
 
 
 def test_up_asks_to_restart_the_stack_when_the_gate_does_not_answer(system: System) -> None:
-    (system.root / ".env").write_text(f"SANDBOX_API_URL=https://{_DNS}\n")
+    (system.root / ".env").write_text(_LAPTOP_ENV)
     system.responses = {("/login", False): 502}
 
     result = system.run("up")

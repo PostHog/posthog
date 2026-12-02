@@ -427,7 +427,9 @@ def _port_open(port: int) -> bool:
 
 
 def _laptop_env_steps(dns: str) -> dict[str, str]:
-    if _env_value(Path(REPO_ROOT), "SANDBOX_API_URL") == f"https://{dns}":
+    parsed = _shared.parsed_env(_shared.read_env(Path(REPO_ROOT)))
+    wanted = {"SANDBOX_API_URL": f"https://{dns}", "SANDBOX_MCP_URL": f"https://{dns}:{MCP_PUBLIC_PORT}/mcp"}
+    if all(_shared.effective(parsed, key) == value for key, value in wanted.items()):
         return {}
     return {"setup": SETUP_STEP}
 
@@ -460,10 +462,6 @@ def _sync_devbox(devbox: str, dns: str, non_interactive: bool) -> dict[str, str]
     if report.get("restart"):
         remaining["devbox:restart"] = f"On {devbox}: re-activate flox, then run `{report['restart']}`."
     return remaining
-
-
-def _env_value(root: Path, key: str) -> str | None:
-    return _shared.effective(_shared.parsed_env(_shared.read_env(root)), key)
 
 
 def _ensure_local_token(root: Path, non_interactive: bool) -> tuple[str | None, dict[str, str]]:
