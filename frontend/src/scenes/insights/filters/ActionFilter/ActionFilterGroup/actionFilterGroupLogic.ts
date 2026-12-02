@@ -103,15 +103,15 @@ export interface actionFilterGroupLogicActions {
     setMathHogQL: (hogql: string) => {
         hogql: string
     }
-    setMathSettings: (settings: MathSettingsValues) => {
-        settings: MathSettingsValues
-    }
     setMathProperty: (
         property: string,
         propertyType: TaxonomicFilterGroupType
     ) => {
         property: string
         propertyType: TaxonomicFilterGroupType
+    }
+    setMathSettings: (settings: MathSettingsValues) => {
+        settings: MathSettingsValues
     }
     syncNestedRows: (nodes: AnyEntityNode[]) => {
         nodes: AnyEntityNode[]
