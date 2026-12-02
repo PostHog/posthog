@@ -28,6 +28,7 @@ export const sessionReplaySetupLogic = createSetupDetectionLogic({
     revalidateCachedHasData: true,
     detect: async () => {
         const currentTeam = teamLogic.findMounted()?.values.currentTeam
+        // nosemgrep: prefer-codegen-api-namespaced-session_replay -- moved unchanged with the product rename; product:maturity tracks the migration
         const response = await api.recordings.list({
             kind: NodeKind.RecordingsQuery,
             limit: 1,
