@@ -3,7 +3,7 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, Field
 
-from posthog.temporal.session_replay.rasterize_recording.types import NavigationChange
+from products.session_replay.backend.temporal.rasterize_recording.types import NavigationChange
 
 # The timeline stays a skim-able digest: bounded per URL, per entry count, and in total URL characters, so a bouncy
 # session with long URLs can't bloat the cached prompt.

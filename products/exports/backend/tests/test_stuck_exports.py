@@ -8,11 +8,10 @@ from django.utils.timezone import now
 
 from parameterized import parameterized
 
-from posthog.temporal.session_replay.rasterize_recording.types import RASTERIZE_WORKFLOW_TIMEOUT
-
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.exports.backend.stuck_exports import fail_stuck_video_exports
 from products.exports.backend.tasks.failure_handler import FAILURE_TYPE_TIMEOUT_GENERATION
+from products.session_replay.backend.temporal.rasterize_recording.types import RASTERIZE_WORKFLOW_TIMEOUT
 
 _PAST_ENVELOPE = RASTERIZE_WORKFLOW_TIMEOUT + timedelta(minutes=1)
 

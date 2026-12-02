@@ -13,7 +13,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from parameterized import parameterized
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
-from posthog.temporal.session_replay.delete_recordings.staff import DeletionRun, RecordingDeletions
+from products.session_replay.backend.temporal.delete_recordings.staff import DeletionRun, RecordingDeletions
 
 
 class TestRecordingDeletionTools(BaseTest):
@@ -179,8 +179,8 @@ class TestRecordingDeletionTools(BaseTest):
             ),
         ]
     )
-    @patch("posthog.temporal.session_replay.delete_recordings.staff.store_session_id_chunks")
-    @patch("posthog.temporal.session_replay.delete_recordings.staff.sync_connect")
+    @patch("products.session_replay.backend.temporal.delete_recordings.staff.store_session_id_chunks")
+    @patch("products.session_replay.backend.temporal.delete_recordings.staff.sync_connect")
     def test_recording_deletions_preview_then_start_the_workflow(
         self,
         _name: str,
@@ -227,7 +227,7 @@ class TestRecordingDeletionTools(BaseTest):
         if upload is not None:
             assert store_chunks.call_args.args[1] == ["session-a", "session-b"]
 
-    @patch("posthog.temporal.session_replay.delete_recordings.staff.sync_connect")
+    @patch("products.session_replay.backend.temporal.delete_recordings.staff.sync_connect")
     def test_a_real_run_after_a_dry_run_from_the_same_form_is_its_own_workflow(self, sync_connect: MagicMock) -> None:
         start_workflow = sync_connect.return_value.start_workflow = AsyncMock()
         url = f"/admin/console/projects/{self.team.pk}/recordings/delete-by-person/"
@@ -250,9 +250,9 @@ class TestRecordingDeletionTools(BaseTest):
         assert "started=" not in repeated["Location"]
         assert "No new deletion started" in " ".join(str(m) for m in get_messages(repeated.wsgi_request))
 
-    @patch("posthog.temporal.session_replay.delete_recordings.staff.discard_session_id_chunks")
-    @patch("posthog.temporal.session_replay.delete_recordings.staff.store_session_id_chunks")
-    @patch("posthog.temporal.session_replay.delete_recordings.staff.sync_connect")
+    @patch("products.session_replay.backend.temporal.delete_recordings.staff.discard_session_id_chunks")
+    @patch("products.session_replay.backend.temporal.delete_recordings.staff.store_session_id_chunks")
+    @patch("products.session_replay.backend.temporal.delete_recordings.staff.sync_connect")
     def test_a_session_ids_start_that_temporal_refuses_discards_its_chunks(
         self, sync_connect: MagicMock, store_chunks: MagicMock, discard_chunks: MagicMock
     ) -> None:
@@ -273,7 +273,7 @@ class TestRecordingDeletionTools(BaseTest):
         assert repeated.status_code == 302
         discard_chunks.assert_called_once_with("deletion-inputs/attempt/", 1)
 
-    @patch("posthog.temporal.session_replay.delete_recordings.staff.sync_connect")
+    @patch("products.session_replay.backend.temporal.delete_recordings.staff.sync_connect")
     def test_a_confirm_whose_cached_upload_expired_starts_nothing(self, sync_connect: MagicMock) -> None:
         sync_connect.return_value.start_workflow = AsyncMock()
         url = f"/admin/console/projects/{self.team.pk}/recordings/delete-by-session-ids/"

@@ -38,7 +38,6 @@ from posthog.settings import (
     OBJECT_STORAGE_SECRET_ACCESS_KEY,
 )
 from posthog.tasks import exporter
-from posthog.temporal.session_replay.rasterize_recording.types import RASTERIZE_WORKFLOW_TIMEOUT
 from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
 from posthog.test.insight_queries import browser_filtered_pageview_query
 
@@ -54,6 +53,7 @@ from products.exports.backend.tasks.failure_handler import FAILURE_TYPE_SYSTEM, 
 from products.exports.backend.tasks.image_exporter import export_image
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import InsightSerializer
+from products.session_replay.backend.temporal.rasterize_recording.types import RASTERIZE_WORKFLOW_TIMEOUT
 
 TEST_ROOT_BUCKET = "test_exports"
 

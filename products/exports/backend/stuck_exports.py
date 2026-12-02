@@ -6,13 +6,13 @@ import structlog
 
 from posthog.ph_client import ph_scoped_capture
 from posthog.settings import HOGQL_INCREASED_MAX_EXECUTION_TIME
-from posthog.temporal.session_replay.rasterize_recording.types import RASTERIZE_WORKFLOW_TIMEOUT
 
 from products.exports.backend.analytics import capture_export_event
 from products.exports.backend.facade.api import EXPORT_WORKFLOW_TIMEOUT
 from products.exports.backend.facade.exporters import is_product_export
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.exports.backend.tasks.failure_handler import FAILURE_TYPE_TIMEOUT_GENERATION
+from products.session_replay.backend.temporal.rasterize_recording.types import RASTERIZE_WORKFLOW_TIMEOUT
 
 logger = structlog.get_logger(__name__)
 

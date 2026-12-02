@@ -26,7 +26,6 @@ from posthog.session_recordings.queries.session_recording_list_from_query import
 from posthog.session_recordings.queries.sub_queries.events_subquery import ReplayFiltersEventsSubQuery
 from posthog.session_recordings.queries.utils import SessionRecordingQueryResult, expand_test_account_filters
 from posthog.sync import database_sync_to_async
-from posthog.temporal.session_replay.count_playlist_items import convert_filters_to_recordings_query
 
 from products.session_replay.backend.prompts import (
     DATE_FIELDS_PROMPT,
@@ -37,6 +36,7 @@ from products.session_replay.backend.prompts import (
     PRODUCT_DESCRIPTION_PROMPT,
     SESSION_REPLAY_EXAMPLES_PROMPT,
 )
+from products.session_replay.backend.temporal.count_playlist_items import convert_filters_to_recordings_query
 
 from ee.hogai.context.context import AssistantContextManager
 from ee.hogai.tool import MaxTool, ToolMessagesArtifact

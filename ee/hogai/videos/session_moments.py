@@ -19,12 +19,12 @@ from posthog.storage import object_storage
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.client import async_connect
 from posthog.temporal.common.search_attributes import POSTHOG_SESSION_RECORDING_ID_KEY, POSTHOG_TEAM_ID_KEY
-from posthog.temporal.session_replay.rasterize_recording.types import (
+
+from products.exports.backend.models.exported_asset import ExportedAsset
+from products.session_replay.backend.temporal.rasterize_recording.types import (
     RASTERIZE_WORKFLOW_TIMEOUT,
     RasterizeRecordingInputs,
 )
-
-from products.exports.backend.models.exported_asset import ExportedAsset
 
 from ee.hogai.videos.constants import (
     DEFAULT_VIDEO_UNDERSTANDING_MODEL,

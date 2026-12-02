@@ -76,7 +76,7 @@ filters:
         - posthog/temporal/ai_observability/trace_clustering/metrics.py
         - posthog/temporal/ai_observability/trace_summarization/metrics.py
         - posthog/temporal/mcp_analytics/intent_clustering/metrics.py
-        - posthog/temporal/session_replay/delete_recordings/metrics.py
+        - products/session_replay/backend/temporal/delete_recordings/metrics.py
         - posthog/temporal/usage_report/metrics.py
         - products/logs/backend/facade/internal_logs.py
         - products/logs/backend/internal_logs_producer.py
@@ -1922,7 +1922,7 @@ filters:
         - 'posthog/egress/observability/**'
     sessionReplayWorker:
         - *sharedWorkerBase
-        - 'posthog/temporal/session_replay/**'
+        - 'products/session_replay/backend/temporal/**'
         - 'products/session_replay/backend/temporal/**'
         - '!products/session_replay/backend/temporal/**/tests/**'
         - 'posthog/session_recordings/queries/**'
@@ -1983,10 +1983,10 @@ filters:
         - *sharedWorkerBase
         - 'products/replay_vision/backend/**'
         - '!products/replay_vision/backend/tests/**'
-        - posthog/temporal/session_replay/rasterize_recording/activities/rasterize.py
-        - posthog/temporal/session_replay/rasterize_recording/activities/stuck_counter.py
-        - posthog/temporal/session_replay/rasterize_recording/storage_keys.py
-        - posthog/temporal/session_replay/rasterize_recording/types.py
+        - products/session_replay/backend/temporal/rasterize_recording/activities/rasterize.py
+        - products/session_replay/backend/temporal/rasterize_recording/activities/stuck_counter.py
+        - products/session_replay/backend/temporal/rasterize_recording/storage_keys.py
+        - products/session_replay/backend/temporal/rasterize_recording/types.py
         - 'posthog/session_recordings/queries/**'
         - '!posthog/session_recordings/queries/test/**'
         - posthog/session_recordings/session_recording_v2_service.py

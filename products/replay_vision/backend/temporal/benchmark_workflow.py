@@ -23,11 +23,6 @@ from posthog.temporal.common.errors import unwrap_temporal_cause
 with wf.unsafe.imports_passed_through():
     from django.conf import settings
 
-    from posthog.temporal.session_replay.rasterize_recording.types import (
-        RasterizationActivityOutput,
-        RasterizeRecordingInputs,
-    )
-
     from products.replay_vision.backend.benchmark.layout import BenchmarkCase
     from products.replay_vision.backend.core.constants import BUILD_BENCHMARK_WORKFLOW_NAME
     from products.replay_vision.backend.temporal.activities.benchmark import (
@@ -50,6 +45,10 @@ with wf.unsafe.imports_passed_through():
         SnapshotBenchmarkInputs,
         SnapshotBenchmarkOutput,
         WriteBenchmarkManifestInputs,
+    )
+    from products.session_replay.backend.temporal.rasterize_recording.types import (
+        RasterizationActivityOutput,
+        RasterizeRecordingInputs,
     )
 
 # Cases per run before continue-as-new. Each case adds about a dozen history events.

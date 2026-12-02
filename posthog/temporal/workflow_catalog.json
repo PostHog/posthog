@@ -321,12 +321,12 @@
   },
   {
     "temporal_workflow_type": "count-all-playlists",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "count-playlist",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
@@ -486,22 +486,22 @@
   },
   {
     "temporal_workflow_type": "delete-recordings-with-person",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "delete-recordings-with-query",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "delete-recordings-with-session-ids",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "delete-recordings-with-team",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
@@ -576,7 +576,7 @@
   },
   {
     "temporal_workflow_type": "enforce-max-replay-retention",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
@@ -706,7 +706,7 @@
   },
   {
     "temporal_workflow_type": "export-recordings",
-    "product": "replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
@@ -1081,7 +1081,7 @@
   },
   {
     "temporal_workflow_type": "rasterize-recording",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
@@ -1101,7 +1101,7 @@
   },
   {
     "temporal_workflow_type": "replay-count-metrics",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {

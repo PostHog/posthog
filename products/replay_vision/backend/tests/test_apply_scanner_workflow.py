@@ -16,11 +16,6 @@ from temporalio.exceptions import (
     TimeoutType,
 )
 
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import (
-    BumpStuckCounterInput,
-    bump_stuck_counter_activity,
-)
-
 from products.replay_vision.backend.api.observation_progress import _ObservationState, stream_observation_progress
 from products.replay_vision.backend.core.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.models.replay_observation import (
@@ -29,6 +24,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
 )
 from products.replay_vision.backend.models.replay_scanner import ScannerType
+from products.replay_vision.backend.temporal.activities.bump_stuck_counter import bump_stuck_counter_activity
 from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
 from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
 from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
@@ -66,6 +62,7 @@ from products.replay_vision.backend.temporal.workflow import (
     _failure_type,
     _root_cause_message,
 )
+from products.session_replay.backend.facade.contracts import BumpStuckCounterInput
 
 
 def _build_inputs(**overrides: Any) -> ApplyScannerInputs:

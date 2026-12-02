@@ -25,7 +25,8 @@ from posthog.admin.console.registry import console
 from posthog.admin.console.tools import Cell, ConsoleTool, Download, Live, Notice, Page, Row, Table
 from posthog.models.team.team import Team
 from posthog.models.user import User
-from posthog.temporal.session_replay.delete_recordings.staff import (
+
+from products.session_replay.backend.temporal.delete_recordings.staff import (
     RECENT_RUNS,
     DeletionRequest,
     DeletionRun,
