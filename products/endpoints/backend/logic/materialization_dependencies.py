@@ -1,5 +1,6 @@
 import re
 from collections.abc import Iterator
+from uuid import UUID
 
 from posthog.schema_enums import DataWarehouseSavedQueryOrigin
 
@@ -9,6 +10,7 @@ from products.data_modeling.backend.facade.api import (
     saved_query_definitions,
 )
 from products.data_modeling.backend.facade.contracts import Dependent, SavedQueryDefinition
+from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.endpoints.backend.models import EndpointVersion
 
 
@@ -22,7 +24,15 @@ class EndpointMaterializationDependencyService:
         saved_query = version.saved_query
         if saved_query is None:
             return
+        self._check_saved_query_deletable(saved_query, source_version_id=version.id)
 
+    def check_orphan_deletable(self, saved_query: DataWarehouseSavedQuery) -> None:
+        """Like `check_deletable`, for an endpoint saved query that no version points at."""
+        self._check_saved_query_deletable(saved_query, source_version_id=None)
+
+    def _check_saved_query_deletable(
+        self, saved_query: DataWarehouseSavedQuery, *, source_version_id: UUID | None
+    ) -> None:
         dag_dependents: tuple[Dependent, ...] = ()
         fallback_node_id: str | None = None
         try:
@@ -32,13 +42,13 @@ class EndpointMaterializationDependencyService:
             fallback_node_id = error.fallback_node_id
 
         dependents = self._deduplicate(
-            [*dag_dependents, *self._fallback_dependents(version, saved_query.name, str(saved_query.id))]
+            [*dag_dependents, *self._fallback_dependents(source_version_id, saved_query.name, str(saved_query.id))]
         )
         if dependents:
             raise HasDependentsError(saved_query.name, dependents, fallback_node_id=fallback_node_id)
 
     def _fallback_dependents(
-        self, source_version: EndpointVersion, saved_query_name: str, saved_query_id: str
+        self, source_version_id: UUID | None, saved_query_name: str, saved_query_id: str
     ) -> Iterator[Dependent]:
         name_pattern = re.compile(rf"(?<![\w$]){re.escape(saved_query_name)}(?![\w$])")
 
@@ -55,7 +65,7 @@ class EndpointMaterializationDependencyService:
                 )
 
         for reader in self._get_endpoint_readers():
-            if reader.id != source_version.id and self._query_references(reader.query, saved_query_name, name_pattern):
+            if reader.id != source_version_id and self._query_references(reader.query, saved_query_name, name_pattern):
                 yield Dependent(
                     name=reader.materialized_view_name if reader.saved_query_id else reader.endpoint.name,
                     kind="endpoint",

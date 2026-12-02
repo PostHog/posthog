@@ -74,6 +74,7 @@ def orphaned_endpoint_saved_query_ids(saved_query_ids: Iterable[UUID]) -> set[UU
     Their query is rebuilt from the version on every run, so resuming one only starts a run that cannot succeed.
     """
     endpoint_ids = set(
+        # nosemgrep: idor-lookup-without-team -- ids come from Node rows staff already selected across teams
         DataWarehouseSavedQuery.objects.filter(
             id__in=list(saved_query_ids), origin=DataWarehouseSavedQuery.Origin.ENDPOINT
         ).values_list("id", flat=True)

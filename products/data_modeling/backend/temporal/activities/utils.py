@@ -30,6 +30,7 @@ from products.data_modeling.backend.facade.models import (
     Node,
 )
 from products.data_modeling.backend.temporal.activities.preempt_dag_run import ABANDONED_ERROR
+from products.endpoints.backend.facade.temporal import check_orphaned_saved_query_deletable
 from products.managed_warehouse.backend.facade.contracts import TRINO_INSTANCE_REPLACED_ERROR_PREFIX
 
 # Suspension state lives in products/data_modeling/backend/logic/node_suspension.py, alongside the
@@ -343,7 +344,12 @@ def retire_orphaned_endpoint_saved_query(saved_query: DataWarehouseSavedQuery, e
     query. A saved query that something still reads is kept, and the run fails as before.
     """
     try:
-        delete_node_from_dag(saved_query)
+        # Readers that name the table without a DAG edge (other views, active endpoints) are checked too.
+        check_orphaned_saved_query_deletable(saved_query)
+        with transaction.atomic():
+            delete_node_from_dag(saved_query)
+            saved_query.revert_materialization()
+            saved_query.soft_delete()
     except HasDependentsError:
         LOGGER.warning(
             "Orphaned endpoint saved query has dependents, not retiring it",
@@ -351,9 +357,6 @@ def retire_orphaned_endpoint_saved_query(saved_query: DataWarehouseSavedQuery, e
             saved_query_id=str(saved_query.id),
         )
     else:
-        with transaction.atomic():
-            saved_query.revert_materialization()
-            saved_query.soft_delete()
         LOGGER.warning(
             "Retired orphaned endpoint saved query", team_id=saved_query.team_id, saved_query_id=str(saved_query.id)
         )
