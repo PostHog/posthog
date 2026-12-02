@@ -216,7 +216,7 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
         }
     }
     return (
-        <nav className="MeepSidebar" data-quill aria-label="Meep">
+        <nav className="MeepSidebar" data-quill aria-label="Hogs">
             <div className="MeepSidebar__head">
                 <label className="MeepSidebar__search">
                     <IconSearch />

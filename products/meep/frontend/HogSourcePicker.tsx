@@ -265,7 +265,7 @@ export function HogSourcePicker({
                         <div>
                             {found.value?.approvalTool && currentGroup?.installation && (
                                 <div className="mb-3 rounded-lg border p-3">
-                                    <strong>Allow Meep to search {currentGroup.title}</strong>
+                                    <strong>Allow this Hog to search {currentGroup.title}</strong>
                                     <p>
                                         Allow the {found.value.approvalTool} tool to search as you type. You can change
                                         this in MCP server settings.

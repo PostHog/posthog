@@ -1,9 +1,9 @@
 import { ProductManifest } from '../../frontend/src/types'
 
 export const manifest: ProductManifest = {
-    name: 'Meep',
+    name: 'Hogs',
     scenes: {
-        Meep: { name: 'Meep', projectBased: true, import: () => import('./frontend/MeepScene') },
+        Meep: { name: 'Hogs', projectBased: true, import: () => import('./frontend/MeepScene') },
     },
     routes: {
         '/meep': ['Meep', 'meep'],

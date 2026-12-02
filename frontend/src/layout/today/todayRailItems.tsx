@@ -28,7 +28,7 @@ export interface TodayPane {
 
 export const TODAY_PANES: Record<TodayRailPane, TodayPane> = {
     home: { label: 'Home', title: 'Home', icon: <IconTodayHome /> },
-    meep: { label: 'Meep', title: 'Meep', icon: <img src={meepPortrait} alt="" className="size-7 object-contain" /> },
+    meep: { label: 'Hogs', title: 'Hogs', icon: <img src={meepPortrait} alt="" className="size-7 object-contain" /> },
     spaces: {
         label: 'Chats',
         title: 'Chats',

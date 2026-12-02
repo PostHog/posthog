@@ -93,9 +93,13 @@
     margin-inline: auto;
 }
 
-.MeepHogForm--welcome > img {
-    display: block;
+.MeepHogForm__brand {
+    display: flex;
+    gap: 8px;
+    align-items: center;
     margin-bottom: 18px;
+    font-size: 24px;
+    font-weight: 600;
 }
 
 .MeepHogForm--welcome .MeepHogForm__launch {

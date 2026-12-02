@@ -1,6 +1,5 @@
 import './hogForm.scss'
 
-import { useValues } from 'kea'
 import { router } from 'kea-router'
 import { useRef, useState } from 'react'
 
@@ -8,11 +7,9 @@ import { IconAtSign, IconGitBranch, IconRocket, IconTrends } from '@posthog/icon
 import { Button, Input, Textarea } from '@posthog/quill'
 
 import { Link } from 'lib/lemon-ui/Link'
-import { themeLogic } from 'lib/logic/themeLogic'
 import { urls } from 'scenes/urls'
 
-import darkWordmark from '../desktop/apps/meep/assets/brand/wordmark-dark.png'
-import wordmark from '../desktop/apps/meep/assets/brand/wordmark.png'
+import hogPortrait from '../desktop/apps/meep/assets/max/classic.png'
 import { CommandEnvelope, submitCommand } from './replica'
 
 const missions = [
@@ -40,14 +37,16 @@ function MissionIdeas({ onPick }: { onPick: (name: string, mission: string) => v
 }
 
 export function FirstHog(props: FormProps): JSX.Element {
-    const { isDarkModeOn } = useValues(themeLogic)
     const [draft, setDraft] = useState<{ name: string; mission: string } | null>(null)
     if (draft) {
         return <HogForm {...props} initial={draft} onCancel={() => setDraft(null)} />
     }
     return (
         <div className="MeepHogForm MeepHogForm--welcome">
-            <img src={isDarkModeOn ? darkWordmark : wordmark} width={144} alt="Meep" />
+            <div className="MeepHogForm__brand">
+                <img src={hogPortrait} width={36} height={36} alt="" />
+                Hogs
+            </div>
             <h1>Create your first Hog</h1>
             <p className="MeepHogForm__intro">
                 Give your Hog a mission. It works on it with your PostHog data and tools and asks when it needs a

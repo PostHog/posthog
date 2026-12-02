@@ -74,7 +74,7 @@ function suggestionLabel(suggestion: Variant): string {
     )
 }
 const reasons = {
-    Resolved: ['Fixed', 'Fixed outside Meep', 'No action needed'],
+    Resolved: ['Fixed', 'Fixed elsewhere', 'No action needed'],
     Dismissed: ['Already fixed', 'Report unclear', 'Analysis wrong', 'Won’t fix: intentional', 'Not relevant'],
 }
 export function HogThreadDetail(props: WorkProps & { thread: WorkThread }): JSX.Element {

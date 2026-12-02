@@ -182,6 +182,6 @@ export async function submitCommand(project: number, envelope: CommandEnvelope):
     )
     const receipt = results.find((result) => result.id === envelope.id)
     if (receipt?.status !== 'applied') {
-        throw new Error(receipt?.reason || 'Meep could not save this change.')
+        throw new Error(receipt?.reason || 'Could not save this change.')
     }
 }

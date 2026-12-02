@@ -1176,7 +1176,7 @@ export const productConfiguration: Record<string, any> = {
     McpGatewayServer: { projectBased: true, name: 'MCP server' },
     McpGatewayAgent: { projectBased: true, name: 'MCP agent' },
     McpGatewayMember: { projectBased: true, name: 'MCP member access' },
-    Meep: { name: 'Meep', projectBased: true },
+    Meep: { name: 'Hogs', projectBased: true },
     Metrics: {
         name: 'Metrics',
         projectBased: true,
