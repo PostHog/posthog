@@ -32,6 +32,7 @@ export type EligibilityNote =
     | { kind: 'checking'; text: string }
     | { kind: 'failed'; text: string }
     | { kind: 'ineligible'; text: string }
+    | { kind: 'warning'; text: string }
 
 export function eligibilityNote(
     eligibility: NodeSkipUnchangedEligibilityApi | null,
@@ -50,6 +51,10 @@ export function eligibilityNote(
     if (eligibility && !eligibility.eligible) {
         const reason = eligibility.reason ? ` Reason: ${capitalizeFirstLetter(eligibility.reason)}.` : ''
         return { kind: 'ineligible', text: `Every scheduled run rebuilds this model, even with this on.${reason}` }
+    }
+    // The backend writes the warnings as user-facing copy, so they show as they are.
+    if (eligibility?.warnings.length) {
+        return { kind: 'warning', text: eligibility.warnings.join(' ') }
     }
     return null
 }
@@ -209,6 +214,7 @@ export const skipUnchangedBuildsLogic = kea<skipUnchangedBuildsLogicType>([
             if (eligibility) {
                 posthog.capture(SKIP_UNCHANGED_BUILDS_CHECKED_EVENT, {
                     eligible: eligibility.eligible,
+                    has_warnings: eligibility.warnings.length > 0,
                     enabled: values.skipsUnchangedBuilds,
                 })
             }

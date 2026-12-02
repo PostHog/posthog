@@ -481,10 +481,21 @@ def write_skip_unchanged_builds(team_id: int, node_id: UUID, enabled: bool) -> b
     return previous
 
 
-def unchanged_build_blocker(team: Team, saved_query: DataWarehouseSavedQuery, *, now: datetime) -> str | None:
-    """Why every scheduled run of the model builds it at the moment, or None when a run can skip."""
+@frozen
+class SkipEligibility:
+    """Whether a scheduled run of the model can skip, as the model stands now."""
+
+    # Why every scheduled run builds the model. None when a run can skip.
+    reason: str | None
+    # Ways the model can change that a skip does not see. Only a model that can skip has them.
+    warnings: tuple[str, ...] = ()
+
+
+def skip_eligibility(team: Team, saved_query: DataWarehouseSavedQuery, *, now: datetime) -> SkipEligibility:
     captured = capture_inputs(team, saved_query, now=now)
-    return captured.reason if isinstance(captured, Ineligible) else None
+    if isinstance(captured, Ineligible):
+        return SkipEligibility(reason=captured.reason)
+    return SkipEligibility(reason=None, warnings=captured.warnings)
 
 
 def is_skip_unchanged_builds_enabled(team: Team) -> bool:

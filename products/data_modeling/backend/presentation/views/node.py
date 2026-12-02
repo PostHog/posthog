@@ -50,9 +50,9 @@ from products.data_modeling.backend.facade.api import (
     saved_query_target_bounds,
     scheduled_cadences_by_node,
     set_watching,
+    skip_eligibility,
     skips_unchanged_builds,
     suspension_state,
-    unchanged_build_blocker,
     unsuspend_nodes,
     watched_node_ids,
     write_node_description,
@@ -183,6 +183,12 @@ class NodeSkipUnchangedEligibilitySerializer(serializers.Serializer):
         allow_null=True,
         help_text="Why every scheduled run rebuilds the view, for example a table it reads that no sync "
         "tracks, or a function such as now() whose value changes between runs. Null when `eligible` is true.",
+    )
+    warnings = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="Ways the view can change while nothing it reads changes, which a skipped run does not see. "
+        "For example, a date parsed from text with no year takes its year from the day of the build. "
+        "The view can still skip. Empty when `eligible` is false.",
     )
 
 
@@ -850,9 +856,15 @@ class NodeViewSet(
         if node.type != NodeType.MAT_VIEW or node.saved_query is None:
             raise serializers.ValidationError(SKIP_UNCHANGED_NEEDS_A_MATERIALIZED_VIEW)
         self._require_node_read_access(node, message=SKIP_UNCHANGED_ELIGIBILITY_DENIED)
-        blocker = unchanged_build_blocker(self.team, node.saved_query, now=timezone.now())
+        eligibility = skip_eligibility(self.team, node.saved_query, now=timezone.now())
         return response.Response(
-            NodeSkipUnchangedEligibilitySerializer({"eligible": blocker is None, "reason": blocker}).data
+            NodeSkipUnchangedEligibilitySerializer(
+                {
+                    "eligible": eligibility.reason is None,
+                    "reason": eligibility.reason,
+                    "warnings": list(eligibility.warnings),
+                }
+            ).data
         )
 
     def perform_destroy(self, instance: Node) -> None:

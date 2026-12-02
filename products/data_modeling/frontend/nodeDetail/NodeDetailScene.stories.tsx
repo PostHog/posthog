@@ -452,6 +452,29 @@ export const SkipUnchangedBuilds: Story = {
     },
 }
 
+export const SkipUnchangedBuildsWithWarning: Story = {
+    parameters: {
+        ...SkipUnchangedBuilds.parameters,
+        msw: {
+            mocks: {
+                get: {
+                    ...SkipUnchangedBuilds.parameters?.msw.mocks.get,
+                    '/api/projects/:team_id/data_modeling_nodes/:id/skip_unchanged_eligibility/': () => [
+                        200,
+                        {
+                            eligible: true,
+                            reason: null,
+                            warnings: [
+                                'This model reads dates from text. A date with no year takes its year from the day the model is built, so the result can change when no source has changed.',
+                            ],
+                        },
+                    ],
+                },
+            },
+        },
+    },
+}
+
 export const NarrowSuspendedWithRunHistory: Story = {
     ...SuspendedWithRunHistory,
     decorators: NarrowView.decorators,

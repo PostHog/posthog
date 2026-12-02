@@ -464,6 +464,8 @@ export interface NodeSkipUnchangedEligibilityApi {
      * @nullable
      */
     reason: string | null
+    /** Ways the view can change while nothing it reads changes, which a skipped run does not see. For example, a date parsed from text with no year takes its year from the day of the build. The view can still skip. Empty when `eligible` is false. */
+    warnings: string[]
 }
 
 export interface NodeWatchingApi {

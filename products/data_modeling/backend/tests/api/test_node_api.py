@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -29,6 +29,7 @@ from products.data_modeling.backend.logic.node_suspension import (
     suspension_reset_at,
     suspension_state,
 )
+from products.data_modeling.backend.logic.unchanged_inputs import DATE_PARSING_WARNING
 from products.data_modeling.backend.models import (
     DAG,
     DataModelingJob,
@@ -44,13 +45,14 @@ from products.data_modeling.backend.models.datawarehouse_saved_query_column_anno
     DataWarehouseSavedQueryColumnAnnotation,
 )
 from products.warehouse_sources.backend.facade.models import (
+    DataWarehouseCredential,
     DataWarehouseTable,
     ExternalDataSchema,
     ExternalDataSource,
     WarehouseColumnAnnotation,
 )
 from products.warehouse_sources.backend.facade.testing import WarehouseAccessControlTestMixin
-from products.warehouse_sources.backend.facade.types import DataWarehouseManagedViewSetKind
+from products.warehouse_sources.backend.facade.types import DataWarehouseManagedViewSetKind, ExternalDataSourceType
 
 
 def _managed_viewset(team: Team) -> DataWarehouseManagedViewSet:
@@ -1054,10 +1056,56 @@ class TestNodeViewSet(APIBaseTest):
         self.assertNotIn("skip_unchanged_builds", node.properties.get("system", {}))
         self.assertEqual(self._skip_unchanged_changes(), [])
 
-    def test_skip_unchanged_eligibility_says_why_a_view_always_builds(self):
+    def _synced_import(self, name: str) -> None:
+        credential = DataWarehouseCredential.objects.create(team=self.team, access_key="fake", access_secret="fake")
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="source_id",
+            connection_id="connection_id",
+            status=ExternalDataSource.Status.COMPLETED,
+            source_type=ExternalDataSourceType.STRIPE,
+            prefix="",
+        )
+        table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name=name,
+            format="Parquet",
+            credential=credential,
+            url_pattern=f"https://example.com/{name}/*.parquet",
+            columns={
+                "id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "schema_valid": True},
+                "seen": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+            },
+            external_data_source=source,
+        )
+        ExternalDataSchema.objects.create(
+            name=name,
+            team=self.team,
+            source=source,
+            table=table,
+            last_synced_at=datetime(2026, 8, 1, 12, tzinfo=UTC),
+            initial_sync_complete=True,
+        )
+
+    @parameterized.expand(
+        [
+            (
+                "reads_a_posthog_table",
+                "SELECT distinct_id FROM events",
+                {"eligible": False, "reason": "reads events, which is not an import or a model", "warnings": []},
+            ),
+            (
+                "parses_dates_from_text",
+                "SELECT id, toDateTime(seen) AS seen_at FROM orders_raw",
+                {"eligible": True, "reason": None, "warnings": [DATE_PARSING_WARNING]},
+            ),
+        ]
+    )
+    def test_skip_unchanged_eligibility_says_why_a_view_always_builds_or_may_drift(self, _name, query, expected):
+        self._synced_import("orders_raw")
         self.view_node.type = NodeType.MAT_VIEW
         self.view_node.save(update_fields=["type"])
-        self.saved_query.query = {"query": "SELECT distinct_id FROM events", "kind": "HogQLQuery"}
+        self.saved_query.query = {"query": query, "kind": "HogQLQuery"}
         self.saved_query.table = DataWarehouseTable.objects.create(
             team=self.team, name="test_view", format="Parquet", url_pattern="https://example.com/test_view/*.parquet"
         )
@@ -1066,9 +1114,7 @@ class TestNodeViewSet(APIBaseTest):
         response = self.client.get(f"{self._node_url(self.view_node)}skip_unchanged_eligibility/")
 
         self.assertEqual(response.status_code, 200, response.json())
-        self.assertEqual(
-            response.json(), {"eligible": False, "reason": "reads events, which is not an import or a model"}
-        )
+        self.assertEqual(response.json(), expected)
 
     @parameterized.expand(["table", "managed_view"])
     def test_cadence_is_only_writable_on_views_the_team_owns(self, kind):

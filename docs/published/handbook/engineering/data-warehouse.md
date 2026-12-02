@@ -72,8 +72,9 @@ To opt a model in, turn on **Skip rebuilds when nothing changed** next to the mo
 The switch shows only for materialized views, and only while the flag is on.
 The API equivalent is the writable `skip_unchanged_builds` field on `data_modeling_nodes`, which only materialized view nodes accept.
 Each change is recorded on the view's activity log.
-`GET data_modeling_nodes/<id>/skip_unchanged_eligibility/` compiles the model's query and returns whether it can skip at all, and why not.
+`GET data_modeling_nodes/<id>/skip_unchanged_eligibility/` compiles the model's query and returns whether it can skip at all, why not, and any warnings.
 The switch shows that reason, because an opted-in model that can never skip still builds on every run.
+It also shows the eligibility warnings, such as the date parsing warning below, for a model that can skip.
 
 A build records what it read before it reads it: a hash of the compiled ClickHouse query, and one version for each table the query reads.
 The next scheduled run compares the same values and skips the build when they match.
