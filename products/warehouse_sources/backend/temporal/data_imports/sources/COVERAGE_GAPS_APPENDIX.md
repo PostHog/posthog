@@ -7734,7 +7734,7 @@ Note (2026-11-19): Read the API reference index at docs.incident.io/\_llms/api-r
 
 ## Infisical — gaps
 
-Today (14): `audit_logs`, `group_members`, `groups`, `identities`, `organization_memberships`, `organization_roles`, `project_environments`, `project_group_memberships`, `project_identity_memberships`, `project_memberships`, `project_roles`, `projects`, `secret_scanning_findings`, `secret_syncs`
+Today (16): `audit_logs`, `folders`, `group_members`, `groups`, `identities`, `organization_memberships`, `organization_roles`, `project_environments`, `project_group_memberships`, `project_identity_memberships`, `project_memberships`, `project_roles`, `projects`, `secret_rotations`, `secret_scanning_findings`, `secret_syncs`
 
 Diffed against: <https://app.infisical.com/api/docs/json>
 
@@ -7744,11 +7744,11 @@ Diffed against: <https://app.infisical.com/api/docs/json>
 - [x] `/api/v2/workspace/{projectId}/identity-memberships` — machine identities scoped per project; `identities` today is org-level only, so no one can see which CI identity can read which project (high)
 - [x] `/api/v1/projects/{projectId}/environments/{envId}` — lookup resolving the environment IDs/slugs that audit_logs, folders and secrets all key on (also embedded in the project detail payload) (high)
 - [x] `/api/v2/secret-scanning/findings` — leaked-credential findings - the headline security metric of the product and the most obviously dashboardable table (high)
-- [ ] `/api/v2/folders` — the secret path tree; without it secret/audit rows referencing folderId cannot be resolved to a path (medium)
-- [ ] `/api/v2/secret-rotations` — rotation configs and last/next rotation timestamps - compliance reporting on stale credentials (medium)
+- [x] `/api/v2/folders` — the secret path tree; without it secret/audit rows referencing folderId cannot be resolved to a path (medium)
+- [x] `/api/v2/secret-rotations` — rotation configs and last/next rotation timestamps - compliance reporting on stale credentials (medium)
 - [x] `/api/v1/secret-syncs` — sync destinations and their last sync status, for pipeline health reporting (medium)
-- [ ] `/api/v2/secret-scanning/data-sources and /api/v2/secret-scanning/data-sources/{provider}/{dataSourceId}/scans` — scan run history that gives the findings table its denominator and coverage over time (medium)
-- [ ] `/api/v1/projects/{projectId}/secret-snapshots` — point-in-time change history of a project's secrets, the audit trail complement to audit_logs (medium)
+- [ ] `/api/v2/secret-scanning/data-sources and /api/v2/secret-scanning/data-sources/{provider}/{dataSourceId}/scans` — scan run history that gives the findings table its denominator and coverage over time (medium). Skipped: not in the published API reference or OpenAPI spec, and scans need a second fan-out level over per-provider routes.
+- [ ] `/api/v1/projects/{projectId}/secret-snapshots` — point-in-time change history of a project's secrets, the audit trail complement to audit_logs (medium). Skipped: only a deprecated legacy-snapshots endpoint is documented, and it is not in the current OpenAPI spec.
 - [ ] `/api/v1/dynamic-secrets and /api/v1/dynamic-secrets/{name}/leases` — ephemeral credential leases - who checked out DB credentials and when (medium)
 
 Note: Endpoint count is a wildly misleading measure of this API's size: of ~800 GET operations, App Connections accounts for 326, Secret Syncs 143, Secret Rotations 106 and PKI Syncs 56, almost all per-provider config variants (one path per AWS/GCP/Okta/... integration) that collapse to a handful of warehouse tables. The genuinely distinct resource families are far fewer, so 5 tables is thinner than it looks but not as thin as a raw path diff suggests. Excluded: the whole app-connections / auth-method (AWS/GCP/OIDC/LDAP/JWT auth) surface, project templates, SSO config, KMS keys, service tokens, gateways. The PKI / cert-manager area is a large separate product line - I left it out because it has no flat certificate list endpoint (certificates are only reachable per serial number, per subscriber or per profile), which makes it a poor warehouse fit without an explicit sub-resource walk.
@@ -10060,11 +10060,11 @@ Diffed against: <https://raw.githubusercontent.com/modal-labs/modal-client/main/
 
 - [x] `Apps and Functions (SDK RPC AppList; SDK RPC AppGetInfo)` — resolve function IDs in billing reports to application names, owners, and deployment state (high)
 - [x] `Workspace billing summary (SDK RPC WorkspaceBillingSummary, Workspace.billing.summary)` — reconcile metered cost with invoiced cost, credits, and other adjustments (high)
-- [ ] `Function statistics (SDK RPC FunctionGetTimeRangeStats, Function.stats)` — measure successful calls, failures, timeouts, latency, and resource utilization, which billing costs cannot show (high)
+- [x] `Function statistics (SDK RPC FunctionGetTimeRangeStats, Function.stats)` — measure successful calls, failures, timeouts, latency, and resource utilization, which billing costs cannot show (high)
 - [x] `Sandboxes (SDK RPC SandboxList/SandboxListV2, Sandbox.list)` — resolve sandbox IDs in billing reports and compare sandbox populations across applications (high)
 - [x] `App deployment history (SDK RPC AppDeploymentHistory)` — connect deployment revisions with cost changes, failed calls, and incident periods (medium)
 - [x] `Workspace members (SDK RPC WorkspaceMembersList, Workspace.members.list)` — join application creators with workspace member identities for ownership and adoption reports (medium)
-- [ ] `App logs (SDK RPC AppFetchLogs, App.logs.fetch)` — analyze execution errors and runtime activity by function, container, and time (medium)
+- [x] `App logs (SDK RPC AppFetchLogs, App.logs.fetch)` — analyze execution errors and runtime activity by function, container, and time (medium)
 
 Note: Compared the official SDK protobuf service and its documented read methods. Both current tables call Workspace.billing.report at different time resolutions. App and sandbox collections resolve billing object IDs; statistics, history, and logs need requests for each object. Billing summaries include credits and adjustments, and billing access requires an eligible plan.
 
@@ -10736,14 +10736,14 @@ Note: Onfleet has no bulk list endpoints for recipients or destinations (only ge
 
 ## Open-Meteo — gaps
 
-Today (6): `air_quality_hourly`, `weather_archive_daily`, `weather_archive_hourly`, `weather_current`, `weather_forecast_daily`, `weather_forecast_hourly`
+Today (10): `air_quality_hourly`, `ensemble_hourly`, `historical_forecast_hourly`, `marine_hourly`, `previous_runs_hourly`, `weather_archive_daily`, `weather_archive_hourly`, `weather_current`, `weather_forecast_daily`, `weather_forecast_hourly`
 
 Diffed against: <https://open-meteo.com/en/docs>
 
-- [ ] `Historical Forecast API (GET https://historical-forecast-api.open-meteo.com/v1/forecast)` — compare past forecasts with observed weather for forecast accuracy analysis (medium)
-- [ ] `Ensemble Weather API (GET /v1/ensemble)` — quantify forecast uncertainty from individual ensemble members (medium)
-- [ ] `Previous Runs API (GET https://previous-runs-api.open-meteo.com/v1/forecast)` — measure forecast accuracy at fixed lead times across historical periods (medium)
-- [ ] `Marine Weather API (GET /v1/marine)` — analyze waves, currents, and sea conditions for shipping and coastal operations (medium)
+- [x] `Historical Forecast API (GET https://historical-forecast-api.open-meteo.com/v1/forecast)` — compare past forecasts with observed weather for forecast accuracy analysis (medium). Added as `historical_forecast_hourly`
+- [x] `Ensemble Weather API (GET /v1/ensemble)` — quantify forecast uncertainty from individual ensemble members (medium). Added as `ensemble_hourly` (NOAA GEFS, control run and 30 members)
+- [x] `Previous Runs API (GET https://previous-runs-api.open-meteo.com/v1/forecast)` — measure forecast accuracy at fixed lead times across historical periods (medium). Added as `previous_runs_hourly`
+- [x] `Marine Weather API (GET /v1/marine)` — analyze waves, currents, and sea conditions for shipping and coastal operations (medium). Added as `marine_hourly`
 - [ ] `Flood API (GET /v1/flood)` — track river discharge and flood risk alongside rainfall (medium)
 - [ ] `Climate API (GET /v1/climate)` — compare climate projections across models for long-term planning (medium)
 - [ ] `Seasonal Forecast API (GET /v1/seasonal)` — analyze seasonal weather outlooks for demand and agricultural planning (low)
@@ -11792,8 +11792,8 @@ Diffed against: <https://api.planningcenteronline.com/people/v2/documentation>
 - [x] `Donation designations and refunds (GET /giving/v2/donations/{donation_id}/designations; GET /giving/v2/donations/{donation_id}/refund)` — split of each donation across funds and refund records; we sync donations and funds but not the link between them; fan-out per donation (medium)
 - [x] `Publishing episodes, series, channels and speakers (GET /publishing/v2/episodes; GET /publishing/v2/series; GET /publishing/v2/channels; GET /publishing/v2/speakers)` — the Publishing app is missing: sermon and media episodes with their series and speakers (medium)
 - [x] `Form submissions and fields (GET /people/v2/forms/{form_id}/form_submissions; GET /people/v2/forms/{form_id}/fields)` — we sync forms but not what people submitted; fan-out per form (medium)
-- [ ] `Check-in attendance types and labels (GET /check-ins/v2/events/{event_id}/attendance_types; GET /check-ins/v2/labels)` — lookups for how attendance is counted per event; attendance types fan out per event (low)
-- [ ] `Song arrangements and team positions (GET /services/v2/songs/{song_id}/arrangements; GET /services/v2/service_types/{service_type_id}/team_positions)` — song arrangement details and the position lookup for scheduled volunteers (low)
+- [x] `Check-in attendance types and labels (GET /check-ins/v2/events/{event_id}/attendance_types; GET /check-ins/v2/labels)` — lookups for how attendance is counted per event; attendance types fan out per event (low)
+- [x] `Song arrangements and team positions (GET /services/v2/songs/{song_id}/arrangements; GET /services/v2/service_types/{service_type_id}/team_positions)` — song arrangement details and the position lookup for scheduled volunteers (low)
 
 Note: Fetched the public JSON documentation at api.planningcenteronline.com/<app>/v2/documentation and each vertex page for the exact collection path, using the latest version of each app. We cover 42 tables across People, Giving, Groups, Check-ins, Services and Calendar, so the main gaps are two whole apps (Registrations, Publishing) and per-parent sub-resources that need one call per parent. Also unsynced but skipped: groups tags, rsvps and attendances, calendar resource requests and approval groups, check-in times and passes, and services blockouts, media and attachments. Excluded as config or low value: reports, people imports, mailchimp sync, messages, custom senders and merger records.
 
@@ -15679,10 +15679,10 @@ Diffed against: <https://fiscaldata.treasury.gov/page-data/sq/d/707360527.json>
 - [x] `Summary of Receipts, Outlays, and the Deficit/Surplus (GET /v1/accounting/mts/mts_table_1)` — measure the federal deficit and its revenue and spending components, which debt balances cannot reproduce (high)
 - [x] `Treasury Securities Auctions Data (GET /v1/accounting/od/auctions_query)` — analyze auction yields, demand, accepted bids, and government financing costs (high)
 - [x] `Interest Expense on the Public Debt Outstanding (GET /v2/accounting/od/interest_expense)` — measure actual debt servicing costs alongside outstanding debt and average interest rates (high)
-- [ ] `Detail of Treasury Securities Outstanding (GET /v1/debt/mspd/mspd_table_3)` — break down outstanding debt by security and maturity for financing and refinancing analysis (medium)
-- [ ] `Deposits and Withdrawals of Operating Cash (GET /v1/accounting/dts/deposits_withdrawals_operating_cash)` — track daily government cash receipts and payments by source (medium)
-- [ ] `Debt Subject to Limit (GET /v1/accounting/dts/debt_subject_to_limit)` — measure debt ceiling headroom using the statutory debt measure rather than total public debt (medium)
-- [ ] `U.S. Government Revenue Collections (GET /v2/revenue/rcm)` — analyze government receipts by agency and collection category (medium)
+- [x] `Detail of Treasury Securities Outstanding (GET /v1/debt/mspd/mspd_table_3)` — break down outstanding debt by security and maturity for financing and refinancing analysis (medium)
+- [x] `Deposits and Withdrawals of Operating Cash (GET /v1/accounting/dts/deposits_withdrawals_operating_cash)` — track daily government cash receipts and payments by source (medium)
+- [x] `Debt Subject to Limit (GET /v1/accounting/dts/debt_subject_to_limit)` — measure debt ceiling headroom using the statutory debt measure rather than total public debt (medium)
+- [x] `U.S. Government Revenue Collections (GET /v2/revenue/rcm)` — analyze government receipts by agency and collection category (medium)
 - [x] `Estimated Ownership of Treasury Securities (GET /v1/accounting/tb/ofs2_estimated_ownership_treasury_securities)` — compare holdings across investor classes to assess changes in demand for Treasury securities (medium)
 
 Note: Fetched the official API documentation, then followed its Gatsby query references to the dataset catalog JSON cited here. Parsed every table endpoint and compared it with the three source paths. These public collection GET endpoints need no credentials, but each new table needs its own key and date cursor. Specialized trust funds and duplicate summary tables were omitted in favor of fiscal flows, financing, and debt composition.

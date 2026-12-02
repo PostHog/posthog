@@ -1,27 +1,9 @@
-import { createContext, useContext } from 'react'
+import { createContext } from 'react'
 
 import type { SavedFilter } from '../dashboard/document/dashboardTypes'
-import { type FilterSpec, findFilterType } from './filterSpec'
-import { type TimeRange, timeRangeSchema } from './time/timeRangeSchema'
+import { type FilterSpec, findFilterKind } from './filterSpec'
+import { type TimeRange } from './time/timeRangeSchema'
 import type { FiltersController } from './useFiltersController'
-
-/**
- * The time range is a filter value like any other, so it shares the values, the URL and `onValueChange`. Its value key
- * starts with `$` so it never meets a saved filter's id; `TIME_FILTER_TYPE` is its name among filter types, such as in
- * a chart's `ignoredFilterTypes`, where it keeps the chart on its own saved range.
- */
-export const TIME_FILTER_ID = '$time'
-export const TIME_FILTER_TYPE = 'time'
-
-/** The viewer's picked time range. A value that is not a range, such as one from an edited URL, counts as none. */
-export function pickedTime(values: Record<string, unknown>): TimeRange | undefined {
-    const parsed = timeRangeSchema.safeParse(filterValue(values, TIME_FILTER_ID))
-    return parsed.success ? parsed.data : undefined
-}
-
-export function setTime(onValueChange: FiltersController['onValueChange'], time: TimeRange | undefined): void {
-    onValueChange(TIME_FILTER_ID, time)
-}
 
 export type AppliedFilter<Config = unknown, Value = unknown> = {
     id: string
@@ -52,6 +34,8 @@ export type FilterControls = {
     filters?: FiltersController
     /** The filters the dashboard has, so a panel can set the value of one it didn't render, such as from a chart click. */
     saved?: SavedFilter[]
+    /** Whether the viewer can change a locked filter. A viewer can't, so a control that would change one stays off. */
+    canChangeLocked?: boolean
 }
 
 /** A filter's value, read as an own property, so an id such as `constructor` never picks up an inherited one. */
@@ -62,8 +46,7 @@ export function filterValue(values: Record<string, unknown>, id: string): unknow
 /** The filters that have a value, in the dashboard's order. A value left over from a removed filter is dropped. */
 export function appliedFilters(filters: SavedFilter[], values: Record<string, unknown>): AppliedFilter[] {
     return filters.flatMap(({ id, type, config }) => {
-        // Documents saved before the id was reserved can hold a filter whose value would be the time range.
-        const value = id === TIME_FILTER_ID ? undefined : filterValue(values, id)
+        const value = filterValue(values, id)
         return value === undefined ? [] : [{ id, type, config, value }]
     })
 }
@@ -75,34 +58,39 @@ export function activeFirst(filters: SavedFilter[], values: Record<string, unkno
     )
 }
 
-/** The viewer's picked time range and a way to change it, for a panel that drives the range. Undefined without a picker. */
-export function useTimeFilter():
-    | { value: TimeRange | undefined; onChange: (time: TimeRange | undefined) => void; timezone?: string }
-    | undefined {
-    const { filters } = useContext(FilterControlsContext)
-    if (!filters?.time) {
-        return undefined
-    }
-    return {
-        value: pickedTime(filters.values),
-        onChange: (time) => setTime(filters.onValueChange, time),
-        timezone: filters.time.timezone,
-    }
+/**
+ * The values with each locked filter's saved value. A viewer always gets it; an editor gets it until they pick their
+ * own, so they can try another value before locking that one instead.
+ */
+export function withLockedValues(
+    values: Record<string, unknown>,
+    saved: SavedFilter[],
+    canEdit: boolean
+): Record<string, unknown> {
+    const locked = Object.fromEntries(
+        saved.filter((filter) => filter.locked && filter.value !== undefined).map((filter) => [filter.id, filter.value])
+    )
+    return canEdit ? { ...locked, ...values } : { ...values, ...locked }
 }
 
 /** The values without any saved filter's value that its filter type would reject, such as one from an edited URL. */
 export function validFilterValues(
     values: Record<string, unknown>,
     saved: SavedFilter[],
-    types: FilterSpec[]
+    kinds: FilterSpec[]
 ): Record<string, unknown> {
     const valid = { ...values }
     for (const { id, type } of saved) {
         const value = filterValue(values, id)
-        const spec = findFilterType(types, type)
-        if (id !== TIME_FILTER_ID && value !== undefined && spec && !spec.valueSchema.safeParse(value).success) {
+        const spec = findFilterKind(kinds, type)
+        if (value !== undefined && spec && !spec.valueSchema.safeParse(value).success) {
             delete valid[id]
         }
     }
     return valid
+}
+
+export function withFilterValue(values: Record<string, unknown>, id: string, value: unknown): Record<string, unknown> {
+    const { [id]: _, ...rest } = values
+    return value === undefined ? rest : { ...rest, [id]: value }
 }

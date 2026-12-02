@@ -1,3 +1,5 @@
+import './TableViz.css'
+
 import { useMemo } from 'react'
 
 import { DataTable, type DataTableProps } from '@posthog/quill-components'
@@ -85,7 +87,7 @@ export function TableViz({ frames }: { frames: DataFrame[]; options: NoOptions }
             fullWidth
             stickyHeader
             pageSize={PAGE_SIZE}
-            className="min-h-0 flex-1 [--quill-table-sticky-bg:var(--tile-bg,var(--card))]"
+            className="TableViz"
         />
     )
 }
