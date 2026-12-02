@@ -19,6 +19,8 @@ from products.alerts_platform.backend.models import PlatformAlert, PlatformAlert
 EPISODE = datetime(2026, 10, 8, 14, 0, tzinfo=UTC)
 LATER_EPISODE = datetime(2026, 10, 8, 16, 0, tzinfo=UTC)
 AS_OF = datetime(2026, 10, 8, 14, 32, tzinfo=UTC)
+STILL_FIRING = "\U0001f534 Still firing as of 14:32 UTC"
+RESOLVED = "\U0001f7e2 Resolved as of 14:32 UTC"
 
 
 def _snapshot(state: PlatformAlertState, firing_started_at: datetime | None) -> PlatformAlertSnapshot:
@@ -35,17 +37,24 @@ def _snapshot(state: PlatformAlertState, firing_started_at: datetime | None) -> 
 class TestRootStateLine(SimpleTestCase):
     @parameterized.expand(
         [
-            ("this_firing_continues", PlatformAlertState.FIRING, EPISODE, "\U0001f534 Still firing as of 14:32 UTC"),
-            ("resolved", PlatformAlertState.NOT_FIRING, None, "\U0001f7e2 Resolved as of 14:32 UTC"),
-            ("a_later_firing", PlatformAlertState.FIRING, LATER_EPISODE, "\U0001f7e2 Resolved as of 14:32 UTC"),
-            ("errored", PlatformAlertState.ERRORED, EPISODE, None),
-            ("snoozed", PlatformAlertState.SNOOZED, EPISODE, None),
+            ("this_firing_continues", PlatformAlertState.FIRING, EPISODE, EPISODE, STILL_FIRING),
+            ("resolved", PlatformAlertState.NOT_FIRING, None, EPISODE, RESOLVED),
+            ("a_later_firing", PlatformAlertState.FIRING, LATER_EPISODE, EPISODE, RESOLVED),
+            ("errored", PlatformAlertState.ERRORED, EPISODE, EPISODE, None),
+            ("snoozed", PlatformAlertState.SNOOZED, EPISODE, EPISODE, None),
+            ("a_group_root_in_a_later_firing", PlatformAlertState.FIRING, LATER_EPISODE, None, STILL_FIRING),
+            ("a_group_root_at_rest", PlatformAlertState.NOT_FIRING, None, None, RESOLVED),
         ]
     )
-    def test_the_line_follows_the_recorded_state_of_this_firing(
-        self, _name: str, state: PlatformAlertState, firing_started_at: datetime | None, expected: str | None
+    def test_the_line_follows_the_recorded_state_of_the_firing_the_root_covers(
+        self,
+        _name: str,
+        state: PlatformAlertState,
+        firing_started_at: datetime | None,
+        episode_started_at: datetime | None,
+        expected: str | None,
     ) -> None:
-        line = state_line(_snapshot(state, firing_started_at), episode_started_at=EPISODE, as_of=AS_OF)
+        line = state_line(_snapshot(state, firing_started_at), episode_started_at=episode_started_at, as_of=AS_OF)
 
         assert line == expected
 

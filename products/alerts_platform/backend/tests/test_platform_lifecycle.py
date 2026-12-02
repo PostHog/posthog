@@ -56,7 +56,13 @@ from products.alerts_platform.backend.facade.lifecycle import LOGS_ALERT_POLICY,
 from products.alerts_platform.backend.facade.payload import MAX_BATCH_PAYLOAD_BYTES, payload_bytes
 from products.alerts_platform.backend.logic.platform_alert_events import announcement, history, last_checks
 from products.alerts_platform.backend.logic.platform_lifecycle import CONFIGURATION_ROW_ALERT_ID
-from products.alerts_platform.backend.models import AlertReceiver, AlertRoute, PlatformAlert, PlatformAlertConfiguration
+from products.alerts_platform.backend.models import (
+    AlertReceiver,
+    AlertRoute,
+    PlatformAlert,
+    PlatformAlertConfiguration,
+    PlatformAlertThread,
+)
 from products.alerts_platform.backend.models.platform_alert_events_sql import SHARDED_PLATFORM_ALERT_EVENTS_TABLE
 
 _GROUP_FIELDS = (
@@ -186,6 +192,7 @@ class TestPlatformAlertLifecycle(ClickhouseTestMixin, APIBaseTest):
     @parameterized.expand(
         [
             ("a_delivered_firing_stays_with_its_source", "ok", True, 60, False, ("source", "firing", True)),
+            ("a_group_thread_fences_takeover", "ok", True, 60, False, ("source", "firing", True), True),
             # A copy checking beside its source fires without sending, so nothing it opened is orphaned.
             ("an_undelivered_firing_is_taken_over", "ok", False, 60, True, ("platform", "not_firing", False)),
             ("a_firing_whose_delivery_may_be_queued_stays", "ok", False, 1, False, ("source", "firing", True)),
@@ -202,6 +209,7 @@ class TestPlatformAlertLifecycle(ClickhouseTestMixin, APIBaseTest):
         started_minutes_ago: int,
         expected_taken: bool,
         expected: tuple[str, str, bool],
+        group_thread: bool = False,
     ) -> None:
         legacy_id = uuid4()
         with team_scope(self.team.id):
@@ -214,6 +222,11 @@ class TestPlatformAlertLifecycle(ClickhouseTestMixin, APIBaseTest):
                 at=self.cutoff - timedelta(minutes=started_minutes_ago),
                 sent_natively=delivered,
             )
+            if group_thread:
+                PlatformAlertThread.objects.for_team(self.team.id).filter(configuration=self.configuration).update(
+                    episode_started_at=datetime(1970, 1, 1, tzinfo=UTC),
+                    expires_at=self.cutoff + timedelta(days=30),
+                )
 
         taken = take_ownership(
             PlatformOwnershipHandover(

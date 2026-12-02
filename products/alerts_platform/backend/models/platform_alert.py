@@ -237,9 +237,8 @@ class PlatformAlertThread(TeamScopedRootMixin, UUIDModel):
     """One provider conversation, and what has already been said in it.
 
     A resolve replies under the message that fired, which needs the handle from that first send.
-    One row is one conversation: the configuration, the group, the provider and the channel it
-    posts to, plus the firing it belongs to. Without the firing a thread would span every
-    incident an alert ever had; without the group two groups would share one.
+    A row identifies the configuration, group, provider, channel and firing episode. A source may
+    reserve a synthetic episode for one group and rotate the provider root after inactivity.
 
     It also carries what makes a redelivery safe. A send that a crash left unrecorded repeats
     on retry, because no provider offers an idempotency key, so the row holds who has already
@@ -263,9 +262,11 @@ class PlatformAlertThread(TeamScopedRootMixin, UUIDModel):
     # provider that cannot edit a message it posted.
     root_message = models.JSONField(null=True, blank=True)
 
-    # Evaluations already delivered into this conversation, newest last. Capped, because a
-    # thread lives as long as its firing and the list only has to outlive a retry.
+    root_evaluation_key = models.CharField(max_length=255, null=True, blank=True)
     delivered_evaluation_keys = models.JSONField(default=list)
+
+    # Null for episode threads. Unlike updated_at, claims, failed sends and edits do not renew it.
+    expires_at = models.DateTimeField(null=True, blank=True)
 
     # A send in flight. Held for `PENDING_CLAIM_TTL` so a retry that starts while the first
     # attempt is still mid-post waits rather than posting a second copy.
@@ -277,6 +278,13 @@ class PlatformAlertThread(TeamScopedRootMixin, UUIDModel):
 
     class Meta:
         db_table = "alerts_platformalertthread"
+        indexes = [
+            models.Index(
+                fields=["expires_at", "id"],
+                name="platform_alert_thread_exp_idx",
+                condition=models.Q(expires_at__isnull=False),
+            ),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=["configuration", "grouping_key", "provider", "channel_target", "episode_started_at"],

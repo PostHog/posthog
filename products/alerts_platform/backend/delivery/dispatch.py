@@ -40,7 +40,9 @@ from products.alerts_platform.backend.facade.contracts import (
     LateImageResult,
     MessageImage,
     MessageLink,
+    SourceKind,
 )
+from products.alerts_platform.backend.logic import source_configs
 from products.alerts_platform.backend.logic.platform_reads import alert_snapshot
 from products.alerts_platform.backend.temporal.metrics import (
     DeliveryOutcomeLabel,
@@ -138,6 +140,7 @@ def deliver(
             provider=transport.provider,
             channel_target=channel_target,
             transition=transition,
+            source=announcement.source,
         )
         try:
             claim = thread_store.claim(key, evaluation_key)
@@ -191,7 +194,7 @@ def deliver(
             )
             if claim.handle is not None:
                 _edit_root(transport=transport, team_id=team_id, target=target, root=claim.handle, key=key)
-            thread_store.delivered(claim, None)
+            thread_store.delivered(claim, None, confirmed=False)
             continue
         except Exception:
             thread_store.release(claim)
@@ -311,6 +314,7 @@ def add_late_image(
     target: AlertDestinationData,
     transitions: tuple[AnnouncedTransition, ...],
     image: MessageImage,
+    source: SourceKind,
 ) -> LateImageResult:
     """Puts an image that was not ready when these transitions went out into the messages they opened.
 
@@ -328,13 +332,18 @@ def add_late_image(
             provider=transport.provider,
             channel_target=channel_target,
             transition=transition,
+            source=source,
         )
         opening = thread_store.opening(key, evaluation_key)
         if opening == Opening.REPLY:
             continue
         try:
             claim = (
-                thread_store.claim(key, f"{LATE_IMAGE_KEY_PREFIX}{evaluation_key}") if opening == Opening.ROOT else None
+                thread_store.claim_root_edit(
+                    key, f"{LATE_IMAGE_KEY_PREFIX}{evaluation_key}", root_evaluation_key=evaluation_key
+                )
+                if opening == Opening.ROOT
+                else None
             )
         except ThreadBusy:
             claim = None
@@ -368,19 +377,26 @@ def _thread_key(
     provider: str,
     channel_target: str,
     transition: AnnouncedTransition,
+    source: SourceKind,
 ) -> ThreadKey:
     """Which conversation this message belongs to.
 
-    A message about no known firing, which is a failed or a turned-off check or the resolve of a
-    firing that began before the platform recorded starts, continues no conversation. Keying one
-    on the absent firing would thread every such message for a configuration into the first one,
-    which is the defect the episode prevents. So it is keyed on its own transition: it starts a
-    conversation nothing else joins, and a retried delivery still finds its claim and sends nothing.
+    A source that opts into `thread_per_group` keeps one conversation for the group across firings.
+    An incident provider never does, because its incident key names one firing.
+    Otherwise a message about no known firing uses its own transition time, so unrelated
+    failures and disabled checks cannot join the same conversation.
     """
+    spec = source_configs.spec(source)
+    per_group = (
+        spec is not None
+        and spec.thread_per_group
+        and (transition.episode_started_at is not None or bool(transition.grouping_key))
+        and provider not in _IDEMPOTENT_PROVIDERS
+    )
     return ThreadKey(
         configuration_id=configuration_id,
         grouping_key=transition.grouping_key,
         provider=provider,
         channel_target=channel_target,
-        episode_started_at=transition.episode_started_at or transition.occurred_at,
+        episode_started_at=None if per_group else transition.episode_started_at or transition.occurred_at,
     )

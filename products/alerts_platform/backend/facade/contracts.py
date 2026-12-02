@@ -1589,6 +1589,8 @@ class SourceConfigSpec:
     kept_source_config_keys: frozenset[str] = frozenset()
     # What an alert watches, by team and `source_config`, for its activity log entries.
     activity_source: ActivitySourceLookup | None = None
+    # Conversation identity can outlive an episode; incident delivery paths remain episode-specific.
+    thread_per_group: bool = False
     # Decides alone which alerts a read through the platform API returns: the kind's read gate does not
     # run, so the hook must check object access and token scopes itself. None when the kind's read gate
     # is enough.
