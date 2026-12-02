@@ -1320,13 +1320,20 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
             return prop_type.field_type, str(prop_type.chain[0])
         return None
 
-    def _single_key_property(self, expr: ast.Expr) -> tuple[ast.FieldType, str] | None:
-        """`_property_operand` for a property with its own backing column; virtual feature-flag properties have none."""
+    def _single_key_property(
+        self, expr: ast.Expr, *, virtual_feature_flags: bool = False
+    ) -> tuple[ast.FieldType, str] | None:
+        """`_property_operand` for a property with its own backing column; virtual feature-flag properties have none.
+
+        `virtual_feature_flags` keeps those properties, for a caller that reads the flag from the `$feature_flags` map.
+        """
         single = self._property_operand(expr)
-        if single is not None and not self._is_virtual_feature_flag_property(*single):
+        if single is not None and (virtual_feature_flags or not self._is_virtual_feature_flag_property(*single)):
             return single
         if isinstance(expr, ast.Call) and expr.name.lower() == "tobool" and len(expr.args) == 1:
-            return self._single_key_property_from_boolean_conversion(expr.args[0])
+            return self._single_key_property_from_boolean_conversion(
+                expr.args[0], virtual_feature_flags=virtual_feature_flags
+            )
         return None
 
     def _is_virtual_feature_flag_property(self, field_type: ast.FieldType, property_name: str) -> bool:
@@ -1336,16 +1343,20 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
             and _is_events_properties(field_type, self.context)
         )
 
-    def _single_key_property_from_boolean_conversion(self, expr: ast.Expr) -> tuple[ast.FieldType, str] | None:
+    def _single_key_property_from_boolean_conversion(
+        self, expr: ast.Expr, *, virtual_feature_flags: bool
+    ) -> tuple[ast.FieldType, str] | None:
         expr = expr.expr if isinstance(expr, ast.Alias) else expr
         if not isinstance(expr, ast.Call) or len(expr.args) == 0:
-            return self._single_key_property(expr)
+            return self._single_key_property(expr, virtual_feature_flags=virtual_feature_flags)
 
         normalized_name = expr.name.lower()
         if normalized_name == "transform":
-            return self._single_key_property_from_boolean_conversion(expr.args[0])
+            return self._single_key_property_from_boolean_conversion(
+                expr.args[0], virtual_feature_flags=virtual_feature_flags
+            )
         if normalized_name == "tostring" and len(expr.args) == 1:
-            return self._single_key_property(expr.args[0])
+            return self._single_key_property(expr.args[0], virtual_feature_flags=virtual_feature_flags)
         return None
 
     # --- value substitution ---
@@ -1992,26 +2003,27 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
     def _typed_native_null_test_in_property_group(self, operand: ast.Expr, *, present: bool) -> ast.Expr | None:
         """The NULL test of the native property inside the type cast `operand`, as a test of its stored path.
 
-        None unless the legacy table keeps the key in a property group. Under OPTIMIZED the legacy table answers the
-        NULL test of such a property with `has(map, key)`. That test is true for a stored value that the cast cannot
+        None unless the legacy table reads the property from a property group. Under OPTIMIZED the legacy table answers
+        the NULL test of such a property with `has(map, key)`. That test is true for a stored value that the cast cannot
         convert, such as text in a Numeric property or a variant name in a Boolean flag property. The native table has
-        no property-group maps, so it tests the stored path to return the same rows under the same mode.
+        no property-group maps, so it tests the stored path to return the same rows under the same modifiers.
         """
         if self.context.modifiers.propertyGroupsMode != PropertyGroupsMode.OPTIMIZED:
             return None
         if self._lowered_property_operand(operand) is not None:
             # A bare property read is text, and its NULL test already tests the stored value.
             return None
-        # `_single_key_property` leaves out a virtual feature-flag property, and the legacy table keeps those keys in a
-        # property group too.
-        single = self._single_key_property(operand) or self._property_operand(operand)
+        single = self._single_key_property(operand, virtual_feature_flags=True)
         if single is None:
             return None
         field_type, key = single
-        field = field_type.resolve_database_field(self.context)
-        if not isinstance(field, DatabaseField):
-            return None
-        if not any(property_groups.get_property_group_definitions("events", field.name, key)):
+        # The legacy table reads a property-group key from its materialized column when it has one, and from the JSON
+        # text when materialization is off. Its NULL test then depends on the conversion, as the native cast does. The
+        # resolver runs as it does for a query on the legacy table, so both tables make the same choice.
+        legacy_source = resolve_materialized_property_source(
+            field_type, key, replace(self.context, use_new_events_schema=False)
+        )
+        if legacy_source is None or legacy_source.kind != "property_group":
             return None
         if self._is_virtual_feature_flag_property(field_type, key):
             flag = _single_feature_flag(field_type, [key], self.context)

@@ -60,6 +60,8 @@ from posthog.hogql.type_system import ComparisonCompatibility
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.events_json import EVENTS_JSON_DATA_TABLE, TEMPORARY_PROPERTIES_JSON_TYPE
+from posthog.clickhouse.kafka_engine import trim_quotes_expr
+from posthog.clickhouse.property_groups import event_property_group_definitions
 from posthog.errors import ExposedCHQueryError
 from posthog.models import Team
 from posthog.models.event.sql import EVENTS_DATA_TABLE, EVENTS_PROPERTIES_JSON_TYPE, PERSON_PROPERTIES_JSON_TYPE
@@ -925,21 +927,79 @@ class TestNewEventsSchemaArraySubcolumnsClickhouse(_NewEventsSchemaArraySubcolum
         )
         assert rows == [(None, 1, 0), (None, 1, 0), ("null", 0, 1), ("Chrome", 0, 1), ("[]", 0, 1), ("{}", 0, 1)]
 
+    def _null_test_rows_by_table(
+        self,
+        operand: str,
+        event_properties: dict[str, dict[str, str | None]],
+        modifiers: dict[str, PropertyGroupsMode | MaterializationMode],
+        legacy_documents: list[str],
+        native_documents: list[str],
+    ) -> dict[str, list[tuple[int, int, int]]]:
+        # The driver formats the query with `%`, so the `%` of a LIKE pattern in a key filter is doubled.
+        group_maps = ", ".join(
+            f"mapSort(mapFilter((key, _) -> {definition.key_filter_expression.replace('%', '%%')}, "
+            f"CAST(JSONExtractKeysAndValues(document, 'String'), 'Map(String, String)'))) "
+            f"AS {definition.get_column_name('properties', group_name)}"
+            for group_name, definition in event_property_group_definitions["properties"].items()
+        )
+        materialized_column = FakeMaterializedColumn(name="mat_materialized_value", is_nullable=False, type="String")
+        materialized_value = trim_quotes_expr("JSONExtractRaw(document, 'materialized_value')")
+        sources = {
+            "legacy": (
+                f"events AS (SELECT 1 AS team_id, document AS properties, {group_maps}, "
+                f"{materialized_value} AS {materialized_column.name} "
+                "FROM (SELECT arrayJoin(%(documents)s) AS document)) ",
+                legacy_documents,
+            ),
+            "native": (
+                "events_json AS (SELECT 1 AS team_id, CAST(document, %(json_type)s) AS properties "
+                "FROM (SELECT arrayJoin(%(documents)s) AS document)) ",
+                [native_stored_document(document) for document in native_documents],
+            ),
+        }
+        rows_by_table = {}
+        for table, (source, stored) in sources.items():
+            context = self._context(use_new_events_schema=table == "native", event_properties=event_properties)
+            context.property_metadata = PropertyMetadata(
+                event_properties=event_properties,
+                materialized_columns=lambda: {"events": {("materialized_value", "properties"): materialized_column}},
+            )
+            context.modifiers.propertyGroupsMode = PropertyGroupsMode.OPTIMIZED
+            context.modifiers.materializationMode = MaterializationMode.LEGACY_NULL_AS_NULL
+            for modifier, value in modifiers.items():
+                setattr(context.modifiers, modifier, value)
+            with patch("posthog.hogql.printer.utils.build_property_swapper"):
+                printed, _ = prepare_and_print_ast(
+                    parse_select(f"SELECT {operand} IS NOT NULL, {operand} IS NULL, isNotNull({operand}) FROM events"),
+                    context,
+                    "clickhouse",
+                )
+            rows_by_table[table] = sync_execute(
+                "WITH " + source + printed,
+                {**context.values, "documents": stored, "json_type": EVENTS_PROPERTIES_JSON_TYPE()},
+            )
+        return rows_by_table
+
     @parameterized.expand(
         [
-            ("numeric", "Numeric", "value", PropertyGroupsMode.OPTIMIZED, [1, 1, 0, 1, 1]),
-            ("boolean", "Boolean", "value", PropertyGroupsMode.OPTIMIZED, [1, 1, 0, 1, 1]),
-            ("datetime", "DateTime", "value", PropertyGroupsMode.OPTIMIZED, [1, 1, 0, 1, 1]),
-            ("key_outside_property_groups", "Numeric", "$screen_height", PropertyGroupsMode.OPTIMIZED, [0, 1, 0, 0, 0]),
-            ("property_groups_disabled", "Numeric", "value", PropertyGroupsMode.DISABLED, [0, 1, 0, 0, 0]),
+            ("numeric", "Numeric", "value", {}, [1, 1, 0, 1, 1]),
+            ("boolean", "Boolean", "value", {}, [1, 1, 0, 1, 1]),
+            ("datetime", "DateTime", "value", {}, [1, 1, 0, 1, 1]),
+            ("key_outside_property_groups", "Numeric", "$screen_height", {}, [0, 1, 0, 0, 0]),
+            ("materialized_column", "Numeric", "materialized_value", {}, [0, 1, 0, 0, 0]),
             (
-                "feature_flag",
-                "Boolean",
-                "$feature/checkout",
-                PropertyGroupsMode.OPTIMIZED,
-                [1, 1, 0],
-                ['{"$feature/checkout":"variant"}', '{"$feature/checkout":true}', "{}"],
-                ['{"$feature_flags":{"checkout":"variant"}}', '{"$feature_flags":{"checkout":"true"}}', "{}"],
+                "property_groups_disabled",
+                "Numeric",
+                "value",
+                {"propertyGroupsMode": PropertyGroupsMode.DISABLED},
+                [0, 1, 0, 0, 0],
+            ),
+            (
+                "materialization_disabled",
+                "Numeric",
+                "value",
+                {"materializationMode": MaterializationMode.DISABLED},
+                [0, 1, 0, 0, 0],
             ),
         ]
     )
@@ -948,54 +1008,35 @@ class TestNewEventsSchemaArraySubcolumnsClickhouse(_NewEventsSchemaArraySubcolum
         _name: str,
         property_type: str,
         key: str,
-        mode: PropertyGroupsMode,
+        modifiers: dict[str, PropertyGroupsMode | MaterializationMode],
         expected_is_set: list[int],
-        legacy_documents: list[str] | None = None,
-        native_documents: list[str] | None = None,
     ) -> None:
-        if legacy_documents is None:
-            stored_values: list[dict[str, object]] = [{key: "text"}, {key: 5}, {}, {key: {}}, {key: [5]}]
-            legacy_documents = [json.dumps(document) for document in stored_values]
-        sources = {
-            "legacy": (
-                "events AS (SELECT 1 AS team_id, document AS properties, "
-                "CAST(JSONExtractKeysAndValues(document, 'String'), 'Map(String, String)') AS properties_group_custom, "
-                "properties_group_custom AS properties_group_feature_flags "
-                "FROM (SELECT arrayJoin(%(documents)s) AS document)) ",
-                legacy_documents,
-            ),
-            "native": (
-                "events_json AS (SELECT 1 AS team_id, CAST(document, %(json_type)s) AS properties "
-                "FROM (SELECT arrayJoin(%(documents)s) AS document)) ",
-                [native_stored_document(document) for document in native_documents or legacy_documents],
-            ),
-        }
-        rows_by_table = {}
-        for table, (source, stored) in sources.items():
-            context = self._context(
-                use_new_events_schema=table == "native", event_properties={key: {"type": property_type}}
-            )
-            context.modifiers.propertyGroupsMode = mode
-            context.modifiers.materializationMode = (
-                MaterializationMode.DISABLED
-                if mode == PropertyGroupsMode.DISABLED
-                else MaterializationMode.LEGACY_NULL_AS_NULL
-            )
-            with patch("posthog.hogql.printer.utils.build_property_swapper"):
-                printed, _ = prepare_and_print_ast(
-                    parse_select(
-                        f"SELECT properties.`{key}` IS NOT NULL, properties.`{key}` IS NULL, "
-                        f"isNotNull(properties.`{key}`) FROM events"
-                    ),
-                    context,
-                    "clickhouse",
-                )
-            rows_by_table[table] = sync_execute(
-                "WITH " + source + printed,
-                {**context.values, "documents": stored, "json_type": EVENTS_PROPERTIES_JSON_TYPE()},
-            )
+        stored_values: list[dict[str, object]] = [{key: "text"}, {key: 5}, {}, {key: {}}, {key: [5]}]
+        documents = [json.dumps(document) for document in stored_values]
+
+        rows_by_table = self._null_test_rows_by_table(
+            f"properties.`{key}`", {key: {"type": property_type}}, modifiers, documents, documents
+        )
 
         expected = [(is_set, 1 - is_set, is_set) for is_set in expected_is_set]
+        assert rows_by_table == {"legacy": expected, "native": expected}
+
+    @parameterized.expand(
+        [
+            ("boolean_flag", "Boolean", "properties.`$feature/checkout`"),
+            ("explicit_boolean_cast", "String", "toBool(toString(properties.`$feature/checkout`))"),
+        ]
+    )
+    def test_feature_flag_null_test_matches_legacy_table(self, _name: str, property_type: str, operand: str) -> None:
+        rows_by_table = self._null_test_rows_by_table(
+            operand,
+            {"$feature/checkout": {"type": property_type}},
+            {},
+            ['{"$feature/checkout":"variant"}', '{"$feature/checkout":true}', "{}"],
+            ['{"$feature_flags":{"checkout":"variant"}}', '{"$feature_flags":{"checkout":"true"}}', "{}"],
+        )
+
+        expected = [(1, 0, 1), (1, 0, 1), (0, 1, 0)]
         assert rows_by_table == {"legacy": expected, "native": expected}
 
     @parameterized.expand(
