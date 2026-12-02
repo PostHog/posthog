@@ -228,7 +228,8 @@ impl PkSet {
     /// Record from now on which keys [`Self::contains_rows`] matches (see
     /// [`Self::matched_keys`]). A later insert turns the tracking off.
     pub fn track_matches(&mut self) {
-        let words = self.key_hashes.len().div_ceil(64);
+        // One bit per key ordinal; `key_hashes` is empty for a set built without hashes.
+        let words = self.keys.len().div_ceil(64);
         self.matched = Some((0..words).map(|_| AtomicU64::new(0)).collect());
     }
 
@@ -542,5 +543,36 @@ mod tests {
         assert!(hashed.sorted_key_hashes().is_some());
         // An empty list would read as "no source key", so a hashless set gives none.
         assert!(exact.sorted_key_hashes().is_none());
+    }
+
+    #[test]
+    fn match_tracking_works_on_a_set_built_without_hashes() {
+        let s = schema();
+        let pks = ["id".to_string(), "tenant".to_string()];
+        let ids: Vec<String> = (0..130).map(|i| format!("k{i}")).collect();
+        let src = batch(
+            ids.iter().map(|k| Some(k.as_str())).collect(),
+            vec![Some(1); ids.len()],
+        );
+        let mut set = PkSet::with_hashes(&s, &pks, false).unwrap();
+        set.insert_columns(&cols(&src, &["id", "tenant"]), src.num_rows())
+            .unwrap();
+        set.track_matches();
+        // Keys on both sides of the 64-key word boundaries, and the last key.
+        let probe = batch(
+            vec![
+                Some("k0"),
+                Some("k63"),
+                Some("k64"),
+                Some("k129"),
+                Some("nope"),
+            ],
+            vec![Some(1); 5],
+        );
+        assert_eq!(
+            set.contains_rows(&probe).unwrap(),
+            vec![true, true, true, true, false]
+        );
+        assert_eq!(set.matched_keys(), 4);
     }
 }
