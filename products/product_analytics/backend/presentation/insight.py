@@ -526,7 +526,16 @@ class InsightBasicSerializer(
         """Get the last viewed timestamp for this insight by any user in the team."""
         return getattr(instance, "last_viewed_at", None)
 
+    def _hidden_representation(self, instance: Insight) -> dict[str, Any] | None:
+        # A background render has no request user, so its caller says which insights its owner cannot view.
+        is_hidden = self.context.get("is_insight_hidden")
+        if is_hidden is None or not is_hidden(instance):
+            return None
+        return {"id": instance.id, "short_id": instance.short_id, "user_access_level": "none"}
+
     def to_representation(self, instance):
+        if (hidden := self._hidden_representation(instance)) is not None:
+            return hidden
         representation = super().to_representation(instance)
 
         if should_serve_deprecated_dashboards_field(self.context):
@@ -1424,6 +1433,8 @@ class InsightSerializer(InsightBasicSerializer):
         )
 
     def to_representation(self, instance: Insight):
+        if (hidden := self._hidden_representation(instance)) is not None:
+            return hidden
         representation = super().to_representation(instance)
 
         # Check if user has access to this insight when viewed in dashboard context

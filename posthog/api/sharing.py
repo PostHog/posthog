@@ -49,7 +49,7 @@ from posthog.models import SessionRecording, SharePassword, SharingConfiguration
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.resource_transfer.visitors.insight import InsightVisitor
 from posthog.models.user import User
-from posthog.query_creator_access import object_ids_creator_cannot_view
+from posthog.query_creator_access import hidden_from_creator
 from posthog.rate_limit import (
     BurstRateThrottle,
     SharePasswordThrottle,
@@ -1202,28 +1202,18 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
                 # who created and last modified the dashboard and its tiles stay out of the payload
                 dashboard_context = {**context, "hide_extra_details": True}
                 dashboard = resource.dashboard
-                export_creator: User | None = None
+                dashboard_insights = [
+                    tile.insight
+                    for tile in dashboard.tiles.select_related("insight").filter(insight__deleted=False)
+                    if tile.insight is not None
+                ]
                 if is_export_render and isinstance(resource, ExportedAsset):
-                    export_creator = resource.created_by
+                    is_hidden = hidden_from_creator(resource.created_by, resource.team, dashboard_insights)
+                    dashboard_context["is_insight_hidden"] = is_hidden
+                    dashboard_insights = [insight for insight in dashboard_insights if not is_hidden(insight)]
                     dashboard = copy(dashboard)
                     dashboard.filters = resource.get_dashboard_filters()
                 dashboard_data = DashboardSerializer(dashboard, context=dashboard_context).data
-            dashboard_insights = [
-                tile.insight
-                for tile in resource.dashboard.tiles.select_related("insight").filter(insight__deleted=False)
-                if tile.insight is not None
-            ]
-            if is_export_render:
-                hidden_insight_ids = object_ids_creator_cannot_view(export_creator, dashboard_insights)
-                for tile_data in dashboard_data.get("tiles") or []:
-                    tile_insight = tile_data.get("insight")
-                    if tile_insight and tile_insight.get("id") in hidden_insight_ids:
-                        tile_data["insight"] = {
-                            "id": tile_insight["id"],
-                            "short_id": tile_insight.get("short_id"),
-                            "user_access_level": "none",
-                        }
-                dashboard_insights = [insight for insight in dashboard_insights if insight.pk not in hidden_insight_ids]
             # We don't want the dashboard to be accidentally loaded via the shared endpoint
             exported_data.update({"dashboard": dashboard_data})
             exported_data.update({"themes": get_themes_for_team(resource.team)})

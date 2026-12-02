@@ -1728,6 +1728,8 @@ class TestExportCacheKeyFlow(APIBaseTest):
 
         tiles = {tile["insight"]["id"]: tile["insight"] for tile in _exported_data(response)["dashboard"]["tiles"]}
         assert "query" in tiles[self.insight.id]
+        calculated = {arg.pk for call in mock_calculate.call_args_list for arg in call.args if isinstance(arg, Insight)}
+        assert calculated == ({self.insight.pk} if has_creator else {self.insight.pk, private_insight.pk})
         if has_creator:
             assert tiles[private_insight.id] == {
                 "id": private_insight.id,
