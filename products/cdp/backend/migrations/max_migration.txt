@@ -1,1 +1,1 @@
-0010_alert_destination_url_inputs_secret
+0009_disable_signals_report_ready_destinations
