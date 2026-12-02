@@ -188,6 +188,9 @@ rules:
           - '/tools/openapi-codegen/'
       owners: team-devex
       sensitive: true
+    # The UI rules enforce the designing-ui standards, so platform UX decides their exceptions.
+    - match: '/.semgrep/rules/devex/ui-*'
+      owners: [platform-ux, team-devex]
     - match: '/hoglint.ledger'
       owners: team-devex
     - match: '/posthog/management/commands/find_enum_collisions.py'

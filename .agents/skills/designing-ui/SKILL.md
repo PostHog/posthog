@@ -77,6 +77,20 @@ Render the surface before you report on it or call it done.
 - Batch the checks. Fix everything one look shows before you look again.
 - Stop every Storybook or dev server you started for the check once you are done, and confirm its port is free. Remove any temporary launch config you added. Leave a server running only when the user asks to look at it.
 
+## What CI blocks
+
+Three semgrep rules in `.semgrep/rules/devex/` fail a PR that adds a new finding. Findings already on `master` do not fail it.
+
+| Rule id                           | Blocks                                             |
+| --------------------------------- | -------------------------------------------------- |
+| `ui-color-must-use-a-token`       | A raw color in a class name or an inline style     |
+| `ui-click-handler-needs-a-button` | `onClick` on a `<div>` or `<span>`                 |
+| `ui-icon-button-needs-a-name`     | An icon-only button with no tooltip, label or text |
+
+The pre-push preflight runs them too. Everything else in this skill is checked by a critique or a review, not by CI.
+
+When one fails, read [ci-rules.md](references/ci-rules.md): why each rule exists, its fix, its listed exceptions, and when to ask instead of suppressing it.
+
 ## Adding or changing a standard
 
 - A rule lives in the one file its category row names. Never state it in two files; link instead.

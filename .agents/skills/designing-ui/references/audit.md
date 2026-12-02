@@ -17,15 +17,17 @@ An audit reports and edits nothing.
 These searches find candidates, not verdicts.
 Read each hit in context before you report it.
 Run them on the changed lines of a diff, or on the surface's files.
+A row tagged `[lint: <id>]` is a semgrep rule that blocks new findings in CI. Run it with `semgrep --config .semgrep/rules/devex/<id>.yaml <paths>`.
 
 | Look for                                      | Search                                                                        | Rule                                                                           |
 | --------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| Raw colors                                    | `#[0-9a-fA-F]{3,8}\b`, `rgb(`, `hsl(`, `oklch(`                               | design.md §2 "Never"; anti-patterns.md "Hardcoded colors"                      |
+| Raw colors                                    | `[lint: ui-color-must-use-a-token]`                                           | design.md §2 "Never"; anti-patterns.md "Hardcoded colors"                      |
 | Arbitrary Tailwind values                     | `-\[[0-9.]+(px\|rem)\]`                                                       | design.md §2 "Never"; anti-patterns.md "Unjustified arbitrary Tailwind values" |
 | Em-dashes or en-dashes in visible strings     | `—`, `–`                                                                      | writing-user-facing-copy "No em-dashes"                                        |
+| An icon-only button with no name              | `[lint: ui-icon-button-needs-a-name]`                                         | content-design.md "Say less"                                                   |
 | Title Case labels                             | read every new string                                                         | writing-user-facing-copy "Voice"                                               |
 | New tooltips, help text and intro lines       | `tooltip=`, `<Tooltip`, `FieldDescription`, `help=`, a `Text` under a heading | content-design.md "Say less"                                                   |
-| Clickable non-buttons                         | `<div[^>]*onClick`, `<span[^>]*onClick`                                       | anti-patterns.md "`onClick` on a `<div>`"                                      |
+| Clickable non-buttons                         | `[lint: ui-click-handler-needs-a-button]`                                     | anti-patterns.md "`onClick` on a `<div>`"                                      |
 | Motion without a reduced-motion variant       | `animate-`, `transition`, `@keyframes`                                        | [motion.md](motion.md)                                                         |
 | A disabled control without a reason           | `disabled=` without `disabledReason`                                          | design.md §3 "Buttons"                                                         |
 | Gradient, glow or blur decoration             | `bg-gradient`, `bg-clip-text`, `backdrop-blur`, `shadow-[`                    | anti-patterns.md "The AI-slop component"                                       |

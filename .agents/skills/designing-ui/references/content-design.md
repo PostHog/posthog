@@ -13,6 +13,7 @@ Each one adds reading and hides the text that matters.
 - Add no explanation by default. A label, a heading and the control itself are usually enough.
 - When something seems to need an explanation, fix the UI first: a clearer label, a unit, a better default, a different grouping.
 - Add a tooltip only to name an icon-only control, or to give a disabled reason through `disabledReason` (design.md §3 "Buttons"). Never use one to explain what a labelled control does.
+  An icon-only button with no name fails CI `[lint: ui-icon-button-needs-a-name]`.
 - After you draft a surface, delete every intro line, help text and tooltip, then add back only what a first-time user cannot work out without it.
 
 ## Where text sits
