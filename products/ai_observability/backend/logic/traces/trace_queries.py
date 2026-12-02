@@ -42,6 +42,7 @@ from .trace_expression_queries import (
     trace_latency,
     trace_person_id,
     trace_session_id,
+    trace_slow,
 )
 
 _HEAVY_COLUMNS = ("input", "output", "output_choices", "input_state", "output_state", "tools")
@@ -88,6 +89,7 @@ class TraceEventRow:
     tools_called: tuple[str, ...]
     is_support: bool
     trace_latency_s: float | None
+    trace_is_slow: bool
     trace_cost_usd: float | None
     trace_distinct_id: str | None
     trace_session_id: str | None
@@ -257,6 +259,7 @@ def _column_name(expr: ast.Expr) -> str:
 
 _TRACE_TOTALS = {
     "trace_latency_s": trace_latency,
+    "trace_is_slow": trace_slow,
     "trace_cost_usd": trace_cost,
     "trace_distinct_id": trace_person_id,
     "trace_session_id": trace_session_id,
@@ -591,6 +594,7 @@ def _trace_event_row(values: Sequence[Any]) -> TraceEventRow:
         tools_called=called_tool_names(raw["event"], raw["tools_called"]),
         is_support=read_flag(raw["is_support"]),
         trace_latency_s=read_number(raw["trace_latency_s"]),
+        trace_is_slow=read_flag(raw["trace_is_slow"]),
         trace_cost_usd=read_number(raw["trace_cost_usd"]),
         trace_distinct_id=str(raw["trace_distinct_id"]) if raw["trace_distinct_id"] else None,
         trace_session_id=read_text(raw["trace_session_id"]),

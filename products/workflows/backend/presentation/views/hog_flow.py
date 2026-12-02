@@ -142,11 +142,8 @@ from products.cohorts.backend.facade.api import get_cohort_ref
 from products.messaging.backend.facade.categories import MessageCategoryMissing, get_category
 from products.messaging.backend.presentation.views.serializers import DesignOperationSerializer
 from products.notifications.backend.facade.api import publish_resource_edited, publish_resources_edited
-from products.replay_vision.backend.facade.api import (
-    ObservationRequestRejected,
-    parse_workflow_scan_setup,
-    workflow_scan_editor_error,
-)
+from products.replay_vision.backend.facade.api import parse_workflow_scan_setup, workflow_scan_editor_error
+from products.replay_vision.backend.facade.contracts import ObservationRequestRejected
 from products.tasks.backend.facade.api import list_workflow_last_runs
 from products.tasks.backend.facade.contracts import WorkflowLastRunDTO
 from products.tasks.backend.facade.model_catalogue import (
@@ -157,8 +154,10 @@ from products.tasks.backend.facade.model_catalogue import (
 )
 from products.tasks.backend.facade.workflow_tasks import (
     WorkflowTaskConnectorsInvalid,
+    WorkflowTaskSandboxEnvironmentInvalid,
     WorkflowTaskSkillsInvalid,
     resolve_connectors,
+    validate_sandbox_environment,
     validate_skill_names,
 )
 from products.workflows.backend.facade.activity import (
@@ -768,6 +767,15 @@ def _validate_push_action(inputs: Any) -> None:
     title = value("title")
     if delivery != "silent" and not (isinstance(title, str) and title.strip()):
         raise serializers.ValidationError({"inputs": {"title": "Add a notification title."}})
+
+
+def _strip_client_compiled_filter_keys(filters: Any) -> None:
+    # A lenient draft keeps its raw filters when they fail validation, and a test invocation forwards them to the
+    # CDP worker, which runs any bytecode it finds. Only server compilation may write these keys, so a filter
+    # without them fails closed in the worker.
+    if isinstance(filters, dict):
+        for key in ("bytecode", "bytecode_error", "bytecode_contract", "transpiled"):
+            filters.pop(key, None)
 
 
 def _strip_replay_vision_code(inputs: Any) -> None:
@@ -2115,9 +2123,16 @@ class HogFlowActionSerializer(serializers.Serializer):
                         }
                     )
 
+        sandbox_environment = (inputs.get("sandbox_environment") or {}).get("value")
+        get_team = self.context.get("get_team")
+        if sandbox_environment and get_team is not None:
+            try:
+                validate_sandbox_environment(get_team().id, str(sandbox_environment))
+            except WorkflowTaskSandboxEnvironmentInvalid as e:
+                raise serializers.ValidationError({"inputs": {"sandbox_environment": str(e)}})
+
         skills = (inputs.get("skills") or {}).get("value")
         if skills:
-            get_team = self.context.get("get_team")
             owner_id = self.context.get("workflow_owner_id")
             if get_team is not None and owner_id is not None:
                 try:
@@ -2392,6 +2407,8 @@ class HogFlowActionSerializer(serializers.Serializer):
                     if not strict:
                         if serializer.is_valid():
                             data["config"]["filters"] = serializer.validated_data
+                        else:
+                            _strip_client_compiled_filter_keys(filters)
                     else:
                         serializer.is_valid(raise_exception=True)
                         # The builder refuses this; the API and MCP paths did not. Stored without a
@@ -2503,6 +2520,8 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if is_draft:
                     if serializer.is_valid():
                         data["config"]["filters"] = serializer.validated_data
+                    else:
+                        _strip_client_compiled_filter_keys(filters)
                 else:
                     serializer.is_valid(raise_exception=True)
                     data["config"]["filters"] = serializer.validated_data
@@ -2718,6 +2737,8 @@ class HogFlowActionSerializer(serializers.Serializer):
         if conditions:
             for condition in conditions:
                 filters = condition.get("filters")
+                # Stripped up front: a lenient draft keeps event filters here without validating them.
+                _strip_client_compiled_filter_keys(filters)
                 if filters is None:
                     # A conditional_branch condition without a 'filters' wrapper (e.g. a bare {properties: [...]})
                     # has nothing to compile, so it silently becomes always-false and the branch never matches.
@@ -2798,6 +2819,8 @@ class HogFlowActionSerializer(serializers.Serializer):
                     if not strict:
                         if serializer.is_valid():
                             event_config["filters"] = serializer.validated_data
+                        else:
+                            _strip_client_compiled_filter_keys(filters)
                     else:
                         serializer.is_valid(raise_exception=True)
                         event_config["filters"] = serializer.validated_data

@@ -5881,6 +5881,7 @@ export class PostHogAPIClient {
     if (params?.ordering) {
       url.searchParams.set("ordering", params.ordering);
     }
+    if (params?.sort) url.searchParams.set("sort", params.sort);
     if (params?.search) url.searchParams.set("search", params.search);
     if (params?.unread !== undefined)
       url.searchParams.set("unread", String(params.unread));

@@ -161,7 +161,13 @@ import { isHogLimitError, isHogVMError } from './utils/hog-error-classification'
 import { convertToHogFunctionFilterGlobal } from './utils/hog-function-filtering'
 import { buildHogFunctionInvocations } from './utils/invocation-utils'
 import { PosthogJwtAudience } from './utils/jwt-utils'
-import { EMAIL_BODY_TAG_LIMIT, countLiquidTags } from './utils/liquid'
+import {
+    EMAIL_BODY_TAG_LIMIT,
+    LiquidCheckBudget,
+    LiquidCheckBudgetExceeded,
+    countLiquidTags,
+    findLiquidTemplateError,
+} from './utils/liquid'
 import { ScopedServiceJwt } from './utils/scoped-service-jwt'
 import { parseWorkflowStepDispatchKey } from './utils/workflow-step-dispatch-key'
 
@@ -406,6 +412,7 @@ export class CdpApi {
     private emailTrackingService: EmailTrackingService
     private sandboxFeedbackService: SandboxFeedbackService
     private fingerprintSigner: EncryptedFields
+    private sealedFingerprintSigner?: EncryptedFields
     private recipientTokensService: RecipientTokensService
     private batchExportHogFunctionService: BatchExportHogFunctionService
     private groupsManager: GroupsManagerService
@@ -422,6 +429,7 @@ export class CdpApi {
     private stepResumeJwt: ScopedServiceJwt
     private transactionalEmailJwt: ScopedServiceJwt
     private manageTransactionalEmailJwt: ScopedServiceJwt
+    private liquidValidateJwt: ScopedServiceJwt
     private transactionalEmailBatchCapacity: BatchCapacity
     private attachmentUploads: AttachmentUploads
     private callerEmailFieldsTeams: ValueMatcher<number>
@@ -473,6 +481,9 @@ export class CdpApi {
         this.fingerprintSigner = new EncryptedFields(
             [config.CDP_SEALED_STATE_KEYS, config.ENCRYPTION_SALT_KEYS].filter(Boolean).join(',')
         )
+        this.sealedFingerprintSigner = config.CDP_SEALED_STATE_KEYS
+            ? new EncryptedFields(config.CDP_SEALED_STATE_KEYS)
+            : undefined
         this.emailTrackingService = services.emailTrackingService
         this.sandboxFeedbackService = new SandboxFeedbackService(
             config,
@@ -524,6 +535,10 @@ export class CdpApi {
         this.manageTransactionalEmailJwt = new ScopedServiceJwt(
             PosthogJwtAudience.WORKFLOWS_MANAGE_TRANSACTIONAL_EMAIL,
             config.WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET || ''
+        )
+        this.liquidValidateJwt = new ScopedServiceJwt(
+            PosthogJwtAudience.CDP_LIQUID_VALIDATE,
+            config.CDP_LIQUID_VALIDATE_JWT_SECRET || ''
         )
         this.transactionalEmailBatchCapacity = new BatchCapacity(config.CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS)
         this.attachmentUploads = new AttachmentUploads(services.attachmentStore, deps.emailAttachmentsValkey ?? null, {
@@ -661,6 +676,7 @@ export class CdpApi {
         router.patch('/api/projects/:team_id/hog_functions/:id/status', asyncHandler(this.patchFunctionStatus()))
         router.get('/api/hog_functions/states', asyncHandler(this.getFunctionStates()))
         router.get('/api/hog_function_templates', this.getHogFunctionTemplates)
+        router.post('/api/projects/:team_id/liquid/validate', this.postLiquidValidate)
         router.post('/api/messaging/generate_preferences_token', asyncHandler(this.generatePreferencesToken()))
         router.get('/api/messaging/validate_preferences_token/:token', asyncHandler(this.validatePreferencesToken()))
         router.post(
@@ -699,6 +715,44 @@ export class CdpApi {
 
     private getHogFunctionTemplates = (req: ModifiedRequest, res: express.Response): void => {
         res.json(HOG_FUNCTION_TEMPLATES)
+    }
+
+    private postLiquidValidate = (req: ModifiedRequest, res: express.Response): void => {
+        if (!this.liquidValidateJwt.enabled) {
+            res.status(503).json({
+                error: 'Liquid validation auth not configured (CDP_LIQUID_VALIDATE_JWT_SECRET unset)',
+            })
+            return
+        }
+        if (!this.verifyScopedWorkflowJwt(this.liquidValidateJwt, req, res, 'liquid validation')) {
+            return
+        }
+        const values: unknown = req.body?.values
+        if (!values || typeof values !== 'object' || Array.isArray(values)) {
+            res.status(400).json({ error: 'values must be an object' })
+            return
+        }
+        const errors: Record<string, string> = Object.create(null)
+        const budget = new LiquidCheckBudget()
+        try {
+            const entries = values as Record<string, unknown>
+            for (const key in entries) {
+                if (!Object.hasOwn(entries, key)) {
+                    continue
+                }
+                const error = findLiquidTemplateError(entries[key], budget)
+                if (error) {
+                    errors[key] = error
+                }
+            }
+        } catch (error) {
+            if (!(error instanceof LiquidCheckBudgetExceeded)) {
+                throw error
+            }
+            res.status(413).json({ error: error.message })
+            return
+        }
+        res.json({ errors })
     }
 
     private getFunctionStatus =
@@ -1910,6 +1964,7 @@ export class CdpApi {
             refusalDeadline: this.refusalDeadline,
             siteUrl: this.config.SITE_URL ?? 'http://localhost:8000',
             encryptedFields: this.fingerprintSigner,
+            sealedFingerprintSigner: this.sealedFingerprintSigner,
             runIntake: new RunIntake({
                 hogflowQueue: this.hogflowQueue,
                 producer: new IntakeProducer(

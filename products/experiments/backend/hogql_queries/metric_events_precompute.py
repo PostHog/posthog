@@ -9,7 +9,6 @@ decides when they apply and runs the builds.
 from datetime import UTC, datetime, timedelta
 from typing import Optional
 
-import posthoganalytics
 from rest_framework.exceptions import ValidationError
 
 from posthog.schema import (
@@ -49,6 +48,7 @@ from products.experiments.backend.hogql_queries.experiment_query_builder import 
 from products.experiments.backend.hogql_queries.precompute_policy import (
     METRIC_EVENTS_MAX_WINDOW_EXTENSION_SECONDS,
     experiment_precompute_ttl_schedule,
+    project_flag_enabled,
 )
 from products.experiments.backend.models.experiment import Experiment
 
@@ -248,16 +248,4 @@ class MetricEventsPrecompute:
         return self._team_flag_enabled(EXPERIMENTS_CUPED_METRIC_EVENTS_PREAGGREGATION_FEATURE_FLAG_KEY)
 
     def _team_flag_enabled(self, flag_key: str) -> bool:
-        return bool(
-            posthoganalytics.feature_enabled(
-                flag_key,
-                str(self.team.uuid),
-                groups={"organization": str(self.team.organization_id), "project": str(self.team.id)},
-                group_properties={
-                    "organization": {"id": str(self.team.organization_id)},
-                    "project": {"id": str(self.team.id), "uuid": str(self.team.uuid)},
-                },
-                only_evaluate_locally=True,
-                send_feature_flag_events=False,
-            )
-        )
+        return project_flag_enabled(self.team, flag_key)
