@@ -7,7 +7,7 @@ from django.db import models
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -18,12 +18,11 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.permissions import TeamMemberStrictManagementPermission, get_authenticator_scopes
-from posthog.rate_limit import EmailSenderCreateThrottle
 from posthog.scopes.checks import scopes_not_covered
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
-from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.messaging.backend.facade.provider_imports import (
     CONTACT_STEPS,
     DOMAIN_SETUP_STEP,
@@ -231,6 +230,9 @@ class DomainSetupCheckSerializer(serializers.Serializer):
     unverified_limit = serializers.IntegerField(
         help_text="How many domains an organization can have waiting for verification at a time."
     )
+    checked_all = serializers.BooleanField(
+        help_text="False when the check ran out of time before it read every domain from the provider, so the lists may be missing some. The import still checks each one."
+    )
 
 
 class ProviderUnavailable(APIException):
@@ -337,12 +339,10 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 raise PermissionDenied(
                     "You need permission to add integrations in this project to add sending domains."
                 )
-            if not self.user_access_control.check_access_level_for_resource("integration", "editor"):
+            if not authorization.check(
+                resource=Resource(type=ResourceType.INTEGRATION, project_id=self.team.id), action=Action.EDIT
+            ):
                 raise PermissionDenied("You need edit access to integrations to add sending domains.")
-            # Shares the add-domain budget, since each new domain creates an identity at the email provider.
-            throttle = EmailSenderCreateThrottle()
-            if not throttle.allow_request(request, self):
-                raise Throttled(wait=throttle.wait())
         provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
         if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")

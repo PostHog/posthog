@@ -26,6 +26,7 @@ from prometheus_client import REGISTRY
 
 from posthog.integrations import IntegrationManager, IntegrationRecord
 from posthog.models.organization import OrganizationMembership
+from posthog.rate_limit import EmailSenderCreateThrottle
 
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
@@ -153,6 +154,9 @@ class TestResendImport(BaseTest):
         )
         self._patch(f"{client}.requests.get", self.resend.get)
         self._patch(f"{client}.REQUESTS_PER_SECOND", 100000)
+        # The organization outlives each test and the throttle's cache isn't rolled back, so other tests' senders count.
+        throttle = EmailSenderCreateThrottle()
+        throttle.cache.delete(throttle.organization_key(str(self.organization.id)))
 
     def _patch(self, target: str, *replacement: Any) -> Any:
         patcher = patch(target, *replacement)
@@ -713,6 +717,46 @@ class TestResendImport(BaseTest):
             runs.run_step(self.team.id, run.id, "domain_setup", attempt=1)
 
         assert IntegrationManager.email.credentials.list(self.team.id) == []
+
+    def test_domain_check_stops_reading_once_its_time_runs_out(self) -> None:
+        self.resend.page_size = 1
+        run_out: list[Callable[[], None]] = []
+
+        class FakeTimer:
+            def __init__(self, _seconds: float, stop: Callable[[], None]) -> None:
+                run_out.append(stop)
+
+            def start(self) -> None:
+                pass
+
+            def cancel(self) -> None:
+                pass
+
+        def get_then_run_out(url: str, params: dict | None = None, **kwargs: Any) -> MagicMock:
+            response = self.resend.get(url, params, **kwargs)
+            run_out[0]()
+            return response
+
+        self._patch("products.messaging.backend.provider_imports.resend.threading.Timer", FakeTimer)
+        self._patch("products.messaging.backend.services.resend_client.requests.get", get_then_run_out)
+
+        check = check_domain_setup(self.team.id, str(self.organization.id), "resend", API_KEY)
+
+        assert (check.checked_all, list(check.fits), list(check.wont_fit)) == (False, ["example.com"], [])
+
+    def test_domain_setup_shares_the_hourly_limit_on_new_senders(self) -> None:
+        self._make_project_admin()
+        self._patch("products.workflows.backend.facade.api.create_ses_email_domain")
+        throttle = EmailSenderCreateThrottle()
+        for _ in range(cast(int, throttle.num_requests) - 1):
+            assert throttle.allow_for_organization(str(self.organization.id))
+
+        run = self._run(["domain_setup"])
+
+        assert run.progress["domain_setup"]["counts"] == {"created": 1, "rate_limited": 1, "not_verified": 1}
+        assert [sender.config["domain"] for sender in IntegrationManager.email.credentials.list(self.team.id)] == [
+            "example.com"
+        ]
 
     def test_an_ses_error_on_one_domain_keeps_the_others_it_added(self) -> None:
         self._make_project_admin()

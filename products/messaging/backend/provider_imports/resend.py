@@ -6,6 +6,7 @@ email; the other contact steps read only who opted out.
 """
 
 import re
+import threading
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -36,6 +37,7 @@ from posthog.models.integration.email import (
     lock_sender_domain,
     organization_email_domains,
 )
+from posthog.rate_limit import EmailSenderCreateThrottle
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
@@ -96,6 +98,7 @@ from products.messaging.backend.services.message_templates import create_templat
 from products.messaging.backend.services.resend_client import (
     ResendAPIError,
     ResendClient,
+    ResendClientStopped,
     ResendKeyCannotRead,
     ResendKeyRejected,
     ResendPage,
@@ -115,6 +118,9 @@ logger = structlog.get_logger(__name__)
 
 # The key check runs on the request path, so it gets a short timeout and doesn't wait out a rate limit or retry.
 CREDENTIAL_CHECK_TIMEOUT_SECONDS = 10
+# Resend can ask for a wait between pages, so the domain check stops reading once this much time has passed.
+DOMAIN_CHECK_BUDGET_SECONDS = 15
+EMAIL_SENDERS_PER_HOUR = EmailSenderCreateThrottle().num_requests
 MISSING_KEY_MESSAGE = "Enter your Resend API key. PostHog doesn't keep it between imports."
 EXPIRED_KEY_MESSAGE = "PostHog deleted the Resend API key when this import ended. Start a new import."
 INVALID_KEY_MESSAGE = (
@@ -229,6 +235,7 @@ class ResendImportProvider(ImportProvider):
                 ("pending", "Already in PostHog, waiting for DNS records"),
                 ("not_verified", "Not verified in Resend, left out"),
                 ("over_limit", "Add later, once a domain verifies"),
+                ("rate_limited", "Add later, the hourly limit was reached"),
                 ("failed", "Couldn't be added"),
             ),
             opt_in=True,
@@ -339,17 +346,26 @@ class ResendImportProvider(ImportProvider):
             max_transient_retries=0,
         )
         team_domains = set(_senders_by_domain(team_id))
-        with _translated_errors():
-            names = [
-                name
-                for page in client.pages("/domains")
-                for domain in page.data
-                if (name := str(domain.get("name") or "").strip().lower())
-                and domain.get("status") == "verified"
-                and name not in team_domains
-                and name not in free_email_domains_list
-                and name not in disposable_email_domains_list
-            ]
+        names: list[str] = []
+        checked_all = True
+        deadline = threading.Timer(DOMAIN_CHECK_BUDGET_SECONDS, client.stop)
+        deadline.start()
+        try:
+            with _translated_errors():
+                for page in client.pages("/domains"):
+                    names.extend(
+                        name
+                        for domain in page.data
+                        if (name := str(domain.get("name") or "").strip().lower())
+                        and domain.get("status") == "verified"
+                        and name not in team_domains
+                        and name not in free_email_domains_list
+                        and name not in disposable_email_domains_list
+                    )
+        except ResendClientStopped:
+            checked_all = False
+        finally:
+            deadline.cancel()
         organization_domains = organization_email_domains(organization_id)
         slots_left = organization_domains.unverified_slots_left
         fits: list[str] = []
@@ -367,6 +383,7 @@ class ResendImportProvider(ImportProvider):
             wont_fit=tuple(wont_fit),
             unverified_slots_left=organization_domains.unverified_slots_left,
             unverified_limit=MAX_UNVERIFIED_EMAIL_DOMAINS_PER_ORGANIZATION,
+            checked_all=checked_all,
         )
 
     def run_step(self, step: str, context: ImportContext, checkpoint: StepCheckpoint | None) -> Iterator[ImportPage]:
@@ -1236,6 +1253,20 @@ def _save_domain_setup(context: ImportContext, domains: list[dict[str, Any]]) ->
                     url=_sender_url([]),
                     notes=(
                         "Resend hasn't verified this domain, so it wasn't added. Add it yourself if you send from it.",
+                    ),
+                )
+            )
+            continue
+        if not EmailSenderCreateThrottle().allow_for_organization(str(team.organization_id)):
+            counts["rate_limited"] += 1
+            items.append(
+                ImportItem(
+                    label=name,
+                    status="listed",
+                    url=_sender_url([]),
+                    notes=(
+                        f"PostHog adds up to {EMAIL_SENDERS_PER_HOUR} sending domains an hour for each organization. "
+                        "Import again later to add this one.",
                     ),
                 )
             )

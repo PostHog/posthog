@@ -99,7 +99,7 @@ function DomainSetupCheckBanner({ provider }: { provider: ImportProviderOptionAp
     if (!isDomainSetupSelected || !domainSetupCheck) {
         return null
     }
-    const { fits, wont_fit, unverified_slots_left, unverified_limit } = domainSetupCheck
+    const { fits, wont_fit, unverified_slots_left, unverified_limit, checked_all } = domainSetupCheck
     const total = fits.length + wont_fit.length
     const domainCount = (count: number): string => `${count} sending ${count === 1 ? 'domain' : 'domains'}`
     const room = `Your organization can have ${unverified_limit} domains waiting for verification at a time, and has room for ${unverified_slots_left} more.`
@@ -108,7 +108,13 @@ function DomainSetupCheckBanner({ provider }: { provider: ImportProviderOptionAp
         fits.length > unverified_slots_left ? " Domains another project already has don't need room." : ''
 
     return (
-        <div data-attr={`${provider.key}-import-domain-check`}>
+        <div data-attr={`${provider.key}-import-domain-check`} className="space-y-2">
+            {!checked_all ? (
+                <LemonBanner type="info" className="text-sm">
+                    {provider.label} took too long to list every domain, so the domains below may not be all of them.
+                    The import still checks each one.
+                </LemonBanner>
+            ) : null}
             {wont_fit.length === 0 ? (
                 <LemonBanner type="info" className="text-sm">
                     {total === 0

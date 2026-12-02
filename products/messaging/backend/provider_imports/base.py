@@ -94,6 +94,8 @@ class DomainSetupCheck:
     wont_fit: tuple[str, ...]
     unverified_slots_left: int
     unverified_limit: int
+    # False when the check ran out of time before it read every domain, so `fits` and `wont_fit` may be short.
+    checked_all: bool = True
 
 
 @frozen

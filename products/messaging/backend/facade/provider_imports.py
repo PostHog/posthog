@@ -280,6 +280,7 @@ class DomainSetupCheckResult:
     wont_fit: tuple[str, ...]
     unverified_slots_left: int
     unverified_limit: int
+    checked_all: bool
 
 
 def check_domain_setup(
@@ -301,6 +302,7 @@ def check_domain_setup(
         wont_fit=check.wont_fit,
         unverified_slots_left=check.unverified_slots_left,
         unverified_limit=check.unverified_limit,
+        checked_all=check.checked_all,
     )
 
 

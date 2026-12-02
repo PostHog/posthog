@@ -759,6 +759,8 @@ export interface DomainSetupCheckApi {
     unverified_slots_left: number
     /** How many domains an organization can have waiting for verification at a time. */
     unverified_limit: number
+    /** False when the check ran out of time before it read every domain from the provider, so the lists may be missing some. The import still checks each one. */
+    checked_all: boolean
 }
 
 export interface ImportStepOptionApi {
