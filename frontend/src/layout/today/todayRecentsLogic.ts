@@ -170,7 +170,8 @@ export const todayRecentsLogic = kea<todayRecentsLogicType>([
             (featureFlags: FeatureFlagsSet, recent: TodayRecent | null): TodayRecent | null =>
                 recent &&
                 featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV] &&
-                isTodayPaneEnabled(recentPane(recent), featureFlags)
+                (!!featureFlags[FEATURE_FLAGS.TODAY_CUSTOM_PLACES] ||
+                    isTodayPaneEnabled(recentPane(recent), featureFlags))
                     ? recent
                     : null,
             { resultEqualityCheck: objectsEqual },

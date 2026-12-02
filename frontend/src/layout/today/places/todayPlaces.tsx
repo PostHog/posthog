@@ -41,6 +41,8 @@ import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { splitPath } from '~/layout/panel-layout/ProjectTree/utils'
 import { FileSystemIconType, FileSystemImport } from '~/queries/schema/schema-general'
 
+import type { PlaceApi, PlaceItemApi } from 'products/today/frontend/generated/api.schemas'
+
 import { IconTodayAnalytics } from '../rail-icons/IconTodayAnalytics'
 import { IconTodayAutomate } from '../rail-icons/IconTodayAutomate'
 import { IconTodayChats } from '../rail-icons/IconTodayChats'
@@ -98,6 +100,49 @@ export const TODAY_PLACE_ICONS: Record<string, () => JSX.Element> = {
     headset: () => <IconHeadset />,
 }
 
+export const TODAY_PLACE_ICON_LABELS: Record<string, string> = {
+    home: 'Home',
+    chats: 'Chats',
+    analytics: 'Analytics',
+    people: 'People',
+    release: 'Release',
+    monitor: 'Monitor',
+    automate: 'Automate',
+    data: 'Data',
+    star: 'Star',
+    bolt: 'Bolt',
+    bug: 'Bug',
+    flask: 'Flask',
+    rocket: 'Rocket',
+    heart: 'Heart',
+    target: 'Target',
+    book: 'Book',
+    globe: 'Globe',
+    letter: 'Letter',
+    sparkles: 'Sparkles',
+    folder: 'Folder',
+    bell: 'Bell',
+    code: 'Code',
+    shield: 'Shield',
+    stack: 'Stack',
+    dashboard: 'Dashboard',
+    list: 'List',
+    graph: 'Graph',
+    pulse: 'Pulse',
+    bulb: 'Light bulb',
+    calendar: 'Calendar',
+    cake: 'Cake',
+    megaphone: 'Megaphone',
+    wrench: 'Wrench',
+    testtube: 'Test tube',
+    notebook: 'Notebook',
+    piggy: 'Piggy bank',
+    coffee: 'Coffee',
+    puzzle: 'Puzzle',
+    lock: 'Lock',
+    headset: 'Headset',
+}
+
 export type TodayPlaceIconKey = keyof typeof TODAY_PLACE_ICONS
 
 export function TodayPlaceIcon({ icon }: { icon: string }): JSX.Element {
@@ -126,12 +171,15 @@ export type TodayPlaceItem = TodayPlaceLink | TodayPlaceSection
 
 export type TodayPlaceItemDraft = Omit<TodayPlaceLink, 'id'> | Omit<TodayPlaceSection, 'id'>
 
+export type TodayPlaceLinkTarget = Omit<TodayPlaceLink, 'id' | 'kind' | 'name' | 'icon'>
+
 export interface TodayPlace {
     id: string
     name: string
     icon: string
     builtin?: string
     homeHref?: string
+    link?: TodayPlaceLinkTarget
     items: TodayPlaceItem[]
     showPinned: boolean
     showRecents: boolean
@@ -154,8 +202,18 @@ export function placeItemIcon(item: TodayPlaceLink): JSX.Element {
     if (item.icon) {
         return <TodayPlaceIcon icon={item.icon} />
     }
-    const iconType = item.iconType ?? (item.type ? (todayRecordType(item.type).iconType ?? item.type.split('/')[0]) : undefined)
-    return iconForType(iconType as FileSystemIconType | undefined, item.iconColor)
+    const page = item.iconType || item.type ? undefined : productPageForHref(item.href)
+    const iconType =
+        item.iconType ??
+        (item.type ? (todayRecordType(item.type).iconType ?? item.type.split('/')[0]) : (page?.iconType ?? page?.type))
+    return iconForType(iconType as FileSystemIconType | undefined, item.iconColor ?? page?.iconColor)
+}
+
+export function placeRailIcon(place: TodayPlace): JSX.Element {
+    if (place.link) {
+        return placeItemIcon({ ...place.link, id: place.id, kind: 'link', icon: place.icon || undefined })
+    }
+    return <TodayPlaceIcon icon={place.icon} />
 }
 
 export function placeItemMeta(item: TodayPlaceLink): string | undefined {
@@ -187,7 +245,10 @@ export function productPageForHref(href: string): FileSystemImport | undefined {
         if (pagePath === '/') {
             continue
         }
-        if ((path === pagePath || path.startsWith(`${pagePath}/`)) && pagePath.length > placePath(best?.href ?? '').length) {
+        if (
+            (path === pagePath || path.startsWith(`${pagePath}/`)) &&
+            pagePath.length > placePath(best?.href ?? '').length
+        ) {
             best = page
         }
     }
@@ -214,10 +275,8 @@ export function placeContains(place: TodayPlace, href: string, type?: string): b
 export function placeMatchStrength(place: TodayPlace, href: string): number {
     const path = placePath(href)
     let strength = -1
-    for (const item of place.items) {
-        if (item.kind !== 'link') {
-            continue
-        }
+    const links = place.link ? [place.link] : place.items.filter((item): item is TodayPlaceLink => item.kind === 'link')
+    for (const item of links) {
         const linkPath = placePath(item.href)
         if (linkPath === path) {
             strength = Math.max(strength, linkPath.length + 1000)
@@ -465,4 +524,88 @@ export function placeSeedFor(item: TodayPlaceItemDraft): { name: string; icon: s
         return { name: item.label, icon: 'folder' }
     }
     return { name: item.name || item.label, icon: item.icon ?? 'star' }
+}
+
+function definedOnly<T extends object>(value: T): T {
+    return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined && entry !== null)) as T
+}
+
+function itemFromApi(item: PlaceItemApi): TodayPlaceItem {
+    if (item.kind === 'section') {
+        return { id: item.id, kind: 'section', label: item.label }
+    }
+    return definedOnly({
+        id: item.id,
+        kind: 'link' as const,
+        href: item.href ?? '/',
+        label: item.label,
+        type: item.type ?? undefined,
+        iconType: item.icon_type ?? undefined,
+        iconColor: (item.icon_color ?? undefined) as TodayPlaceLink['iconColor'],
+        name: item.name ?? undefined,
+        icon: item.icon ?? undefined,
+    })
+}
+
+function itemToApi(item: TodayPlaceItem): PlaceItemApi {
+    if (item.kind === 'section') {
+        return { id: item.id, kind: 'section', label: item.label }
+    }
+    return {
+        id: item.id,
+        kind: 'link',
+        label: item.label,
+        href: item.href,
+        type: item.type ?? null,
+        icon_type: item.iconType ?? null,
+        icon_color: item.iconColor ? [...item.iconColor] : null,
+        name: item.name ?? null,
+        icon: item.icon ?? null,
+    }
+}
+
+export function placeFromApi(place: PlaceApi): TodayPlace {
+    return definedOnly({
+        id: place.id,
+        name: place.name,
+        icon: place.icon,
+        builtin: place.builtin ?? undefined,
+        homeHref: place.home_href ?? undefined,
+        link: place.link
+            ? definedOnly({
+                  href: place.link.href,
+                  label: place.link.label,
+                  type: place.link.type ?? undefined,
+                  iconType: place.link.icon_type ?? undefined,
+                  iconColor: (place.link.icon_color ?? undefined) as TodayPlaceLink['iconColor'],
+              })
+            : undefined,
+        items: place.items.map(itemFromApi),
+        showPinned: place.show_pinned,
+        showRecents: place.show_recents,
+        allProducts: place.all_products || undefined,
+    })
+}
+
+export function placeToApi(place: TodayPlace): PlaceApi {
+    return {
+        id: place.id,
+        name: place.name,
+        icon: place.icon,
+        builtin: place.builtin ?? null,
+        home_href: place.homeHref ?? null,
+        link: place.link
+            ? {
+                  href: place.link.href,
+                  label: place.link.label,
+                  type: place.link.type ?? null,
+                  icon_type: place.link.iconType ?? null,
+                  icon_color: place.link.iconColor ? [...place.link.iconColor] : null,
+              }
+            : null,
+        items: place.items.map(itemToApi),
+        show_pinned: place.showPinned,
+        show_recents: place.showRecents,
+        all_products: !!place.allProducts,
+    }
 }

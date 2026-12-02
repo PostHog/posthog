@@ -28,7 +28,6 @@ import { TodayRailCustomizeDemo } from './TodayRailCustomizeDemo'
 import { TODAY_PANES } from './todayRailItems'
 import { todayRecentsLogic } from './todayRecentsLogic'
 import { TODAY_SIDEBAR_CLOSE_THRESHOLD, TodayRailPane, clampSidebarWidth, todayShellLogic } from './todayShellLogic'
-import { TODAY_RAIL_WIDTH } from './todayShellSizes'
 import { TodaySidebarCollapseButton } from './TodaySidebarCollapseButton'
 import { TodaySidebarFooter } from './TodaySidebarFooter'
 import { TodaySidebarPinButton } from './TodaySidebarPinButton'
@@ -94,11 +93,19 @@ const NewSpaceDialog = lazyWithRetry(() =>
 
 /** The left navigation under the Today layout: the rail, then the sidebar for the pane the rail has open. */
 export function TodayShell({ className }: { className?: string }): JSX.Element {
-    const { activePane, mobileLayout, paneHasSidebar, phoneLayout, sidebarVisible, sidebarWidth, phoneHeaderHidden } =
-        useValues(todayShellLogic)
+    const {
+        activePane,
+        mobileLayout,
+        paneHasSidebar,
+        phoneLayout,
+        sidebarVisible,
+        sidebarWidth,
+        phoneHeaderHidden,
+        railWidth,
+    } = useValues(todayShellLogic)
     const { setMobileSidebarOpen, setSidebarOpen, setSidebarWidth, toggleSidebar } = useActions(todayShellLogic)
     const { placesEnabled, legacyPane, activePlace } = useValues(todayPlacesLogic)
-    const placeMode = placesEnabled && !phoneLayout && !legacyPane && !!activePlace
+    const placeMode = placesEnabled && !phoneLayout && !legacyPane && !!activePlace && !activePlace.link
     const shownPane: TodayRailPane = placesEnabled && legacyPane ? legacyPane : activePane
     const paneRef = useRef<HTMLDivElement>(null)
     useTodayPaneTransition((placeMode ? activePlace?.id : shownPane) as TodayRailPane, paneRef, {
@@ -263,7 +270,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
             data-quill
             className={cn('Today TodayShell bg-[var(--chrome)]', className)}
             // eslint-disable-next-line react/forbid-dom-props
-            style={{ '--today-rail-width': `${TODAY_RAIL_WIDTH}px` } as React.CSSProperties}
+            style={{ '--today-rail-width': `${railWidth}px` } as React.CSSProperties}
         >
             <TodayRail />
             {mobileLayout ? (

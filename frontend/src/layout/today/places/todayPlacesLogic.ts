@@ -1,22 +1,33 @@
 import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, reducers, selectors } from 'kea'
 import { router } from 'kea-router'
+import { subscriptions } from 'kea-subscriptions'
 import posthog from 'posthog-js'
 
+import { ApiError } from 'lib/api-error'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { teamLogic } from 'scenes/teamLogic'
+
+import { todayPlacesRetrieve, todayPlacesUpdate } from 'products/today/frontend/generated/api'
+import type { PlacesApi } from 'products/today/frontend/generated/api.schemas'
 
 import { TodayRailPane, railPaneForPath, todayShellLogic } from '../todayShellLogic'
+import { TodayRailDisplay } from '../todayShellSizes'
 import { TODAY_USER_PERSIST_OPTIONS } from '../todayUserPersistOptions'
 import {
     TodayPlace,
     TodayPlaceItem,
     TodayPlaceItemDraft,
+    TodayPlaceLinkTarget,
     defaultPlaces,
     newPlaceId,
     placeContains,
+    placeItemLabel,
+    placeFromApi,
     placeMatchStrength,
     placeSeedFor,
+    placeToApi,
     withId,
 } from './todayPlaces'
 
@@ -30,6 +41,11 @@ export interface TodayPlaceEditTarget {
 export interface todayPlacesLogicValues {
     featureFlags: FeatureFlagsSet
     sidebarVisible: boolean
+    phoneLayout: boolean
+    railDisplay: TodayRailDisplay
+    currentProjectId: number | string
+    linkPlaceActive: boolean
+    placesVersion: number | null
     storedPlaces: TodayPlace[] | null
     places: TodayPlace[]
     activePlaceId: string
@@ -39,6 +55,7 @@ export interface todayPlacesLogicValues {
     editTarget: TodayPlaceEditTarget | null
     editMode: boolean
     collapsed: string[]
+    addMenuOpen: boolean
     isCollapsed: (key: string) => boolean
     dropTargetPlaceId: string | null
 }
@@ -53,6 +70,8 @@ export interface todayPlacesLogicActions {
         draft?: TodayPlaceItemDraft | null,
         index?: number
     ) => { draft: TodayPlaceItemDraft | null; index?: number }
+    createLinkPlace: (draft: TodayPlaceItemDraft, index?: number) => { draft: TodayPlaceItemDraft; index?: number }
+    convertLinkToPlace: (placeId: string) => { placeId: string }
     updatePlace: (placeId: string, patch: Partial<TodayPlace>) => { placeId: string; patch: Partial<TodayPlace> }
     duplicatePlace: (placeId: string) => { placeId: string }
     removePlace: (placeId: string) => { placeId: string }
@@ -67,7 +86,11 @@ export interface todayPlacesLogicActions {
         itemId: string,
         patch: Partial<TodayPlaceItem>
     ) => { placeId: string; itemId: string; patch: Partial<TodayPlaceItem> }
-    removeItem: (placeId: string, itemId: string, silent?: boolean) => { placeId: string; itemId: string; silent?: boolean }
+    removeItem: (
+        placeId: string,
+        itemId: string,
+        silent?: boolean
+    ) => { placeId: string; itemId: string; silent?: boolean }
     moveItem: (
         fromPlaceId: string,
         itemId: string,
@@ -79,8 +102,14 @@ export interface todayPlacesLogicActions {
     setEditTarget: (target: TodayPlaceEditTarget | null) => { target: TodayPlaceEditTarget | null }
     setEditMode: (editMode: boolean) => { editMode: boolean }
     toggleCollapsed: (key: string) => { key: string }
+    setAddMenuOpen: (open: boolean) => { open: boolean }
     setDropTargetPlaceId: (placeId: string | null) => { placeId: string | null }
     syncToPath: (pathname: string) => { pathname: string }
+    setRailDisplay: (display: TodayRailDisplay) => { display: TodayRailDisplay }
+    loadPlaces: () => { value: true }
+    receivePlaces: (response: PlacesApi) => { response: PlacesApi }
+    setPlacesVersion: (version: number) => { version: number }
+    savePlaces: () => { value: true }
 }
 
 export type todayPlacesLogicType = MakeLogicType<todayPlacesLogicValues, todayPlacesLogicActions>
@@ -109,8 +138,15 @@ function insertAt<T>(list: T[], value: T, index?: number): T[] {
 export const todayPlacesLogic = kea<todayPlacesLogicType>([
     path(['layout', 'today', 'places', 'todayPlacesLogic']),
     connect(() => ({
-        values: [featureFlagLogic, ['featureFlags'], todayShellLogic, ['sidebarVisible']],
-        actions: [router, ['locationChanged']],
+        values: [
+            featureFlagLogic,
+            ['featureFlags'],
+            todayShellLogic,
+            ['sidebarVisible', 'phoneLayout', 'railDisplay'],
+            teamLogic,
+            ['currentProjectId'],
+        ],
+        actions: [router, ['locationChanged'], todayShellLogic, ['setRailDisplay']],
     })),
     actions({
         setPlaces: (places: TodayPlace[], undoLabel?: string) => ({ places, undoLabel }),
@@ -119,6 +155,8 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
         openLegacyPane: (pane: TodayLegacyPane) => ({ pane }),
         setLegacyPane: (pane: TodayLegacyPane | null) => ({ pane }),
         createPlace: (draft: TodayPlaceItemDraft | null = null, index?: number) => ({ draft, index }),
+        createLinkPlace: (draft: TodayPlaceItemDraft, index?: number) => ({ draft, index }),
+        convertLinkToPlace: (placeId: string) => ({ placeId }),
         updatePlace: (placeId: string, patch: Partial<TodayPlace>) => ({ placeId, patch }),
         duplicatePlace: (placeId: string) => ({ placeId }),
         removePlace: (placeId: string) => ({ placeId }),
@@ -126,7 +164,13 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
         addItem: (placeId: string, draft: TodayPlaceItemDraft, index?: number) => ({ placeId, draft, index }),
         updateItem: (placeId: string, itemId: string, patch: Partial<TodayPlaceItem>) => ({ placeId, itemId, patch }),
         removeItem: (placeId: string, itemId: string, silent?: boolean) => ({ placeId, itemId, silent }),
-        moveItem: (fromPlaceId: string, itemId: string, toPlaceId: string, index: number | undefined, copy: boolean) => ({
+        moveItem: (
+            fromPlaceId: string,
+            itemId: string,
+            toPlaceId: string,
+            index: number | undefined,
+            copy: boolean
+        ) => ({
             fromPlaceId,
             itemId,
             toPlaceId,
@@ -137,8 +181,13 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
         setEditTarget: (target: TodayPlaceEditTarget | null) => ({ target }),
         setEditMode: (editMode: boolean) => ({ editMode }),
         toggleCollapsed: (key: string) => ({ key }),
+        setAddMenuOpen: (open: boolean) => ({ open }),
         setDropTargetPlaceId: (placeId: string | null) => ({ placeId }),
         syncToPath: (pathname: string) => ({ pathname }),
+        loadPlaces: true,
+        receivePlaces: (response: PlacesApi) => ({ response }),
+        setPlacesVersion: (version: number) => ({ version }),
+        savePlaces: true,
     }),
     reducers({
         storedPlaces: [
@@ -147,6 +196,14 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             {
                 setPlaces: (_, { places }) => places,
                 resetPlaces: () => null,
+                receivePlaces: (state, { response }) => (response.places ? response.places.map(placeFromApi) : state),
+            },
+        ],
+        placesVersion: [
+            null as number | null,
+            {
+                receivePlaces: (_, { response }) => response.version,
+                setPlacesVersion: (_, { version }) => version,
             },
         ],
         activePlaceId: [
@@ -184,6 +241,13 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                     state.includes(key) ? state.filter((other) => other !== key) : [...state, key],
             },
         ],
+        addMenuOpen: [
+            false,
+            {
+                setAddMenuOpen: (_, { open }) => open,
+                setActivePlaceId: () => false,
+            },
+        ],
         dropTargetPlaceId: [
             null as string | null,
             {
@@ -207,9 +271,95 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                 places.find((place) => place.id === activePlaceId) ?? places[0] ?? null,
         ],
         isCollapsed: [(s) => [s.collapsed], (collapsed: string[]) => (key: string) => collapsed.includes(key)],
+        linkPlaceActive: [
+            (s) => [s.placesEnabled, s.phoneLayout, s.legacyPane, s.activePlace],
+            (
+                placesEnabled: boolean,
+                phoneLayout: boolean,
+                legacyPane: TodayLegacyPane | null,
+                activePlace: TodayPlace | null
+            ): boolean => placesEnabled && !phoneLayout && !legacyPane && !!activePlace?.link,
+        ],
     }),
-    listeners(({ actions, values }) => ({
+    subscriptions(({ actions }) => ({
+        placesEnabled: (placesEnabled: boolean) => {
+            if (placesEnabled) {
+                actions.loadPlaces()
+            }
+        },
+        linkPlaceActive: (linkPlaceActive: boolean) => {
+            todayShellLogic.findMounted()?.actions.setPaneSidebarless(linkPlaceActive)
+        },
+    })),
+    listeners(({ actions, values, cache }) => ({
+        loadPlaces: async () => {
+            if (!values.placesEnabled || cache.saving) {
+                return
+            }
+            try {
+                const response = await todayPlacesRetrieve(String(values.currentProjectId))
+                if (response.places) {
+                    actions.receivePlaces(response)
+                    return
+                }
+                const seeded = await todayPlacesUpdate(String(values.currentProjectId), {
+                    places: (response.version === 0 ? values.places : defaultPlaces()).map(placeToApi),
+                    rail_display: values.railDisplay,
+                    base_version: response.version,
+                })
+                actions.receivePlaces(seeded)
+            } catch (error) {
+                if (error instanceof ApiError && error.status === 409) {
+                    actions.loadPlaces()
+                }
+            }
+        },
+        receivePlaces: ({ response }) => {
+            cache.serverDisplay = response.rail_display
+            if (response.rail_display !== values.railDisplay) {
+                actions.setRailDisplay(response.rail_display)
+            }
+        },
+        setRailDisplay: ({ display }) => {
+            if (values.placesVersion !== null && display !== cache.serverDisplay) {
+                actions.savePlaces()
+            }
+        },
+        savePlaces: async (_, breakpoint) => {
+            await breakpoint(250)
+            if (values.placesVersion === null) {
+                return
+            }
+            if (cache.saving) {
+                cache.dirty = true
+                return
+            }
+            cache.saving = true
+            try {
+                do {
+                    cache.dirty = false
+                    const saved = await todayPlacesUpdate(String(values.currentProjectId), {
+                        places: values.places.map(placeToApi),
+                        rail_display: values.railDisplay,
+                        base_version: values.placesVersion ?? 0,
+                    })
+                    cache.serverDisplay = saved.rail_display
+                    actions.setPlacesVersion(saved.version)
+                } while (cache.dirty)
+            } catch (error) {
+                if (error instanceof ApiError && error.status === 409) {
+                    lemonToast.info('Your rail changed somewhere else, so it now shows the latest version')
+                    cache.saving = false
+                    actions.loadPlaces()
+                    return
+                }
+                lemonToast.error("Couldn't save your rail. Check your connection and try again.")
+            } finally {
+                cache.saving = false
+            }
+        },
         setPlaces: ({ undoLabel }, _, __, previousState) => {
+            actions.savePlaces()
             if (!undoLabel) {
                 return
             }
@@ -224,6 +374,12 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                 return
             }
             const shell = todayShellLogic.findMounted()
+            if (place.link) {
+                actions.setActivePlaceId(placeId)
+                posthog.capture('today place opened', { builtin: null, items: 0, link: true })
+                router.actions.push(place.link.href)
+                return
+            }
             if (values.activePlace?.id === placeId && !values.legacyPane && values.sidebarVisible) {
                 shell?.actions.toggleSidebar('rail')
                 return
@@ -259,6 +415,50 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             todayShellLogic.findMounted()?.actions.setSidebarOpen(true)
             actions.setEditTarget({ placeId: place.id })
             posthog.capture('today place created', { from_drop: !!draft })
+        },
+        createLinkPlace: ({ draft, index }) => {
+            if (draft.kind !== 'link') {
+                actions.createPlace(draft, index)
+                return
+            }
+            const existing = values.places.find(
+                (place) => place.link && place.link.href === draft.href && !place.link.type === !draft.type
+            )
+            if (existing) {
+                lemonToast.info(`${existing.name} is already on the rail`)
+                return
+            }
+            const { kind: _, name, icon, ...link } = draft
+            const target: TodayPlaceLinkTarget = link
+            const place: TodayPlace = {
+                id: newPlaceId(),
+                name: name || draft.label,
+                icon: icon ?? '',
+                link: target,
+                items: [],
+                showPinned: false,
+                showRecents: false,
+            }
+            actions.setPlaces(insertAt(values.places, place, index))
+            posthog.capture('today place created', { from_drop: true, link: true })
+        },
+        convertLinkToPlace: ({ placeId }) => {
+            const source = values.places.find((place) => place.id === placeId)
+            if (!source?.link) {
+                return
+            }
+            const { link, ...rest } = source
+            actions.setPlaces(
+                replacePlace(values.places, placeId, () => ({
+                    ...rest,
+                    icon: source.icon || 'star',
+                    items: [withId({ kind: 'link', ...link })],
+                    showPinned: true,
+                    showRecents: true,
+                }))
+            )
+            actions.setActivePlaceId(placeId)
+            todayShellLogic.findMounted()?.actions.setSidebarOpen(true)
         },
         updatePlace: ({ placeId, patch }) => {
             actions.setPlaces(replacePlace(values.places, placeId, (place) => ({ ...place, ...patch })))
@@ -323,7 +523,10 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                 })),
                 index === undefined && values.activePlaceId !== placeId ? `Added to ${place.name}` : undefined
             )
-            posthog.capture('today place item added', { kind: draft.kind, record: draft.kind === 'link' && !!draft.type })
+            posthog.capture('today place item added', {
+                kind: draft.kind,
+                record: draft.kind === 'link' && !!draft.type,
+            })
             if (item.kind === 'section') {
                 actions.setEditTarget({ placeId, itemId: item.id })
             }
@@ -358,7 +561,12 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                 const currentIndex = from.items.indexOf(item)
                 const rest = from.items.filter((candidate) => candidate.id !== itemId)
                 const target = index === undefined ? rest.length : index > currentIndex ? index - 1 : index
-                actions.setPlaces(replacePlace(values.places, fromPlaceId, (place) => ({ ...place, items: insertAt(rest, item, target) })))
+                actions.setPlaces(
+                    replacePlace(values.places, fromPlaceId, (place) => ({
+                        ...place,
+                        items: insertAt(rest, item, target),
+                    }))
+                )
                 return
             }
             const to = values.places.find((place) => place.id === toPlaceId)
@@ -367,7 +575,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             }
             const { id: _, ...draft } = item
             if (hasLink(to, draft as TodayPlaceItemDraft)) {
-                lemonToast.info(`${'label' in item ? item.name || item.label : 'It'} is already in ${to.name}`)
+                lemonToast.info(`${placeItemLabel(item)} is already in ${to.name}`)
                 return
             }
             let next = replacePlace(values.places, toPlaceId, (place) => ({
@@ -383,6 +591,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             actions.setPlaces(next, `${copy ? 'Copied' : 'Moved'} to ${to.name}`)
         },
         resetPlaces: (_, __, ___, previousState) => {
+            actions.savePlaces()
             const previous = todayPlacesLogic.selectors.storedPlaces(previousState)
             actions.setActivePlaceId('home')
             lemonToast.success('Rail reset to defaults', {
@@ -409,7 +618,11 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             let best: { place: TodayPlace; strength: number } | null = null
             for (const place of values.places) {
                 const strength = placeMatchStrength(place, pathname)
-                if (strength >= 0 && (!best || strength > best.strength)) {
+                const wins =
+                    !best ||
+                    strength > best.strength ||
+                    (strength === best.strength && !!place.link && !best.place.link)
+                if (strength >= 0 && wins) {
                     best = { place, strength }
                 }
             }
@@ -418,7 +631,23 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             }
         },
     })),
-    afterMount(({ actions }) => {
+    afterMount(({ actions, values, cache }) => {
         actions.syncToPath(router.values.location.pathname)
+        if (values.placesEnabled) {
+            actions.loadPlaces()
+        }
+        cache.disposables.add(() => {
+            const onFocus = (): void => {
+                if (document.visibilityState === 'visible') {
+                    actions.loadPlaces()
+                }
+            }
+            window.addEventListener('focus', onFocus)
+            document.addEventListener('visibilitychange', onFocus)
+            return () => {
+                window.removeEventListener('focus', onFocus)
+                document.removeEventListener('visibilitychange', onFocus)
+            }
+        }, 'placesRefresh')
     }),
 ])

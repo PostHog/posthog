@@ -10,13 +10,13 @@ import { useWindowSize } from 'lib/hooks/useWindowSize'
 import { lazyWithRetry } from 'lib/utils/retryImport'
 import { projectLogic } from 'scenes/projectLogic'
 
+import { TodayPlaceRail } from './places/TodayPlaceRail'
+import { todayPlacesLogic } from './places/todayPlacesLogic'
 import { TodayAccountMenu } from './TodayAccountMenu'
 import { writeTodayBootLayout } from './todayBootLayout'
 import { TodayMoreMenu } from './TodayMoreMenu'
 import { TodayPreviewCardProvider } from './TodayPreviewCardProvider'
 import type { TodayRailPreview } from './todayPreviewCards'
-import { TodayPlaceRail } from './places/TodayPlaceRail'
-import { todayPlacesLogic } from './places/todayPlacesLogic'
 import { TodayPreviewTrigger } from './TodayPreviewTrigger'
 import { TODAY_PANES } from './todayRailItems'
 import { TODAY_RAIL_FOOT_PANE } from './todayRailLayout'
@@ -29,7 +29,6 @@ import {
 } from './todayRailShort'
 import { TodayRailTile } from './TodayRailTile'
 import { TodayRailPane, railPaneHref, todayShellLogic } from './todayShellLogic'
-import { TODAY_RAIL_WIDTH } from './todayShellSizes'
 import { TodaySpacesLogicMount } from './TodaySpacesLogicMount'
 import { todayTourLogic } from './todayTourLogic'
 import { useTodayRailFlip } from './useTodayRailFlip'
@@ -61,7 +60,7 @@ export function railPanesThatFit(
 }
 
 export function TodayRail(): JSX.Element {
-    const { activePane, dockedSidebarWidth, effectivePhaiView, featureFlags, sidebarVisible } =
+    const { activePane, dockedSidebarWidth, effectivePhaiView, featureFlags, sidebarVisible, railWidth, railIconOnly } =
         useValues(todayShellLogic)
     const { clickRailPane } = useActions(todayShellLogic)
     const { tourActive } = useValues(todayTourLogic)
@@ -114,6 +113,7 @@ export function TodayRail(): JSX.Element {
                         : clickRailPane(pane)
                 }
                 dataAttr={`today-rail-${pane}`}
+                iconOnly={railIconOnly}
                 onPointerEnter={pane === 'spaces' ? () => setChatsPreviewed(true) : undefined}
             />
         )
@@ -138,31 +138,32 @@ export function TodayRail(): JSX.Element {
                 onPointerEnter={() => setPointerInRail(true)}
                 onPointerLeave={() => setPointerInRail(false)}
                 className={cn(
-                    'TodayShell__rail group/rail flex shrink-0 flex-col items-center gap-3 bg-[var(--chrome)] pt-3 pb-3',
+                    'TodayShell__rail group/rail flex shrink-0 flex-col items-center bg-[var(--chrome)] pt-3 pb-3',
+                    railIconOnly ? 'gap-1.5' : 'gap-3',
                     TODAY_RAIL_SHORT_STACK_CLASS,
                     TODAY_RAIL_SHORT_PADDING_CLASS
                 )}
                 // eslint-disable-next-line react/forbid-dom-props
-                style={{ width: TODAY_RAIL_WIDTH }}
+                style={{ width: railWidth }}
             >
                 {/* overflow-hidden clips the first tile's 2px focus ring at the top edge. The matched negative margin
                     and padding make room for the ring and keep the content height that the fit count measures. */}
                 {placesEnabled ? (
                     <TodayPlaceRail />
                 ) : (
-                <div
-                    ref={paneListRef}
-                    className={cn(
-                        'flex min-h-0 w-full flex-1 flex-col items-center gap-3 overflow-hidden -mt-0.5 pt-0.5',
-                        TODAY_RAIL_SHORT_STACK_CLASS
-                    )}
-                >
-                    {visiblePanes.map((pane) => (
-                        <div key={pane} data-flip-key={pane} className="flex w-full justify-center">
-                            {renderTile(pane)}
-                        </div>
-                    ))}
-                </div>
+                    <div
+                        ref={paneListRef}
+                        className={cn(
+                            'flex min-h-0 w-full flex-1 flex-col items-center gap-3 overflow-hidden -mt-0.5 pt-0.5',
+                            TODAY_RAIL_SHORT_STACK_CLASS
+                        )}
+                    >
+                        {visiblePanes.map((pane) => (
+                            <div key={pane} data-flip-key={pane} className="flex w-full justify-center">
+                                {renderTile(pane)}
+                            </div>
+                        ))}
+                    </div>
                 )}
                 {(footPaneShown || placesEnabled) && renderTile(TODAY_RAIL_FOOT_PANE)}
                 {wizardUiEnabled &&

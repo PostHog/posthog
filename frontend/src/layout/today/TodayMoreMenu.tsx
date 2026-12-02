@@ -22,7 +22,7 @@ import { TodayRailPane, todayShellLogic } from './todayShellLogic'
 
 /** The panes that do not fit the rail and the ones the person hid from it, plus the way to arrange the rail. */
 export function TodayMoreMenu({ overflowPanes }: { overflowPanes: TodayRailPane[] }): JSX.Element {
-    const { activePane } = useValues(todayShellLogic)
+    const { activePane, railIconOnly } = useValues(todayShellLogic)
     const { hiddenRailPanes, moreMenuOpen } = useValues(todayRailLayoutLogic)
     const { setCustomizeOpen, setMoreMenuOpen } = useActions(todayRailLayoutLogic)
     const { showChangelogAgain } = useActions(todayDesignChangelogLogic)
@@ -41,6 +41,7 @@ export function TodayMoreMenu({ overflowPanes }: { overflowPanes: TodayRailPane[
                         active={moreMenuOpen || panes.includes(activePane)}
                         // pinned: autocapture `data-attr` kept from when this menu was the help menu.
                         dataAttr="help-menu-button"
+                        iconOnly={railIconOnly}
                     />
                 }
             />
