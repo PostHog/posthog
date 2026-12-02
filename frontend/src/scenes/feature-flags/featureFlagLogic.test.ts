@@ -1483,6 +1483,7 @@ describe('featureFlagLogic', () => {
             await reloadWith(options)
 
             expect(logic.values.featureFlag).toMatchObject({ name: 'Server name', version: 3 })
+            expect(jest.mocked(lemonToast.warning).mock.calls.at(-1)?.[0]).not.toContain('other edits')
             expect(capturesOf('feature flag save conflict reloaded')).toEqual([
                 [
                     'feature flag save conflict reloaded',
@@ -1574,6 +1575,20 @@ describe('featureFlagLogic', () => {
             logic.unmount()
             expect(lemonToast.dismiss).toHaveBeenCalledWith(failureToastId)
             logic.mount()
+        })
+
+        // Scene caching keeps the logic mounted after navigation, so only the route change can close the notice.
+        it('closes the conflict notice when the reader leaves the flag page', async () => {
+            await editOnFlagPage('Edited name')
+            const options = await conflictOnSave()
+            const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true)
+            try {
+                router.actions.push(urls.featureFlags())
+
+                expect(lemonToast.dismiss).toHaveBeenCalledWith(options.toastId)
+            } finally {
+                confirmSpy.mockRestore()
+            }
         })
 
         it('keeps a reload failure notice open with a retry that rebases the edits when it succeeds', async () => {

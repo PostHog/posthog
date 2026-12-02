@@ -4944,6 +4944,12 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 actions.loadFeatureFlagStatus()
             }
         },
+        // The scene cache keeps this logic mounted after the reader leaves the flag, so `beforeUnmount` cannot close these notices.
+        [router.actionTypes.locationChanged]: () => {
+            if (!isOnFeatureFlagPage(props.id)) {
+                dismissSaveConflictNotice(cache)
+            }
+        },
         refreshFeatureFlagAfterAgentChange: () => {
             actions.refreshFeatureFlag({ afterAgentChange: true })
             // The stale banner is a server verdict, so it outlives the change without this.
@@ -5028,7 +5034,9 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             }
             if (rebase?.replacedParts.length) {
                 lemonToast.warning(
-                    'Loaded the latest version and kept your other edits. Settings that also changed there now show the newer values, so make those edits again before you save.',
+                    rebase.keptParts.length
+                        ? 'Loaded the latest version and kept your other edits. Settings that also changed there now show the newer values, so make those edits again before you save.'
+                        : 'Loaded the latest version. The settings you edited also changed there, so they now show the newer values. Make those edits again before you save.',
                     { autoClose: false, toastId: nextSaveConflictToastId(props.id, cache) }
                 )
             } else if (rebase && payload?.afterConflict) {
