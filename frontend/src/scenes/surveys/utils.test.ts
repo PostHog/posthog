@@ -836,6 +836,41 @@ describe('survey utils', () => {
 
             expect(result.conditions).toBeNull()
         })
+
+        describe('hiding the button on a link question', () => {
+            const announcement: SurveyQuestion = {
+                type: SurveyQuestionType.Link,
+                question: 'New dashboards are here',
+                link: null,
+                skipSubmitButton: true,
+            }
+            const followUp: SurveyQuestion = { type: SurveyQuestionType.Open, question: 'Any feedback?' }
+
+            it.each([
+                { name: 'a lone link question in a popover', type: SurveyType.Popover, others: [], kept: true },
+                { name: 'a lone link question in an API survey', type: SurveyType.API, others: [], kept: true },
+                {
+                    name: 'a link question with another question',
+                    type: SurveyType.Popover,
+                    others: [followUp],
+                    kept: false,
+                },
+                {
+                    name: 'a lone link question in a hosted survey',
+                    type: SurveyType.ExternalSurvey,
+                    others: [],
+                    kept: false,
+                },
+            ])('keeps the flag only when allowed: $name', ({ type, others, kept }) => {
+                const result = sanitizeSurvey({ type, name: 'Announcement', questions: [announcement, ...others] })
+
+                expect(result.questions?.[0]).toEqual(
+                    kept
+                        ? expect.objectContaining({ skipSubmitButton: true })
+                        : expect.not.objectContaining({ skipSubmitButton: true })
+                )
+            })
+        })
     })
 
     it.each([undefined, 'test-1'])('keeps the linked flag and variant %s in display conditions', (variant) => {

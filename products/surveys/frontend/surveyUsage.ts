@@ -13,6 +13,7 @@ type SurveyConfigurationProperties = {
     has_branching_logic: boolean
     has_partial_responses: Survey['enable_partial_responses']
     skipping_submit_button: boolean
+    hiding_link_question_button: boolean
 }
 
 type SurveyCreationSource = 'form_builder' | 'full_editor' | 'llm_analytics' | 'quick_create' | 'template' | 'wizard'
@@ -55,6 +56,9 @@ function getSurveyConfigurationProperties(survey: Survey): SurveyConfigurationPr
             }
             return false
         }),
+        hiding_link_question_button: survey.questions.some(
+            (question) => question.type === SurveyQuestionType.Link && !!question.skipSubmitButton
+        ),
     }
 }
 
