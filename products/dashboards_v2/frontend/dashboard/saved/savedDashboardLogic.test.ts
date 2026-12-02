@@ -29,9 +29,19 @@ const spec = (title: string): DashboardDocument => ({
 })
 
 const board = (version: number, title: string): Board => ({
+    id: '00000000-0000-0000-0000-000000000001',
     uid: 'b1',
     version,
     managed_by: 'native',
+    title,
+    tags: [],
+    folder: '',
+    template_id: null,
+    template_version: null,
+    created_at: '2026-01-01T00:00:00Z',
+    created_by_id: null,
+    last_modified_at: '2026-01-01T00:00:00Z',
+    last_modified_by_id: null,
     spec: spec(title),
 })
 
