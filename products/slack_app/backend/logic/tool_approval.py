@@ -49,8 +49,12 @@ EXPIRED_TEXT = "This request expired. Ask the agent again if you still need the 
 NOT_YOURS_TEXT = "Only the person who started this task can answer this request."
 # Long enough for a person to come back to the thread. A kind's grant starts at the click, so it needs no margin here.
 _PENDING_TTL_SECONDS = 30 * 60
-# An agent that ignores the instruction to wait calls the tool again. The person gets one request for each call.
-_ASKED_TTL_SECONDS = 15 * 60
+# Covers an agent that calls the tool again in the same turn. Kept short, because Slack drops an ephemeral message on a
+# reload or another device, and the person then needs the agent to ask again.
+_ASKED_TTL_SECONDS = 2 * 60
+# An agent that changes the arguments on every call makes a new request each time. This caps the open requests of a task.
+_MAX_REQUESTS_PER_TASK = 5
+_TASK_REQUESTS_TTL_SECONDS = 15 * 60
 # Half of a section, so that the request stays short enough to read.
 _ARGUMENTS_PREVIEW_CHARS = MAX_SECTION_CHARS // 2
 
@@ -171,10 +175,20 @@ def request_tool_approval(prompt: ToolApprovalPrompt) -> bool:
     if not cache.add(asked_key, True, timeout=_ASKED_TTL_SECONDS):
         return True
     request_id = secrets.token_urlsafe(16)
-    if _post_request(prompt, request_id):
-        return True
-    cache.delete_many([asked_key, _pending_key(request_id)])
-    return False
+    posted = False
+    try:
+        posted = _under_task_limit(prompt) and _post_request(prompt, request_id)
+    finally:
+        # A timeout or a database error must not leave the agent told that the person has a request to answer.
+        if not posted:
+            cache.delete_many([asked_key, _pending_key(request_id)])
+    return posted
+
+
+def _under_task_limit(prompt: ToolApprovalPrompt) -> bool:
+    key = f"slack_app:tool_approval:task_requests:{prompt.team_id}:{prompt.task_id}"
+    count = 1 if cache.add(key, 1, _TASK_REQUESTS_TTL_SECONDS) else cache.incr(key)
+    return count <= _MAX_REQUESTS_PER_TASK
 
 
 def _post_request(prompt: ToolApprovalPrompt, request_id: str) -> bool:
@@ -280,6 +294,11 @@ def load_pending(request_id: str) -> PendingToolApproval | None:
 def claim_pending(request_id: str) -> bool:
     """Only the first click of a request may act, and a deleted key is the claim."""
     return bool(cache.delete(_pending_key(request_id)))
+
+
+def release_pending(request_id: str, pending: PendingToolApproval) -> None:
+    """Put a claimed request back when its answer failed, so that the buttons on screen still work."""
+    cache.set(_pending_key(request_id), asdict(pending), timeout=_PENDING_TTL_SECONDS)
 
 
 def apply_choice(pending: PendingToolApproval, choice: ToolApprovalChoice) -> ToolApprovalChoice | None:

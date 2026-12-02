@@ -4859,7 +4859,11 @@ def _handle_tool_approval_click(payload: dict) -> HttpResponse:
     if not tool_approval.claim_pending(click.request_id):
         return HttpResponse(status=200)
 
-    applied = tool_approval.apply_choice(pending, click.choice)
+    try:
+        applied = tool_approval.apply_choice(pending, click.choice)
+    except Exception:
+        tool_approval.release_pending(click.request_id, pending)
+        raise
     if applied is None:
         return HttpResponse(status=200)
     _replace_prompt(response_url, tool_approval.answered_text(pending, click.choice, applied))

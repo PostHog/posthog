@@ -1,4 +1,5 @@
 import json
+import dataclasses
 from typing import Any
 
 from unittest.mock import MagicMock, patch
@@ -111,6 +112,30 @@ class TestToolApproval(TestCase):
         assert (sent["channel"], sent["user"], sent["thread_ts"]) == (self.channel, "U_OWNER", self.thread_ts)
         assert [button["action_id"] for button in sent["blocks"][-1]["elements"]] == buttons
         assert "ENG-1" in json.dumps(sent["blocks"])
+
+    def test_a_failed_post_lets_the_next_call_ask_again(self) -> None:
+        request = self._request()
+        with (
+            patch(f"{APPROVAL}.is_slack_app_tool_approval_enabled", return_value=True),
+            patch(f"{APPROVAL}.lookup_slack_user_id_by_email", return_value="U_OWNER"),
+            patch(f"{APPROVAL}.SlackIntegration") as slack_cls,
+            patch(f"{APPROVAL}.capture_slack_event"),
+        ):
+            post = slack_cls.return_value.client.chat_postEphemeral
+            post.side_effect = [TimeoutError("slack timed out"), {"ok": True}]
+            with self.assertRaises(TimeoutError):
+                request_mcp_tool_approval(request)
+            asked = request_mcp_tool_approval(request)
+
+        assert asked is True
+        assert post.call_count == 2
+
+    def test_changing_arguments_cannot_flood_the_thread(self) -> None:
+        results = [
+            self._ask(dataclasses.replace(self._request(), call_fingerprint=f"fingerprint-{i}"))[0] for i in range(7)
+        ]
+
+        assert results == [True] * 5 + [False] * 2
 
     def _button_value(self, request: ToolApprovalRequest, action_id: str) -> str:
         _, post = self._ask(request)
