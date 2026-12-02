@@ -26,6 +26,22 @@ from products.slack_app.backend.services.slack_user_oauth import (
     SlackUserOAuthError,
 )
 from products.slack_app.backend.tests.conftest import SLACK_TEAM_ID, SLACK_USER_ACCESS_TOKEN, SLACK_USER_ID
+from products.slack_app.backend.tests.helpers import encoded_minutes_ago
+
+
+@pytest.fixture
+def captured_link_failures():
+    # A failure that names no workspace goes out through `report_user_action`, one that does through the Slack app
+    # capture, so read both clients.
+    with (
+        patch("posthog.event_usage.posthoganalytics.capture") as user_capture,
+        patch("products.slack_app.backend.analytics.ph_background_capture") as slack_capture,
+    ):
+        yield lambda: [
+            call.kwargs
+            for call in [*user_capture.call_args_list, *slack_capture.return_value.call_args_list]
+            if call.kwargs.get("event") == "slack app user link failed"
+        ]
 
 
 class TestAuthorizeView:
@@ -46,15 +62,34 @@ class TestAuthorizeView:
         assert response["Location"].startswith("/settings/user-personal-integrations?")
         assert f"slack_link_error={expected_reason}" in response["Location"]
 
-    def test_missing_state_redirects_with_invalid_state_error(self, logged_in_client):
-        client, _ = logged_in_client
-        response = client.get("/complete/slack-link/start/")
-        self._assert_settings_redirect_error(response, "invalid_state")
+    @pytest.mark.parametrize(
+        "make_state, reason, cause",
+        [
+            pytest.param(lambda _team_id: "", "invalid_invite", "missing", id="missing"),
+            pytest.param(lambda _team_id: "garbage", "invalid_invite", "bad_signature", id="bad_signature"),
+            pytest.param(
+                lambda team_id: encoded_minutes_ago(
+                    InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=team_id), 16
+                ),
+                "invite_expired",
+                "expired",
+                id="expired",
+            ),
+        ],
+    )
+    def test_undecodable_invite_redirects_and_reports_why(
+        self, logged_in_client, workspace_integration, captured_link_failures, make_state, reason, cause
+    ):
+        client, user = logged_in_client
+        response = client.get(f"/complete/slack-link/start/?state={make_state(workspace_integration.team_id)}")
 
-    def test_bad_state_redirects_with_invalid_state_error(self, logged_in_client):
-        client, _ = logged_in_client
-        response = client.get("/complete/slack-link/start/?state=garbage")
-        self._assert_settings_redirect_error(response, "invalid_state")
+        self._assert_settings_redirect_error(response, reason)
+        [failure] = captured_link_failures()
+        assert failure["distinct_id"] == user.distinct_id
+        assert failure["properties"]["reason"] == reason
+        assert failure["properties"]["cause"] == cause
+        # An expired invite's signature still verifies, so the failure carries its workspace.
+        assert failure["properties"].get("slack_team_id") == (SLACK_TEAM_ID if cause == "expired" else None)
 
     def test_unknown_workspace_redirects_with_workspace_not_found(self, logged_in_client, org_team_user):
         client, _ = logged_in_client
@@ -199,11 +234,48 @@ class TestCallbackView:
         assert response["Location"].startswith("/settings/user-personal-integrations?")
         assert "slack_link_success=1" in response["Location"]
 
-    def test_missing_code_redirects_with_invalid_state(self, logged_in_client, workspace_integration):
+    @pytest.mark.parametrize(
+        "make_query, reason, cause",
+        [
+            pytest.param(lambda state: f"state={state}", "missing_code", None, id="missing_code"),
+            pytest.param(lambda _state: "code=abc", "invalid_state", "missing", id="missing_state"),
+            pytest.param(lambda _state: "code=abc&state=garbage", "invalid_state", "bad_signature", id="bad_state"),
+        ],
+    )
+    def test_incomplete_callback_redirects_and_reports_why(
+        self, logged_in_client, workspace_integration, captured_link_failures, make_query, reason, cause
+    ):
         client, user = logged_in_client
         state = self._state_for(user, workspace_integration.team_id)
-        response = client.get(f"/complete/slack-link/?state={state}")
-        self._assert_settings_redirect_error(response, "invalid_state")
+
+        with patch("products.slack_app.backend.views.slack_user_link.is_slack_app_oauth_enabled", return_value=True):
+            response = client.get(f"/complete/slack-link/?{make_query(state)}")
+
+        self._assert_settings_redirect_error(response, reason)
+        [failure] = captured_link_failures()
+        assert failure["properties"]["reason"] == reason
+        assert failure["properties"].get("cause") == cause
+
+    def test_expired_state_redirects_with_state_expired(
+        self, logged_in_client, workspace_integration, captured_link_failures
+    ):
+        client, user = logged_in_client
+        state = encoded_minutes_ago(
+            CallbackState(
+                slack_team_id=SLACK_TEAM_ID, posthog_team_id=workspace_integration.team_id, posthog_user_id=user.id
+            ),
+            16,
+        )
+
+        with patch("products.slack_app.backend.views.slack_user_link.exchange_code") as mock_exchange:
+            response = client.get(f"/complete/slack-link/?code=abc&state={state}")
+
+        self._assert_settings_redirect_error(response, "state_expired")
+        mock_exchange.assert_not_called()
+        [failure] = captured_link_failures()
+        assert failure["distinct_id"] == user.distinct_id
+        assert failure["properties"]["slack_team_id"] == SLACK_TEAM_ID
+        assert failure["properties"]["cause"] == "expired"
 
     def test_slack_error_param_is_passed_through(self, logged_in_client, workspace_integration):
         client, _ = logged_in_client

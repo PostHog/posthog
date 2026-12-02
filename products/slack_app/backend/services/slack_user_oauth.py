@@ -22,7 +22,7 @@ with the GitHub personal integration.
 """
 
 from dataclasses import field
-from typing import Any
+from typing import Any, Literal, TypeVar
 from urllib.parse import urlencode
 from uuid import UUID
 
@@ -201,6 +201,62 @@ INVITE_TOKEN_MAX_AGE_SECONDS = 15 * 60
 CALLBACK_STATE_SALT = "slack_user_link_oauth"
 CALLBACK_STATE_MAX_AGE_SECONDS = 15 * 60
 
+# pinned: analytics property values on "slack app user link failed", renaming breaks dashboards
+SignedStateFailureCause = Literal["missing", "expired", "bad_signature", "invalid_payload"]
+
+
+@frozen
+class SignedStateFailure:
+    """Why an invite token or callback state did not decode.
+
+    The workspace ids are set only for ``expired``. Django checks the signature before the age, so
+    the ids of an expired token are authentic. Use them to attribute the failure to its workspace,
+    never to continue the flow.
+    """
+
+    cause: SignedStateFailureCause
+    slack_team_id: str | None = None
+    posthog_team_id: int | None = None
+
+
+_SignedModel = TypeVar("_SignedModel", bound=BaseModel)
+
+
+def _decode_signed(
+    model: type[_SignedModel], token: str, *, salt: str, max_age: int
+) -> _SignedModel | SignedStateFailure:
+    if not token:
+        return SignedStateFailure(cause="missing")
+    try:
+        payload = signing.loads(token, salt=salt, max_age=max_age)
+    # `SignatureExpired` subclasses `BadSignature`, so it must be caught first.
+    except signing.SignatureExpired:
+        return _expired_failure(token, salt=salt)
+    except signing.BadSignature:
+        return SignedStateFailure(cause="bad_signature")
+    if not isinstance(payload, dict):
+        return SignedStateFailure(cause="invalid_payload")
+    try:
+        return model.model_validate(payload)
+    except ValidationError:
+        return SignedStateFailure(cause="invalid_payload")
+
+
+def _expired_failure(token: str, *, salt: str) -> SignedStateFailure:
+    try:
+        payload = signing.loads(token, salt=salt)
+    except signing.BadSignature:
+        return SignedStateFailure(cause="expired")
+    if not isinstance(payload, dict):
+        return SignedStateFailure(cause="expired")
+    slack_team_id = payload.get("slack_team_id")
+    posthog_team_id = payload.get("posthog_team_id")
+    return SignedStateFailure(
+        cause="expired",
+        slack_team_id=slack_team_id if isinstance(slack_team_id, str) else None,
+        posthog_team_id=posthog_team_id if isinstance(posthog_team_id, int) else None,
+    )
+
 
 class InviteToken(BaseModel):
     """Slack-side invite payload signed into the URL on the "Link my PostHog
@@ -224,19 +280,10 @@ class InviteToken(BaseModel):
         return signing.dumps(self.model_dump(exclude_none=True), salt=INVITE_TOKEN_SALT, compress=True)
 
     @classmethod
-    def decode(cls, token: str) -> "InviteToken | None":
-        """Return ``None`` on bad signature, expiry, or schema mismatch so
-        callers can render a friendly error instead of throwing."""
-        try:
-            payload = signing.loads(token, salt=INVITE_TOKEN_SALT, max_age=INVITE_TOKEN_MAX_AGE_SECONDS)
-        except (signing.BadSignature, signing.SignatureExpired):
-            return None
-        if not isinstance(payload, dict):
-            return None
-        try:
-            return cls.model_validate(payload)
-        except ValidationError:
-            return None
+    def decode(cls, token: str) -> "InviteToken | SignedStateFailure":
+        """Return a ``SignedStateFailure`` on a missing, bad, expired, or malformed token
+        so callers can render a friendly error instead of throwing."""
+        return _decode_signed(cls, token, salt=INVITE_TOKEN_SALT, max_age=INVITE_TOKEN_MAX_AGE_SECONDS)
 
 
 class CallbackState(BaseModel):
@@ -259,17 +306,8 @@ class CallbackState(BaseModel):
         return signing.dumps(self.model_dump(exclude_none=True), salt=CALLBACK_STATE_SALT, compress=True)
 
     @classmethod
-    def decode(cls, token: str) -> "CallbackState | None":
-        try:
-            payload = signing.loads(token, salt=CALLBACK_STATE_SALT, max_age=CALLBACK_STATE_MAX_AGE_SECONDS)
-        except (signing.BadSignature, signing.SignatureExpired):
-            return None
-        if not isinstance(payload, dict):
-            return None
-        try:
-            return cls.model_validate(payload)
-        except ValidationError:
-            return None
+    def decode(cls, token: str) -> "CallbackState | SignedStateFailure":
+        return _decode_signed(cls, token, salt=CALLBACK_STATE_SALT, max_age=CALLBACK_STATE_MAX_AGE_SECONDS)
 
 
 def build_invite_url(

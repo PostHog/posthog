@@ -38,6 +38,7 @@ from django.views.decorators.http import require_GET
 import structlog
 
 from posthog.api.github_callback.redirects import PERSONAL_INTEGRATIONS_SETTINGS_PATH
+from posthog.event_usage import report_user_action
 from posthog.models.integration import SlackIntegration
 from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
@@ -57,6 +58,7 @@ from products.slack_app.backend.logic.onboarding.work_focus import start_work_fo
 from products.slack_app.backend.services.slack_user_oauth import (
     CallbackState,
     InviteToken,
+    SignedStateFailure,
     SlackUserOAuthError,
     build_authorize_url,
     exchange_code,
@@ -68,6 +70,9 @@ from products.slack_app.backend.services.workspace_integrations import (
 )
 
 logger = structlog.get_logger(__name__)
+
+# pinned: analytics event name, renaming breaks dashboards
+LINK_FAILED_EVENT = "slack app user link failed"
 
 # `PERSONAL_INTEGRATIONS_SETTINGS_PATH` is imported from the github_callback
 # module so a future rename of the settings URL updates both providers'
@@ -97,18 +102,38 @@ def _link_failed(
     *,
     slack_user_id: str | None = None,
     posthog_user: User | None = None,
+    **props: object,
 ) -> HttpResponseRedirect:
     """Report a link attempt that got far enough to name a workspace, then bounce to settings.
 
-    Failures before the workspace lookup stay uncaptured — there is no integration to
-    attribute them to. ``posthog_user`` keys the failure to the same distinct id a later
-    success would use, so one person's linking funnel doesn't split across ids; pass it
-    only once the state's session check has proven the requester initiated the flow,
-    because before that ``request.user`` may be a victim of a forwarded callback URL.
+    ``posthog_user`` keys the failure to the same distinct id a later success would use, so
+    one person's linking funnel doesn't split across ids; pass it only once the state's
+    session check has proven the requester initiated the flow, because before that
+    ``request.user`` may be a victim of a forwarded callback URL.
     """
     capture_slack_event(
-        integration, "slack app user link failed", slack_user_id=slack_user_id, posthog_user=posthog_user, reason=reason
+        integration, LINK_FAILED_EVENT, slack_user_id=slack_user_id, posthog_user=posthog_user, reason=reason, **props
     )
+    return _settings_redirect(error=reason)
+
+
+def _decode_failed(request: HttpRequest, failure: SignedStateFailure, reason: str) -> HttpResponseRedirect:
+    """Report an invite token or callback state that did not decode, then bounce to settings.
+
+    This path writes nothing, and the person who opened the URL is the person who sees the
+    error toast. So the failure keys to ``request.user``, which joins it to a later retry by
+    the same person. An expired token still names its workspace, so it gets the workspace
+    properties too.
+    """
+    posthog_user = cast(User, request.user)
+    integration = (
+        _load_workspace_integration(failure.posthog_team_id, failure.slack_team_id)
+        if failure.posthog_team_id is not None and failure.slack_team_id is not None
+        else None
+    )
+    if integration is not None:
+        return _link_failed(integration, reason, posthog_user=posthog_user, cause=failure.cause)
+    report_user_action(posthog_user, LINK_FAILED_EVENT, {"reason": reason, "cause": failure.cause})
     return _settings_redirect(error=reason)
 
 
@@ -128,8 +153,8 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
     ``personalIntegrationsLogic`` explains what went wrong in context.
     """
     invite = InviteToken.decode(request.GET.get("state", ""))
-    if invite is None:
-        return _settings_redirect(error="invalid_state")
+    if isinstance(invite, SignedStateFailure):
+        return _decode_failed(request, invite, "invite_expired" if invite.cause == "expired" else "invalid_invite")
 
     workspace_integration = _load_workspace_integration(invite.posthog_team_id, invite.slack_team_id)
     if workspace_integration is None:
@@ -188,16 +213,19 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
         # copy and falls back to a generic message for anything else.
         return _settings_redirect(error=slack_error)
 
-    code = request.GET.get("code", "")
     state = CallbackState.decode(request.GET.get("state", ""))
-    if not code or state is None:
-        return _settings_redirect(error="invalid_state")
+    if isinstance(state, SignedStateFailure):
+        return _decode_failed(request, state, "state_expired" if state.cause == "expired" else "invalid_state")
 
     workspace_integration = _load_workspace_integration(state.posthog_team_id, state.slack_team_id)
     if workspace_integration is None:
         return _settings_redirect(error="workspace_not_found")
     if not is_slack_app_oauth_enabled(workspace_integration):
         return _link_failed(workspace_integration, "flag_off", slack_user_id=state.slack_user_id)
+
+    code = request.GET.get("code", "")
+    if not code:
+        return _link_failed(workspace_integration, "missing_code", slack_user_id=state.slack_user_id)
 
     try:
         identity = exchange_code(code=code, redirect_uri=_callback_redirect_uri(), search_scopes=state.search_scopes)

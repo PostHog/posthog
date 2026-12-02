@@ -26,12 +26,14 @@ from products.slack_app.backend.api import resolve_slack_user
 from products.slack_app.backend.services.slack_user_oauth import (
     CallbackState,
     InviteToken,
+    SignedStateFailure,
     SlackUserOAuthError,
     build_invite_url,
     exchange_code,
     find_linked_posthog_user,
 )
 from products.slack_app.backend.tests.conftest import SLACK_TEAM_ID, SLACK_USER_ID
+from products.slack_app.backend.tests.helpers import encoded_minutes_ago
 
 
 class TestFindLinkedPosthogUser:
@@ -414,14 +416,31 @@ class TestInviteToken:
         assert decoded.slack_user_id is None
         assert decoded.channel is None
 
-    def test_rejects_tampered_token(self):
-        token = InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=42).encode()
-        assert InviteToken.decode(token + "x") is None
-
-    def test_rejects_callback_state_signed_with_other_salt(self):
-        # A callback state must not satisfy the invite check (cross-salt).
-        callback_state = CallbackState(slack_team_id="T1", posthog_team_id=1, posthog_user_id=99).encode()
-        assert InviteToken.decode(callback_state) is None
+    @pytest.mark.parametrize(
+        "make_token, expected",
+        [
+            pytest.param(lambda: "", SignedStateFailure(cause="missing"), id="missing"),
+            pytest.param(
+                lambda: InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=42).encode() + "x",
+                SignedStateFailure(cause="bad_signature"),
+                id="tampered",
+            ),
+            # A callback state must not satisfy the invite check (cross-salt).
+            pytest.param(
+                lambda: CallbackState(slack_team_id="T1", posthog_team_id=1, posthog_user_id=99).encode(),
+                SignedStateFailure(cause="bad_signature"),
+                id="other_salt",
+            ),
+            # The signature still verifies, so the failure can name the workspace the invite was for.
+            pytest.param(
+                lambda: encoded_minutes_ago(InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=42), 16),
+                SignedStateFailure(cause="expired", slack_team_id=SLACK_TEAM_ID, posthog_team_id=42),
+                id="expired",
+            ),
+        ],
+    )
+    def test_decode_failure_names_the_cause(self, make_token, expected):
+        assert InviteToken.decode(make_token()) == expected
 
     def test_invite_url_contains_signed_state(self):
         url = build_invite_url(
@@ -443,4 +462,4 @@ class TestCallbackState:
     def test_rejects_invite_token(self):
         # Cross-salt protection in the other direction too.
         invite = InviteToken(slack_team_id="T1", posthog_team_id=1).encode()
-        assert CallbackState.decode(invite) is None
+        assert CallbackState.decode(invite) == SignedStateFailure(cause="bad_signature")
