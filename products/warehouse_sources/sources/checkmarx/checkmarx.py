@@ -253,11 +253,14 @@ def _iter_pages(
             page_params = {"offset": offset, "limit": config.page_size}
         data = _fetch_json(session, auth, url, {**params, **page_params}, logger, allow_not_found)
         items = _extract_rows(data, config)
-        if not items:
+        # A keyed map can hold entries that make no row (a project with no scan), so page on its key count.
+        page_count = len(data) if config.keyed_map_field is not None and isinstance(data, dict) else len(items)
+        if not page_count:
             break
 
-        next_offset: int | None = offset + len(items) if len(items) >= config.page_size else None
-        yield items, next_offset
+        next_offset: int | None = offset + page_count if page_count >= config.page_size else None
+        if items:
+            yield items, next_offset
 
         if next_offset is None:
             break

@@ -529,21 +529,24 @@ class TestCheckmarx:
 
     def test_project_last_scans_turns_map_into_rows_and_pages_on_key_count(self) -> None:
         page_size = CHECKMARX_ENDPOINTS["project_last_scans"].page_size
-        full_page = {f"proj-{i}": {"id": f"scan-{i}", "status": "Completed"} for i in range(page_size)}
+        # A project with no scan has a null value: it makes no row, but still counts toward a full page.
+        full_page: dict[str, Any] = {
+            f"proj-{i}": {"id": f"scan-{i}", "status": "Completed"} for i in range(page_size - 1)
+        }
+        full_page["proj-no-scan"] = None
         result = self._driver().run(
             "project_last_scans",
             [
                 self._token(),
                 ScriptedResponse(json=full_page),
-                ScriptedResponse(json={"proj-last": {"id": "scan-last", "status": "Running"}, "proj-bad": None}),
+                ScriptedResponse(json={"proj-last": {"id": "scan-last", "status": "Running"}}),
             ],
         )
 
         assert result.raised is None
         assert result.params("offset")[1:] == ["0", str(page_size)]
-        assert len(result.rows) == page_size + 1
+        assert len(result.rows) == page_size
         assert result.rows[0] == {"id": "scan-0", "status": "Completed", "project_id": "proj-0"}
-        # A key without a scan object yields no row.
         assert result.rows[-1] == {"id": "scan-last", "status": "Running", "project_id": "proj-last"}
 
     def test_policies_send_page_and_limit_and_stop_on_short_page(self) -> None:

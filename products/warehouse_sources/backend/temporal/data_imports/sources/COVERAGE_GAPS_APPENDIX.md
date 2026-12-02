@@ -3117,7 +3117,7 @@ Note: Fetched the official OpenAPI document and checked all GET paths, including
 
 ## Checkmarx — gaps
 
-Today (25): `api_security_risks`, `application_rules`, `application_tags`, `applications`, `audit_events`, `custom_states`, `dast_environments`, `dast_scans`, `policies`, `policy_evaluations`, `project_branches`, `project_last_scans`, `project_tags`, `projects`, `result_severities`, `result_states`, `result_statuses`, `risks`, `sast_predicates_changelog`, `sast_scan_metadata`, `sast_scan_metrics`, `scan_results`, `scan_results_summary`, `scans`
+Today (24): `api_security_risks`, `application_rules`, `application_tags`, `applications`, `audit_events`, `custom_states`, `dast_environments`, `dast_scans`, `policies`, `policy_evaluations`, `project_branches`, `project_last_scans`, `project_tags`, `projects`, `result_severities`, `result_states`, `result_statuses`, `risks`, `sast_predicates_changelog`, `sast_scan_metadata`, `sast_scan_metrics`, `scan_results`, `scan_results_summary`, `scans`
 
 Diffed against: <https://checkmarx.stoplight.io/docs/checkmarx-one-api-reference-guide>
 
