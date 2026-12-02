@@ -417,14 +417,23 @@ _ONLY_IN_REALTIME_EVALUATOR = frozenset({"tryBase64Decode"})
 _MISSING_FROM_REALTIME_EVALUATOR = frozenset({"print", "run", "sleep"})
 
 
-class _CalledFunctionNames(TraversingVisitor):
+class _CalledFunctionNamesAndSubqueries(TraversingVisitor):
     def __init__(self) -> None:
         super().__init__()
         self.names: set[str] = set()
+        self.has_subquery = False
 
     def visit_call(self, node: ast.Call):
         self.names.add(node.name)
         super().visit_call(node)
+
+    def visit_select_query(self, node: ast.SelectQuery) -> None:
+        self.has_subquery = True
+        super().visit_select_query(node)
+
+    def visit_select_set_query(self, node: ast.SelectSetQuery) -> None:
+        self.has_subquery = True
+        super().visit_select_set_query(node)
 
 
 def _compile_cohort_leaf(expr: ast.Expr, team: Team) -> CohortFilterBytecodeResult:
@@ -436,10 +445,13 @@ def _compile_cohort_leaf(expr: ast.Expr, team: Team) -> CohortFilterBytecodeResu
         cohort_membership_supported=True,
         null_safe_comparisons=True,
     ).bytecode
-    called = _CalledFunctionNames()
+    called = _CalledFunctionNamesAndSubqueries()
     called.visit(expr)
     for name in sorted(called.names & _MISSING_FROM_REALTIME_EVALUATOR):
         context.add_error(message=f"Hog function `{name}` is not implemented")
+    if called.has_subquery:
+        # A subquery compiles to an AST value, not a query: the evaluator never runs it, so it disagrees with ClickHouse.
+        context.add_error(message="Subqueries are not supported in realtime cohorts")
     if context.errors:
         # The realtime evaluator scores a call to a function it lacks as a non-match, with no error.
         messages = "; ".join(error.message for error in context.errors if error.message)
