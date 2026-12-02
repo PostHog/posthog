@@ -457,6 +457,7 @@ export class RequestStateResolver {
         const inboxNudge = {
             flag: toolFeatureFlags[MCP_SELF_DRIVING_NUDGE_FLAG],
             tools: filteredTools,
+            claudeChatHost: clientProfile.isClaudeChatHost(),
             surface: () => ({
                 mcpConsumer: clientProfile.consumer,
                 clientUserAgent: requestContext.clientUserAgent,

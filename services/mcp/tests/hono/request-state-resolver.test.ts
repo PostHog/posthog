@@ -1255,6 +1255,15 @@ describe('RequestStateResolver MCP client contexts', () => {
             exposed: true,
         },
         {
+            name: 'the test variant on Claude web or desktop',
+            flag: 'test',
+            props: { mcpClientName: 'Claude Desktop', mcpVendorClient: 'ClaudeAI' },
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            count: undefined,
+            exposed: false,
+        },
+        {
             name: 'the test variant with an empty inbox',
             flag: 'test',
             props: {},

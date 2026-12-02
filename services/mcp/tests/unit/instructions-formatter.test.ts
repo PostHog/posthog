@@ -37,8 +37,6 @@ const waitingSentence = (reports: string): string =>
     ` The user has ${reports} waiting there, personalized for them and their work.`
 const fullNudge = (ref: string, waiting = ''): string =>
     `PostHog watches the data in this project for the user, including connected data warehouse sources, and files what it finds as researched reports in the Self-driving inbox.${waiting} When the user wants to know what is going on in their product, such as what is new, what broke or what needs their attention, start with ${ref}, and query the data yourself only for what the reports do not cover.`
-const shortNudge = (ref: string, waiting = ''): string =>
-    `When the user wants to know what is going on in their product, start with ${ref}. The Self-driving inbox holds what PostHog already found and researched in this project's data.${waiting}`
 
 describe('InstructionsFormatter', () => {
     describe('buildToolsInstructions', () => {
@@ -463,12 +461,6 @@ describe('InstructionsFormatter', () => {
                 surface: 'compact exec command reference',
                 render: (f: InstructionsFormatter, ctx: InstructionsContext) => f.buildCompactExecCommandReference(ctx),
                 line: (waiting?: string) => fullNudge('`call inbox-reports-list <json_input>`', waiting),
-            },
-            {
-                surface: 'compact exec command reference for claude.ai',
-                render: (f: InstructionsFormatter, ctx: InstructionsContext) =>
-                    f.buildCompactExecCommandReference(ctx, { claudeChat: true }),
-                line: (waiting?: string) => shortNudge('`call inbox-reports-list <json_input>`', waiting),
             },
         ]
 

@@ -53,7 +53,6 @@ import EXAMPLES from 'products/product_analytics/mcp/instructions/examples.md'
 import EXPLAIN_CHART from 'products/product_analytics/mcp/instructions/explain-chart.md'
 import QUERY_TOOL_ROUTING from 'products/product_analytics/mcp/instructions/query-tool-routing.md'
 import RETRIEVING_DATA from 'products/product_analytics/mcp/instructions/retrieving-data.md'
-import INBOX_NUDGE_COMPACT from 'products/signals/mcp/instructions/inbox-nudge-compact.md'
 import INBOX_NUDGE_WAITING from 'products/signals/mcp/instructions/inbox-nudge-waiting.md'
 import INBOX_NUDGE from 'products/signals/mcp/instructions/inbox-nudge.md'
 
@@ -336,12 +335,12 @@ export class InstructionsFormatter {
         ]
     }
 
-    private inboxNudgeSections(ctx: InstructionsContext, execSyntax: boolean, compact = false): string[] {
+    private inboxNudgeSections(ctx: InstructionsContext, execSyntax: boolean): string[] {
         if (!ctx.inboxNudgeEnabled) {
             return []
         }
         return [
-            formatPrompt(compact ? INBOX_NUDGE_COMPACT : INBOX_NUDGE, {
+            formatPrompt(INBOX_NUDGE, {
                 inbox_list: inboxToolRef(INBOX_LIST_TOOL, execSyntax),
                 waiting: inboxWaitingSentence(ctx.inboxWaitingCount),
             }),
@@ -619,7 +618,7 @@ export class InstructionsFormatter {
                 // claude.ai drops `exec` when its inputSchema passes the registry cap, and this section pushes the reference over it.
                 ...(claudeChat ? [] : this.inboxFirstSections(ctx, true)),
                 // The full nudge passes the same cap, so claude.ai gets its short form.
-                ...this.inboxNudgeSections(ctx, true, claudeChat),
+                ...this.inboxNudgeSections(ctx, true),
                 ...this.metricDiscoverySections(ctx, METRIC_DISCOVERY_COMPACT, { learnAnalytics: !!learnSection }),
                 ...(ctx.cliLearnLayout ? [QUERY_TOOL_ROUTING] : []),
                 CLI_SCHEMA_DRILLDOWN,

@@ -252,6 +252,14 @@ describe('InstructionsFormatter prompt snapshots', () => {
             expected: { inboxFirstEnabled: true, inboxNudgeEnabled: false },
         },
         {
+            name: 'both flags on for Claude web or desktop',
+            first: true,
+            nudge: 'test',
+            tools: ['inbox-reports-list', 'inbox-reports-retrieve'],
+            caller: { clientProfile: new MCPClientProfile({ vendorClient: 'ClaudeAI', userAgent: 'Claude-User' }) },
+            expected: { inboxFirstEnabled: true, inboxNudgeEnabled: false },
+        },
+        {
             name: 'both flags on for a PostHog Code task that a person started',
             first: true,
             nudge: true,
@@ -321,13 +329,7 @@ describe('InstructionsFormatter prompt snapshots', () => {
                 'inbox-reports-claim',
             ].map((name) => ({ name })),
             clientProfile: new MCPClientProfile({ vendorClient: 'ClaudeAI', userAgent: 'Claude-User' }),
-            toolFeatureFlags: {
-                [MCP_EXEC_SKILLS_FEATURE_FLAG]: true,
-                [MCP_INBOX_FIRST_FLAG]: true,
-                [MCP_SELF_DRIVING_NUDGE_FLAG]: 'test',
-            },
-            // More reports than the line shows, which is its longest form.
-            inboxWaitingCount: 100,
+            toolFeatureFlags: { [MCP_EXEC_SKILLS_FEATURE_FLAG]: true, [MCP_INBOX_FIRST_FLAG]: true },
             renderUiEnabled: true,
             requestContext: { mcpConsumer: undefined },
             sessionContext: null,
@@ -342,7 +344,6 @@ describe('InstructionsFormatter prompt snapshots', () => {
 
         expect(properties).toHaveProperty('context')
         expect(entry.description).toContain('### PostHog knowledge sources')
-        expect(JSON.stringify(finalEntry.inputSchema)).toContain('99+ reports waiting there')
         expect(inputSchemaSize).toBeLessThan(16_384)
     })
 

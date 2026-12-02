@@ -141,6 +141,7 @@ export class InstructionsBuilder {
                 {
                     flag: state.toolFeatureFlags?.[MCP_SELF_DRIVING_NUDGE_FLAG],
                     tools: state.allTools,
+                    claudeChatHost: state.clientProfile.isClaudeChatHost(),
                     surface: () => ({
                         mcpConsumer: state.clientProfile.consumer,
                         clientUserAgent: state.requestContext.clientUserAgent,
