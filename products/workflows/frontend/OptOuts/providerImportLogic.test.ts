@@ -450,16 +450,16 @@ describe('providerImportLogic', () => {
     it.each([
         ['a second passes', () => jest.advanceTimersByTime(1000)],
         ['the window closes', () => logic.actions.closeImportModal()],
-    ])('ignores clicks outside the window once an import starts, until %s', (_, release) => {
+    ])('ignores requests to close the window once an import starts, until %s', (_, release) => {
         jest.useFakeTimers()
         try {
             logic.actions.openImportModal()
             logic.actions.startImportSuccess(importRun('queued'))
             jest.advanceTimersByTime(999)
-            expect(logic.values.ignoreOutsideClicks).toBe(true)
+            expect(logic.values.ignoreCloseRequests).toBe(true)
 
             release()
-            expect(logic.values.ignoreOutsideClicks).toBe(false)
+            expect(logic.values.ignoreCloseRequests).toBe(false)
         } finally {
             jest.useRealTimers()
         }
