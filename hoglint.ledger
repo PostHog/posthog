@@ -2485,6 +2485,7 @@ model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.api.cohort
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.api.cohort	instance-many(order_by)	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.api.cohort	instance-many(to_dict)	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.api.cohort	instance-single	4
+model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.api.cohort	other(Attribute:compute_condition_type)	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.api.cohort	write(create)	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.api.cohort	write(update)	2
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.api.person	drf-model-serializer	1
@@ -2634,7 +2635,6 @@ model-crossings	products.data_modeling.backend.models.datawarehouse_saved_query_
 model-crossings	products.data_modeling.backend.models.datawarehouse_saved_query_draft.DataWarehouseSavedQueryDraft	products.data_warehouse.backend.presentation.views.saved_query_draft	instance-many(all)	1
 model-crossings	products.data_modeling.backend.models.edge.Edge	posthog.models.team.util	instance-many(filter)	1
 model-crossings	products.data_modeling.backend.models.node.Node	posthog.models.team.util	instance-many(filter)	1
-model-crossings	products.data_modeling.backend.models.node.Node	products.data_catalog.backend.management.commands.backfill_metric_lineage	instance-many(exclude)	1
 model-crossings	products.data_modeling.backend.models.node.Node	products.data_warehouse.backend.presentation.views.saved_query.viewset	instance-single	1
 model-crossings	products.data_modeling.backend.models.node.Node	products.endpoints.backend.models	prefetch	1
 model-crossings	products.data_quality.backend.models.check.DataQualityCheck	posthog.hogql.database.schema.information_schema	instance-many(filter)	2
@@ -2659,7 +2659,6 @@ model-crossings	products.data_tools.backend.models.join.DataWarehouseJoin	produc
 model-crossings	products.data_tools.backend.models.join.DataWarehouseJoin	products.data_modeling.backend.logic.model_rename	instance-many(order_by)	1
 model-crossings	products.data_tools.backend.models.join.DataWarehouseJoin	products.data_modeling.backend.logic.model_rename	lock	1
 model-crossings	products.data_tools.backend.models.join.DataWarehouseJoin	products.data_modeling.backend.logic.saved_query_deletion	instance-many(exclude)	1
-model-crossings	products.data_tools.backend.models.join.DataWarehouseJoin	products.data_modeling.backend.management.commands.cleanup_orphaned_matview_tables	instance-many(exclude)	1
 model-crossings	products.data_tools.backend.models.join.DataWarehouseJoin	products.data_modeling.backend.tasks.cleanup_test_saved_queries	write(delete)	1
 model-crossings	products.data_tools.backend.models.join.DataWarehouseJoin	products.data_warehouse.backend.direct_postgres	instance-many(filter)	1
 model-crossings	products.data_tools.backend.models.join.DataWarehouseJoin	products.data_warehouse.backend.logic.data_load.source_templates	other(Attribute:create_if_missing)	2
@@ -2752,6 +2751,7 @@ model-crossings	products.event_definitions.backend.models.property_definition.Pr
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.taxonomy.property_definition_api	instance-many(alias)	1
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.taxonomy.property_definition_api	instance-many(all)	2
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.taxonomy.property_definition_api	other(Return)	1
+model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.taxonomy.property_definition_api	passed-as-class(content_type_for)	1
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.taxonomy.property_definition_api	passed-as-class(definition_list_select_column)	1
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.temporal.cleanup_property_definitions.activities	instance-many(filter)	1
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	products.access_control.backend.facade.api	instance-many(alias)	1
@@ -2972,6 +2972,7 @@ model-crossings	products.product_analytics.backend.models.insight.Insight	postho
 model-crossings	products.product_analytics.backend.models.insight.Insight	posthog.models.resource_transfer.visitors.insight	other(Return)	1
 model-crossings	products.product_analytics.backend.models.insight.Insight	products.alerts.backend.max_tools	instance-many(filter)	1
 model-crossings	products.product_analytics.backend.models.insight.Insight	products.alerts.backend.max_tools	write(create)	1
+model-crossings	products.product_analytics.backend.models.insight.Insight	products.alerts.backend.platform_hooks	instance-many(filter)	1
 model-crossings	products.product_analytics.backend.models.insight.Insight	products.alerts.backend.presentation.views.alert	drf-field-queryset	2
 model-crossings	products.product_analytics.backend.models.insight.Insight	products.alerts.backend.presentation.views.alert	instance-many(filter)	1
 model-crossings	products.product_analytics.backend.models.insight.Insight	products.dashboards.backend.benchmarks.fixtures	write(create)	1
@@ -3101,6 +3102,7 @@ model-crossings	products.warehouse_sources.backend.models.credential.DataWarehou
 model-crossings	products.warehouse_sources.backend.models.external_data_job.ExternalDataJob	products.data_warehouse.backend.logic.data_load.source_templates	instance-single	2
 model-crossings	products.warehouse_sources.backend.models.external_data_job.ExternalDataJob	products.data_warehouse.backend.logic.external_data_source.jobs	lock	1
 model-crossings	products.warehouse_sources.backend.models.external_data_job.ExternalDataJob	products.data_warehouse.backend.logic.external_data_source.notifications	instance-many(filter)	2
+model-crossings	products.warehouse_sources.backend.models.external_data_job.ExternalDataJob	products.data_warehouse.backend.logic.managed_warehouse_data_status	instance-many(distinct)	2
 model-crossings	products.warehouse_sources.backend.models.external_data_job.ExternalDataJob	products.data_warehouse.backend.presentation.views.data_warehouse	instance-many(filter)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_job.ExternalDataJob	products.marketing_analytics.backend.demo.health	write(create)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_job.ExternalDataJob	products.marketing_analytics.backend.demo.health	write(update)	1
@@ -3133,7 +3135,6 @@ model-crossings	products.warehouse_sources.backend.models.external_data_schema.E
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.sync_status	in-collection	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.sync_status	instance-many(select_related)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.temporal.health_checks.external_data_failure	instance-many(select_related)	1
-model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.temporal.health_checks.webhook_subscription_stale	instance-many(select_related)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.engineering_analytics.backend.logic.sources	instance-many(select_related)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.engineering_analytics.backend.management.commands.seed_engineering_analytics	instance-single	1
 model-crossings	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.engineering_analytics.backend.management.commands.seed_engineering_analytics	write(create)	1
@@ -3149,11 +3150,11 @@ model-crossings	products.warehouse_sources.backend.models.external_data_source.E
 model-crossings	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	posthog.hogql.database.database	instance-many(filter)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	posthog.hogql.database.database	instance-single	2
 model-crossings	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	posthog.hogql.direct_connection	instance-single	1
-model-crossings	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	products.data_warehouse.backend.logic.managed_warehouse_data_status	instance-many(filter)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	products.data_warehouse.backend.management.commands.backfill_discovery_schedules	instance-many(exclude)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	products.data_warehouse.backend.management.commands.repair_qualified_schema_duplicates	instance-many(filter)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	products.data_warehouse.backend.models.revenue_analytics_config	passed-as-class(OneToOneField)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	products.data_warehouse.backend.presentation.views.data_warehouse	instance-many(filter)	1
+model-crossings	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	products.data_warehouse.backend.temporal.health_checks.webhook_subscription_stale	instance-many(filter)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	products.engineering_analytics.backend.logic.enrollment	instance-many(select_related)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	products.engineering_analytics.backend.logic.sources	instance-many(order_by)	1
 model-crossings	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	products.engineering_analytics.backend.management.commands.seed_engineering_analytics	instance-single	1
@@ -3174,7 +3175,6 @@ model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTab
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_catalog.backend.logic.certifications	instance-many(select_related)	1
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_modeling.backend.logic.node_frequency	instance-many(exclude)	1
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_modeling.backend.logic.saved_query_dag_sync	instance-single	2
-model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_modeling.backend.management.commands.cleanup_orphaned_matview_tables	instance-many(filter)	1
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_warehouse.backend.direct_clickhouse	write(create)	1
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_warehouse.backend.direct_motherduck	write(create)	1
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_warehouse.backend.direct_mysql	write(create)	1
