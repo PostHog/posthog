@@ -2959,6 +2959,14 @@ class TestIsConnectionDroppedError:
                 'connection failed: connection to server at "203.0.113.5", port 5432 failed: '
                 "FATAL:  no primary available for branch ep-cool-branch-12345678"
             ),
+            # PlanetScale Postgres refuses a connect because the branch currently has no
+            # running member to serve it — the same failover/scaling-window shape as Neon's
+            # "no primary available for branch" above. Transient; the reconnect must catch it
+            # rather than letting it escape and fail the whole sync.
+            psycopg.OperationalError(
+                'connection failed: connection to server at "203.0.113.5", port 6432 failed: '
+                "FATAL:  no running members available for branch abc123def456"
+            ),
         ],
     )
     def test_connection_dropped_errors_are_detected(self, error):
