@@ -381,6 +381,10 @@
         "sending-transactional-emails": {
             "audience": "customer"
         },
+        "sending-transactional-push": {
+            "audience": "customer",
+            "feature_flag": "workflows-transactional-push-api"
+        },
         "setting-up-a-custom-rest-source": {
             "audience": "customer"
         },
