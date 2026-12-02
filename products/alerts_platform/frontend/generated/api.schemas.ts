@@ -2714,8 +2714,10 @@ export interface PlatformAlertDestinationApi {
      * * `us` - us
      * * `eu` - eu */
     pagerduty_region?: PagerDutyRegionEnumApi
-    /** Addresses entered for an email destination. */
-    email_addresses?: string[]
+    /** Project member IDs selected for email. */
+    email_user_ids?: number[]
+    /** Organization role IDs selected for email. */
+    email_role_ids?: string[]
     /** User IDs selected for an in-app destination. */
     in_app_user_ids?: number[]
 }
@@ -2754,12 +2756,17 @@ export interface PlatformAlertCreateDestinationApi {
      * * `eu` - eu */
     pagerduty_region?: PagerDutyRegionEnumApi
     /**
-     * Required when type=email. Available for error tracking alerts only.
-     * @minItems 1
+     * Project member IDs with Error tracking access. For email, select at least one member or role.
      * @maxItems 20
-     * @items.maxLength 254
+     * @items.minimum 1
+     * @items.maximum 2147483647
      */
-    email_addresses?: string[]
+    email_user_ids?: number[]
+    /**
+     * Organization role IDs. Email reaches only role members who can view Error tracking in the project.
+     * @maxItems 20
+     */
+    email_role_ids?: string[]
     /**
      * Project member IDs with access to error tracking. Required when type=in_app.
      * @minItems 1

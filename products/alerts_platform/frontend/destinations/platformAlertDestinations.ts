@@ -1,4 +1,4 @@
-import { isEmail } from 'lib/utils/url'
+import { pluralize } from 'lib/utils/strings'
 
 import {
     ALERT_PAGERDUTY_REGION_OPTIONS,
@@ -90,28 +90,14 @@ export function supportsNativeRecipientDestinations(sourceKind: string, api?: Al
 }
 
 const MAX_RECIPIENTS_PER_DESTINATION = 20
-const MAX_EMAIL_LENGTH = 254
 
-export function parseEmailAddresses(input: string): string[] {
-    const addresses = input
-        .split(/[,\n]/)
-        .map((address) => address.trim())
-        .filter(Boolean)
-    return [...new Set(addresses)]
-}
-
-export function emailAddressesError(addresses: string[]): string | undefined {
-    if (!addresses.length) {
-        return 'Enter at least one email address.'
+export function emailRecipientsError(userIds: number[], roleIds: string[]): string | undefined {
+    const count = userIds.length + roleIds.length
+    if (!count) {
+        return 'Choose at least one project member or organization role.'
     }
-    if (addresses.length > MAX_RECIPIENTS_PER_DESTINATION) {
-        return `Enter at most ${MAX_RECIPIENTS_PER_DESTINATION} email addresses.`
-    }
-    if (addresses.some((address) => address.length > MAX_EMAIL_LENGTH)) {
-        return `Use email addresses of ${MAX_EMAIL_LENGTH} characters or fewer.`
-    }
-    if (addresses.some((address) => !isEmail(address))) {
-        return 'Enter valid email addresses, separated by commas or line breaks.'
+    if (count > MAX_RECIPIENTS_PER_DESTINATION) {
+        return `Choose at most ${MAX_RECIPIENTS_PER_DESTINATION} members and roles in total.`
     }
     return undefined
 }
@@ -230,7 +216,10 @@ export function describeDestination(destination: AlertDestinationEntry): Destina
     const title = destinationTypeLabel(destination.type)
     switch (destination.type) {
         case PlatformAlertDestinationTypeEnumApi.Email:
-            return { title, detail: destination.email_addresses?.join(', ') }
+            return {
+                title,
+                detail: describeEmailRecipients(destination) ?? 'Replace this destination to choose members or roles.',
+            }
         case PlatformAlertDestinationTypeEnumApi.InApp:
             return { title, detail: describeInAppRecipients(destination.in_app_user_ids) }
         case PlatformAlertDestinationTypeEnumApi.Slack:
@@ -256,11 +245,23 @@ function describeInAppRecipients(ids: number[] | undefined): string | undefined 
     return ids.length === 1 ? '1 project member' : `${ids.length} project members`
 }
 
+function describeEmailRecipients(
+    destination: Pick<PlatformAlertCreateDestinationApi, 'email_user_ids' | 'email_role_ids'>
+): string | undefined {
+    const members = destination.email_user_ids?.length ?? 0
+    const roles = destination.email_role_ids?.length ?? 0
+    return (
+        [members && pluralize(members, 'project member'), roles && pluralize(roles, 'organization role')]
+            .filter(Boolean)
+            .join(' · ') || undefined
+    )
+}
+
 export function describePendingDestination(destination: PlatformAlertCreateDestinationApi): DestinationDescription {
     const title = destinationTypeLabel(destination.type)
     switch (destination.type) {
         case PlatformAlertDestinationTypeEnumApi.Email:
-            return { title, detail: destination.email_addresses?.join(', ') }
+            return { title, detail: describeEmailRecipients(destination) }
         case PlatformAlertDestinationTypeEnumApi.InApp:
             return { title, detail: describeInAppRecipients(destination.in_app_user_ids) }
         case PlatformAlertDestinationTypeEnumApi.Slack:

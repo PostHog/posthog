@@ -97,6 +97,7 @@ _FIELD_CHECKS: Final[dict[str, Callable[[object], bool]]] = {
     "incident_io_secret": _is_text,
     "email_addresses": _is_list_of(_is_text),
     "email_user_ids": _is_list_of(_is_id),
+    "email_role_ids": _is_list_of(_is_text),
     "in_app_user_ids": _is_list_of(_is_id),
 }
 
@@ -218,6 +219,7 @@ def delivery_test_destinations(*, team_id: int, public_id: UUID) -> tuple[Stored
             enabled=True,
         )
         .exclude(type__in=list(INCIDENT_DESTINATION_TYPES))
+        .exclude(type=DestinationType.EMAIL, configuration__source_kind=SourceKind.ERROR_TRACKING)
         .order_by("created_at", "id")
         if not _names_subscribers(row)
     ]
@@ -392,12 +394,18 @@ def remove_subscriber(*, team_ids: Collection[int], user_id: int) -> int:
                     id=configuration_id
                 ).first()
                 for row in _subscriber_rows(team_id, [configuration_id]):
-                    remaining = [named for named in _subscriber_user_ids(row) if named != user_id]
-                    if not remaining:
+                    users = _subscriber_user_ids(row)
+                    if user_id not in users:
+                        continue
+                    remaining = [named for named in users if named != user_id]
+                    if not remaining and not row.config.get("email_role_ids"):
                         row.delete()
                         continue
                     key = "email_user_ids" if row.type == DestinationType.EMAIL else "in_app_user_ids"
-                    row.config = {**row.config, key: remaining}
+                    if remaining:
+                        row.config = {**row.config, key: remaining}
+                    else:
+                        row.config = {field: value for field, value in row.config.items() if field != key}
                     row.save(update_fields=["config", "updated_at"])
             removed += 1
     return removed
@@ -421,7 +429,9 @@ def _subscriber_rows(team_id: int, configuration_ids: Collection[UUID]) -> list[
 
 
 def _names_subscribers(row: AlertDestination) -> bool:
-    return row.type == DestinationType.IN_APP or (row.type == DestinationType.EMAIL and "email_user_ids" in row.config)
+    return row.type == DestinationType.IN_APP or (
+        row.type == DestinationType.EMAIL and ("email_user_ids" in row.config or "email_role_ids" in row.config)
+    )
 
 
 def _refuse_incidents_the_source_never_sends(source_kind: str, destinations: Sequence[NewAlertDestination]) -> None:
@@ -836,15 +846,13 @@ def validate_destination_data(data: AlertDestinationData) -> None:
     destination_type = data.get("type")
     if destination_type not in DestinationType.values:
         raise AlertDestinationValidationError("This destination type is not supported.", field="type")
-    required = (
-        ("email_user_ids",)
-        if destination_type == DestinationType.EMAIL and "email_user_ids" in data
-        else _REQUIRED_FIELDS[DestinationType(destination_type)]
-    )
-    missing = [key for key in required if not data.get(key)]
+    fields = _REQUIRED_FIELDS[DestinationType(destination_type)]
+    if destination_type == DestinationType.EMAIL and (data.get("email_user_ids") or data.get("email_role_ids")):
+        fields = tuple(field for field in ("email_user_ids", "email_role_ids") if field in data)
+    missing = [key for key in fields if not data.get(key)]
     if missing:
         raise AlertDestinationValidationError(f"This destination needs {', '.join(missing)}.", field="config")
-    malformed = [key for key in required if not _FIELD_CHECKS[key](data.get(key))]
+    malformed = [key for key in fields if not _FIELD_CHECKS[key](data.get(key))]
     if malformed:
         raise AlertDestinationValidationError(
             f"This destination has an invalid {', '.join(malformed)}.", field="config"

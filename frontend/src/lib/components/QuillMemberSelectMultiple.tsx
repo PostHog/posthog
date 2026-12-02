@@ -20,11 +20,15 @@ export function QuillMemberSelectMultiple({
     value,
     loading,
     onChange,
+    placeholder = 'Search for team members to add…',
+    dataAttr = 'subscribed-users',
 }: {
     options: { key: string; label: string }[]
     value: string[]
     loading: boolean
     onChange: (keys: string[]) => void
+    placeholder?: string
+    dataAttr?: string
 }): JSX.Element {
     const labelsByKey = Object.fromEntries(options.map((option) => [option.key, option.label]))
 
@@ -45,7 +49,12 @@ export function QuillMemberSelectMultiple({
                 onChange(next ?? [])
             }}
         >
-            <QuillMemberChips labelsByKey={labelsByKey} loading={loading} />
+            <QuillMemberChips
+                labelsByKey={labelsByKey}
+                loading={loading}
+                placeholder={placeholder}
+                dataAttr={dataAttr}
+            />
         </Combobox>
     )
 }
@@ -53,9 +62,13 @@ export function QuillMemberSelectMultiple({
 function QuillMemberChips({
     labelsByKey,
     loading,
+    placeholder,
+    dataAttr,
 }: {
     labelsByKey: Record<string, string>
     loading: boolean
+    placeholder: string
+    dataAttr: string
 }): JSX.Element {
     const anchor = useComboboxAnchor()
 
@@ -70,10 +83,7 @@ function QuillMemberChips({
                                     <span className="ph-no-capture">{labelsByKey[key] ?? key}</span>
                                 </ComboboxChip>
                             ))}
-                            <ComboboxChipsInput
-                                placeholder={values.length ? '' : 'Search for team members to add…'}
-                                data-attr="subscribed-users"
-                            />
+                            <ComboboxChipsInput placeholder={values.length ? '' : placeholder} data-attr={dataAttr} />
                         </>
                     )}
                 </ComboboxValue>

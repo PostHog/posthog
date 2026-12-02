@@ -3621,9 +3621,11 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
  */
 export const platformAlertsDestinationsCreateBodyPagerdutySeverityDefault = `critical`
 export const platformAlertsDestinationsCreateBodyPagerdutyRegionDefault = `us`
-export const platformAlertsDestinationsCreateBodyEmailAddressesItemMax = 254
+export const platformAlertsDestinationsCreateBodyEmailUserIdsItemMax = 2147483647
 
-export const platformAlertsDestinationsCreateBodyEmailAddressesMax = 20
+export const platformAlertsDestinationsCreateBodyEmailUserIdsMax = 20
+
+export const platformAlertsDestinationsCreateBodyEmailRoleIdsMax = 20
 
 export const platformAlertsDestinationsCreateBodyInAppUserIdsItemMax = 2147483647
 
@@ -3661,12 +3663,16 @@ export const PlatformAlertsDestinationsCreateBody = /* @__PURE__ */ zod.object({
         .describe('\* `us` - us\n\* `eu` - eu')
         .default(platformAlertsDestinationsCreateBodyPagerdutyRegionDefault)
         .describe('PagerDuty service region of the account. Used when type=pagerduty.\n\n\* `us` - us\n\* `eu` - eu'),
-    email_addresses: zod
-        .array(zod.email().max(platformAlertsDestinationsCreateBodyEmailAddressesItemMax))
-        .min(1)
-        .max(platformAlertsDestinationsCreateBodyEmailAddressesMax)
+    email_user_ids: zod
+        .array(zod.number().min(1).max(platformAlertsDestinationsCreateBodyEmailUserIdsItemMax))
+        .max(platformAlertsDestinationsCreateBodyEmailUserIdsMax)
         .optional()
-        .describe('Required when type=email. Available for error tracking alerts only.'),
+        .describe('Project member IDs with Error tracking access. For email, select at least one member or role.'),
+    email_role_ids: zod
+        .array(zod.uuid())
+        .max(platformAlertsDestinationsCreateBodyEmailRoleIdsMax)
+        .optional()
+        .describe('Organization role IDs. Email reaches only role members who can view Error tracking in the project.'),
     in_app_user_ids: zod
         .array(zod.number().min(1).max(platformAlertsDestinationsCreateBodyInAppUserIdsItemMax))
         .min(1)

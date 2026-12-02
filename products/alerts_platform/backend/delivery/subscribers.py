@@ -1,17 +1,15 @@
 """The people an email or in-app destination names by user id, resolved when a delivery sends.
 
-A stored address keeps sending after its user changes it, loses access, or leaves the organization.
-A user id is resolved at each send instead: to the user's current address, and only while the user
-can view the alert's project and passes the source's own access rule. The platform imports no
-source, so a source registers that rule here when Django starts. A source with no rule reaches
-nobody this way, because the platform cannot tell who may see what its alerts are about.
+A member or role is resolved at each send. Only users who can still see the project and pass the
+source's own access rule receive a notification. A source without a rule reaches nobody this way.
 """
 
-from typing import cast
+from collections.abc import Collection
 from uuid import UUID
 
 from posthog.models import Team, User
 
+from products.access_control.backend.facade.api import organization_role_member_user_ids
 from products.alerts_platform.backend.facade.contracts import (
     AlertDestinationData,
     DestinationType,
@@ -35,28 +33,29 @@ def resolve(
 ) -> AlertDestinationData | None:
     """The destination with its users resolved, or None when none of them may hear about the alert.
 
-    A destination that names no user, such as one with stored addresses, is returned as it is.
+    Error tracking destinations with only stored addresses no longer send.
     """
-    if data["type"] == DestinationType.EMAIL and "email_user_ids" in data:
-        users = _users_with_access(
-            source, team=team, configuration_id=configuration_id, user_ids=data["email_user_ids"]
-        )
-        # Sorted and deduplicated, because delivery tells destinations apart by their data.
-        addresses = sorted({email for _, email in users if email})
-        if not addresses:
+    if data["type"] == DestinationType.EMAIL:
+        if "email_user_ids" in data or "email_role_ids" in data:
+            user_ids = set(data.get("email_user_ids", ()))
+            if role_ids := data.get("email_role_ids"):
+                user_ids.update(
+                    organization_role_member_user_ids(organization_id=team.organization_id, role_ids=role_ids)
+                )
+            users = _users_with_access(source, team=team, configuration_id=configuration_id, user_ids=user_ids)
+            addresses = sorted({email for _, email in users if email})
+            return {"type": DestinationType.EMAIL, "email_addresses": addresses} if addresses else None
+        if source == SourceKind.ERROR_TRACKING:
             return None
-        resolved = cast(AlertDestinationData, {k: v for k, v in data.items() if k != "email_user_ids"})
-        resolved["email_addresses"] = addresses
-        return resolved
     if data["type"] == DestinationType.IN_APP:
-        user_ids = eligible_in_app_user_ids(
+        user_ids = eligible_subscriber_user_ids(
             source, team=team, configuration_id=configuration_id, user_ids=data.get("in_app_user_ids", [])
         )
         return {**data, "in_app_user_ids": user_ids} if user_ids else None
     return data
 
 
-def eligible_in_app_user_ids(
+def eligible_subscriber_user_ids(
     source: SourceKind, *, team: Team, configuration_id: UUID, user_ids: list[int]
 ) -> list[int]:
     return sorted(
@@ -66,7 +65,7 @@ def eligible_in_app_user_ids(
 
 
 def _users_with_access(
-    source: SourceKind, *, team: Team, configuration_id: UUID, user_ids: list[int]
+    source: SourceKind, *, team: Team, configuration_id: UUID, user_ids: Collection[int]
 ) -> list[tuple[int, str]]:
     access = _access.get(source)
     if access is None or not user_ids:

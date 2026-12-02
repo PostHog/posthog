@@ -16,6 +16,7 @@ from rest_framework.exceptions import ValidationError
 from posthog.integrations import IntegrationManager, IntegrationNotFound
 from posthog.models import Team
 
+from products.access_control.backend.facade.api import organization_role_names
 from products.alerts_platform.backend.facade.api import redact_destination_data
 from products.alerts_platform.backend.facade.contracts import (
     MAX_STORED_INTEGER,
@@ -27,7 +28,7 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceKind,
     StoredAlertDestination,
 )
-from products.alerts_platform.backend.facade.delivery import eligible_in_app_user_ids, refused_destination
+from products.alerts_platform.backend.facade.delivery import eligible_subscriber_user_ids, refused_destination
 
 # Each destination is another message every time the alert fires, so one alert has only a few.
 MAX_DESTINATIONS_PER_ALERT: Final = 5
@@ -63,7 +64,7 @@ _REQUIRED_FIELDS: Final[dict[DestinationType, tuple[str, ...]]] = {
     DestinationType.DISCORD: _WEBHOOK_FIELDS,
     DestinationType.PAGERDUTY: ("pagerduty_routing_key",),
     DestinationType.INCIDENT_IO: ("incident_io_alert_source_config_id", "incident_io_secret"),
-    DestinationType.EMAIL: ("email_addresses",),
+    DestinationType.EMAIL: (),
     DestinationType.IN_APP: ("in_app_user_ids",),
 }
 # The fields each type stores. Redaction knows only its own type's credential, so a field of another
@@ -75,7 +76,7 @@ _FIELDS_BY_TYPE: Final[dict[DestinationType, tuple[str, ...]]] = {
     DestinationType.DISCORD: _WEBHOOK_FIELDS,
     DestinationType.PAGERDUTY: ("pagerduty_routing_key", "pagerduty_severity", "pagerduty_region"),
     DestinationType.INCIDENT_IO: ("incident_io_alert_source_config_id", "incident_io_secret"),
-    DestinationType.EMAIL: _REQUIRED_FIELDS[DestinationType.EMAIL],
+    DestinationType.EMAIL: ("email_user_ids", "email_role_ids"),
     DestinationType.IN_APP: _REQUIRED_FIELDS[DestinationType.IN_APP],
 }
 # Choices classes for the serializers below. TextChoices supports this functional API at runtime, but
@@ -133,8 +134,11 @@ class PlatformAlertDestinationSerializer(serializers.Serializer):
         required=False,
         help_text="PagerDuty service region the events go to.",
     )
-    email_addresses = serializers.ListField(
-        child=serializers.EmailField(), required=False, help_text="Addresses entered for an email destination."
+    email_user_ids = serializers.ListField(
+        child=serializers.IntegerField(), required=False, help_text="Project member IDs selected for email."
+    )
+    email_role_ids = serializers.ListField(
+        child=serializers.UUIDField(), required=False, help_text="Organization role IDs selected for email."
     )
     in_app_user_ids = serializers.ListField(
         child=serializers.IntegerField(), required=False, help_text="User IDs selected for an in-app destination."
@@ -179,12 +183,17 @@ class PlatformAlertCreateDestinationSerializer(serializers.Serializer):
         default=PagerDutyRegion.US.value,
         help_text="PagerDuty service region of the account. Used when type=pagerduty.",
     )
-    email_addresses = serializers.ListField(
-        child=serializers.EmailField(max_length=254),
+    email_user_ids = serializers.ListField(
+        child=RecipientUserIdField(min_value=1, max_value=MAX_STORED_INTEGER),
         required=False,
-        min_length=1,
         max_length=MAX_RECIPIENTS_PER_DESTINATION,
-        help_text="Required when type=email. Available for error tracking alerts only.",
+        help_text="Project member IDs with Error tracking access. For email, select at least one member or role.",
+    )
+    email_role_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        required=False,
+        max_length=MAX_RECIPIENTS_PER_DESTINATION,
+        help_text="Organization role IDs. Email reaches only role members who can view Error tracking in the project.",
     )
     in_app_user_ids = serializers.ListField(
         child=RecipientUserIdField(min_value=1, max_value=MAX_STORED_INTEGER),
@@ -233,7 +242,19 @@ def destination_data(attrs: dict[str, Any]) -> AlertDestinationData:
     if missing := [key for key in _REQUIRED_FIELDS[destination_type] if not data.get(key)]:
         raise ValidationError(dict.fromkeys(missing, f"Required for {destination_type.label} destinations."))
     if destination_type == DestinationType.EMAIL:
-        data["email_addresses"] = sorted(set(data["email_addresses"]))
+        user_ids = sorted(set(data.get("email_user_ids", ())))
+        role_ids = sorted({str(role_id) for role_id in attrs.get("email_role_ids", ())})
+        if not user_ids and not role_ids:
+            raise ValidationError({"email_user_ids": "Choose at least one project member or organization role."})
+        if len(user_ids) + len(role_ids) > MAX_RECIPIENTS_PER_DESTINATION:
+            raise ValidationError(
+                {"email_user_ids": f"Choose at most {MAX_RECIPIENTS_PER_DESTINATION} members and roles in total."}
+            )
+        return {
+            "type": DestinationType.EMAIL,
+            **({"email_user_ids": user_ids} if user_ids else {}),
+            **({"email_role_ids": role_ids} if role_ids else {}),
+        }
     if destination_type == DestinationType.IN_APP:
         data["in_app_user_ids"] = sorted(set(data["in_app_user_ids"]))
     return data
@@ -267,21 +288,27 @@ def check_destination_recipients(
     if source != SourceKind.ERROR_TRACKING:
         raise ValidationError({"type": "Email and in-app destinations are only available for error tracking alerts."})
     if data["type"] == DestinationType.IN_APP:
-        user_ids = data["in_app_user_ids"]
-        if (
-            eligible_in_app_user_ids(source, team=team, configuration_id=configuration_id, user_ids=user_ids)
-            != user_ids
-        ):
-            raise ValidationError({"in_app_user_ids": "Choose project members who can view error tracking."})
+        field, user_ids = "in_app_user_ids", data["in_app_user_ids"]
+    else:
+        field, user_ids = "email_user_ids", data.get("email_user_ids", [])
+    if (
+        user_ids
+        and eligible_subscriber_user_ids(source, team=team, configuration_id=configuration_id, user_ids=user_ids)
+        != user_ids
+    ):
+        raise ValidationError({field: "Choose project members who can view Error tracking."})
+    if role_ids := {UUID(role_id) for role_id in data.get("email_role_ids", ())}:
+        if set(organization_role_names(organization_id=team.organization_id, role_ids=role_ids)) != role_ids:
+            raise ValidationError({"email_role_ids": "Choose roles from this project's organization."})
 
 
 def serialized_destination(destination: StoredAlertDestination) -> dict[str, Any]:
     target = redact_destination_data(destination.data)
-    if "email_user_ids" in target:
-        target.pop("email_addresses", None)
+    has_addresses = bool(target.pop("email_addresses", None))
+    has_recipient_ids = bool(target.get("email_user_ids") or target.get("email_role_ids"))
     return {
         "id": destination.id,
-        "enabled": destination.enabled,
+        "enabled": destination.enabled and not (has_addresses and not has_recipient_ids),
         "event_kinds": [kind.value for kind in destination.event_kinds],
         **target,
     }

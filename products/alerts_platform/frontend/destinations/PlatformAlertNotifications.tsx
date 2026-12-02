@@ -18,10 +18,10 @@ import { QuillAlertNotificationDestinationEditor } from 'products/alerts/fronten
 import { PlatformAlertDestinationTypeEnumApi } from 'products/alerts_platform/frontend/generated/api.schemas'
 
 import { AlertRecipientInput } from './AlertRecipientInput'
+import { AlertRecipientRoleSelect } from './AlertRecipientRoleSelect'
 import {
     AlertDestinationEntry,
     DESTINATION_TYPE_OPTIONS,
-    DestinationDescription,
     describeDestination,
     describePendingDestination,
     isNativeRecipientDestination,
@@ -40,21 +40,6 @@ export interface PlatformAlertNotificationsProps extends PlatformAlertDestinatio
     destinationView?: (destination: AlertDestinationEntry) => Partial<AlertNotificationDestinationView>
     /** Offer "Customize" and "Reset to standard message" on each saved destination. Needs `api.customize` and `api.reset`. */
     messageCustomization?: boolean
-}
-
-function destinationDescriptionView(
-    type: PlatformAlertDestinationTypeEnumApi,
-    { title, detail }: DestinationDescription
-): Pick<AlertNotificationDestinationView, 'title' | 'detail'> {
-    return {
-        title,
-        detail:
-            type === PlatformAlertDestinationTypeEnumApi.Email && detail ? (
-                <span className="ph-no-capture ph-replay-block">{detail}</span>
-            ) : (
-                detail
-            ),
-    }
 }
 
 /** An alert's own notification destinations, in the editor every alert product uses. */
@@ -90,7 +75,8 @@ export function PlatformAlertNotifications({
         pagerDutyRoutingKey,
         pagerDutySeverity,
         pagerDutyRegion,
-        emailInput,
+        emailUserIds,
+        emailRoleIds,
         inAppUserIds,
         recipientError,
         addDisabledReason,
@@ -107,7 +93,8 @@ export function PlatformAlertNotifications({
         setPagerDutyRoutingKey,
         setPagerDutySeverity,
         setPagerDutyRegion,
-        setEmailInput,
+        setEmailUserIds,
+        setEmailRoleIds,
         setInAppUserIds,
         loadIntegrations,
         loadDestinations,
@@ -130,15 +117,12 @@ export function PlatformAlertNotifications({
 
     const existing: AlertNotificationDestinationView[] = destinations.map((destination) => ({
         key: destination.id,
-        ...destinationDescriptionView(
-            destination.type,
-            describeDestination({
-                ...destination,
-                slack_channel_name:
-                    destination.slack_channel_name ??
-                    slackChannels.find((channel) => channel.id === destination.slack_channel_id)?.name,
-            })
-        ),
+        ...describeDestination({
+            ...destination,
+            slack_channel_name:
+                destination.slack_channel_name ??
+                slackChannels.find((channel) => channel.id === destination.slack_channel_id)?.name,
+        }),
         tags: destination.enabled ? undefined : [{ label: 'Paused' }],
         onDelete: () => deleteDestination(destination),
         deleting: deletingDestinationIds.has(destination.id),
@@ -155,7 +139,7 @@ export function PlatformAlertNotifications({
 
     const pending: PendingAlertNotificationDestinationView[] = pendingDestinations.map((destination, index) => ({
         key: `${destination.type}-${index}`,
-        ...destinationDescriptionView(destination.type, describePendingDestination(destination)),
+        ...describePendingDestination(destination),
         onRemove: () => removePendingDestination(index),
     }))
 
@@ -165,19 +149,18 @@ export function PlatformAlertNotifications({
     if (nativeRecipientsSupported && selectedType === PlatformAlertDestinationTypeEnumApi.Email) {
         recipientInput = (addButton) => (
             <RecipientInput
-                kind="email"
-                label="Email addresses"
-                help="Separate addresses with commas or line breaks. Recipients can be outside your organization."
-                value={emailInput}
-                onChange={setEmailInput}
-                error={emailInput.trim() ? recipientError : undefined}
+                label="Email recipients"
+                help="Only project members who can view Error tracking receive email. Role recipients update as members change."
+                value={emailUserIds}
+                onChange={setEmailUserIds}
+                extraInput={<AlertRecipientRoleSelect value={emailRoleIds} onChange={setEmailRoleIds} />}
+                error={emailUserIds.length || emailRoleIds.length ? recipientError : undefined}
                 addButton={addButton}
             />
         )
     } else if (nativeRecipientsSupported && selectedType === PlatformAlertDestinationTypeEnumApi.InApp) {
         recipientInput = (addButton) => (
             <RecipientInput
-                kind="in-app"
                 label="Project members"
                 help="Choose members with access to this project."
                 value={inAppUserIds}

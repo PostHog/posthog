@@ -821,7 +821,7 @@ def _with_subscribers_resolved(
 
 def _names_users(data: AlertDestinationData) -> bool:
     return data["type"] == DestinationType.IN_APP or (
-        data["type"] == DestinationType.EMAIL and "email_user_ids" in data
+        data["type"] == DestinationType.EMAIL and ("email_user_ids" in data or "email_role_ids" in data)
     )
 
 

@@ -109,29 +109,32 @@ describe('platformAlertDestinationsLogic', () => {
         )
     })
 
-    it('queues pasted email addresses without duplicates or webhook input', async () => {
-        logic.actions.setWebhookUrl('https://hooks.example.com/alert')
+    it('queues email recipients by member and role ID', async () => {
+        const roleId = '0192a5b0-0000-7000-8000-000000000001'
         logic.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.Email)
-        logic.actions.setEmailInput(
-            ' shared+alerts@example.com,\n\n engineering@example.com \r\n shared+alerts@example.com '
-        )
+        logic.actions.setEmailUserIds([10])
+        logic.actions.setEmailRoleIds([roleId])
         logic.actions.addSelectedDestination()
         await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.pendingDestinations).toEqual([
-            { type: 'email', email_addresses: ['shared+alerts@example.com', 'engineering@example.com'] },
+            { type: 'email', email_user_ids: [10], email_role_ids: [roleId] },
         ])
-        expect(logic.values.emailInput).toBe('')
+        expect(logic.values.emailUserIds).toEqual([])
+        expect(logic.values.emailRoleIds).toEqual([])
     })
 
     it.each([
-        [' ,\n ', 'Enter at least one email address.'],
-        ['alerts@example.com, not-an-address', 'Enter valid email addresses'],
-        [`${'a'.repeat(243)}@example.com`, '254 characters or fewer'],
-        [Array.from({ length: 21 }, (_, i) => `alerts${i}@example.com`).join(','), 'at most 20 email addresses'],
-    ])('does not add an email destination with input %j', async (emailInput, error) => {
+        [[], [], 'Choose at least one project member or organization role.'],
+        [
+            Array.from({ length: 20 }, (_, i) => i + 1),
+            ['0192a5b0-0000-7000-8000-000000000001'],
+            'Choose at most 20 members and roles in total.',
+        ],
+    ])('rejects invalid email recipient selections', async (userIds, roleIds, error) => {
         logic.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.Email)
-        logic.actions.setEmailInput(emailInput)
+        logic.actions.setEmailUserIds(userIds)
+        logic.actions.setEmailRoleIds(roleIds)
         logic.actions.addSelectedDestination()
         await expectLogic(logic).toFinishAllListeners()
 
@@ -174,7 +177,7 @@ describe('platformAlertDestinationsLogic', () => {
         mockList.mockResolvedValueOnce([])
         unsupported.mount()
         unsupported.actions.setSelectedType(PlatformAlertDestinationTypeEnumApi.Email)
-        unsupported.actions.setEmailInput('alerts@example.com')
+        unsupported.actions.setEmailUserIds([10])
         unsupported.actions.addSelectedDestination()
         await expectLogic(unsupported).toFinishAllListeners()
 
