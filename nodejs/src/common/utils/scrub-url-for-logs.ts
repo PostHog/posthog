@@ -12,10 +12,10 @@ const CREDENTIAL_SUFFIX = /[_.-](?:secret|token|password|passwd|signature|creden
 
 const VALUE = /[^\s&#"'<>\\,;]+/y
 const SECOND_WORD = /[ \t]+([^\s&#"'<>\\,;]+)/y
-const LEADING_NAME = /^([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)(?:[:=]|%3D)/i
 const USER_INFO = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\\?\/\\?\/)(?:\\[^\s/?#]|[^\s/?#"\\])*@/g
 const ASSIGNMENT =
     /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/gi
+const ASSIGNMENT_AT = new RegExp(ASSIGNMENT.source, 'iy')
 const AMBIGUOUS_ASSIGNMENT = /([?&#;]|%3F|%26|%23)(code|key|sig|auth|appid)(=|%3D)[^\s&#"'<>\\,;]+/gi
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const KEY_PREFIXES =
@@ -37,8 +37,12 @@ const looksLikeToken = (token: string): boolean => {
 const secondWordEnd = (text: string, from: number): number => {
     SECOND_WORD.lastIndex = from
     const word = SECOND_WORD.exec(text)
-    const name = word && LEADING_NAME.exec(word[1])
-    return word && !(name && isCredentialName(name[1])) ? SECOND_WORD.lastIndex : from
+    if (!word) {
+        return from
+    }
+    ASSIGNMENT_AT.lastIndex = SECOND_WORD.lastIndex - word[1].length
+    const assignment = ASSIGNMENT_AT.exec(text)
+    return assignment && isCredentialName(assignment[1]) ? from : SECOND_WORD.lastIndex
 }
 
 const redactAssignments = (text: string): string => {
