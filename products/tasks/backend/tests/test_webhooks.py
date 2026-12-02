@@ -775,10 +775,8 @@ class TestGitHubPRWebhook(TestCase):
         self.task.refresh_from_db()
         self.assertIn(pr_url, self.task.pr_urls)
 
-    @patch("posthog.credentials_service.instance_settings.get_instance_setting")
     @patch("posthog.github.pull_request_events.posthoganalytics.capture")
-    def test_pr_opened_does_not_link_a_task_that_only_pushed_to_the_branch(self, mock_capture, mock_get_secret):
-        mock_get_secret.return_value = self.webhook_secret
+    def test_pr_opened_does_not_link_a_task_that_only_pushed_to_the_branch(self, mock_capture):
         head_branches = [{"repository": "posthog/posthog", "branch": "feature/shared-pr-branch"}]
         TaskRun.objects.create(
             task=self.task,
