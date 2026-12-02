@@ -6119,6 +6119,7 @@ class TestOAuthFunnelInstrumentation(APIBaseTest):
         issued = self._events(mock_capture, "oauth_token_issued")
         self.assertEqual(len(issued), 1)
         self.assertEqual(issued[0].kwargs["distinct_id"], str(self.user.distinct_id))
+        self.assertEqual(issued[0].kwargs["groups"], {"organization": str(self.organization.id)})
         props = issued[0].kwargs["properties"]
         self.assertEqual(props["grant_type"], "authorization_code")
         self.assertEqual(props["client_name"], self.application.name)

@@ -2372,6 +2372,7 @@ class OAuthTokenView(TokenView):
                     access_token.application, signed=client_auth_method == "client_assertion"
                 )
             )
+        groups: dict[str, str] | None = None
         # `user` is nullable on an access token (client-credentials grants have no
         # resource owner), so fall back to the client id and skip person processing.
         if access_token.user is None:
@@ -2379,10 +2380,13 @@ class OAuthTokenView(TokenView):
             distinct_id = access_token.application.client_id if access_token.application else "unknown"
         else:
             distinct_id = str(access_token.user.distinct_id)
+            if access_token.user.current_organization_id is not None:
+                groups = {"organization": str(access_token.user.current_organization_id)}
         posthoganalytics.capture(
             distinct_id=distinct_id,
             event="oauth_token_issued",
             properties=properties,
+            groups=groups,
         )
 
     @staticmethod
