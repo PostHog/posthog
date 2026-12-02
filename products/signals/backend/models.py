@@ -3485,6 +3485,9 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     # ceiling by `message_routes.resolve_scout_message_cap`, so a stored value above it is clamped.
     # Gated in the config API like the routes, because it widens how often the scout interrupts people.
     max_messages_per_day = models.SmallIntegerField(null=True, blank=True)
+    # Whether a run's messages to the same Slack channel or member go out as one post. Null uses the
+    # default, which is on. The cap above still counts messages, not posts.
+    combine_messages = models.BooleanField(null=True, blank=True)
     # Opt-in guard on the lifecycle fields (`enabled`, `emit`, deletion, and this flag). Off by
     # default, so the fleet keeps the plain `signal_scout:write` bar. On, only the scout's
     # resolved acting user or a project admin may pause, resume, switch to dry run, or delete it
@@ -4080,6 +4083,9 @@ class SignalScoutMessageDelivery(TeamScopedRootMixin, UUIDModel):
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
     slack_ts = models.CharField(max_length=64, null=True, blank=True)
     error_code = models.CharField(max_length=64, null=True, blank=True)
+    # Shared by the deliveries of one run that reach one recipient as one combined post, and null for
+    # a message posted alone. The delivery task posts the whole group, and a failure fails every row in it.
+    post_group = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

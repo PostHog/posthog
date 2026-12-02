@@ -9,12 +9,18 @@ Each queued row is claimed with a compare-and-set on its status, so two terminal
 same run (a cancelled activity and a later reap) cannot send one message twice. Before sending, the
 feature flag and the route are read again from the live config: a route removed during the run is
 not sent to.
+
+Every message passes those checks on its own. Only then, unless the scout turned `combine_messages`
+off, are the run's deliveries to one Slack recipient grouped into one post, across routes, so a run
+that finds three things for one channel interrupts it once.
 """
 
 from __future__ import annotations
 
+import math
 import uuid
 import logging
+from collections import defaultdict
 from datetime import timedelta
 from functools import partial
 from typing import Any
@@ -23,6 +29,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from posthog.api.capture import capture_batch_internal
+from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team
 
@@ -61,6 +68,15 @@ _ACTIVE_TASK_RUN_STATUSES = (
 )
 _MAX_RECOVERED_RUNS = 5
 _MAX_REPUBLISHED_DELIVERIES = 20
+# Messages per combined post. More go out as several posts of even size. Each item is at most a
+# title and `MAX_MESSAGE_BODY_LENGTH` of body, so five stay well inside Slack's block and text limits.
+MAX_MESSAGES_PER_COMBINED_POST = 5
+
+
+@frozen
+class _SentMessage:
+    message: SignalScoutMessage
+    deliveries: list[SignalScoutMessageDelivery]
 
 
 def send_queued_scout_messages(*, team_id: int, run_id: uuid.UUID | str) -> int:
@@ -83,9 +99,9 @@ def send_queued_scout_messages(*, team_id: int, run_id: uuid.UUID | str) -> int:
 
 def _send_run_messages(run: SignalScoutRun) -> int:
     message_ids = list(
-        SignalScoutMessage.all_teams.filter(
-            team_id=run.team_id, run_id=run.pk, status=SignalScoutMessage.Status.QUEUED
-        ).values_list("id", flat=True)
+        SignalScoutMessage.all_teams.filter(team_id=run.team_id, run_id=run.pk, status=SignalScoutMessage.Status.QUEUED)
+        .order_by("created_at", "id")
+        .values_list("id", flat=True)
     )
     if not message_ids:
         return 0
@@ -97,10 +113,10 @@ def _send_run_messages(run: SignalScoutRun) -> int:
     message_cap = resolve_scout_message_cap(
         config.max_messages_per_day if config else None, team_config_layers_for_team(team.parent_team_id or team.id)
     ).limit
-    sent = 0
+    sent: list[_SentMessage] = []
     for message_id in message_ids:
         try:
-            if _send_one(
+            sent_message = _send_one(
                 team=team,
                 run=run,
                 message_id=message_id,
@@ -108,15 +124,90 @@ def _send_run_messages(run: SignalScoutRun) -> int:
                 enabled=enabled,
                 message_cap=message_cap,
                 integration_id=integration_id,
-            ):
-                sent += 1
+            )
         except Exception as exc:
             capture_exception(exc, {"team_id": run.team_id, "run_id": str(run.pk), "message_id": str(message_id)})
             logger.exception(
                 "signals_scout.message_send_failed",
                 extra={"team_id": run.team_id, "run_id": str(run.pk), "message_id": str(message_id)},
             )
-    return sent
+            continue
+        if sent_message is not None:
+            sent.append(sent_message)
+    if sent and integration_id is not None:
+        try:
+            _publish(team=team, run=run, sent=sent, combine=_combines_messages(config), integration_id=integration_id)
+        except Exception as exc:
+            capture_exception(exc, {"team_id": run.team_id, "run_id": str(run.pk)})
+            logger.exception(
+                "signals_scout.message_publish_failed", extra={"team_id": run.team_id, "run_id": str(run.pk)}
+            )
+    return len(sent)
+
+
+def _combines_messages(config: SignalScoutConfig | None) -> bool:
+    return config is None or config.combine_messages is not False
+
+
+def _split_evenly(deliveries: list[SignalScoutMessageDelivery]) -> list[list[SignalScoutMessageDelivery]]:
+    """Split one recipient's deliveries into posts of at most `MAX_MESSAGES_PER_COMBINED_POST`, in queue
+    order and of even size, so six messages go out as three and three rather than five and one."""
+    size = math.ceil(len(deliveries) / math.ceil(len(deliveries) / MAX_MESSAGES_PER_COMBINED_POST))
+    return [deliveries[start : start + size] for start in range(0, len(deliveries), size)]
+
+
+def _publish(*, team: Team, run: SignalScoutRun, sent: list[_SentMessage], combine: bool, integration_id: int) -> None:
+    """Publish one delivery task per Slack post, and one `$scout_message` event per message.
+
+    The deliveries are already committed, so a broker failure here leaves them pending and
+    `_recover_lane` publishes them again, grouped as they were stamped."""
+    by_recipient: dict[str, list[SignalScoutMessageDelivery]] = defaultdict(list)
+    for sent_message in sent:
+        for delivery in sent_message.deliveries:
+            by_recipient[delivery.target_id].append(delivery)
+    posts = [
+        post
+        for deliveries in by_recipient.values()
+        for post in (_split_evenly(deliveries) if combine else [[delivery] for delivery in deliveries])
+    ]
+    post_size_by_message: dict[uuid.UUID, int] = {}
+    with transaction.atomic():
+        for post in posts:
+            if len(post) > 1:
+                SignalScoutMessageDelivery.all_teams.filter(
+                    team_id=team.id, pk__in=[delivery.pk for delivery in post]
+                ).update(post_group=uuid.uuid4())
+            for delivery in post:
+                post_size_by_message[delivery.message_id] = max(
+                    post_size_by_message.get(delivery.message_id, 1), len(post)
+                )
+            # The task loads the rest of the group from the first delivery.
+            lead = post[0]
+            transaction.on_commit(
+                partial(
+                    enqueue_scout_slack_delivery,
+                    team_id=team.id,
+                    output_type="message",
+                    output_id=str(lead.id),
+                    run_id=str(run.id),
+                    delivery_id=str(lead.id),
+                    integration_id=integration_id,
+                    channel=lead.target_id,
+                ),
+                robust=True,
+            )
+        for sent_message in sent:
+            transaction.on_commit(
+                partial(
+                    _capture_message_event,
+                    team=team,
+                    run=run,
+                    message=sent_message.message,
+                    target_count=len(sent_message.deliveries),
+                    combined_post_size=post_size_by_message.get(sent_message.message.id, 1),
+                ),
+                robust=True,
+            )
 
 
 def _recover_lane(run: SignalScoutRun) -> None:
@@ -166,10 +257,19 @@ def _recover_lane(run: SignalScoutRun) -> None:
         updated_at__lt=now - DELIVERY_REPUBLISH_AFTER,
     ).select_related("message")
     for delivery in list(unpublished[:_MAX_REPUBLISHED_DELIVERIES]):
-        # Claimed by moving `updated_at`, so two run ends that recover at once publish it once.
-        claimed = SignalScoutMessageDelivery.all_teams.filter(
-            pk=delivery.pk, status=SignalScoutMessageDelivery.Status.PENDING, updated_at=delivery.updated_at
-        ).update(updated_at=now)
+        # Claimed by moving `updated_at`, so two run ends that recover at once publish it once. A
+        # combined post is claimed whole, since its task posts every delivery in the group.
+        if delivery.post_group is not None:
+            claimed = SignalScoutMessageDelivery.all_teams.filter(
+                team_id=run.team_id,
+                post_group=delivery.post_group,
+                status=SignalScoutMessageDelivery.Status.PENDING,
+                updated_at__lt=now - DELIVERY_REPUBLISH_AFTER,
+            ).update(updated_at=now)
+        else:
+            claimed = SignalScoutMessageDelivery.all_teams.filter(
+                pk=delivery.pk, status=SignalScoutMessageDelivery.Status.PENDING, updated_at=delivery.updated_at
+            ).update(updated_at=now)
         if not claimed:
             continue
         logger.info(
@@ -213,7 +313,7 @@ def _send_one(
     enabled: bool,
     message_cap: int,
     integration_id: int | None,
-) -> bool:
+) -> _SentMessage | None:
     with transaction.atomic():
         # The same lane lock the tool takes, so a message queued by an overlapping run and this send
         # cannot both pass the dedupe check.
@@ -225,7 +325,7 @@ def _send_one(
             .first()
         )
         if message is None:
-            return False
+            return None
         route = find_message_route(config.output_destinations, message.route_key) if config else None
         drop_reason = _drop_reason(
             message=message, config=config, route=route, enabled=enabled, integration_id=integration_id
@@ -242,30 +342,12 @@ def _send_one(
                 "signals_scout.message_dropped",
                 extra={"team_id": team.id, "run_id": str(run.id), "reason": message.drop_reason},
             )
-            return False
+            return None
         message.status = SignalScoutMessage.Status.SENT
         message.sent_at = timezone.now()
         message.save(update_fields=["status", "sent_at", "updated_at"])
         deliveries = _create_deliveries(message=message, route=route, integration_id=integration_id)
-        for delivery in deliveries:
-            transaction.on_commit(
-                partial(
-                    enqueue_scout_slack_delivery,
-                    team_id=team.id,
-                    output_type="message",
-                    output_id=str(delivery.id),
-                    run_id=str(run.id),
-                    delivery_id=str(delivery.id),
-                    integration_id=integration_id,
-                    channel=delivery.target_id,
-                ),
-                robust=True,
-            )
-        transaction.on_commit(
-            partial(_capture_message_event, team=team, run=run, message=message, target_count=len(deliveries)),
-            robust=True,
-        )
-    return True
+    return _SentMessage(message=message, deliveries=deliveries)
 
 
 def _drop_reason(
@@ -338,9 +420,14 @@ def _create_deliveries(
     ]
 
 
-def _capture_message_event(*, team: Team, run: SignalScoutRun, message: SignalScoutMessage, target_count: int) -> None:
+def _capture_message_event(
+    *, team: Team, run: SignalScoutRun, message: SignalScoutMessage, target_count: int, combined_post_size: int
+) -> None:
     """One `$scout_message` event per message, not per target, in the team's own project, so a workflow
-    can trigger on it. The message id is the event uuid, so a retried capture collapses at ingestion."""
+    can trigger on it. The message id is the event uuid, so a retried capture collapses at ingestion.
+
+    `combined_post_size` is how many messages shared the largest post that carried this one, and 1 when
+    it went out alone."""
     try:
         capture_batch_internal(
             events=[
@@ -360,6 +447,8 @@ def _capture_message_event(*, team: Team, run: SignalScoutRun, message: SignalSc
                         "title": message.title,
                         "body": message.body,
                         "target_count": target_count,
+                        "combined": combined_post_size > 1,
+                        "combined_post_size": combined_post_size,
                     },
                 }
             ],

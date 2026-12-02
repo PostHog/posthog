@@ -25,6 +25,7 @@ FIELD_NAME_OVERRIDES = {
         "report_actions": "report actions",
         "max_report_actions_per_day": "report actions per day",
         "max_messages_per_day": "messages per day",
+        "combine_messages": "combine messages to the same place",
         "lifecycle_locked": "owner-only pause, resume, and delete",
         "allowed_mcp_tools": "allowed MCP tools",
         "tool_preset": "tool preset",
