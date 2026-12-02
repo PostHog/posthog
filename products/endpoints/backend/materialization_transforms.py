@@ -1,4 +1,5 @@
 import copy
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional
@@ -472,7 +473,7 @@ def _usage_rejection(where_usages: VariableWhereUsages) -> Optional[str]:
     return None
 
 
-def _variable_id(variables_dict: dict[str, Any], code_name: str) -> Optional[str]:
+def _variable_id(variables_dict: Mapping[str, Mapping[str, object]], code_name: str) -> Optional[str]:
     return next(
         (var_id for var_id, var_data in variables_dict.items() if var_data.get("code_name") == code_name),
         None,
@@ -483,7 +484,7 @@ def _template_variable(
     where_usages: VariableWhereUsages,
     code_name: str,
     cte_name: Optional[str],
-    variables_dict: dict[str, Any],
+    variables_dict: Mapping[str, Mapping[str, object]],
 ) -> tuple[Optional[MaterializableVariable], Optional[str]]:
     """Build a variable that is filtered at read time by rebuilding every WHERE term that uses it.
 
@@ -579,12 +580,20 @@ def _template_shape_rejection(
     ast_node: ast.SelectQuery | ast.SelectSetQuery, result_vars: list[MaterializableVariable]
 ) -> Optional[str]:
     """A template matches many stored rows, and the read only merges them back by re-aggregating
-    through GROUP BY. DISTINCT and HAVING act on the stored rows before that merge, so they would
-    give different results than the inline query."""
-    if not any(v.predicate_template is not None for v in result_vars):
+    through GROUP BY. DISTINCT, HAVING and LIMIT act on the stored rows before that merge, so they
+    would give different results than the inline query."""
+    template_vars = [v for v in result_vars if v.predicate_template is not None]
+    if not template_vars:
         return None
     if not isinstance(ast_node, ast.SelectQuery):
         return None
+    if ast_node.limit is not None:
+        return "LIMIT with a variable used inside an expression is not supported for materialization."
+    # The transform groups by each variable's column once per column, so a template's raw column and a
+    # range variable's bucketed column on the same source column can't both be stored.
+    bucketed_columns = {tuple(v.column_chain) for v in result_vars if v.bucket_fn is not None}
+    if any(tuple(v.column_chain) in bucketed_columns for v in template_vars):
+        return "A variable used inside an expression can't share a column with a range variable for materialization."
     if ast_node.distinct:
         return (
             "SELECT DISTINCT with a variable used inside an expression is not supported for materialization. "
@@ -1359,7 +1368,7 @@ def find_all_variable_usages(
 class VariableInWhereFinder(TraversingVisitor):
     """Find how a variable is used in WHERE clause, including inside CTEs."""
 
-    def __init__(self, target_placeholder: ast.Placeholder):
+    def __init__(self, target_placeholder: ast.Placeholder) -> None:
         super().__init__()
         self.target = target_placeholder
         self.all_results: list[tuple[Optional[str], VariableUsageInWhere]] = []
@@ -1375,7 +1384,7 @@ class VariableInWhereFinder(TraversingVisitor):
         """Backward-compat: return first match's usage."""
         return self.all_results[0][1] if self.all_results else None
 
-    def visit_select_query(self, node: ast.SelectQuery):
+    def visit_select_query(self, node: ast.SelectQuery) -> None:
         if node.having:
             finder = VariablePlaceholderFinder()
             finder.visit(node.having)
@@ -1440,7 +1449,7 @@ class VariableInWhereFinder(TraversingVisitor):
         if track:
             self._or_depth -= 1
 
-    def visit_compare_operation(self, node: ast.CompareOperation):
+    def visit_compare_operation(self, node: ast.CompareOperation) -> None:
         if not self.in_where:
             return
 

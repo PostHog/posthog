@@ -33,7 +33,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import QueryError
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.printer.hogql import HogQLPrinter
-from posthog.hogql.variables import replace_variables
+from posthog.hogql.variables import ReplaceVariables
 from posthog.hogql.visitor import CloningVisitor
 
 from posthog.clickhouse.query_tagging import Product
@@ -637,6 +637,7 @@ class HogQLEndpointStrategy(EndpointQueryStrategy):
     ) -> dict[str, str] | None:
         if not data.variables:
             return None
+        template_values = self._resolved_template_values(data.variables)
         for mat_var in self.materialized_variables:
             var_value = data.variables.get(mat_var.code_name)
             if var_value is not None:
@@ -645,11 +646,7 @@ class HogQLEndpointStrategy(EndpointQueryStrategy):
                     if self.version.saved_query
                     else None
                 )
-                template_value = (
-                    self._resolved_variable_value(mat_var.code_name, var_value)
-                    if mat_var.predicate_template is not None
-                    else None
-                )
+                template_value = template_values.get(mat_var.code_name)
                 apply_materialized_variable_filter(
                     select_query, mat_var, var_value, column_type=column_type, template_value=template_value
                 )
@@ -660,10 +657,21 @@ class HogQLEndpointStrategy(EndpointQueryStrategy):
             return InlineExecutionPlan()
         return InlineExecutionPlan(variables_override=self._parse_variables(query, data.variables))
 
-    def _resolved_variable_value(self, code_name: str, value: object) -> ast.Expr:
-        """The value expression an inline run puts in place of {variables.<code_name>}."""
-        placeholder = ast.Placeholder(expr=ast.Field(chain=["variables", code_name]))
-        return replace_variables(placeholder, self._parse_variables(self.query, {code_name: value}) or [], self.team)
+    def _resolved_template_values(self, values: dict[str, object]) -> dict[str, ast.Expr]:
+        """The value expression an inline run puts in place of each template variable's placeholder."""
+        template_values = {
+            var.code_name: values[var.code_name]
+            for var in self.materialized_variables
+            if var.predicate_template is not None and values.get(var.code_name) is not None
+        }
+        if not template_values:
+            return {}
+        # One ReplaceVariables, because its constructor loads the variable definitions from Postgres.
+        replacer = ReplaceVariables(self._parse_variables(self.query, template_values) or [], self.team)
+        return {
+            code_name: replacer.visit(ast.Placeholder(expr=ast.Field(chain=["variables", code_name])))
+            for code_name in template_values
+        }
 
     def _parse_variables(self, query: dict, variables: dict[str, object]) -> list[HogQLVariable] | None:
         query_variables = query.get("variables", None)

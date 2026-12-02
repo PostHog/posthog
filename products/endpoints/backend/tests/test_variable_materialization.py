@@ -308,6 +308,16 @@ class TestVariableAnalysis(APIBaseTest):
                 "must be compared directly to a column",
             ),
             (
+                "expression_with_limit",
+                "SELECT event, count() AS c FROM events WHERE NOT (event = {variables.x}) GROUP BY event ORDER BY c DESC LIMIT 5",
+                "LIMIT with a variable used inside an expression",
+            ),
+            (
+                "expression_shares_column_with_range_variable",
+                "SELECT count() FROM events WHERE timestamp >= toDateTime64({variables.x}, 6, 'UTC') AND timestamp < {variables.y}",
+                "share a column with a range variable",
+            ),
+            (
                 "expression_with_non_reaggregatable_aggregate",
                 "SELECT avg(toFloat(properties.price)) FROM events WHERE NOT (event = {variables.x})",
                 "cannot be re-aggregated",
@@ -318,7 +328,10 @@ class TestVariableAnalysis(APIBaseTest):
         query = {
             "kind": "HogQLQuery",
             "query": hogql,
-            "variables": {"var-1": {"code_name": "x", "value": "total"}},
+            "variables": {
+                "var-1": {"code_name": "x", "value": "total"},
+                "var-2": {"code_name": "y", "value": "2026-01-01"},
+            },
         }
 
         can_materialize, reason, var_infos = analyze_variables_for_materialization(query)
