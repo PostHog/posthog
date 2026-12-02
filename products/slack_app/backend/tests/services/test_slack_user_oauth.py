@@ -412,7 +412,7 @@ class TestInviteToken:
     def test_settings_initiated_invite_omits_slack_user_id(self):
         original = InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=42)
         decoded = InviteToken.decode(original.encode())
-        assert decoded is not None
+        assert isinstance(decoded, InviteToken)
         assert decoded.slack_user_id is None
         assert decoded.channel is None
 

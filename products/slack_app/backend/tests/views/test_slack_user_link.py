@@ -175,7 +175,7 @@ class TestAuthorizeView:
             assert {"search:read.public", "search:read.im", "users:read.email"} <= set(user_scopes)
         assert len(user_scopes) == len(set(user_scopes))
         state = CallbackState.decode(params["state"][0])
-        assert state is not None and state.search_scopes is True
+        assert isinstance(state, CallbackState) and state.search_scopes is True
 
     def test_unauthenticated_user_is_bounced_through_login(self, db):
         # `db` fixture: PostHog's `login_required` consults `User.objects.exists()`
