@@ -52,8 +52,9 @@ def _local_proxy(behavior: str) -> Iterator[int]:
     listener.bind(("127.0.0.1", 0))
     port = listener.getsockname()[1]
     if behavior == "refused":
-        listener.close()
-        yield port
+        # Bound but not listening, so the kernel refuses the connection and no other process can take the port.
+        with listener:
+            yield port
         return
     listener.listen()
     accepted: list[socket.socket] = []

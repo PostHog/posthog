@@ -15,15 +15,18 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 import structlog
 import pyarrow.compute
 import snowflake.connector
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
+from snowflake.connector.vendored.urllib3.connection import HTTPConnection as SnowflakeHTTPConnection
 from structlog.types import FilteringBoundLogger
+from urllib3.connection import HTTPConnection
 
+from posthog import proxy_tunnel_errors
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 
@@ -56,6 +59,9 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.generated_
     SnowflakeSourceConfig,
 )
 from products.warehouse_sources.backend.types import IncrementalFieldType
+
+# The connector bundles its own copy of urllib3, which the patch on the shared one does not reach.
+proxy_tunnel_errors.install(cast(type[HTTPConnection], SnowflakeHTTPConnection))
 
 __all__ = [
     "SnowflakeImplementation",

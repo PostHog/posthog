@@ -833,6 +833,7 @@ async def test_proxy_auth_failure_is_still_reported():
 
     assert exc_info.value is error
     logger.aexception.assert_awaited_once()
+    assert _transient_error_message(str(error)) is None
 
 
 @pytest.mark.asyncio

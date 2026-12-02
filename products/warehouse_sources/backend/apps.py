@@ -30,7 +30,3 @@ class WarehouseSourcesConfig(AppConfig):
         )
 
         register_source_kinds({kind: AuthType(auth_type) for kind, auth_type in CREDENTIAL_AUTH_TYPES.items()})
-
-        from products.warehouse_sources.backend import egress_proxy_errors  # noqa: PLC0415
-
-        egress_proxy_errors.install()

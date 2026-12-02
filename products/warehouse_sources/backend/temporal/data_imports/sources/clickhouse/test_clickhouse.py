@@ -937,6 +937,11 @@ class TestHasDuplicatePrimaryKeys:
                 "new_connection_error",
                 "Caused by ProxyError('Unable to connect to proxy', NewConnectionError('could not connect'))",
             ),
+            (
+                "read_timeout",
+                "Caused by ProxyError('Unable to connect to proxy', ReadTimeoutError(\"HTTPSConnectionPool("
+                "host='h', port=8443): Read timed out. (read timeout=10)\"))",
+            ),
         ]
     )
     def test_egress_proxy_blip_leaves_key_unverified_without_capturing(self, _name, cause):
