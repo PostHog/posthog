@@ -41,7 +41,7 @@ class WizardAppTraitValueField(serializers.JSONField):
 class WizardAppOptionSerializer(serializers.Serializer):
     path = serializers.CharField(
         max_length=WIZARD_APP_PATH_MAX_LENGTH,
-        help_text="Path of the app, a directory that could be an app, from the repository root. `.` is that root.",
+        help_text="Path of the app from the repository root, such as `apps/web`. `.` is that root.",
     )
     framework = serializers.CharField(
         max_length=64,
@@ -127,7 +127,7 @@ class WizardAppTraitSourceAnswerSerializer(serializers.Serializer):
 class WizardDiscoveredAppSerializer(serializers.Serializer):
     path = serializers.CharField(
         max_length=WIZARD_APP_PATH_MAX_LENGTH,
-        help_text="Path of the app, a directory that could be an app, from the repository root. `.` is that root.",
+        help_text="Path of the app from the repository root, such as `apps/web`. `.` is that root.",
     )
     traits = serializers.DictField(
         child=WizardAppTraitValueField(allow_null=True),

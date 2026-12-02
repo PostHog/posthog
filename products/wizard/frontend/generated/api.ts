@@ -24,8 +24,8 @@ import type {
     WizardInstallStatusApi,
     WizardRegistryListParams,
     WizardRunApi,
+    WizardRunAppPickRequestApi,
     WizardRunCreateRequestApi,
-    WizardRunProjectPickRequestApi,
     WizardRunTaskListApi,
     WizardRunsArtifactsListParams,
     WizardRunsListParams,
@@ -42,7 +42,7 @@ export const getWizardDiscoveryCreateUrl = (projectId: string) => {
 }
 
 /**
- * @summary Record the tools and projects a wizard scan found in a codebase
+ * @summary Record the tools and apps a wizard scan found in a codebase
  */
 export const wizardDiscoveryCreate = async (
     projectId: string,
@@ -252,6 +252,27 @@ export const wizardRunsPartialUpdate = async (
     })
 }
 
+export const getWizardRunsAppSelectionCreateUrl = (projectId: string, runId: string) => {
+    return `/api/projects/${projectId}/wizard/runs/${runId}/app_selection/`
+}
+
+/**
+ * Pick the app a cloud Wizard run works in, while the run waits for that pick.
+ */
+export const wizardRunsAppSelectionCreate = async (
+    projectId: string,
+    runId: string,
+    wizardRunAppPickRequestApi: WizardRunAppPickRequestApi,
+    options?: RequestInit
+): Promise<WizardRunApi> => {
+    return apiMutator<WizardRunApi>(getWizardRunsAppSelectionCreateUrl(projectId, runId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(wizardRunAppPickRequestApi),
+    })
+}
+
 export const getWizardRunsArtifactsListUrl = (
     projectId: string,
     runId: string,
@@ -303,27 +324,6 @@ export const wizardRunsArtifactsContentRetrieve = async (
     return apiMutator<string>(getWizardRunsArtifactsContentRetrieveUrl(projectId, runId, id), {
         ...options,
         method: 'GET',
-    })
-}
-
-export const getWizardRunsProjectSelectionCreateUrl = (projectId: string, runId: string) => {
-    return `/api/projects/${projectId}/wizard/runs/${runId}/project_selection/`
-}
-
-/**
- * Pick the project a cloud Wizard run works in, while the run waits for that pick.
- */
-export const wizardRunsProjectSelectionCreate = async (
-    projectId: string,
-    runId: string,
-    wizardRunProjectPickRequestApi: WizardRunProjectPickRequestApi,
-    options?: RequestInit
-): Promise<WizardRunApi> => {
-    return apiMutator<WizardRunApi>(getWizardRunsProjectSelectionCreateUrl(projectId, runId), {
-        ...options,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(wizardRunProjectPickRequestApi),
     })
 }
 

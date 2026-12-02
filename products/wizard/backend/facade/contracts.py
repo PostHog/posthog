@@ -220,7 +220,8 @@ class WizardRunTaskDTO:
 
 # App discovery: what the wizard finds in a repository before it changes anything.
 #
-# - App: a directory in a repository that could be an app, such as `apps/web`. `.` is the repository root.
+# - App: a directory in a repository that the wizard could set up, such as `apps/web`. `.` is the repository root.
+#   The wizard calls it a project; PostHog says app, since a PostHog project is a team.
 # - Trait: one attribute of an app, such as its framework, its architecture, whether it is a microservice,
 #   or its industry. The wizard names the traits. PostHog stores them without reading the names.
 # - Trait source: where the wizard got a trait's value, such as static rules or a model.
@@ -269,7 +270,12 @@ class WizardAppOption:
 
 @frozen
 class WizardAppDiscoverySelection:
-    """The options one program offered, its default, and the app the run worked in."""
+    """
+    The options one program offered, its default, and the app the run worked in.
+
+    A settled record of any run, from the terminal or the cloud, kept in the scan's discovery report.
+    A cloud run's own selection, the one it waits on, is `WizardRunAppSelectionDTO` on the run row.
+    """
 
     program_id: str
     apps: tuple[WizardAppOption, ...]

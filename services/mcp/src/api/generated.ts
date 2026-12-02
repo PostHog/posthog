@@ -93103,7 +93103,7 @@ export namespace Schemas {
      * * `dispatching` - dispatching
      * * `provisioning` - provisioning
      * * `preparing_workspace` - preparing_workspace
-     * * `selecting_project` - selecting_project
+     * * `selecting_app` - selecting_app
      * * `executing_wizard` - executing_wizard
      * * `creating_artifacts` - creating_artifacts
      */
@@ -93114,13 +93114,13 @@ export namespace Schemas {
       Dispatching: 'dispatching',
       Provisioning: 'provisioning',
       PreparingWorkspace: 'preparing_workspace',
-      SelectingProject: 'selecting_project',
+      SelectingApp: 'selecting_app',
       ExecutingWizard: 'executing_wizard',
       CreatingArtifacts: 'creating_artifacts',
     } as const;
 
-    export interface WizardRunProjectOption {
-      /** Path of the project, a directory that could be an app, from the repository root. `.` is that root. */
+    export interface WizardRunAppOption {
+      /** Path of the app from the repository root, such as `apps/web`. `.` is that root. */
       readonly path: string;
       /**
          * Framework the setup agent detected, or null.
@@ -93132,70 +93132,73 @@ export namespace Schemas {
          * @nullable
          */
       readonly framework_name: string | null;
-      /** Whether the program can run in this project. */
+      /** Whether the program can run in this app. */
       readonly eligible: boolean;
-      /** Whether a person can pick this project although the program is not known to run in it. */
+      /** Whether a person can pick this app although the program is not known to run in it. */
       readonly pickable: boolean;
       /**
-         * Why the project is not eligible, as a code. Null when eligible.
+         * Why the app is not eligible, as a code. Null when eligible.
          * @nullable
          */
       readonly exclusion_reason: string | null;
       /**
-         * Why the project is not eligible, in words. Null when eligible.
+         * Why the app is not eligible, in words. Null when eligible.
          * @nullable
          */
       readonly exclusion_label: string | null;
-      /** Whether the setup agent ranked this project as the main app. */
+      /** Whether the setup agent ranked this app as the main app. */
       readonly is_main_app: boolean;
-      /** Whether the run started in this project. For a cloud run it is the repository root. */
-      readonly is_run_project: boolean;
+      /** Whether the run started in this app. For a cloud run it is the repository root. */
+      readonly is_run_app: boolean;
     }
 
     /**
      * * `person` - person
+     * * `caller` - caller
      * * `default` - default
      */
-    export type WizardRunProjectPickedByEnum = typeof WizardRunProjectPickedByEnum[keyof typeof WizardRunProjectPickedByEnum];
+    export type WizardAppPickedByEnum = typeof WizardAppPickedByEnum[keyof typeof WizardAppPickedByEnum];
 
 
-    export const WizardRunProjectPickedByEnum = {
+    export const WizardAppPickedByEnum = {
       Person: 'person',
+      Caller: 'caller',
       Default: 'default',
     } as const;
 
-    export interface WizardRunProjectSelection {
+    export interface WizardRunAppSelection {
       /** Program the options were worked out for. */
       readonly program_id: string;
-      /** The options: each project the setup agent found, as this program sees it. At most 25. */
-      readonly projects: readonly WizardRunProjectOption[];
+      /** The options: each app the setup agent found, as this program sees it. At most 25. */
+      readonly apps: readonly WizardRunAppOption[];
       /**
-         * Project the run takes when nobody picks one.
+         * App the run takes when nobody picks one.
          * @nullable
          */
-      readonly default_project: string | null;
+      readonly default_app: string | null;
       /**
-         * Project the run works in. Null until that is settled.
+         * App the run works in. Null until that is settled.
          * @nullable
          */
-      readonly selected_project: string | null;
-      /** Who picked the project: `person` in PostHog, or `default` when nobody picked.
+      readonly selected_app: string | null;
+      /** Who picked the app: `person` in PostHog, or `default` when nobody picked. A cloud run never records `caller`.
        *
        * * `person` - person
+       * * `caller` - caller
        * * `default` - default */
-      readonly picked_by: WizardRunProjectPickedByEnum | null;
+      readonly picked_by: WizardAppPickedByEnum | null;
       /**
          * When the run stops waiting for a pick. Null when the run is not waiting.
          * @nullable
          */
       readonly expires_at: string | null;
       /**
-         * Why the run has nothing to set up, as a code. Null when the run has a project.
+         * Why the run has nothing to set up, as a code. Null when the run has an app.
          * @nullable
          */
       readonly nothing_to_set_up_reason: string | null;
       /**
-         * Why the run has nothing to set up, in words. Null when the run has a project.
+         * Why the run has nothing to set up, in words. Null when the run has an app.
          * @nullable
          */
       readonly nothing_to_set_up_message: string | null;
@@ -93245,7 +93248,7 @@ export namespace Schemas {
        * * `dispatching` - dispatching
        * * `provisioning` - provisioning
        * * `preparing_workspace` - preparing_workspace
-       * * `selecting_project` - selecting_project
+       * * `selecting_app` - selecting_app
        * * `executing_wizard` - executing_wizard
        * * `creating_artifacts` - creating_artifacts */
       readonly stage: WizardRunStageEnum | null;
@@ -93271,8 +93274,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly deadline_at: string | null;
-      /** The selection: the options the run's creator can pick from, the default, and the project picked. Null when the run asks nothing. */
-      readonly project_selection: WizardRunProjectSelection | null;
+      /** The selection: the options the run's creator can pick from, the default, and the app picked. Null when the run asks nothing. */
+      readonly app_selection: WizardRunAppSelection | null;
     }
 
     export interface PaginatedWizardRunList {
@@ -115448,11 +115451,11 @@ export namespace Schemas {
          */
       signals: WizardScanSignal[];
       /**
-         * Path of the project that uses the tool, from the workspace root. `.` is that root.
+         * Path of the app that uses the tool, from the workspace root. `.` is that root.
          * @maxLength 512
          * @nullable
          */
-      project?: string | null;
+      app?: string | null;
     }
 
     /**
@@ -115473,24 +115476,24 @@ export namespace Schemas {
      * * `agentic` - agentic
      * * `person` - person
      */
-    export type WizardProjectTraitSourceEnum = typeof WizardProjectTraitSourceEnum[keyof typeof WizardProjectTraitSourceEnum];
+    export type WizardAppTraitSourceEnum = typeof WizardAppTraitSourceEnum[keyof typeof WizardAppTraitSourceEnum];
 
 
-    export const WizardProjectTraitSourceEnum = {
+    export const WizardAppTraitSourceEnum = {
       Static: 'static',
       Decisions: 'decisions',
       Agentic: 'agentic',
       Person: 'person',
     } as const;
 
-    export interface WizardProjectTraitSourceAnswer {
+    export interface WizardAppTraitSourceAnswer {
       /** The trait source: static rules, the Decisions model, an agent, or a person.
        *
        * * `static` - static
        * * `decisions` - decisions
        * * `agentic` - agentic
        * * `person` - person */
-      source: WizardProjectTraitSourceEnum;
+      source: WizardAppTraitSourceEnum;
       /** The value this source gave the trait. */
       value: unknown;
       /**
@@ -115503,25 +115506,25 @@ export namespace Schemas {
     }
 
     /**
-     * The settled value of each trait, an attribute of the project such as `framework`, keyed by trait name.
+     * The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name.
      */
-    export type WizardDiscoveredProjectTraits = {[key: string]: unknown};
+    export type WizardDiscoveredAppTraits = {[key: string]: unknown};
 
     /**
      * The value each trait source gave, keyed by trait name.
      */
-    export type WizardDiscoveredProjectSources = {[key: string]: WizardProjectTraitSourceAnswer[]};
+    export type WizardDiscoveredAppSources = {[key: string]: WizardAppTraitSourceAnswer[]};
 
-    export interface WizardDiscoveredProject {
+    export interface WizardDiscoveredApp {
       /**
-         * Path of the project, a directory that could be an app, from the repository root. `.` is that root.
+         * Path of the app from the repository root, such as `apps/web`. `.` is that root.
          * @maxLength 512
          */
       path: string;
-      /** The settled value of each trait, an attribute of the project such as `framework`, keyed by trait name. */
-      traits: WizardDiscoveredProjectTraits;
+      /** The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name. */
+      traits: WizardDiscoveredAppTraits;
       /** The value each trait source gave, keyed by trait name. */
-      sources: WizardDiscoveredProjectSources;
+      sources: WizardDiscoveredAppSources;
       /**
          * Names of the traits whose sources disagree.
          * @maxItems 64
@@ -115530,14 +115533,14 @@ export namespace Schemas {
       unsettled: string[];
     }
 
-    export interface WizardProjectOption {
+    export interface WizardAppOption {
       /**
-         * Path of the project, a directory that could be an app, from the repository root. `.` is that root.
+         * Path of the app from the repository root, such as `apps/web`. `.` is that root.
          * @maxLength 512
          */
       path: string;
       /**
-         * The framework the setup agent detected in the project, such as `nextjs`. Null when it found none.
+         * The framework the setup agent detected in the app, such as `nextjs`. Null when it found none.
          * @maxLength 64
          * @nullable
          */
@@ -115548,65 +115551,51 @@ export namespace Schemas {
          * @nullable
          */
       framework_name?: string | null;
-      /** Whether the program can run in this project. */
+      /** Whether the program can run in this app. */
       eligible: boolean;
       /**
-         * Why the program cannot run in this project, such as `has-posthog` or `library`. Null for an eligible project.
+         * Why the program cannot run in this app, such as `has-posthog` or `library`. Null for an eligible app.
          * @maxLength 50
          * @nullable
          * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
          */
       exclusion_reason?: string | null;
-      /** Whether a source named this project the repository's main app. */
+      /** Whether a source named this app the repository's main app. */
       is_main_app: boolean;
     }
 
-    /**
-     * * `person` - person
-     * * `caller` - caller
-     * * `default` - default
-     */
-    export type WizardProjectPickedByEnum = typeof WizardProjectPickedByEnum[keyof typeof WizardProjectPickedByEnum];
-
-
-    export const WizardProjectPickedByEnum = {
-      Person: 'person',
-      Caller: 'caller',
-      Default: 'default',
-    } as const;
-
-    export interface WizardProjectDiscoverySelection {
+    export interface WizardAppDiscoverySelection {
       /**
-         * The program whose project selection this is, such as `posthog-integration`.
+         * The program whose app selection this is, such as `posthog-integration`.
          * @maxLength 50
          * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
          */
       program_id: string;
       /**
-         * The options: each project as this program sees it, eligible or not.
+         * The options: each app as this program sees it, eligible or not.
          * @maxItems 25
          */
-      projects: WizardProjectOption[];
+      apps: WizardAppOption[];
       /**
-         * Path of the project the run takes when nobody picks another.
+         * Path of the app the run takes when nobody picks another.
          * @maxLength 512
          */
-      default_project: string;
+      default_app: string;
       /**
-         * Path of the project the run works in.
+         * Path of the app the run works in.
          * @maxLength 512
          */
-      selected_project: string;
-      /** Who picked the project: `person` in the terminal, `caller` with a flag, or `default` when nobody picked.
+      selected_app: string;
+      /** Who picked the app: `person` in the terminal, `caller` with a flag, or `default` when nobody picked.
        *
        * * `person` - person
        * * `caller` - caller
        * * `default` - default */
-      picked_by: WizardProjectPickedByEnum;
+      picked_by: WizardAppPickedByEnum;
     }
 
-    export interface WizardProjectDiscovery {
-      /** Whether the repository holds several projects or one.
+    export interface WizardAppDiscovery {
+      /** Whether the repository holds several apps or one.
        *
        * * `monorepo` - monorepo
        * * `single` - single */
@@ -115617,21 +115606,21 @@ export namespace Schemas {
          * @nullable
          */
       workspace_tool?: string | null;
-      /** False when the setup agent could not look at the whole repository, so projects can be missing. */
+      /** False when the setup agent could not look at the whole repository, so apps can be missing. */
       complete: boolean;
       /**
-         * How many projects the setup agent found. This can be more than the number of projects listed.
+         * How many apps the setup agent found. This can be more than the number of apps listed.
          * @minimum 0
          * @maximum 100000
          */
-      project_count: number;
+      app_count: number;
       /**
-         * The projects the setup agent found, with their traits.
+         * The apps the setup agent found, with their traits.
          * @maxItems 25
          */
-      projects: WizardDiscoveredProject[];
-      /** The selection: the options, the default and the project picked. Null for a program that picks no project. */
-      selection?: WizardProjectDiscoverySelection | null;
+      apps: WizardDiscoveredApp[];
+      /** The selection: the options, the default and the app picked. Null for a program that picks no app. */
+      selection?: WizardAppDiscoverySelection | null;
     }
 
     export interface RecordWizardScanRequest {
@@ -115665,8 +115654,8 @@ export namespace Schemas {
       tools: WizardScanTool[];
       /** False when the scan could not read the whole workspace. Tools it did not find are then kept. */
       complete?: boolean;
-      /** The projects the scan found, their traits, and the project the run works in. */
-      discovery?: WizardProjectDiscovery | null;
+      /** The apps the scan found, their traits, and the app the run works in. */
+      discovery?: WizardAppDiscovery | null;
     }
 
     /**
@@ -137933,7 +137922,7 @@ export namespace Schemas {
        * * `dispatching` - dispatching
        * * `provisioning` - provisioning
        * * `preparing_workspace` - preparing_workspace
-       * * `selecting_project` - selecting_project
+       * * `selecting_app` - selecting_app
        * * `executing_wizard` - executing_wizard
        * * `creating_artifacts` - creating_artifacts */
       readonly stage: WizardRunStageEnum | null;
@@ -137956,6 +137945,14 @@ export namespace Schemas {
       readonly tasks: readonly WizardInstallTask[];
       /** What happens next, in a sentence to relay to the user. */
       readonly next_step: string;
+    }
+
+    export interface WizardRunAppPickRequest {
+      /**
+         * Path of the app to work in, as one of the selection's options gives it.
+         * @maxLength 512
+         */
+      app_path: string;
     }
 
     export interface WizardRunCreateRequest {
@@ -138003,14 +138000,6 @@ export namespace Schemas {
     export const WizardRunGitDiffArtifactArtifactTypeEnum = {
       GitDiff: 'git_diff',
     } as const;
-
-    export interface WizardRunProjectPickRequest {
-      /**
-         * Path of the project to work in, as one of the selection's options gives it.
-         * @maxLength 512
-         */
-      project: string;
-    }
 
     /**
      * * `pull_request` - pull_request

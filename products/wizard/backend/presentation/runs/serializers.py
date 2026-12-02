@@ -272,7 +272,7 @@ class WizardRunTaskListSerializer(serializers.Serializer):
 class WizardRunAppOptionSerializer(serializers.Serializer):
     path = serializers.CharField(
         read_only=True,
-        help_text="Path of the app, a directory that could be an app, from the repository root. `.` is that root.",
+        help_text="Path of the app from the repository root, such as `apps/web`. `.` is that root.",
     )
     framework = serializers.CharField(
         read_only=True, allow_null=True, help_text="Framework the setup agent detected, or null."
