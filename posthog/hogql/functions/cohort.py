@@ -6,11 +6,13 @@ from django.utils import timezone
 import posthoganalytics
 
 from posthog.hogql import ast
+from posthog.hogql.cohort_access import can_read_cohort
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import QueryError
 from posthog.hogql.escape_sql import escape_clickhouse_string
 from posthog.hogql.parser import parse_expr
 
+from posthog.dataclasses import frozen
 from posthog.schema_enums import InlineCohortCalculation
 
 if TYPE_CHECKING:
@@ -85,6 +87,10 @@ def inline_cohort_query(
 
     if is_static:
         return None
+    # An inlined definition reads no membership table, so the membership guard can't drop its rows. A cohort the
+    # user can't read therefore reads its stored rows, which the guard drops.
+    if not can_read_cohort(context, cohort_id):
+        return None
 
     if not context.team:
         from posthog.models import Team
@@ -123,47 +129,64 @@ def cohort_query_node(node: ast.Expr, context: HogQLContext) -> ast.Expr:
     return cohort(node, [node], context)
 
 
-def cohort(node: ast.Expr, args: list[ast.Expr], context: HogQLContext) -> ast.Expr:
+@frozen
+class CohortReference:
+    id: int
+    is_static: bool
+    version: Optional[int]
+
+
+def find_cohort(arg: ast.Constant, context: HogQLContext) -> CohortReference:
+    """The cohort a constant ID or name names, as `IN COHORT` and `cohort()` read it.
+
+    A name matches only the cohorts the user may read, unless none of them matches. Notices are left out for a
+    cohort the user can't read, because they name it or give its ID.
+    """
     from products.cohorts.backend.models.cohort import Cohort
 
+    cohorts = Cohort.objects.filter(team__project_id=context.project_id, deleted=False)
+    if isinstance(arg.value, (int, float)) and not isinstance(arg.value, bool):
+        row = cohorts.filter(id=int(arg.value)).values_list("id", "is_static", "version", "name").first()
+        if row is None:
+            raise QueryError(f"Could not find cohort with ID {arg.value}", node=arg)
+        cohort_id, is_static, version, name = row
+        if can_read_cohort(context, cohort_id):
+            context.add_notice(
+                start=arg.start,
+                end=arg.end,
+                message=f"Cohort #{cohort_id} can also be specified as {escape_clickhouse_string(name)}",
+                fix=escape_clickhouse_string(name),
+            )
+        return CohortReference(id=cohort_id, is_static=is_static, version=version)
+
+    if isinstance(arg.value, str):
+        rows = list(cohorts.filter(name=arg.value).values_list("id", "is_static", "version"))
+        readable = [row for row in rows if can_read_cohort(context, row[0])]
+        if len(readable) > 1:
+            raise QueryError(f"Found multiple cohorts with name '{arg.value}'", node=arg)
+        if not rows:
+            raise QueryError(f"Could not find a cohort with the name '{arg.value}'", node=arg)
+        if readable:
+            context.add_notice(
+                start=arg.start,
+                end=arg.end,
+                message=f"Searching for cohort by name. Replace with numeric ID {readable[0][0]} to protect against renaming.",
+                fix=str(readable[0][0]),
+            )
+        # Any hidden match is fine, because the membership guard drops every row of a cohort the user can't read.
+        cohort_id, is_static, version = (readable or rows)[0]
+        return CohortReference(id=cohort_id, is_static=is_static, version=version)
+
+    raise QueryError("cohort() takes exactly one string or integer argument", node=arg)
+
+
+def cohort(node: ast.Expr, args: list[ast.Expr], context: HogQLContext) -> ast.Expr:
     arg = args[0]
     if not isinstance(arg, ast.Constant):
         raise QueryError("cohort() takes only constant arguments", node=arg)
 
-    if (isinstance(arg.value, int) or isinstance(arg.value, float)) and not isinstance(arg.value, bool):
-        cohorts1 = Cohort.objects.filter(
-            id=int(arg.value), team__project_id=context.project_id, deleted=False
-        ).values_list("id", "is_static", "version", "name")
-        if len(cohorts1) == 1:
-            context.add_notice(
-                start=arg.start,
-                end=arg.end,
-                message=f"Cohort #{cohorts1[0][0]} can also be specified as {escape_clickhouse_string(cohorts1[0][3])}",
-                fix=escape_clickhouse_string(cohorts1[0][3]),
-            )
-            inline_ast = inline_cohort_query(cohorts1[0][0], cohorts1[0][1], cohorts1[0][2], context)
-            if inline_ast is not None:
-                return inline_ast
-            return cohort_subquery(cohorts1[0][0], cohorts1[0][1], cohorts1[0][2])
-        raise QueryError(f"Could not find cohort with ID {arg.value}", node=arg)
-
-    if isinstance(arg.value, str):
-        cohorts2 = Cohort.objects.filter(
-            name=arg.value, team__project_id=context.project_id, deleted=False
-        ).values_list("id", "is_static", "version")
-        if len(cohorts2) == 1:
-            context.add_notice(
-                start=arg.start,
-                end=arg.end,
-                message=f"Searching for cohort by name. Replace with numeric ID {cohorts2[0][0]} to protect against renaming.",
-                fix=str(cohorts2[0][0]),
-            )
-            inline_ast = inline_cohort_query(cohorts2[0][0], cohorts2[0][1], cohorts2[0][2], context)
-            if inline_ast is not None:
-                return inline_ast
-            return cohort_subquery(cohorts2[0][0], cohorts2[0][1], cohorts2[0][2])
-        elif len(cohorts2) > 1:
-            raise QueryError(f"Found multiple cohorts with name '{arg.value}'", node=arg)
-        raise QueryError(f"Could not find a cohort with the name '{arg.value}'", node=arg)
-
-    raise QueryError("cohort() takes exactly one string or integer argument", node=arg)
+    reference = find_cohort(arg, context)
+    inline_ast = inline_cohort_query(reference.id, reference.is_static, reference.version, context)
+    if inline_ast is not None:
+        return inline_ast
+    return cohort_subquery(reference.id, reference.is_static, reference.version)

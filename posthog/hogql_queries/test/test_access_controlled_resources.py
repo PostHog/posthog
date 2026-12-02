@@ -79,6 +79,9 @@ class TestQueriedAccessControlledResources(BaseTest):
             ("through_subquery", "select * from (select * from system.notebooks)", {"notebook"}),
             ("through_cte_body", "with n as (select 1 from system.notebooks) select * from n", {"notebook"}),
             ("multiple", "select 1 from system.notebooks, system.surveys", {"notebook", "survey"}),
+            ("in_cohort", "select id from persons where id in cohort 1", {"cohort"}),
+            ("cohort_function", "select id from persons where id in cohort(1)", {"cohort"}),
+            ("cohort_membership_table", "select person_id from static_cohort_people", {"cohort"}),
             (
                 "account_email_threads_lazy_join",
                 "select accounts.email_threads.count from system.accounts as accounts",
@@ -195,6 +198,21 @@ class TestQueriedAccessControlledResources(BaseTest):
             {"kind": "TrendsQuery", "series": [{"kind": "EventsNode", "event": "$pageview"}], **fields}
         )
         assert queried_access_controlled_resources(query, self.team) == set()
+
+    @parameterized.expand(
+        [
+            ("cohort_property", {"properties": [{"type": "cohort", "key": "id", "value": 1}]}, []),
+            ("cohort_breakdown", {"breakdownFilter": {"breakdown_type": "cohort", "breakdown": [1]}}, []),
+            ("action_series", {"series": [{"kind": "ActionsNode", "id": 1}]}, []),
+            ("test_account_cohort", {"filterTestAccounts": True}, [{"type": "cohort", "key": "id", "value": 1}]),
+        ]
+    )
+    def test_structured_query_that_may_read_a_cohort_partitions_on_cohort(self, _name, fields, test_account_filters):
+        self.team.test_account_filters = test_account_filters
+        query = TrendsQuery.model_validate(
+            {"kind": "TrendsQuery", "series": [{"kind": "EventsNode", "event": "$pageview"}], **fields}
+        )
+        assert queried_access_controlled_resources(query, self.team) == {"cohort"}
 
     def test_accounts_table_query_partitions_on_account_access(self):
         assert queried_access_controlled_resources(AccountsTableQuery(columns=[], filters=[]), self.team) == {"account"}

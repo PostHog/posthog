@@ -8,7 +8,7 @@ returns contract DTOs or primitives, never ORM instances or QuerySets.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any, Literal
 
@@ -31,6 +31,15 @@ def cohort_exists_for_team(*, team_id: int, cohort_id: int) -> bool:
     A soft-deleted cohort still counts, so a caller that holds a reference to one keeps it.
     """
     return Cohort.objects.filter(team_id=team_id, id=cohort_id).exists()
+
+
+def cohort_ids_created_by(*, project_id: int, user_id: int, cohort_ids: Collection[str] | None) -> frozenset[str]:
+    """Ids of the project's cohorts that the user created, deleted cohorts included, among `cohort_ids`
+    (or among all of them when it is None)."""
+    cohorts = Cohort.objects.filter(team__project_id=project_id, created_by_id=user_id)
+    if cohort_ids is not None:
+        cohorts = cohorts.filter(id__in=[int(id) for id in cohort_ids if id.isdigit()])
+    return frozenset(str(id) for id in cohorts.values_list("id", flat=True))
 
 
 @frozen

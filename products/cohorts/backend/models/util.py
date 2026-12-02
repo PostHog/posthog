@@ -28,6 +28,7 @@ from posthog.hogql.constants import (
     get_default_hogql_global_settings,
 )
 from posthog.hogql.database.database import Database
+from posthog.hogql.errors import QueryError
 from posthog.hogql.hogql import HogQLContext
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.printer import prepare_and_print_ast
@@ -1414,9 +1415,14 @@ def insert_actors_into_cohort_by_query(
 
 
 def insert_cohort_query_actors_into_ch(cohort: Cohort, *, team: Team) -> int:
-    # SECURITY-SENSITIVE: background population from the cohort's saved source query, with no
-    # acting user - the query was run by its author when they created the cohort from it.
-    context = HogQLContext(enable_select_queries=True, team_id=team.id, bypass_warehouse_access_control=True)
+    # SECURITY-SENSITIVE: the source query runs as the cohort's creator, so it reads only the cohort
+    # membership the creator may read. Warehouse access is bypassed because CohortSerializer checks it
+    # when the query is saved.
+    if cohort.created_by is None:
+        raise QueryError("This cohort has no creator, so it can't be filled from its query.")
+    context = HogQLContext(
+        enable_select_queries=True, team_id=team.id, user=cohort.created_by, bypass_warehouse_access_control=True
+    )
     query = print_cohort_hogql_query(cohort, context, team=team)
     return insert_actors_into_cohort_by_query(cohort, query, {}, context, team_id=team.id)
 

@@ -284,6 +284,50 @@ def queried_access_controlled_resources(
     Empty when the query reads no access-controlled table.
     None when the query is malformed or unparseable.
 
+    A query that may read cohort membership also reads "cohort", because the membership guard drops the rows of
+    cohorts the user can't read.
+    """
+    scopes = _queried_table_resources(
+        query, team, bypassed_scopes=bypassed_scopes, modifiers=modifiers, _catalog=_catalog
+    )
+    if scopes is not None and _may_read_cohort_membership(query, team.test_account_filters):
+        scopes = {*scopes, "cohort"}
+    return scopes
+
+
+def _may_read_cohort_membership(value: object, test_account_filters: object = None) -> bool:
+    """Whether a query may read cohort membership. Any string value that mentions a cohort counts, so HogQL such as
+    `IN COHORT`, `cohort()` or `cohort_people` counts in any expression field, and so does a cohort property filter or
+    breakdown. A saved action counts because its steps can filter on a cohort. Field names are not read, because
+    default fields such as `cohortLabelStartIndex` name no cohort."""
+    if isinstance(value, BaseModel):
+        value = value.__dict__
+    if isinstance(value, str):
+        lowered = value.lower()
+        return "cohort" in lowered or "matchesaction" in lowered
+    if isinstance(value, (list, tuple)):
+        return any(_may_read_cohort_membership(item, test_account_filters) for item in value)
+    if not isinstance(value, dict):
+        return False
+    if (value.get("filterTestAccounts") or value.get("filter_test_accounts")) and _may_read_cohort_membership(
+        test_account_filters
+    ):
+        return True
+    if value.get("type") == "actions" or str(value.get("kind") or "").endswith("ActionsNode"):
+        return True
+    return any(_may_read_cohort_membership(field, test_account_filters) for field in value.values())
+
+
+def _queried_table_resources(
+    query: BaseModel,
+    team: "Team",
+    *,
+    bypassed_scopes: frozenset[str],
+    modifiers: HogQLQueryModifiers | None,
+    _catalog: Optional[_WarehouseCatalog],
+) -> Optional[set[str]]:
+    """The scopes of the access-controlled tables a query reads, with None when the query is malformed or unparseable.
+
     This drives query-cache partitioning: a denied object the query reads must change the cache key,
     otherwise a denied user could be served an allowed user's cached rows on a cache hit (the hit
     short-circuits the schema strip that would otherwise raise "You don't have access to table").

@@ -96,6 +96,18 @@ A child table that must keep it overrides `PostgresTable.creator_owned_object_id
 
 When rows are filtered, the response carries a warning: "Results may exclude {resources} you don't have access to".
 
+### Cohort membership
+
+A cohort's members are readable only by a user who may query the cohort.
+`posthog/hogql/cohort_access.py` lists those cohorts once per query through the authorization SDK and keeps the list on the `HogQLContext`.
+The printer adds a `cohort_id` guard to the two membership tables, `raw_cohort_people` and `static_cohort_people`; `cohort_people` reads `raw_cohort_people`, so it inherits the guard.
+Every way of reading a cohort goes through those tables: `IN COHORT` in each `inCohortVia` mode, `cohort()`, and cohort filters.
+An inlined cohort reads no membership table, so a cohort the user can't read is never inlined and reads its guarded stored rows instead.
+A cohort the user can't read therefore has no members: `IN COHORT` matches nobody, `NOT IN COHORT` excludes nobody, and the response carries the usual warning.
+Name lookups and notices skip such a cohort, so neither names it.
+The creator of a cohort keeps access to it, and a query with no real user, such as cohort calculation, reads every cohort.
+A static cohort filled from a query runs that query as the cohort's creator.
+
 **Edge case:** object-level access does not override a resource-level deny in HogQL.
 In the app UI you can open a specific dashboard you were granted access to even if the dashboard resource is denied for you; in HogQL the resource-level deny removes `system.dashboards` entirely, so the object grant doesn't help.
 HogQL is intentionally more restrictive here, and it's a known limitation.
@@ -288,6 +300,8 @@ Two things keep cache hit rates high:
 
 1. **Feature gate:** if the organization doesn't have `AvailableFeature.ACCESS_CONTROL`, no resource/object restrictions exist, so nothing is added and the cache isn't partitioned by user at all.
 2. **Scoped to queried tables:** `queried_access_controlled_resources()` (`posthog/hogql_queries/access_controlled_resources.py`) parses the query and returns only the access-controlled scopes it actually reads. Tables whose visibility depends on another scoped table add that dependency too. For example, `system.customer_tasks` adds `account` because its row predicate reads `system.accounts`. A plain **events or persons query shares one cache entry across all users**.
+
+A query that may read cohort membership partitions on `cohort`: any string value that mentions a cohort, any actions node (a saved action can filter on a cohort), and enabled test-account filters that mention one.
 
 Queries containing `matchesInsight` conservatively partition on all access-control scopes.
 Function detection parses HogQL expression fields, including quoted function names, and ignores literal property values and request metadata.
