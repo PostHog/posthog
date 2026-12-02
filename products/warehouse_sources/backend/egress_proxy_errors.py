@@ -10,8 +10,6 @@ Setting the flag only after the tunnel opens restores the urllib3 1.x behavior, 
 before the tunnel was up surfaced as a proxy error.
 """
 
-from typing import Any
-
 from urllib3.connection import HTTPConnection
 
 _PATCHED_MARKER = "_posthog_flags_proxy_after_tunnel"
@@ -22,9 +20,9 @@ def install() -> None:
         return
     original_tunnel = HTTPConnection._tunnel
 
-    def _tunnel(self: HTTPConnection, *args: Any, **kwargs: Any) -> None:
+    def _tunnel(self: HTTPConnection) -> None:
         self._has_connected_to_proxy = False
-        original_tunnel(self, *args, **kwargs)
+        original_tunnel(self)
         self._has_connected_to_proxy = True
 
     HTTPConnection._tunnel = _tunnel  # type: ignore[method-assign]
