@@ -35,6 +35,21 @@ impl<'a> MakeWriter<'a> for Buffer {
     }
 }
 
+#[derive(Debug)]
+struct FetchFailed(io::Error);
+
+impl std::fmt::Display for FetchFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("fetch failed")
+    }
+}
+
+impl std::error::Error for FetchFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
 fn log_failed_fetch() {
     let span = tracing::info_span!("fetch", api_key = "fake-span-key", attempt = 2);
     let _entered = span.enter();
@@ -131,6 +146,10 @@ fn scrubs_event_and_span_fields_in_coloured_text() {
         let shown = format_args!("{}", "\x1b[2Jcleared");
         tracing::info!(shown, "{}", "\x1b]0;title\x07");
         tracing::info!(message = "\x1b[1Arewritten");
+        let cause = io::Error::other("connect to https://user:fake-pw@example.com refused");
+        let failed = FetchFailed(cause);
+        let error: &(dyn std::error::Error + 'static) = &failed;
+        tracing::warn!(error, "upstream");
     });
 
     let output = buffer.text();
@@ -150,4 +169,9 @@ fn scrubs_event_and_span_fields_in_coloured_text() {
     assert!(output.contains(r"\x1b]0;title\x07"), "{output}");
     assert!(output.contains(r"shown=\x1b[2Jcleared"), "{output}");
     assert!(output.contains(r"\x1b[1Arewritten"), "{output}");
+    assert!(
+        output
+            .contains("error=fetch failed error.sources=[connect to https://example.com refused]"),
+        "{output}"
+    );
 }

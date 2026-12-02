@@ -1,4 +1,6 @@
+use std::error::Error;
 use std::fmt::{self, Debug};
+use std::iter::successors;
 
 use tracing::field::{Field, Visit};
 use tracing_subscriber::field::RecordFields;
@@ -62,6 +64,21 @@ impl Visit for ScrubbingVisitor<'_, '_> {
 
     fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
         self.write(field, &format!("{value:?}"), false);
+    }
+
+    fn record_error(&mut self, field: &Field, value: &(dyn Error + 'static)) {
+        let mut text = value.to_string();
+        if let Some(source) = value.source() {
+            let sources: Vec<String> = successors(Some(source), |&cause| cause.source())
+                .map(|cause| cause.to_string())
+                .collect();
+            text.push_str(&format!(
+                " {}.sources=[{}]",
+                field.name(),
+                sources.join(", ")
+            ));
+        }
+        self.write(field, &text, false);
     }
 }
 
