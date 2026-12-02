@@ -105,8 +105,8 @@ export function PublishedNotebookAppControls({
                     {canEditNotebook && !isTemplate && (
                         <>
                             <LemonButton size="small" to={urls.notebook(shortId) + '?view=builder'}>
-                            App builder
-                        </LemonButton>
+                                App builder
+                            </LemonButton>
                             <NotebookAppAccess project={viewer.project} shortId={shortId} revision={release.revision} />
                         </>
                     )}

@@ -12,6 +12,7 @@ from rest_framework.request import Request
 from rest_framework.views import APIView
 
 from posthog.auth import SessionAuthentication
+from posthog.event_usage import report_user_action
 from posthog.ip_restrictions import IPRestrictionsPermission
 from posthog.models.team import Team
 from posthog.permissions import (
@@ -88,6 +89,13 @@ class GrantedAppOutputView(APIView):
             raise Http404()
         tabs = output.tabs
         active = next((index for index in range(len(tabs)) if str(index) == request.GET.get("tab")), 0)
+        report_user_action(
+            request.user,
+            "notebook app output viewed",
+            {"revision": output.revision, "tab_index": active},
+            team=self.team,
+            organization=self.team.organization,
+        )
         return render(
             request,
             "notebooks/app_output.html",

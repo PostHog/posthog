@@ -64,6 +64,7 @@ function NotebookAppAccessControls({ project, shortId, revision }: NotebookAppAc
         setBusy(true)
         setMessage('')
         setLink('')
+        posthog.capture('notebook app access submitted', { short_id: shortId, revision, revoke })
         try {
             const result = await notebooksAppViewGrantsCreate(project, shortId, {
                 ...(recipientUuid ? { recipient_uuid: recipientUuid } : { email: email.trim() }),
@@ -79,6 +80,7 @@ function NotebookAppAccessControls({ project, shortId, revision }: NotebookAppAc
                 short_id: shortId,
             })
         } catch {
+            posthog.capture('notebook app access failed', { short_id: shortId, revision, revoke })
             setMessage(
                 revoke
                     ? 'Could not remove access. Check the active recipients and try again.'
@@ -93,7 +95,10 @@ function NotebookAppAccessControls({ project, shortId, revision }: NotebookAppAc
         <>
             <LemonButton
                 size="small"
+                data-attr="notebook-app-access-open"
+                disabled={busy}
                 onClick={() => {
+                    posthog.capture('notebook app access opened', { short_id: shortId, revision })
                     setOpen(true)
                     void showGrants()
                 }}
@@ -133,16 +138,22 @@ function NotebookAppAccessControls({ project, shortId, revision }: NotebookAppAc
                     disabled={busy}
                     fullWidth
                 />
-                <div className="flex items-center gap-2 mt-3">
+                <div className="flex flex-wrap items-center gap-2 mt-3">
                     <LemonButton
                         type="primary"
+                        data-attr="notebook-app-access-grant"
                         loading={busy}
                         disabledReason={!email.trim() ? 'Enter a member email.' : undefined}
                         onClick={() => void submit(false)}
                     >
                         Create link
                     </LemonButton>
-                    <LemonButton status="danger" disabled={!email.trim() || busy} onClick={() => void submit(true)}>
+                    <LemonButton
+                        status="danger"
+                        data-attr="notebook-app-access-revoke-email"
+                        disabled={!email.trim() || busy}
+                        onClick={() => void submit(true)}
+                    >
                         Remove access
                     </LemonButton>
                 </div>
@@ -154,7 +165,15 @@ function NotebookAppAccessControls({ project, shortId, revision }: NotebookAppAc
                 {link && (
                     <div className="flex items-center gap-2">
                         <code className="flex-1 break-all">{link}</code>
-                        <LemonButton type="secondary" onClick={() => void copyToClipboard(link, 'app-only link')}>
+                        <LemonButton
+                            type="secondary"
+                            data-attr="notebook-app-access-copy-link"
+                            onClick={async () => {
+                                if (await copyToClipboard(link, 'app-only link')) {
+                                    posthog.capture('notebook app access link copied', { short_id: shortId, revision })
+                                }
+                            }}
+                        >
                             Copy link
                         </LemonButton>
                     </div>
@@ -162,12 +181,13 @@ function NotebookAppAccessControls({ project, shortId, revision }: NotebookAppAc
                 <h3 className="mt-4">Active recipients</h3>
                 {grants.map((grant) => (
                     <div key={grant.recipient_uuid + ':' + grant.revision} className="flex items-center gap-2">
-                        <span className="flex-1">
+                        <span className="flex-1 min-w-0 break-all">
                             {grant.email} · Release {grant.revision}
                         </span>
                         <LemonButton
                             size="small"
                             status="danger"
+                            data-attr="notebook-app-access-revoke-recipient"
                             disabled={busy}
                             onClick={() => void submit(true, grant.recipient_uuid)}
                         >
