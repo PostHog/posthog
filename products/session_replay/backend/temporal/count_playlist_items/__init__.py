@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from posthog.session_recordings.playlist_filters import (
     convert_filters_to_recordings_query,
     convert_playlist_to_recordings_query,
@@ -17,7 +19,7 @@ COUNT_PLAYLIST_ITEMS_WORKFLOWS = [
     CountPlaylistWorkflow,
 ]
 
-COUNT_PLAYLIST_ITEMS_ACTIVITIES = [
+COUNT_PLAYLIST_ITEMS_ACTIVITIES: list[Callable[..., object]] = [
     fetch_playlists_to_count,
     count_recordings_for_playlist,
 ]
