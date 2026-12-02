@@ -5589,6 +5589,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             ("resend_raced_by_group_edit", "resend", True, 400),
             ("restore_raced_by_delete", "restore", True, 400),
             ("echoed_enable_raced_by_disable", "echoed_enable", True, 200),
+            ("enable_whose_stale_filters_are_dropped", "dropped_filters", True, 400),
             ("viewable_enable_raced_by_disable", "enable", False, 200),
         ]
     )
@@ -5598,7 +5599,12 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         cohort = self._cohort_of_another_member(hidden=hidden)
         cohort_group = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}], "rollout_percentage": 100}
         flag = FeatureFlag.objects.create(
-            team=self.team, created_by=self.user, key="raced-flag", name="Original", filters={"groups": [cohort_group]}
+            team=self.team,
+            created_by=self.user,
+            key="raced-flag",
+            name="Original",
+            filters={"groups": [cohort_group]},
+            active=race != "dropped_filters",
         )
         flag_url = f"/api/projects/{self.team.id}/feature_flags/{flag.id}/"
         # Each request is allowed against the flag it validates on. A concurrent writer then changes the
@@ -5614,6 +5620,16 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             "echoed_enable": (
                 {"name": "Renamed", "active": True, "version": flag.version, "original_flag": {"active": True}},
                 {"active": False, "version": (flag.version or 0) + 1},
+            ),
+            # The version check drops the filters, which match `original_flag`, so only the enable is written.
+            "dropped_filters": (
+                {
+                    "active": True,
+                    "filters": {"groups": []},
+                    "version": flag.version,
+                    "original_flag": {"filters": {"groups": []}},
+                },
+                {"version": (flag.version or 0) + 1},
             ),
         }
         request_data, concurrent_change = races[race]

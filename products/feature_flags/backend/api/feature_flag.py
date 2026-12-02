@@ -2839,8 +2839,15 @@ class FeatureFlagSerializer(
         return _changes_matching_inputs(instance, requested)
 
     def _decide_cohort_access_on_locked_flag(self, locked: FeatureFlag, write: Mapping[str, Any]) -> None:
-        """Repeat the cohort checks for `write` against the locked row when another writer changed the flag after validation."""
-        if self._guard_inputs is None or _cohort_guard_inputs(locked) == self._guard_inputs:
+        """Repeat the cohort checks for `write` against the locked row when they may have decided on other inputs.
+
+        That happens when another writer changed the flag after validation, or when the version check dropped the
+        validated filters, so that the write keeps the stored targeting.
+        """
+        if self._guard_inputs is None:
+            return
+        filters_dropped = self._checked_filter_references and "filters" not in write
+        if not filters_dropped and _cohort_guard_inputs(locked) == self._guard_inputs:
             return
         if "filters" in write and self._checked_filter_references:
             if self._hidden_cohort_exemption is None:
