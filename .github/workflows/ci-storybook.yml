@@ -9,7 +9,7 @@ on:
         # touch is never captured, and a reviewer has nothing to approve into
         # `frontend/snapshots.yml`. The label widens a run that happens anyway: a PR that
         # changes no path the `changes` job watches builds no Storybook, label or not.
-        # Frontend CI removes the label on the first human push that changes frontend paths.
+        # The first run that renders every story with the label removes it.
         # The `no-ci` label does the opposite: it silences this workflow on a draft
         # entirely (prototypes).
         # No labeled/unlabeled triggers: GitHub cannot filter a label trigger by name,
@@ -89,7 +89,7 @@ jobs:
     changes:
         permissions:
             contents: read
-            pull-requests: read
+            pull-requests: write
         # Depot: every later job waits on this one, and a GitHub-hosted runner queued a
         # median 78-104s (p90 up to 190s) for it. Forks get GitHub-hosted because this job
         # runs the paths-filter action out of the checkout. See "Runners" in
@@ -280,6 +280,32 @@ jobs:
                     SHARDS=$(shards chromium "$CHROMIUM_SHARDS")
                   fi
                   echo "matrix=$(jq -cn --argjson s "$SHARDS" '{include: $s}')" >> "$GITHUB_OUTPUT"
+            - name: Remove the run-ci-frontend label once this run has read it from the event
+              id: full-run-label
+              if: >-
+                  ${{ github.event_name == 'pull_request'
+                  && github.event.pull_request.head.repo.full_name == github.repository
+                  && !startsWith(github.head_ref, 'trunk-merge/')
+                  && github.run_attempt == 1
+                  && contains(github.event.pull_request.labels.*.name, 'run-ci-frontend')
+                  && steps.filter.outputs.frontend == 'true'
+                  && steps.exclude.outputs.outside_node_product_workspaces == 'true'
+                  && fromJSON(steps.filter.outputs.frontend_count || '0') > fromJSON(steps.filter.outputs.frontend_generated_count || '0')
+                  && steps.baseline_push.outputs.result != 'true' }}
+              continue-on-error: true
+              timeout-minutes: 1
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+              run: |
+                  if err=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels/run-ci-frontend" --method DELETE --silent 2>&1); then
+                      echo "Removed run-ci-frontend. This run still renders every story. Add the label again to force another full run."
+                  elif [[ "$err" == *"HTTP 404"* ]]; then
+                      echo "run-ci-frontend is already gone. An earlier run of this pull request removed it."
+                  else
+                      echo "$err"
+                      echo "::warning::Could not remove the run-ci-frontend label. Later pushes keep rendering every story until it is removed."
+                  fi
 
     build-storybook:
         name: Build Storybook (depot-ubuntu-24.04)

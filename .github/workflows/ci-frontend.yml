@@ -7,8 +7,8 @@ on:
         # When selection can't be trusted, a ready PR falls back to the full matrix
         # and a draft skips jest instead, deferring to its ready run. To force the
         # full matrix on a PR's next run, add the `run-ci-frontend` label; the
-        # `changes` job of the first human push that changes frontend paths removes
-        # it, so later pushes select again. The `no-ci` label
+        # first run that runs jest with it removes it, so later pushes select again.
+        # ci-storybook.yml does the same for its stories. The `no-ci` label
         # does the opposite: it silences this workflow on a draft entirely
         # (prototypes).
         # No labeled/unlabeled triggers: GitHub cannot filter a label trigger by
@@ -375,9 +375,8 @@ jobs:
                   && github.event.pull_request.head.repo.full_name == github.repository
                   && !startsWith(github.head_ref, 'trunk-merge/')
                   && github.run_attempt == 1
-                  && !endsWith(github.actor, '[bot]') && github.actor != 'posthog-bot'
                   && contains(github.event.pull_request.labels.*.name, 'run-ci-frontend')
-                  && steps.filter.outputs.frontend == 'true'
+                  && steps.filter.outputs.frontend_code == 'true'
                   && (steps.exclude.outputs.outside_node_product_workspaces || 'true') == 'true' }}
               continue-on-error: true
               timeout-minutes: 1

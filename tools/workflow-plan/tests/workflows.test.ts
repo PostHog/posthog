@@ -912,21 +912,15 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         }))
     ),
     ...[
-        {
-            name: 'bot baseline push labeled run-ci-frontend',
-            github: { ...pullRequest({ labels: ['run-ci-frontend'] }), actor: 'posthog-bot' },
-            frontend: 'true',
-        },
-        {
-            name: 'backend-only push labeled run-ci-frontend',
-            github: pullRequest({ labels: ['run-ci-frontend'] }),
-            frontend: 'false',
-        },
-    ].map(({ name, github, frontend }) => {
+        { name: 'backend-only push labeled run-ci-frontend', github: pullRequest({ labels: ['run-ci-frontend'] }) },
+    ].map(({ name, github }) => {
         const filters = allFiltersChanged(workflow('ci-frontend.yml'))
         const steps = {
             ...filters,
-            changes: { ...filters.changes, filter: { outputs: { ...filters.changes?.filter?.outputs, frontend } } },
+            changes: {
+                ...filters.changes,
+                filter: { outputs: { ...filters.changes?.filter?.outputs, frontend_code: 'false' } },
+            },
         }
         return {
             file: 'ci-frontend.yml',
@@ -934,6 +928,62 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
             step: 'full-run-label',
             scenario: { name, github, steps },
             runs: false,
+        }
+    }),
+    ...[
+        { name: 'ready PR labeled run-ci-frontend', github: pullRequest({ labels: ['run-ci-frontend'] }), runs: true },
+        { name: 'unlabeled ready PR', github: pullRequest(), runs: false },
+        {
+            name: 're-run of a PR labeled run-ci-frontend',
+            github: { ...pullRequest({ labels: ['run-ci-frontend'] }), run_attempt: '2' },
+            runs: false,
+        },
+        {
+            name: 'Visual Review baseline push labeled run-ci-frontend',
+            github: pullRequest({ labels: ['run-ci-frontend'] }),
+            baselinePush: 'true',
+            runs: false,
+        },
+        {
+            name: 'push without story changes labeled run-ci-frontend',
+            github: pullRequest({ labels: ['run-ci-frontend'] }),
+            storybookFrontend: 'false',
+            runs: false,
+        },
+        {
+            name: 'merge queue labeled run-ci-frontend',
+            github: mergeQueue({ labels: ['run-ci-frontend'] }),
+            runs: false,
+        },
+        {
+            name: 'fork PR labeled run-ci-frontend',
+            github: pullRequest({ fork: true, labels: ['run-ci-frontend'] }),
+            runs: false,
+        },
+    ].map(({ name, github, runs, baselinePush = 'false', storybookFrontend = 'true' }) => {
+        const filters = allFiltersChanged(workflow('ci-storybook.yml'))
+        const steps = {
+            ...filters,
+            changes: {
+                ...filters.changes,
+                filter: {
+                    outputs: {
+                        ...filters.changes?.filter?.outputs,
+                        frontend: storybookFrontend,
+                        frontend_count: '2',
+                        frontend_generated_count: '0',
+                    },
+                },
+                exclude: { outputs: { outside_node_product_workspaces: 'true' } },
+                baseline_push: { outputs: { result: baselinePush } },
+            },
+        }
+        return {
+            file: 'ci-storybook.yml',
+            job: 'changes',
+            step: 'full-run-label',
+            scenario: { name, github, steps },
+            runs,
         }
     }),
     ...(
