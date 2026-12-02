@@ -413,7 +413,7 @@ async def create_wa_weekly_digest_schedule(client: Client):
     wa_digest_schedule = Schedule(
         action=ScheduleActionStartWorkflow(
             "wa-weekly-digest",
-            WAWeeklyDigestInput(),
+            WAWeeklyDigestInput(use_batch_path=True),
             id="wa-weekly-digest-schedule",
             task_queue=settings.WEEKLY_DIGEST_TASK_QUEUE,
             retry_policy=common.RetryPolicy(
