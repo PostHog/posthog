@@ -312,7 +312,6 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
                     const apiError = error instanceof ApiError ? error : null
                     captureSlackChannelScoutCreateFailed({
                         channelCount: formValues.channel_ids.length,
-                        goal: formValues.goal,
                         status: apiError?.status ?? null,
                     })
                     lemonToast.error(apiError?.detail ?? "Couldn't create the scout. Please try again.")

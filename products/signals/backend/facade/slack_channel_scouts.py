@@ -2,6 +2,7 @@ from posthog.models import Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.signals.backend import slack_channel_scouts as _slack_channel_scouts
+from products.signals.backend.enums import SlackScoutGoal as SlackScoutGoal
 from products.signals.backend.slack_channel_scouts import (
     MAX_SLACK_SCOUT_CHANNELS as MAX_SLACK_SCOUT_CHANNELS,
     SLACK_SCOUT_DESCRIPTION_MAX_LENGTH as SLACK_SCOUT_DESCRIPTION_MAX_LENGTH,
@@ -14,7 +15,6 @@ from products.signals.backend.slack_channel_scouts import (
     SlackChannelSource as SlackChannelSource,
     SlackScoutDefinition as SlackScoutDefinition,
     SlackScoutFocusError as SlackScoutFocusError,
-    SlackScoutGoal as SlackScoutGoal,
     select_slack_channels as select_slack_channels,
 )
 

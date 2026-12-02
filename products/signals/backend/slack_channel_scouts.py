@@ -10,12 +10,10 @@ instruction. The config records the warehouse source the scout reads as its `(so
 
 from datetime import datetime
 
-from django.db import models
-
 from posthog.dataclasses import frozen
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.signals.backend.enums import SignalSourceProduct
+from products.signals.backend.enums import SignalSourceProduct, SlackScoutGoal
 from products.signals.backend.models import SignalScoutConfig
 from products.warehouse_sources.backend.facade import api as warehouse_facade
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
@@ -36,13 +34,6 @@ class SlackChannelSelectionError(ValueError):
 
 class SlackScoutFocusError(ValueError):
     pass
-
-
-class SlackScoutGoal(models.TextChoices):
-    PROBLEMS = "problems", "Problems and requests"
-    HIGHLIGHTS = "highlights", "Highlights and announcements"
-    UNANSWERED_QUESTIONS = "unanswered_questions", "Unanswered questions"
-    CUSTOM = "custom", "Custom"
 
 
 @frozen
