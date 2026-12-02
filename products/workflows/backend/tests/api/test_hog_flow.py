@@ -9405,11 +9405,12 @@ class TestCreateTaskActionValidation(APIBaseTest):
         assert response.json()["attr"] == "actions__1__inputs__connectors"
         assert not HogFlow.objects.filter(team=self.team).exists()
 
-    def test_rejects_a_cloud_environment_not_shared_with_the_project(self):
-        response = self._post_flow({"sandbox_environment": {"value": str(uuid4())}})
+    @parameterized.expand([("not_shared", str(uuid4())), ("malformed_id", "not-a-uuid"), ("not_a_string", 123)])
+    def test_rejects_a_cloud_environment_not_shared_with_the_project(self, _name, value):
+        response = self._post_flow({"sandbox_environment": {"value": value}})
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
-        assert response.json()["attr"] == "actions__1__inputs__sandbox_environment"
+        assert response.json()["attr"].startswith("actions__1__inputs__sandbox_environment"), response.json()
         assert not HogFlow.objects.filter(team=self.team).exists()
 
     def test_accepts_a_connector_the_workflow_owner_can_mount(self):
