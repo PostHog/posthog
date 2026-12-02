@@ -5,6 +5,7 @@ from datetime import timedelta
 from typing import Any, Literal
 
 from django.conf import settings
+from django.db.models import Q
 from django.http import HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import now
@@ -29,7 +30,12 @@ from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.organization import Organization
 from posthog.permissions import AccessControlPermission, APIScopePermission, scopes_caller_lacks
-from posthog.rate_limit import ExportCreateBurstRateThrottle, ExportCreateSustainedRateThrottle
+from posthog.rate_limit import (
+    ExportCreateBurstRateThrottle,
+    ExportCreateSustainedRateThrottle,
+    ExportImageReadCreateBurstRateThrottle,
+    ExportImageReadCreateSustainedRateThrottle,
+)
 from posthog.slo.types import SloArea, SloConfig, SloOperation
 from posthog.temporal.common.client import async_connect
 from posthog.temporal.exports.workflows import ExportAssetWorkflow, ExportAssetWorkflowInputs
@@ -170,6 +176,18 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             data["exception"] = STUCK_EXPORT_MESSAGE
 
         return data
+
+    def get_fields(self) -> dict[str, serializers.Field]:
+        fields = super().get_fields()
+        team_id = self.context.get("team_id")
+        if team_id is not None:
+            for name in ("dashboard", "insight"):
+                field = fields[name]
+                if isinstance(field, serializers.PrimaryKeyRelatedField):
+                    # A Q object, because the managers rewrite a team_id keyword to the project's root team,
+                    # and validate() accepts only an exact team match.
+                    field.queryset = field.get_queryset().filter(Q(team_id=team_id))  # type: ignore[arg-type]  # DRF stubs type queryset as a Manager, which django-stubs treats as a descriptor
+        return fields
 
     def validate(self, data: dict) -> dict:
         if not data.get("export_format"):
@@ -687,6 +705,12 @@ class ExportedAssetViewSet(
 
     def get_throttles(self) -> list[BaseThrottle]:
         if self.action == "create":
+            if scopes_caller_lacks(self.request, ["export:write"]):
+                return [
+                    ExportImageReadCreateBurstRateThrottle(),
+                    ExportImageReadCreateSustainedRateThrottle(),
+                    *super().get_throttles(),
+                ]
             return [ExportCreateBurstRateThrottle(), ExportCreateSustainedRateThrottle(), *super().get_throttles()]
         return super().get_throttles()
 

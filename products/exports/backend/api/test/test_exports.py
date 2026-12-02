@@ -29,7 +29,7 @@ from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.rate_limit import ExportCreateBurstRateThrottle
+from posthog.rate_limit import ExportCreateBurstRateThrottle, ExportImageReadCreateBurstRateThrottle
 from posthog.settings import (
     HOGQL_INCREASED_MAX_EXECUTION_TIME,
     OBJECT_STORAGE_ACCESS_KEY_ID,
@@ -847,84 +847,56 @@ class TestExports(APIBaseTest):
             },
         )
 
-    def test_will_error_if_dashboard_missing(self) -> None:
+    @parameterized.expand(
+        [
+            ("missing_dashboard", "dashboard", False, None),
+            ("other_team_dashboard", "dashboard", True, None),
+            ("other_team_insight", "insight", True, None),
+            ("other_team_dashboard_with_read_scope_key", "dashboard", True, ["dashboard:read"]),
+        ]
+    )
+    def test_export_target_outside_the_team_reads_as_missing(
+        self,
+        _name: str,
+        target: Literal["dashboard", "insight"],
+        in_other_team: bool,
+        key_scopes: list[str] | None,
+    ) -> None:
+        target_id = 54321
+        if in_other_team:
+            other_team = Team.objects.create(organization=self.organization, api_token=self.CONFIG_API_TOKEN + "2")
+            if target == "dashboard":
+                target_id = Dashboard.objects.create(team=other_team, name="other dashboard", created_by=self.user).id
+            else:
+                target_id = Insight.objects.create(
+                    query=browser_filtered_pageview_query(), team=other_team, created_by=self.user
+                ).id
+        headers: dict[str, Any] = {}
+        if key_scopes is not None:
+            token = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                user=self.user,
+                label="target key",
+                secure_value=hash_key_value(token),
+                scopes=key_scopes,
+                scoped_teams=[self.team.id],
+            )
+            headers["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+
         response = self.client.post(
             f"/api/projects/{self.team.id}/exports",
-            {"export_format": "application/pdf", "dashboard": 54321},
+            {"export_format": ExportedAsset.ExportFormat.PNG, target: target_id},
+            format="json",
+            **headers,
         )
+
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(
             response.json(),
             {
-                "attr": "dashboard",
+                "attr": target,
                 "code": "does_not_exist",
-                "detail": 'Invalid pk "54321" - object does not exist.',
-                "type": "validation_error",
-            },
-        )
-
-    def test_will_error_if_export_contains_other_team_dashboard(self) -> None:
-        other_team = Team.objects.create(
-            organization=self.organization,
-            api_token=self.CONFIG_API_TOKEN + "2",
-            test_account_filters=[
-                {
-                    "key": "email",
-                    "value": "@posthog.com",
-                    "operator": "not_icontains",
-                    "type": "person",
-                }
-            ],
-        )
-        other_dashboard = Dashboard.objects.create(
-            team=other_team, name="example dashboard other", created_by=self.user
-        )
-
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/exports",
-            {"export_format": "application/pdf", "dashboard": other_dashboard.id},
-        )
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(
-            response.json(),
-            {
-                "attr": "dashboard",
-                "code": "invalid_input",
-                "detail": "This dashboard does not belong to your team.",
-                "type": "validation_error",
-            },
-        )
-
-    def test_will_error_if_export_contains_other_team_insight(self) -> None:
-        other_team = Team.objects.create(
-            organization=self.organization,
-            api_token=self.CONFIG_API_TOKEN + "2",
-            test_account_filters=[
-                {
-                    "key": "email",
-                    "value": "@posthog.com",
-                    "operator": "not_icontains",
-                    "type": "person",
-                }
-            ],
-        )
-        other_insight = Insight.objects.create(
-            query=browser_filtered_pageview_query(),
-            team=other_team,
-            created_by=self.user,
-        )
-
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/exports",
-            {"export_format": "application/pdf", "insight": other_insight.id},
-        )
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(
-            response.json(),
-            {
-                "attr": "insight",
-                "code": "invalid_input",
-                "detail": "This insight does not belong to your team.",
+                "detail": f'Invalid pk "{target_id}" - object does not exist.',
                 "type": "validation_error",
             },
         )
@@ -2293,23 +2265,47 @@ class TestExports(APIBaseTest):
         mock_async_connect.return_value.start_workflow.assert_awaited_once()
         mock_handle.result.assert_not_awaited()
 
+    @parameterized.expand(
+        [
+            ("session", None, status.HTTP_429_TOO_MANY_REQUESTS),
+            ("read_scope_key_has_its_own_bucket", ["dashboard:read"], status.HTTP_201_CREATED),
+        ]
+    )
     @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
     @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
-    def test_export_create_is_throttled_per_team_and_list_is_not(self, _mock_start, _enabled) -> None:
-        with patch.object(ExportCreateBurstRateThrottle, "rate", "2/minute"):
+    def test_export_create_is_throttled_and_list_is_not(
+        self, _name: str, key_scopes: list[str] | None, next_session_create_status: int, _mock_start, _enabled
+    ) -> None:
+        headers: dict[str, Any] = {}
+        if key_scopes is not None:
+            token = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                user=self.user,
+                label="throttle key",
+                secure_value=hash_key_value(token),
+                scopes=key_scopes,
+                scoped_teams=[self.team.id],
+            )
+            headers["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+        payload = {"export_format": ExportedAsset.ExportFormat.PNG, "dashboard": self.dashboard.id}
+
+        with (
+            time_machine.travel("2026-01-01T00:00:00Z", tick=False),
+            patch.object(ExportCreateBurstRateThrottle, "rate", "2/minute"),
+            patch.object(ExportImageReadCreateBurstRateThrottle, "rate", "2/minute"),
+        ):
             responses = [
-                self.client.post(
-                    f"/api/projects/{self.team.id}/exports",
-                    {"export_format": "text/csv", "insight": self.insight.id},
-                )
+                self.client.post(f"/api/projects/{self.team.id}/exports", payload, format="json", **headers)
                 for _ in range(3)
             ]
+            next_session_create = self.client.post(f"/api/projects/{self.team.id}/exports", payload, format="json")
             list_response = self.client.get(f"/api/projects/{self.team.id}/exports")
 
         self.assertEqual(
             [response.status_code for response in responses],
             [status.HTTP_201_CREATED, status.HTTP_201_CREATED, status.HTTP_429_TOO_MANY_REQUESTS],
         )
+        self.assertEqual(next_session_create.status_code, next_session_create_status)
         self.assertEqual(list_response.status_code, status.HTTP_200_OK)
 
 
