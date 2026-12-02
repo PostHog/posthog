@@ -11,3 +11,9 @@
         display: none;
     }
 }
+
+.dash-DescriptionIcon {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--muted-foreground);
+}

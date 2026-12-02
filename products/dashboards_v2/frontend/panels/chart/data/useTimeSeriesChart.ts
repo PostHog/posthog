@@ -4,7 +4,7 @@ import { type TimeSeriesLineChartConfig, useResolvedChartTheme } from '@posthog/
 
 import { dayjs } from 'lib/dayjs'
 
-import { FilterControlsContext, setTime } from '../../../filters/filtersContext'
+import { useTimeFilter } from '../../../filters/time/timeFilterSpec'
 import type { TimeRange } from '../../../filters/time/timeRangeSchema'
 import type { DataFrame } from '../../../query/queryTypes'
 import { PanelHostContext } from '../../core/panelHostContext'
@@ -86,19 +86,16 @@ export function useZoomToTimeRange(
     labels: string[],
     interval?: string | null
 ): ((range: { startIndex: number; endIndex: number }) => void) | undefined {
-    const { filters } = useContext(FilterControlsContext)
-    const onValueChange = filters?.onValueChange
-    const timezone = filters?.time?.timezone
+    const onChange = useTimeFilter()?.onChange
+    const { timezone } = useContext(PanelHostContext)
     const onZoom = useCallback(
         ({ startIndex, endIndex }: { startIndex: number; endIndex: number }) => {
             const range = zoomedTimeRange(labels, startIndex, endIndex, interval, timezone)
-            if (range) {
-                if (onValueChange) {
-                    setTime(onValueChange, range)
-                }
+            if (range && onChange) {
+                onChange(range)
             }
         },
-        [labels, interval, onValueChange, timezone]
+        [labels, interval, onChange, timezone]
     )
-    return filters?.time && onValueChange ? onZoom : undefined
+    return onChange ? onZoom : undefined
 }
