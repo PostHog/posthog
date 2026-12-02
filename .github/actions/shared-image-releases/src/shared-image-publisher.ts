@@ -5,7 +5,7 @@ import {
   copyAttemptSeconds, Outcome, Publication, publishTimeoutMs, readTimeoutMs, RegistryBudgets, ReleaseRegistry
 } from './shared-image-registry'
 import {
-  bindChannels, CANONICAL_SOURCE_REPOSITORY, Channel, ChannelBindings,
+  bindChannels, CANONICAL_SOURCE_REPOSITORY, Channel,
   Filter, ImageBinding, Policy, policyDigest, ORDERED_ALIAS, DIGEST, REVISION
 } from './shared-image'
 
@@ -49,15 +49,11 @@ export function channelKeys(policy: Policy): string[] {
   return Object.entries(policy.images).flatMap(([image, definition]) => Object.keys(definition.channels).map(channel => `${image}/${channel}`))
 }
 
-function bindingKeys(bindings: ChannelBindings): string[] {
-  return Object.entries(bindings).flatMap(([image, channels]) => Object.keys(channels).map(channel => `${image}/${channel}`))
-}
-
 export function validateRequests(
-  policy: Policy, force: unknown, bootstrap: unknown, bindings: ChannelBindings
+  policy: Policy, force: unknown, bootstrap: unknown, ownKeys: readonly string[]
 ): {force: string[]; bootstrap?: Bootstrap[]} {
   const configured = new Set(channelKeys(policy))
-  const own = new Set(bindingKeys(bindings))
+  const own = new Set(ownKeys)
   if (!Array.isArray(force) || force.some(key => typeof key !== 'string' || !configured.has(key))) {
     throw new Error(`Force requires explicit configured channel keys: ${JSON.stringify(force)}`)
   }
@@ -203,7 +199,6 @@ export async function publishChannels(options: PublisherOptions): Promise<Channe
   if (!DIGEST.test(options.digest)) throw new Error('Expected successful build digest')
   const policy = await history.current(options.revision)
   const bindings = bindChannels(policy, options.repository)
-  const requests = validateRequests(policy, options.force, options.bootstrap, bindings)
   const channels = Object.entries(bindings).flatMap(([image, imageBindings]) =>
     Object.entries(imageBindings).map(([name, destination]) => ({
       image, name, channel: policy.images[image].channels[name], key: `${image}/${name}`,
@@ -211,6 +206,7 @@ export async function publishChannels(options: PublisherOptions): Promise<Channe
       source: {repository: options.repository, registry: options.registry}
     }))
   )
+  const requests = validateRequests(policy, options.force, options.bootstrap, channels.map(channel => channel.key))
   if (channels.length > budgets.maxChannels) throw new Error(`Channel fan-out ${channels.length} exceeds budget ${budgets.maxChannels}`)
   const seeds = new Map<string, Bootstrap>(requests.bootstrap?.map(seed => [seed.channel, seed]))
   const selected = requests.bootstrap ? channels.filter(channel => seeds.has(channel.key)) : channels

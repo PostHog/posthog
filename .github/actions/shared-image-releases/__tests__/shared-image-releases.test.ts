@@ -22,10 +22,36 @@ describe('shared-image publication bindings and fingerprints', () => {
   test('binds every channel of the committed policy', () => {
     const repositoryRoot = path.join(__dirname, '../../../..')
     const policy = loadPolicy(readFileSync(path.join(repositoryRoot, POLICY_PATH), 'utf8'))
+    const workflowPath = '.github/workflows/container-images-cd.yml'
+    const workflow = yaml.load(readFileSync(path.join(repositoryRoot, workflowPath), 'utf8')) as {
+      env?: Record<string, string>
+      jobs: {
+        shared_image_channels: {
+          env?: Record<string, string>
+          'timeout-minutes'?: number
+          steps: {uses?: string; env?: Record<string, string>; 'timeout-minutes'?: number; with?: Record<string, string>}[]
+        }
+      }
+    }
+    const job = workflow.jobs.shared_image_channels
+    const workflowRepository = workflow.env?.ECR_REPOSITORY
+    if (typeof workflowRepository !== 'string') throw new Error(`Missing env.ECR_REPOSITORY in ${workflowPath}`)
+    const actionSteps = job.steps.filter(step => step.uses === './.github/actions/shared-image-releases')
+    const inspect = actionSteps.find(step => (step.with?.['shared-image-operation'] ?? 'inspect') === 'inspect')
+    const publish = actionSteps.find(step => step.with?.['shared-image-operation'] === 'publish')
+    expect(actionSteps).toHaveLength(2)
+    expect(job.env?.ECR_REPOSITORY).toBeUndefined()
+    expect(inspect?.env?.ECR_REPOSITORY).toBeUndefined()
+    expect(publish?.env?.ECR_REPOSITORY).toBeUndefined()
+    expect(inspect?.with?.['shared-image-repository']).toBe('${{ env.ECR_REPOSITORY }}')
+    expect(publish?.with?.['shared-image-repository']).toBe('${{ env.ECR_REPOSITORY }}')
+
     const committedImages = ['posthog-cloud']
     expect(Object.keys(policy.images).sort()).toEqual([...committedImages].sort())
-    const channels = policy.images['posthog-cloud'].channels
-    const bindings = bindChannels(policy, 'posthog-cloud')['posthog-cloud']
+    expect(committedImages).toContain(workflowRepository)
+    expect(Object.prototype.hasOwnProperty.call(policy.images, workflowRepository)).toBe(true)
+    const channels = policy.images[workflowRepository].channels
+    const bindings = bindChannels(policy, workflowRepository)[workflowRepository]
     expect(Object.keys(bindings).sort()).toEqual(Object.keys(channels).sort())
     const base = policy.filters.sharedWorkerBase
     const witnesses = [
@@ -44,12 +70,7 @@ describe('shared-image publication bindings and fingerprints', () => {
       expect({[channel.filter]: matched.map(file => file.filename)}).toEqual({[channel.filter]: witnesses})
     }
 
-    const workflowPath = '.github/workflows/container-images-cd.yml'
-    const workflow = yaml.load(readFileSync(path.join(repositoryRoot, workflowPath), 'utf8')) as
-      {jobs: {shared_image_channels: {'timeout-minutes'?: number; steps: {'timeout-minutes'?: number; with?: Record<string, string>}[]}}}
-    const job = workflow.jobs.shared_image_channels
     const budgetInput = 'shared-image-budgets'
-    const publish = job.steps.find(step => step.with?.[budgetInput] !== undefined)
     const budget = publish?.with?.[budgetInput]
     if (publish === undefined || budget === undefined) throw new Error(`Missing ${budgetInput} in shared_image_channels`)
     const {maxChannels, concurrency, fetchMs, comparisonMs, registryMs, copySeconds, readbackSeconds, channelMs, totalMs} = JSON.parse(budget) as Record<string, number>
