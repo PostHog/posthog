@@ -351,6 +351,9 @@ jobs:
                   NODEJS_COUNT: ${{ steps.filter.outputs.nodejs_count }}
                   CDP_OUTSIDE_E2E_COUNT: ${{ steps.filter.outputs.cdp_outside_e2e_count }}
                   ALL_FILES_COUNT: ${{ steps.filter.outputs.all_files_count }}
+                  # The event's row count, before any glob runs. all_files covers a base that
+                  # moved since the event; this covers a row the `**` glob cannot match.
+                  CHANGED_FILE_COUNT: ${{ github.event.pull_request.changed_files }}
                   # Through env, not inline: a branch name is author-controlled.
                   HEAD_REF: ${{ github.head_ref }}
                   RUST_NODE_E2E_CRATES: '["ingestion-consumer"]'
@@ -379,6 +382,7 @@ jobs:
                       *)
                         if [ "$RUST_CHANGED" != "true" ] \
                           && [[ "$ALL_FILES_COUNT" =~ ^[0-9]+$ ]] && [ "$ALL_FILES_COUNT" -lt 3000 ] \
+                          && [[ "$CHANGED_FILE_COUNT" =~ ^[0-9]+$ ]] && [ "$CHANGED_FILE_COUNT" -lt 3000 ] \
                           && [[ "$NODEJS_COUNT" =~ ^[1-9][0-9]*$ ]] && [ "$CDP_OUTSIDE_E2E_COUNT" = "$NODEJS_COUNT" ]; then
                           echo "::notice::Every Node.js change is CDP code the Rust ingestion consumer e2e never runs; skipping it"
                           e2e=false
