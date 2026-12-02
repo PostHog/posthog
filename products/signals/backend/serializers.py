@@ -1486,6 +1486,7 @@ class SignalUserAutonomyConfigSerializer(serializers.ModelSerializer):
             "slack_notification_integration_id",
             "slack_notification_channel",
             "slack_notification_min_priority",
+            "personal_slack_bot_notifications_enabled",
             "github_assign_on_pull_request",
             "github_open_pull_request_ready",
             "created_at",
@@ -1504,6 +1505,13 @@ class SignalUserAutonomyConfigSerializer(serializers.ModelSerializer):
                 "help_text": (
                     "Minimum report priority that triggers a Slack notification. P0 is highest. "
                     "Null means notify on every priority. When set, reports without a priority judgment do not notify."
+                )
+            },
+            "personal_slack_bot_notifications_enabled": {
+                "help_text": (
+                    "Whether to send independent personal Slack bot direct messages for new self-driving inbox "
+                    "reports and their pull requests when this user maps to a Slack account. Messages update in place "
+                    "as report and pull request state changes."
                 )
             },
             "github_assign_on_pull_request": {
@@ -1560,6 +1568,13 @@ class SignalUserAutonomyConfigCreateSerializer(serializers.Serializer):
         allow_null=True,
         help_text=(
             "P0 is highest. Null = notify for every priority. When set, reports without a priority judgment do not notify."
+        ),
+    )
+    personal_slack_bot_notifications_enabled = serializers.BooleanField(
+        required=False,
+        help_text=(
+            "Enable independent personal Slack bot direct messages for new self-driving inbox reports and their "
+            "pull requests when this user maps to a Slack account. Messages update in place as status changes."
         ),
     )
     github_assign_on_pull_request = serializers.BooleanField(

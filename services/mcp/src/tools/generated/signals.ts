@@ -246,6 +246,9 @@ const inboxMySettingsUpdate = (): ToolBase<
             if (params.slack_notification_min_priority !== undefined) {
                 body['slack_notification_min_priority'] = params.slack_notification_min_priority
             }
+            if (params.personal_slack_bot_notifications_enabled !== undefined) {
+                body['personal_slack_bot_notifications_enabled'] = params.personal_slack_bot_notifications_enabled
+            }
             if (params.github_assign_on_pull_request !== undefined) {
                 body['github_assign_on_pull_request'] = params.github_assign_on_pull_request
             }

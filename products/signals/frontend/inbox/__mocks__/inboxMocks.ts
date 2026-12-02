@@ -719,6 +719,7 @@ export const mockAutonomy = {
     autostart_priority: 'P1',
     slack_notification_channel: null,
     slack_notification_min_priority: null,
+    personal_slack_bot_notifications_enabled: false,
 }
 
 export const mockTeamConfig = {

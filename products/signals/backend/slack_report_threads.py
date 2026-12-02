@@ -218,14 +218,22 @@ def dispatch_implementation_pr_notifications(
             None,
         )
     report_ids = _implementation_report_ids(team_id=team_id, task_id=task_id)
+    from products.signals.backend.personal_slack_notifications import (  # noqa: PLC0415 - avoids circular import with personal_slack_notifications
+        sync_personal_slack_report_cards,
+    )
+
+    personal_updated = 0
+    for report_id in report_ids:
+        personal_updated += sync_personal_slack_report_cards(team_id=team_id, report_id=report_id)
     threads = list(
         SignalReportSlackThread.objects.for_team(team_id)
         .filter(report_id__in=report_ids, report__team_id=team_id, integration_id__isnull=False)
+        .exclude(kind=SignalReportSlackThread.Kind.PERSONAL_DM)
         .exclude(report__status=SignalReport.Status.DELETED)
         .exclude(notified_pr_urls__contains=[pr_url])
     )
     if not threads:
-        return 0
+        return personal_updated
     team = Team.objects.get(id=team_id)
     integration_ids = {thread.integration_id for thread in threads if thread.integration_id is not None}
     integrations = _report_thread_integrations(team, integration_ids)
@@ -254,7 +262,7 @@ def dispatch_implementation_pr_notifications(
     )
     if retry_after is not None:
         raise ImplementationPRNotificationRetry(retry_after)
-    return sent
+    return sent + personal_updated
 
 
 def dispatch_implementation_pr_notification_batch(
@@ -306,7 +314,7 @@ def record_report_slack_thread(
                 "recipient_user_ids": recipient_user_ids,
             },
         )
-        if created:
+        if created and kind != SignalReportSlackThread.Kind.PERSONAL_DM:
             from products.signals.backend.facade.api import (  # noqa: PLC0415 - avoids the signals facade cycle
                 notify_report_slack_thread_created,
             )

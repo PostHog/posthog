@@ -1055,6 +1055,23 @@ def send_reviewer_added_slack_notifications(
     )
 
 
+@shared_task(
+    name="products.signals.backend.tasks.sync_personal_slack_report_cards_task",
+    ignore_result=True,
+    soft_time_limit=60,
+    time_limit=90,
+    max_retries=0,
+)
+@with_team_scope()
+def sync_personal_slack_report_cards_task(team_id: int, report_id: str) -> None:
+    """Update existing personal Slack bot DM cards for a report in place."""
+    from products.signals.backend.personal_slack_notifications import (  # noqa: PLC0415 - keep task imports lazy
+        sync_personal_slack_report_cards,
+    )
+
+    sync_personal_slack_report_cards(team_id=team_id, report_id=report_id)
+
+
 # Bounded recovery for a transient GitHub failure on the first shared assignment: 1m, 2m, 4m, 8m,
 # 15m, about half an hour in total. A later pull request event still queues a fresh attempt, so an
 # exhausted retry is final only for this attempt and never sweeps other reports.

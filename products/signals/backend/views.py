@@ -8539,7 +8539,7 @@ class SignalUserAutonomyConfigView(APIView):
     @extend_schema(
         request=SignalUserAutonomyConfigCreateSerializer, responses={200: SignalUserAutonomyConfigSerializer}
     )
-    def post(self, request, user_id, **kwargs):
+    def post(self, request: Request, user_id: str | int, **kwargs: object) -> Response:
         user = self._resolve_user(request, user_id)
         serializer = SignalUserAutonomyConfigCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -8552,6 +8552,10 @@ class SignalUserAutonomyConfigView(APIView):
             defaults["autostart_priority"] = validated.get("autostart_priority")
         if "slack_notification_min_priority" in serializer.initial_data:
             defaults["slack_notification_min_priority"] = validated.get("slack_notification_min_priority")
+        if "personal_slack_bot_notifications_enabled" in serializer.initial_data:
+            defaults["personal_slack_bot_notifications_enabled"] = validated.get(
+                "personal_slack_bot_notifications_enabled", False
+            )
         if "github_assign_on_pull_request" in serializer.initial_data:
             defaults["github_assign_on_pull_request"] = validated.get("github_assign_on_pull_request", False)
         if "github_open_pull_request_ready" in serializer.initial_data:

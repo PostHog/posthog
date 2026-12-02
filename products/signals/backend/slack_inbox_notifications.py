@@ -985,16 +985,29 @@ def dispatch_reviewer_added_notifications(
 
     priority = _latest_priority(report)
     routes = _build_added_reviewer_routes(team_id, user_ids, priority)
-    if not routes:
-        return 0
-
-    sent = _deliver_to_routes(
-        report,
-        routes,
-        trigger="reviewer_added",
-        priority=priority,
-        offer_implementation=_should_offer_implementation(report, actionability),
+    sent = (
+        _deliver_to_routes(
+            report,
+            routes,
+            trigger="reviewer_added",
+            priority=priority,
+            offer_implementation=_should_offer_implementation(report, actionability),
+        )
+        if routes
+        else 0
     )
+    from products.signals.backend.personal_slack_notifications import (  # noqa: PLC0415 - avoids circular import with personal_slack_notifications
+        dispatch_personal_slack_notifications,
+    )
+
+    sent += dispatch_personal_slack_notifications(
+        report_id=report_id,
+        team_id=team_id,
+        trigger="reviewer_added",
+        candidate_user_ids=user_ids,
+    )
+    if not sent and not routes:
+        return 0
     logger.info(
         "dispatch_reviewer_added_notifications: complete",
         extra={"report_id": report_id, "team_id": team_id, "messages_sent": sent, "routes": len(routes)},

@@ -139,6 +139,7 @@ def _send_report_inbox_notifications(team_id: int, report_id: str) -> int:
         )
         return 0
 
+    from products.signals.backend.personal_slack_notifications import dispatch_personal_slack_notifications
     from products.signals.backend.slack_inbox_notifications import dispatch_inbox_item_notifications
 
     # Team may have been deleted during a long deferred wait — degrade to no-op rather than failing.
@@ -185,6 +186,7 @@ def _send_report_inbox_notifications(team_id: int, report_id: str) -> int:
 
     try:
         sent = dispatch_inbox_item_notifications(report_id=report_id, team_id=team_id)
+        sent += dispatch_personal_slack_notifications(report_id=report_id, team_id=team_id, trigger="report_ready")
     except Exception:
         # Release so a retry or a later settle can still send the card.
         _release_inbox_notification_claim(team_id, report_id)

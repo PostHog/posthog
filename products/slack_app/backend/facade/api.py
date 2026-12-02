@@ -45,6 +45,7 @@ from products.slack_app.backend.facade.types import (
 from products.slack_app.backend.logic.feature_tips.features import SlackFeature
 from products.slack_app.backend.logic.feature_tips.state import record_feature_used
 from products.slack_app.backend.logic.inbox_report_actions import (
+    report_state_buttons as slack_report_state_buttons,
     report_state_followup_blocks as slack_report_state_followup_blocks,
 )
 from products.slack_app.backend.logic.progress_phases import (
@@ -117,6 +118,7 @@ __all__ = [
     "slack_followup_invite",
     "slack_followup_invite_text",
     "slack_report_implementation_button",
+    "slack_report_state_buttons",
     "slack_report_state_followup_blocks",
 ]
 
