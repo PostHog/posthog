@@ -1521,6 +1521,10 @@ jobs:
               # none, so a quarantined failure in another leg would otherwise turn the shard green.
               # A leg that pytest stopped early (any exit but 0, 1 and 5) can list failed tests and still miss
               # the tests it never ran, so it is a non_test_failure too, whatever its report lists.
+              # The turbo fallback sets non_test_failure on any exit but 0 and 5, exit 1 included. turbo
+              # stops at the first failed package, so its report misses the packages that never ran, and
+              # some products' test scripts turn pytest's exit 2 into 1. So only a pytest leg can reach the
+              # quarantine rerun.
               env:
                   PRODUCT_LEGS: ${{ toJSON(matrix.legs) }}
                   LEGACY_FILTERS: ${{ matrix.filters }}
@@ -1617,11 +1621,8 @@ jobs:
                               echo "::error::The product tests ran longer than $TEST_RUN_TIMEOUT and were stopped"
                               overall=124
                               break
-                          elif [ $exit_code -eq 1 ]; then
-                              overall=1
                           elif [ $exit_code -ne 0 ] && [ $exit_code -ne 5 ]; then
-                              # turbo exits with the exit code of the failed pytest, so the rule of the pytest legs below applies.
-                              echo "::error::turbo backend:test $leg_filters exited $exit_code, so the run was interrupted or broke and its report can be incomplete."
+                              echo "::error::turbo backend:test $leg_filters exited $exit_code. turbo stops at the first failed package, so its report can miss packages that never ran."
                               non_test_failure=1
                               overall=$exit_code
                           fi

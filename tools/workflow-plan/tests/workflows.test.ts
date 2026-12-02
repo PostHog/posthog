@@ -1840,6 +1840,22 @@ describe('CI workflow run plans', () => {
         })
     })
 
+    // turbo stops at the first failed package, so a failed turbo leg can hide packages that never ran.
+    it.each([
+        ['tests failed', 1, 1, true],
+        ['interrupted', 2, 2, true],
+        ['collected nothing', 5, 0, false],
+    ] as const)('a product leg run through turbo that exits %s', (_name, exitCode, status, nonTest) => {
+        const run = runProductTestStep(
+            { group: 'a', legs: [{ filters: '--filter=@posthog/products-a', pytest_args: '' }] },
+            { turbo: `exit ${exitCode}` }
+        )
+        expect({ status: run.status, nonTestFailure: run.outputs.includes('non_test_failure=true') }).toEqual({
+            status,
+            nonTestFailure: nonTest,
+        })
+    })
+
     // The quarantine rerun clears the failed tests a report lists, so only a run that pytest finished may reach it.
     it.each([
         ['tests failed', 1, false],
