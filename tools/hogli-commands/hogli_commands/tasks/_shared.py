@@ -56,10 +56,10 @@ def effective(parsed: Mapping[str, Mapping[str, list[str]]], key: str) -> str | 
 
 def disable_reason(key: str, value: str) -> str | None:
     if key == "SANDBOX_LLM_GATEWAY_URL":
-        return "the legacy LLM gateway is retired for local runs"
+        return "legacy, retired"
     assert key == "SANDBOX_AI_GATEWAY_WORKER_URL"
     if any(host in value for host in LOCAL_HOSTS):
-        return "points at a local gateway"
+        return "local gateway"
     return None
 
 
@@ -76,39 +76,36 @@ def token_refresh_reason(current: str | None, refresh_token: bool) -> str | None
     if refresh_token:
         return "--refresh-token was passed"
     if not current:
-        return "there is no dev token yet"
+        return "none yet"
     return _token_problem(current)
 
 
 def _token_problem(token: str) -> str | None:
     if not token.startswith("phe_"):
-        return "the current value is not a phe_ token"
+        return "not a phe_ token"
     try:
         status = gateway.token_status(posthog_auth.DEFAULT_HOST, token)
     except click.ClickException as error:
-        return f"could not check the current one: {error.message}"
+        return f"unchecked ({error.message})"
     if status.get("status") != "live":
-        return f"the current one is {status.get('status')}"
+        return f"{status.get('status')}"
     try:
         expires_at = datetime.fromisoformat(str(status["expires_at"]))
     except (KeyError, ValueError):
-        return "the gateway did not say when the current one expires"
+        return "no expiry"
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)
     if expires_at - datetime.now(UTC) < TOKEN_REFRESH_WINDOW:
-        return "the current one expires within a day"
+        return "expires within a day"
     return None
 
 
 def token_step(problem: str) -> str:
-    return (
-        f"Mint a gateway dev token ({problem}): run `hogli tasks:setup --refresh-token` in a terminal "
-        "and approve it in your browser."
-    )
+    return f"Dev token {problem}: hogli tasks:setup --refresh-token"
 
 
 def mint_token(remaining: dict[str, str]) -> str | None:
-    echo(click.style("Approve the gateway dev token in your browser.", fg="cyan"), err=True)
+    echo(click.style("Approve the dev token in your browser", fg="cyan"), err=True)
     try:
         minted = gateway.mint_token(posthog_auth.DEFAULT_HOST, cap_usd=None, ttl_seconds=TOKEN_TTL_SECONDS)
     except (posthog_auth.AuthError, click.ClickException) as error:
@@ -116,7 +113,7 @@ def mint_token(remaining: dict[str, str]) -> str | None:
         return None
     token = str(minted["token"])
     if not token.startswith("phe_") or not env_file.is_safe_value(token):
-        raise click.ClickException("The gateway returned a token hogli cannot write safely.")
+        raise click.ClickException("Gateway returned an unusable token")
     return token
 
 

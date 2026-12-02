@@ -175,9 +175,8 @@ def test_an_explicit_products_list_shows_in_the_plan_without_verbose(sandbox: Sa
 
     result = sandbox.run("--dry-run")
 
-    assert (
-        "keep SANDBOX_AI_GATEWAY_PRODUCTS slack_app .env · your explicit list, left alone, but it lacks posthog_code"
-        in _flat(result.stdout)
+    assert "keep SANDBOX_AI_GATEWAY_PRODUCTS slack_app .env · your list, kept, lacks posthog_code" in _flat(
+        result.stdout
     )
 
 
@@ -306,7 +305,7 @@ def test_terminal_prompt_declined_changes_nothing(sandbox: Sandbox) -> None:
     result = sandbox.run(answer="n\n")
 
     assert result.exit_code == 1
-    assert "replacing your own values for SANDBOX_PROVIDER in .env" in result.stdout
+    assert "replacing your SANDBOX_PROVIDER in .env" in result.stdout
     assert sandbox.snapshot() == before
 
 
@@ -459,11 +458,11 @@ def test_plain_dry_run_output_is_stable_and_free_of_ansi(sandbox: Sandbox) -> No
 
     assert result.exit_code == 0, result.output
     assert result.stdout == (
-        "Plan for local Tasks runs on Modal\n"
+        "Plan\n"
         "  update   SANDBOX_PROVIDER             docker → MODAL_DOCKER\n"
-        "           .env · Modal sandboxes, like production\n"
+        "           .env · like production\n"
         "  disable  SANDBOX_LLM_GATEWAY_URL      http://localhost:3308 → (commented out)\n"
-        "           .env.local · the legacy LLM gateway is retired for local runs\n"
+        "           .env.local · legacy, retired\n"
         "  7 unchanged (--verbose to show)\n"
         "\n"
         "1 to update · 1 to disable · 7 unchanged\n"
@@ -505,7 +504,7 @@ def test_json_reports_the_plan_checks_and_steps_with_secrets_masked(sandbox: San
     assert rows["SANDBOX_API_URL"]["action"] == "add"
     assert rows["MODAL_TOKEN_SECRET"]["current"] == "…lue2"
     assert report["writes"] == [{"file": ".env.local", "backup": None}]
-    assert {check["label"]: check["ok"] for check in report["checks"]}["Modal token present"] is True
+    assert {check["label"]: check["ok"] for check in report["checks"]}["Modal token set"] is True
     assert [step["topic"] for step in report["remaining"]] == ["token"]
     assert report["restart"] == _shared.RESTART_COMMAND
     assert not [secret for secret in _SECRETS if secret in result.stdout]
