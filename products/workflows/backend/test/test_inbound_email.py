@@ -81,6 +81,9 @@ class TestInboundEmailEndpoint(BaseTest):
         self.capture: MagicMock = capture.start()
         self.capture.return_value.error = None
         self.addCleanup(capture.stop)
+        flag = patch("products.workflows.backend.services.inbound_email.inbound_email_enabled", return_value=True)
+        self.flag: MagicMock = flag.start()
+        self.addCleanup(flag.stop)
 
     def _post(self, payload: dict[str, Any]) -> HttpResponse:
         return cast(HttpResponse, self.client.post(WEBHOOK_PATH, data=json.dumps(payload), content_type="text/plain"))
@@ -132,9 +135,12 @@ class TestInboundEmailEndpoint(BaseTest):
             ("other_domain", "receipts@other.example.com", "PASS"),
             ("spam", f"receipts@{DOMAIN}", "FAIL"),
             ("unscanned", f"receipts@{DOMAIN}", "PROCESSING_FAILED"),
+            ("flag_off", f"receipts@{DOMAIN}", "PASS", False),
         ]
     )
-    def test_drops_mail_it_must_not_store(self, _name: str, to: str, spam: str) -> None:
+    def test_drops_mail_it_must_not_store(self, _name: str, to: str, spam: str, flag_on: bool = True) -> None:
+        self.flag.return_value = flag_on
+
         response = self._post(_notification(_received(to, spam=spam)))
 
         assert response.status_code == 202

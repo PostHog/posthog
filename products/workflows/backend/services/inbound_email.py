@@ -36,14 +36,15 @@ EMAIL_RECEIVED_EVENT = "$email_received"
 _VERDICTS = ("spf", "dkim", "dmarc", "spam", "virus")
 
 
-def inbound_email_enabled(team: Team) -> bool:
+def inbound_email_enabled(team: Team, distinct_id: str) -> bool:
+    # The same groups the MCP server evaluates its tool flags with, so the tools, the API and intake agree.
     organization_id = str(team.organization_id)
     return bool(
         posthoganalytics.feature_enabled(
             INBOUND_EMAIL_FLAG,
-            str(team.uuid),
-            groups={"organization": organization_id, "project": str(team.id)},
-            group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.id)}},
+            distinct_id,
+            groups={"organization": organization_id, "project": str(team.uuid)},
+            group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.uuid)}},
             send_feature_flag_events=False,
         )
     )
@@ -95,7 +96,10 @@ def receive_inbound_email(sns_message: str) -> None:
     received_at = parse_datetime(str(mail.get("timestamp", ""))) or timezone.now()
     for inbox in inboxes:
         team = Team.objects.get(id=inbox.team_id)
-        # No flag check here: only the flagged API creates inboxes, so mail reaches only flagged projects.
+        # The flag is the kill switch: turning it off stops mail to inboxes that already exist.
+        if not inbound_email_enabled(team, str(team.uuid)):
+            logger.info("inbound_email_flag_off", team_id=team.id, ses_message_id=ses_message_id)
+            continue
         with transaction.atomic():
             # Two workers must not both take a project's last slot under the cap.
             with connection.cursor() as cursor:
