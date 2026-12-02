@@ -222,7 +222,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "folders": {
-        "description": "Secret folders below the root of each environment, in every secrets management project the machine identity can read. The root folder of an environment is not a row, so a folder ID that matches no row is the root path (/).",
+        "description": "Secret folders below the root of each environment, in every secrets management project the machine identity can read. The root folder (/) of each environment is not a row. A folder ID with no matching row is unresolved: it can be a root or a deleted folder, so use the path on the source row when it has one.",
         "docs_url": "https://infisical.com/docs/api-reference/endpoints/folders/list",
         "columns": {
             "id": "Unique identifier for the folder.",

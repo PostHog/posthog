@@ -286,7 +286,6 @@ class TestProjectTypeScopedFanOut:
         assert result.queries[2] == {"projectId": ("p2",)}
 
     def test_secret_rotation_error_message_is_not_synced(self):
-        # Infisical stores the raw provider response of a failed rotation, which can echo a credential.
         projects = ScriptedResponse(json={"projects": [{"id": "p1", "orgId": "org-123", "type": "secret-manager"}]})
         rotations = ScriptedResponse(
             json={
@@ -345,8 +344,7 @@ class TestProjectEnvironmentsFanOut:
         prod = ScriptedResponse(json={"folders": [{"id": "f2", "envId": "e3", "relativePath": "/api/db"}]})
         result = _driver().run("folders", [_scripted_login_response(), projects, dev, prod])
 
-        # The folders query takes the environment slug, so an environment without one is skipped,
-        # and other project types have no folders to list.
+        # An environment without a slug cannot be queried, and other project types have no folders.
         assert [r["id"] for r in result.rows] == ["f1", "f2"]
         assert result.paths[1:] == ["/api/v1/projects", "/api/v2/folders", "/api/v2/folders"]
         assert result.queries[2:] == [

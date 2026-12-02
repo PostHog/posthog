@@ -686,6 +686,26 @@ def _get_fan_out_child_pages(
             logger.warning(f"Infisical: hit MAX_PAGES={MAX_PAGES} for {config.name} at {path}, stopping pagination")
 
 
+def _fan_out_params(config: InfisicalEndpointConfig, parent: dict[str, Any], parent_id: Any) -> dict[str, Any] | None:
+    params: dict[str, Any] = {config.parent_id_param: parent_id} if config.parent_id_param else {}
+    for param, key in config.parent_params.items():
+        value = parent.get(key)
+        if not value:
+            return None
+        params[param] = value
+    return params
+
+
+def _shape_child_rows(
+    config: InfisicalEndpointConfig, rows: list[dict[str, Any]], parent_id: Any
+) -> list[dict[str, Any]]:
+    if config.parent_id_field:
+        rows = [{**row, config.parent_id_field: parent_id} for row in rows]
+    if config.excluded_fields:
+        rows = [{k: v for k, v in row.items() if k not in config.excluded_fields} for row in rows]
+    return rows
+
+
 def _get_fan_out_rows(
     client: InfisicalClient,
     config: InfisicalEndpointConfig,
@@ -736,20 +756,14 @@ def _get_fan_out_rows(
         path = config.path.replace(placeholder, quote(str(parent_id), safe=""))
         if config.fan_out_over == "environments":
             path = path.replace("{project_id}", quote(str(parent["projectId"]), safe=""))
-        params: dict[str, Any] = {config.parent_id_param: parent_id} if config.parent_id_param else {}
-        parent_values = {param: parent.get(key) for param, key in config.parent_params.items()}
-        if any(not value for value in parent_values.values()):
+        params = _fan_out_params(config, parent, parent_id)
+        if params is None:
             continue
-        params.update(parent_values)
         yielded = False
         try:
             for rows in _get_fan_out_child_pages(client, config, path, params, fan_out_deadline, logger):
-                if config.parent_id_field:
-                    rows = [{**row, config.parent_id_field: parent_id} for row in rows]
-                if config.excluded_fields:
-                    rows = [{k: v for k, v in row.items() if k not in config.excluded_fields} for row in rows]
                 yielded = True
-                yield rows
+                yield _shape_child_rows(config, rows, parent_id)
             any_parent_read = True
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else None
