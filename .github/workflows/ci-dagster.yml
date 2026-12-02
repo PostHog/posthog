@@ -218,7 +218,7 @@ jobs:
                         # Test infrastructure used by dagster tests
                         - conftest.py
                         - 'posthog/conftest.py'
-                        # Its pytest_ignore_collect hook decides what products/*/dags collects.
+                        # Its pytest_configure adds the --ignore entries that decide what products/*/dags collects.
                         - 'products/conftest.py'
                         - 'posthog/test/**'
                         # --- ee modules that DAGs import ---
