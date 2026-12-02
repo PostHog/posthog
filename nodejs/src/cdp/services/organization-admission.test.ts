@@ -7,7 +7,12 @@ import { createTestTeamFixture } from '~/tests/helpers/sql'
 
 import { Hub } from '../../types'
 import { startPostgresProxy } from '../_tests/postgres-proxy'
-import { OrganizationAdmission, createOrganizationAdmission, parseLookupTimeoutMs } from './organization-admission'
+import {
+    ORGANIZATION_ACTIVE_QUERY_TAG,
+    OrganizationAdmission,
+    createOrganizationAdmission,
+    parseLookupTimeoutMs,
+} from './organization-admission'
 
 describe('OrganizationAdmission', () => {
     let hub: Hub
@@ -123,37 +128,31 @@ describe('OrganizationAdmission', () => {
         expect((await deactivatedWorkCount()) - countBefore).toEqual(2)
     })
 
-    it('has Postgres end the transaction of a lookup whose replies and disconnect never arrive', async () => {
-        const [warmTeam, laterTeam] = [
-            (await createTestTeamFixture(hub.postgres)).team,
-            (await createTestTeamFixture(hub.postgres)).team,
-        ]
+    it('ends the server transaction of a lookup before its replies reach the client', async () => {
+        const team = (await createTestTeamFixture(hub.postgres)).team
         const proxy = await startPostgresProxy(hub.DATABASE_URL)
         const router = new PostgresRouter({ DATABASE_URL: proxy.url, POSTGRES_CONNECTION_POOL_SIZE: 1 })
         const admission = new OrganizationAdmission('shadow', router, 200)
+        const lookup = proxy.hold(ORGANIZATION_ACTIVE_QUERY_TAG)
 
-        let serverSession = 'still open'
+        let transactionStatus = 'no answer'
         let deadline: NodeJS.Timeout | undefined
         try {
-            admission.count([warmTeam.id], (teamId) => teamId, 'hog_function_dispatch')
-            await admission.settled()
-
-            const serverClosed = proxy.serverClosed().then(() => 'ended by Postgres')
-            void proxy.stall()
-            admission.count([laterTeam.id], (teamId) => teamId, 'hog_function_dispatch')
-            await admission.settled()
-            serverSession = await Promise.race([
-                serverClosed,
+            admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
+            transactionStatus = await Promise.race([
+                lookup.answered,
                 new Promise<string>((resolve) => {
-                    deadline = setTimeout(() => resolve('still open'), 3_000)
+                    deadline = setTimeout(() => resolve('no answer'), 5_000)
                 }),
             ])
         } finally {
             clearTimeout(deadline)
+            lookup.release()
+            await admission.settled()
             await proxy.close()
             await router.end()
         }
 
-        expect(serverSession).toEqual('ended by Postgres')
+        expect(transactionStatus).toEqual('I')
     })
 })

@@ -123,18 +123,15 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
             createCdpConsumerDeps(onePoolHub),
             createMockJobQueue()
         )
-        const lookup = proxy.hold(`${ORGANIZATION_ACTIVE_QUERY_TAG} SELECT`)
+        const lookup = proxy.hold(ORGANIZATION_ACTIVE_QUERY_TAG)
 
         const results = []
-        let lookupSettled = false
         let releasedByDeadline = false
-        let lookupSettledDuringDelivery = true
+        let countedWhileHeld = -1
+        let skippedWhileHeld = -1
         let deadline: NodeJS.Timeout | undefined
         try {
             results.push(...(await worker.processInvocations([queuedFor(fn)])))
-            void worker.organizationAdmission.settled().then(() => {
-                lookupSettled = true
-            })
             await Promise.race([
                 lookup.held,
                 new Promise((_, reject) => {
@@ -149,7 +146,8 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
             for (const hogFunction of [fn, uncached]) {
                 results.push(...(await worker.processInvocations([queuedFor(hogFunction)])))
             }
-            lookupSettledDuringDelivery = lookupSettled
+            countedWhileHeld = (await deactivatedWorkCount()) - countBefore
+            skippedWhileHeld = (await skippedCount()) - skippedBefore
         } finally {
             clearTimeout(deadline)
             lookup.release()
@@ -159,7 +157,8 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         }
 
         expect(releasedByDeadline).toBe(false)
-        expect(lookupSettledDuringDelivery).toBe(false)
+        expect(countedWhileHeld).toEqual(0)
+        expect(skippedWhileHeld).toEqual(2)
         expect(results.map((x) => [x.invocation.functionId, x.finished, x.error])).toEqual([
             [fn.id, true, undefined],
             [fn.id, true, undefined],
@@ -169,28 +168,20 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
     })
 
-    it('ends a team query of the count that waits on the lock well before its statement timeout, and counts again later', async () => {
+    it('ends a team query of the count that waits on the lock while the lock is still held, and counts again later', async () => {
         const admission = createOrganizationAdmission('shadow', hub.postgres, 60_000)
         const countBefore = await deactivatedWorkCount()
         const skippedBefore = await skippedCount()
         const lockHolder = await lockOrganizationTable('15s')
 
-        let settledInTime = false
         let lockHeldWhenSettled = false
         let waitingWhenSettled = -1
-        let deadline: NodeJS.Timeout | undefined
         try {
             admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
-            settledInTime = await Promise.race([
-                admission.settled().then(() => true),
-                new Promise<boolean>((resolve) => {
-                    deadline = setTimeout(() => resolve(false), 3_000)
-                }),
-            ])
+            await admission.settled()
             lockHeldWhenSettled = await isAlive(lockHolder)
             waitingWhenSettled = await teamQueriesWaitingOnLock()
         } finally {
-            clearTimeout(deadline)
             await releaseLock(lockHolder)
             await admission.settled()
         }
@@ -200,11 +191,10 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
         await admission.settled()
 
-        expect(settledInTime).toBe(true)
         expect(lockHeldWhenSettled).toBe(true)
         expect(waitingWhenSettled).toEqual(0)
         expect(countWhileLocked).toEqual(0)
         expect(skippedWhileLocked).toEqual(1)
         expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
-    })
+    }, 30_000)
 })

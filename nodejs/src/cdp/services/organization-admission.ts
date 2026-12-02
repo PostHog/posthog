@@ -1,4 +1,4 @@
-import { QueryResult, QueryResultRow } from 'pg'
+import { QueryResult } from 'pg'
 import { Counter } from 'prom-client'
 
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
@@ -124,35 +124,29 @@ export class OrganizationAdmission {
     }
 
     private async fetchOrganizationActive(teamIds: string[]): Promise<Record<string, boolean | null>> {
+        const ids = teamIds.map(Number).filter(isValidTeamId)
         const client = await this.postgres.connect(PostgresUse.COMMON_READ)
-        const run = <R extends QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<R>> => {
-            const query = {
-                text: `${ORGANIZATION_ACTIVE_QUERY_TAG} ${text}`,
-                values,
-                query_timeout: this.lookupTimeoutMs + CLIENT_DEADLINE_MARGIN_MS,
-            }
-            return client.query<R>(query)
-        }
         let failure: Error | undefined
         const onClientError = (error: Error): void => {
             failure = error
         }
         client.on('error', onClientError)
         try {
-            await run(
-                `BEGIN; SET LOCAL lock_timeout = ${LOOKUP_LOCK_TIMEOUT_MS}; SET LOCAL statement_timeout = ${this.lookupTimeoutMs}; SET LOCAL idle_in_transaction_session_timeout = ${this.lookupTimeoutMs}`
-            )
-            const { rows } = await run<{ id: number; is_active: boolean | null }>(
-                `SELECT t.id, o.is_active FROM posthog_team t
+            const lookup = {
+                text: `${ORGANIZATION_ACTIVE_QUERY_TAG} SET LOCAL lock_timeout = ${LOOKUP_LOCK_TIMEOUT_MS}; SET LOCAL statement_timeout = ${this.lookupTimeoutMs};
+                 SELECT t.id, o.is_active FROM posthog_team t
                  JOIN posthog_organization o ON o.id = t.organization_id
-                 WHERE t.id = ANY($1)`,
-                [teamIds.map(Number)]
-            )
-            await run('COMMIT')
+                 WHERE t.id = ANY('{${ids.join(',')}}'::int[])`,
+                query_timeout: this.lookupTimeoutMs + CLIENT_DEADLINE_MARGIN_MS,
+            }
+            const results = (await client.query(lookup)) as unknown as QueryResult<{
+                id: number
+                is_active: boolean | null
+            }>[]
             const activeByTeam: Record<string, boolean | null> = Object.fromEntries(
                 teamIds.map((teamId) => [teamId, null])
             )
-            rows.forEach((row) => {
+            results[results.length - 1].rows.forEach((row) => {
                 activeByTeam[String(row.id)] = row.is_active
             })
             return activeByTeam

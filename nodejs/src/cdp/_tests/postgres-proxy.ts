@@ -2,6 +2,7 @@ import { AddressInfo, Socket, createConnection, createServer } from 'net'
 
 export type HeldConnection = {
     held: Promise<void>
+    answered: Promise<string>
     release: () => void
 }
 
@@ -10,29 +11,48 @@ export type PostgresProxy = {
     connections: () => number
     hold: (fragment: string) => HeldConnection
     stall: () => Promise<void>
-    serverClosed: () => Promise<void>
     resume: () => void
     close: () => Promise<void>
 }
 
 type Connection = {
     sent: string
-    requestedWhileStalled: boolean
     heldReplies?: Buffer[]
     downstream: Socket
+}
+
+const readyForQueryStatus = (replies: Buffer): string | undefined => {
+    let offset = 0
+    let status: string | undefined
+    while (offset + 5 <= replies.length) {
+        const length = replies.readInt32BE(offset + 1)
+        if (offset + 1 + length > replies.length) {
+            break
+        }
+        if (replies[offset] === 0x5a) {
+            status = String.fromCharCode(replies[offset + 5])
+        }
+        offset += 1 + length
+    }
+    return status
 }
 
 export const startPostgresProxy = async (databaseUrl: string): Promise<PostgresProxy> => {
     const target = new URL(databaseUrl)
     const sockets: Socket[] = []
-    const holds: { fragment: string; connection?: Connection; resolve: () => void }[] = []
+    type Hold = {
+        fragment: string
+        connection?: Connection
+        resolve: () => void
+        answer: (transactionStatus: string) => void
+    }
+    const holds: Hold[] = []
     let stalled = false
     let requestWhileStalled: (() => void) | undefined
-    const serverCloseWaiters: (() => void)[] = []
     let connections = 0
     const server = createServer((downstream) => {
         connections++
-        const connection: Connection = { sent: '', requestedWhileStalled: false, downstream }
+        const connection: Connection = { sent: '', downstream }
         const upstream = createConnection(Number(target.port || 5432), target.hostname)
         sockets.push(downstream, upstream)
         downstream.on('data', (chunk: Buffer) => {
@@ -46,13 +66,18 @@ export const startPostgresProxy = async (databaseUrl: string): Promise<PostgresP
             }
             upstream.write(chunk)
             if (stalled) {
-                connection.requestedWhileStalled = true
                 requestWhileStalled?.()
             }
         })
         upstream.on('data', (chunk: Buffer) => {
             if (connection.heldReplies) {
                 connection.heldReplies.push(chunk)
+                const transactionStatus = readyForQueryStatus(Buffer.concat(connection.heldReplies))
+                if (transactionStatus) {
+                    holds
+                        .filter((hold) => hold.connection === connection)
+                        .forEach((hold) => hold.answer(transactionStatus))
+                }
             } else if (!stalled) {
                 downstream.write(chunk)
             }
@@ -65,11 +90,7 @@ export const startPostgresProxy = async (databaseUrl: string): Promise<PostgresP
             }
         })
         upstream.on('close', () => {
-            if (stalled) {
-                if (connection.requestedWhileStalled) {
-                    serverCloseWaiters.splice(0).forEach((resolve) => resolve())
-                }
-            } else {
+            if (!stalled) {
                 downstream.destroy()
             }
         })
@@ -82,13 +103,17 @@ export const startPostgresProxy = async (databaseUrl: string): Promise<PostgresP
         url: url.toString(),
         connections: () => connections,
         hold: (fragment) => {
-            const hold: (typeof holds)[number] = { fragment, resolve: () => undefined }
+            const hold: Hold = { fragment, resolve: () => undefined, answer: () => undefined }
             const held = new Promise<void>((resolve) => {
                 hold.resolve = resolve
+            })
+            const answered = new Promise<string>((resolve) => {
+                hold.answer = resolve
             })
             holds.push(hold)
             return {
                 held,
+                answered,
                 release: () => {
                     holds.splice(holds.indexOf(hold), 1)
                     const connection = hold.connection
@@ -105,7 +130,6 @@ export const startPostgresProxy = async (databaseUrl: string): Promise<PostgresP
                 requestWhileStalled = resolve
             })
         },
-        serverClosed: () => new Promise<void>((resolve) => serverCloseWaiters.push(resolve)),
         resume: () => {
             stalled = false
         },
