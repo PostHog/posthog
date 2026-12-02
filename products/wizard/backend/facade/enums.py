@@ -115,6 +115,15 @@ class WizardTraitSource(LabeledStrEnum):
     PERSON = "person", "person"
 
 
+class WizardRunProjectPickedBy(LabeledStrEnum):
+    """Who chose the project a cloud run works in."""
+
+    # The run's creator, on the project picker in PostHog.
+    PERSON = "person", "person"
+    # Nobody: the run took the selection's default.
+    DEFAULT = "default", "default"
+
+
 class WizardProjectPickedBy(LabeledStrEnum):
     """Who chose the project a run works in."""
 

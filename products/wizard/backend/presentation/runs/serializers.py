@@ -14,9 +14,9 @@ from products.wizard.backend.facade.contracts import (
     WizardWorkspace,
 )
 from products.wizard.backend.facade.enums import (
-    WizardProjectPickedBy,
     WizardRunEnvironment,
     WizardRunErrorCode,
+    WizardRunProjectPickedBy,
     WizardRunStage,
     WizardRunStatus,
     WizardTaskStatus,
@@ -312,7 +312,7 @@ class WizardRunProjectSelectionSerializer(serializers.Serializer):
     picked_by = serializers.ChoiceField(
         read_only=True,
         allow_null=True,
-        choices=[WizardProjectPickedBy.PERSON.value, WizardProjectPickedBy.DEFAULT.value],
+        choices=WizardRunProjectPickedBy.choices,
         help_text="Who picked the project: `person` in PostHog, or `default` when nobody picked.",
     )
     expires_at = serializers.DateTimeField(

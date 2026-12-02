@@ -147,6 +147,7 @@ async def test_cloud_workflow_waits_300_seconds_for_a_pick_then_reads_the_run(
         create_run_artifacts,
         destroy_worker,
     ]
+    assert project_selection_step.await_args is not None
     assert project_selection_step.await_args.kwargs["timeout"].total_seconds() == 300
 
 

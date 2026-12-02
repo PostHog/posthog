@@ -11,6 +11,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
+from pydantic import JsonValue
 from rest_framework import status
 
 from posthog.llm.wizard_blocklist import WIZARD_BLOCKED_DETAIL
@@ -555,7 +556,7 @@ class TestWizardRunViewSet(APIBaseTest):
             created = self.client.post(
                 self._url(), self._cloud_payload(idempotency_key="pick-a-project"), format="json"
             ).json()
-        option = {
+        option: dict[str, JsonValue] = {
             "framework": "nextjs",
             "framework_name": "Next.js",
             "eligible": True,
@@ -623,8 +624,9 @@ class TestWizardRunViewSet(APIBaseTest):
 
         self.assertEqual(response.status_code, expected)
         signal.assert_not_called()
-        run = WizardRun.objects.for_team(self.team.id).get(id=run_id)
-        self.assertIsNone(run.project_selection["selected_project"])
+        selection = WizardRun.objects.for_team(self.team.id).get(id=run_id).project_selection
+        assert selection is not None
+        self.assertIsNone(selection["selected_project"])
 
     @patch("products.wizard.backend.logic.artifacts.service.object_storage.write")
     def test_list_run_artifacts(self, _write) -> None:

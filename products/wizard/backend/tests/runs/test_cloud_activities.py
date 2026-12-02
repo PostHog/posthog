@@ -410,7 +410,7 @@ def test_execute_wizard_maps_worker_error(worker_error: Exception, error_type: s
     assert "fake-wizard-api-key-for-test" not in span.to_json()
 
 
-DISCOVERY_RESULT = {
+DISCOVERY_RESULT: dict[str, Any] = {
     "program_id": "posthog-integration",
     "selection": {
         "projects": [

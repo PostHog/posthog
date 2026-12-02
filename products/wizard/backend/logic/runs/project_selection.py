@@ -2,6 +2,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime
+from typing import TypeVar
 
 import structlog
 from pydantic import JsonValue
@@ -21,6 +22,8 @@ from products.wizard.backend.facade.validation import validate_program_id
 from products.wizard.backend.logic.discovery import project_option_to_mapping
 
 logger = structlog.get_logger(__name__)
+
+T = TypeVar("T")
 
 _REASON = re.compile(rf"^{WIZARD_REASON_PATTERN}$")
 _CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
@@ -209,5 +212,5 @@ def _path(mapping: Mapping[str, object], key: str) -> str:
     return value
 
 
-def _optional[T](mapping: Mapping[str, object], key: str, read: Callable[[Mapping[str, object], str], T]) -> T | None:
+def _optional(mapping: Mapping[str, object], key: str, read: Callable[[Mapping[str, object], str], T]) -> T | None:
     return None if mapping.get(key) is None else read(mapping, key)

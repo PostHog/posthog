@@ -2,6 +2,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from pydantic import JsonValue
+
 from products.wizard.backend.facade.enums import WizardProjectPickedBy
 from products.wizard.backend.facade.errors import WizardProjectNotPickableError, WizardProjectSelectionNotPendingError
 from products.wizard.backend.logic.runs.project_selection import (
@@ -117,7 +119,7 @@ def test_a_program_that_picks_no_project_has_no_selection() -> None:
         pytest.param([], id="not an object"),
     ],
 )
-def test_a_discovery_result_that_cannot_be_trusted_is_refused(result: object) -> None:
+def test_a_discovery_result_that_cannot_be_trusted_is_refused(result: JsonValue) -> None:
     with pytest.raises(ValueError):
         selection_from_discovery(result, NOW)
 
