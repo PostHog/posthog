@@ -603,11 +603,13 @@ The alert code does what that decision says.
 A check is served only when the flag is on for its project and the flag's payload lists every filter kind its query uses.
 The payload also gives `settled_hours`, for example `{"kinds": ["event_name"], "settled_hours": 24}`.
 A stored day is read only when it was built at least that many hours after it ended.
-A check whose range holds a day built sooner runs on events, with the reason `not_settled`.
+A check reads the stored days from the start of its range up to the first day that is missing or was built sooner, and reads the rest from events.
+It then records `partly_served`, and `not_served_reason` says why the rest was not stored: `not_ready` or `not_settled`.
+A partly served check is still compared, because the comparison is what builds the missing days.
 A payload without `kinds` or without `settled_hours` serves nothing.
 Serving never builds stored values.
 Only a comparison builds them, so keep `alerts-series-values-precompute` on wherever serving is on.
-A served check is not compared.
+A check served for its whole range is not compared.
 It records the outcome `served` on the comparison event.
 A check that was not served although serving is on records the reason in `not_served_reason`.
 A check answered from the serving cache records the outcome of the check that filled the cache.
