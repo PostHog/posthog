@@ -409,23 +409,11 @@ def _slack_client_for(integration: IntegrationRecord, cache_map: dict[int, Slack
     return cache_map[integration.id]
 
 
-def resolve_personal_slack_destination(
+def _resolve_linked_slack_destination(
     user: User,
-    integrations: Sequence[IntegrationRecord],
-    *,
-    slack_clients: dict[int, SlackIntegration] | None = None,
+    by_workspace: dict[str, IntegrationRecord],
+    clients: dict[int, SlackIntegration],
 ) -> PersonalSlackDestination | None:
-    """Resolve a PostHog user to an eligible Slack member in one of the team's connected workspaces.
-
-    Explicit `UserIntegration` links answer first. Without one, a unique PostHog email match in a
-    connected workspace answers, gated on `get_user_by_id` to block bots, guests, and Slack Connect
-    outsiders. Ambiguous email matches across multiple workspaces fail closed.
-    """
-    if not integrations:
-        return None
-    clients = slack_clients if slack_clients is not None else {}
-    by_workspace = {row.integration_id: row for row in integrations if row.integration_id}
-
     links = UserIntegration.objects.filter(
         user_id=user.id,
         kind=UserIntegration.IntegrationKind.SLACK,
@@ -447,11 +435,14 @@ def resolve_personal_slack_destination(
                 extra={"integration_id": integration.id, "user_id": user.id},
                 exc_info=True,
             )
+    return None
 
-    email = (user.email or "").strip()
-    if not email:
-        return None
 
+def _resolve_email_slack_destination(
+    email: str,
+    integrations: Sequence[IntegrationRecord],
+    clients: dict[int, SlackIntegration],
+) -> PersonalSlackDestination | None:
     matched: PersonalSlackDestination | None = None
     for integration in integrations:
         slack = _slack_client_for(integration, clients)
@@ -467,6 +458,31 @@ def resolve_personal_slack_destination(
             return None
         matched = PersonalSlackDestination(integration=integration, slack_user_id=member_id)
     return matched
+
+
+def resolve_personal_slack_destination(
+    user: User,
+    integrations: Sequence[IntegrationRecord],
+    *,
+    slack_clients: dict[int, SlackIntegration] | None = None,
+) -> PersonalSlackDestination | None:
+    """Resolve a PostHog user to an eligible Slack member in one of the team's connected workspaces.
+
+    Explicit `UserIntegration` links answer first. Without one, a unique PostHog email match in a
+    connected workspace answers, gated on `get_user_by_id` to block bots, guests, and Slack Connect
+    outsiders. Ambiguous email matches across multiple workspaces fail closed.
+    """
+    if not integrations:
+        return None
+    clients = slack_clients if slack_clients is not None else {}
+    by_workspace = {row.integration_id: row for row in integrations if row.integration_id}
+    if linked := _resolve_linked_slack_destination(user, by_workspace, clients):
+        return linked
+
+    email = (user.email or "").strip()
+    if not email:
+        return None
+    return _resolve_email_slack_destination(email, integrations, clients)
 
 
 def _opted_in_user_ids(user_ids: Collection[int]) -> set[int]:
@@ -553,6 +569,93 @@ def _build_card_for_report(
     )
 
 
+def _candidate_opted_in_users(report: SignalReport, candidate_user_ids: Collection[int] | None) -> list[User]:
+    if candidate_user_ids is None:
+        if report.latest_already_addressed is True:
+            return []
+        reviewer_ids = resolve_suggested_reviewer_user_ids(report)
+    else:
+        requested = set(candidate_user_ids)
+        if not requested:
+            return []
+        reviewer_ids = set(report.team.all_users_with_access().filter(id__in=requested).values_list("id", flat=True))
+
+    opted_in_ids = _opted_in_user_ids(reviewer_ids)
+    if not opted_in_ids:
+        return []
+    users = list(User.objects.filter(id__in=opted_in_ids, is_active=True).order_by("id"))
+    return [user for user in users if user_personal_slack_notifications_enabled(user, report.team.organization_id)]
+
+
+def _deliver_personal_dm_to_user(
+    report: SignalReport,
+    user: User,
+    destination: PersonalSlackDestination,
+    payload: PersonalSlackCardPayload,
+    slack: SlackIntegration,
+    *,
+    trigger: str,
+) -> bool:
+    report_id = str(report.id)
+    team_id = report.team_id
+    workspace_id = destination.integration.integration_id or ""
+    existing = _existing_personal_dm_thread(
+        team_id=team_id,
+        report_id=report_id,
+        slack_workspace_id=workspace_id,
+        slack_user_id=destination.slack_user_id,
+    )
+    delivered = False
+    updated_in_place = False
+    try:
+        if existing is not None:
+            slack.client.chat_update(
+                channel=existing.channel,
+                ts=existing.thread_ts,
+                text=payload.text,
+                blocks=[],
+                attachments=payload.attachments,
+            )
+            delivered = True
+            updated_in_place = True
+        else:
+            response = slack.client.chat_postMessage(
+                channel=destination.slack_user_id,
+                text=payload.text,
+                attachments=payload.attachments,
+                unfurl_links=False,
+                unfurl_media=False,
+            )
+            delivered = True
+            thread_ts = response.get("ts") if hasattr(response, "get") else None
+            posted_channel = response.get("channel") if hasattr(response, "get") else None
+            if thread_ts and workspace_id:
+                record_report_slack_thread(
+                    slack_workspace_id=workspace_id,
+                    team_id=team_id,
+                    report_id=report_id,
+                    integration_id=destination.integration.id,
+                    channel=str(posted_channel or destination.slack_user_id),
+                    thread_ts=str(thread_ts),
+                    kind=SignalReportSlackThread.Kind.PERSONAL_DM,
+                    target=destination.slack_user_id,
+                    recipient_user_ids=[user.id],
+                )
+    except Exception:
+        logger.exception(
+            "Failed to deliver personal Slack bot notification",
+            extra={"report_id": report_id, "team_id": team_id, "user_id": user.id},
+        )
+    _capture_personal_dm_outcome(
+        report,
+        trigger=trigger,
+        delivered=delivered,
+        status_key=payload.status_key,
+        updated_in_place=updated_in_place,
+    )
+    return delivered
+
+
 def dispatch_personal_slack_notifications(
     *,
     report_id: str,
@@ -567,45 +670,20 @@ def dispatch_personal_slack_notifications(
     """
     if not assignment_side_effects_allowed(team_id=team_id, report_id=report_id):
         return 0
-
-    try:
-        report = SignalReport.objects.select_related("team__organization").get(id=report_id, team_id=team_id)
-    except SignalReport.DoesNotExist:
-        return 0
-
-    if report_is_hidden_from_inbox(team_id, report_id):
+    report = SignalReport.objects.select_related("team__organization").filter(id=report_id, team_id=team_id).first()
+    if report is None or report_is_hidden_from_inbox(team_id, report_id):
         return 0
 
     actionability = _latest_actionability_judgment(report)
     if report.status != SignalReport.Status.READY or actionability.get("actionability") not in _ACTIONABLE_VALUES:
         return 0
 
-    if candidate_user_ids is None:
-        if report.latest_already_addressed is True:
-            return 0
-        reviewer_ids = resolve_suggested_reviewer_user_ids(report)
-    else:
-        requested = set(candidate_user_ids)
-        if not requested:
-            return 0
-        reviewer_ids = set(report.team.all_users_with_access().filter(id__in=requested).values_list("id", flat=True))
-
-    opted_in_ids = _opted_in_user_ids(reviewer_ids)
-    if not opted_in_ids:
-        return 0
-
+    flagged_users = _candidate_opted_in_users(report, candidate_user_ids)
     integrations = sorted(
         (row for row in IntegrationManager.slack.oauth.list(team_id) if row.integration_id),
         key=lambda row: row.id,
     )
-    if not integrations:
-        return 0
-
-    users = list(User.objects.filter(id__in=opted_in_ids, is_active=True).order_by("id"))
-    flagged_users = [
-        user for user in users if user_personal_slack_notifications_enabled(user, report.team.organization_id)
-    ]
-    if not flagged_users:
+    if not flagged_users or not integrations:
         return 0
 
     priority = _latest_priority(report)
@@ -626,7 +704,8 @@ def dispatch_personal_slack_notifications(
                 extra={"report_id": report_id, "team_id": team_id, "user_id": user.id},
             )
             continue
-
+        if not assignment_side_effects_allowed(team_id=team_id, report_id=report_id):
+            return sent
         payload = _build_card_for_report(
             report,
             integration=destination.integration,
@@ -635,66 +714,8 @@ def dispatch_personal_slack_notifications(
             offer_implementation=offer_implementation,
         )
         slack = _slack_client_for(destination.integration, slack_clients)
-        workspace_id = destination.integration.integration_id or ""
-        existing = _existing_personal_dm_thread(
-            team_id=team_id,
-            report_id=report_id,
-            slack_workspace_id=workspace_id,
-            slack_user_id=destination.slack_user_id,
-        )
-
-        delivered = False
-        updated_in_place = False
-        try:
-            if not assignment_side_effects_allowed(team_id=team_id, report_id=report_id):
-                return sent
-            if existing is not None:
-                slack.client.chat_update(
-                    channel=existing.channel,
-                    ts=existing.thread_ts,
-                    text=payload.text,
-                    blocks=[],
-                    attachments=payload.attachments,
-                )
-                delivered = True
-                updated_in_place = True
-            else:
-                response = slack.client.chat_postMessage(
-                    channel=destination.slack_user_id,
-                    text=payload.text,
-                    attachments=payload.attachments,
-                    unfurl_links=False,
-                    unfurl_media=False,
-                )
-                delivered = True
-                thread_ts = response.get("ts") if hasattr(response, "get") else None
-                posted_channel = response.get("channel") if hasattr(response, "get") else None
-                if thread_ts and workspace_id:
-                    record_report_slack_thread(
-                        slack_workspace_id=workspace_id,
-                        team_id=team_id,
-                        report_id=report_id,
-                        integration_id=destination.integration.id,
-                        channel=str(posted_channel or destination.slack_user_id),
-                        thread_ts=str(thread_ts),
-                        kind=SignalReportSlackThread.Kind.PERSONAL_DM,
-                        target=destination.slack_user_id,
-                        recipient_user_ids=[user.id],
-                    )
-            if delivered:
-                sent += 1
-        except Exception:
-            logger.exception(
-                "Failed to deliver personal Slack bot notification",
-                extra={"report_id": report_id, "team_id": team_id, "user_id": user.id},
-            )
-        _capture_personal_dm_outcome(
-            report,
-            trigger=trigger,
-            delivered=delivered,
-            status_key=payload.status_key,
-            updated_in_place=updated_in_place,
-        )
+        if _deliver_personal_dm_to_user(report, user, destination, payload, slack, trigger=trigger):
+            sent += 1
 
     return sent
 
@@ -720,6 +741,67 @@ def _project_slack_integrations(team: Team, integration_ids: set[int]) -> dict[i
     return integrations
 
 
+def _update_personal_dm_thread(
+    report: SignalReport,
+    thread: SignalReportSlackThread,
+    integration: IntegrationRecord,
+    slack: SlackIntegration,
+    *,
+    priority: str | None,
+    pull_requests: Sequence[ImplementationPr],
+    offer_implementation: bool,
+) -> bool:
+    try:
+        if not _thread_recipient_has_access(slack, thread, report.team):
+            return False
+        payload = _build_card_for_report(
+            report,
+            integration=integration,
+            priority=priority,
+            pull_requests=pull_requests,
+            offer_implementation=offer_implementation,
+        )
+        slack.client.chat_update(
+            channel=thread.channel,
+            ts=thread.thread_ts,
+            text=payload.text,
+            blocks=[],
+            attachments=payload.attachments,
+        )
+        return True
+    except SlackApiError as exc:
+        error_code = exc.response.get("error") if exc.response else None
+        if error_code in _STALE_UPDATE_ERROR_CODES:
+            logger.info(
+                "signals_personal_slack_card_update_skipped_stale",
+                extra={
+                    "report_id": str(report.id),
+                    "team_id": report.team_id,
+                    "thread_id": str(thread.id),
+                    "error": error_code,
+                },
+            )
+            return False
+        logger.warning(
+            "signals_personal_slack_card_update_failed",
+            extra={
+                "report_id": str(report.id),
+                "team_id": report.team_id,
+                "thread_id": str(thread.id),
+                "error": error_code,
+            },
+            exc_info=True,
+        )
+        return False
+    except Exception:
+        logger.warning(
+            "signals_personal_slack_card_update_failed",
+            extra={"report_id": str(report.id), "team_id": report.team_id, "thread_id": str(thread.id)},
+            exc_info=True,
+        )
+        return False
+
+
 def sync_personal_slack_report_cards(*, team_id: int, report_id: str) -> int:
     """Update existing personal Slack bot DM cards for a report in place. Never posts new messages."""
     threads = list(
@@ -734,17 +816,12 @@ def sync_personal_slack_report_cards(*, team_id: int, report_id: str) -> int:
     if not threads:
         return 0
 
-    try:
-        report = SignalReport.objects.select_related("team__organization").get(id=report_id, team_id=team_id)
-    except SignalReport.DoesNotExist:
-        return 0
-
-    team = report.team
-    if not team.organization.is_active:
+    report = SignalReport.objects.select_related("team__organization").filter(id=report_id, team_id=team_id).first()
+    if report is None or not report.team.organization.is_active:
         return 0
 
     integration_ids = {thread.integration_id for thread in threads if thread.integration_id is not None}
-    integrations = _project_slack_integrations(team, integration_ids)
+    integrations = _project_slack_integrations(report.team, integration_ids)
     if not integrations:
         return 0
 
@@ -762,48 +839,16 @@ def sync_personal_slack_report_cards(*, team_id: int, report_id: str) -> int:
         if integration is None or integration.integration_id != thread.slack_workspace_id:
             continue
         slack = _slack_client_for(integration, slack_clients)
-        try:
-            if not _thread_recipient_has_access(slack, thread, team):
-                continue
-            payload = _build_card_for_report(
-                report,
-                integration=integration,
-                priority=priority,
-                pull_requests=pull_requests,
-                offer_implementation=offer_implementation,
-            )
-            slack.client.chat_update(
-                channel=thread.channel,
-                ts=thread.thread_ts,
-                text=payload.text,
-                blocks=[],
-                attachments=payload.attachments,
-            )
+        if _update_personal_dm_thread(
+            report,
+            thread,
+            integration,
+            slack,
+            priority=priority,
+            pull_requests=pull_requests,
+            offer_implementation=offer_implementation,
+        ):
             updated += 1
-        except SlackApiError as exc:
-            error_code = exc.response.get("error") if exc.response else None
-            if error_code in _STALE_UPDATE_ERROR_CODES:
-                logger.info(
-                    "signals_personal_slack_card_update_skipped_stale",
-                    extra={
-                        "report_id": report_id,
-                        "team_id": team_id,
-                        "thread_id": str(thread.id),
-                        "error": error_code,
-                    },
-                )
-                continue
-            logger.warning(
-                "signals_personal_slack_card_update_failed",
-                extra={"report_id": report_id, "team_id": team_id, "thread_id": str(thread.id), "error": error_code},
-                exc_info=True,
-            )
-        except Exception:
-            logger.warning(
-                "signals_personal_slack_card_update_failed",
-                extra={"report_id": report_id, "team_id": team_id, "thread_id": str(thread.id)},
-                exc_info=True,
-            )
 
     return updated
 

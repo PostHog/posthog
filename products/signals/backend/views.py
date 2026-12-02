@@ -8541,6 +8541,7 @@ class SignalUserAutonomyConfigView(APIView):
     )
     def post(self, request: Request, user_id: str | int, **kwargs: object) -> Response:
         user = self._resolve_user(request, user_id)
+        request_team_id = request.user.current_team_id if isinstance(request.user, User) else None
         serializer = SignalUserAutonomyConfigCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         validated = serializer.validated_data
@@ -8567,7 +8568,7 @@ class SignalUserAutonomyConfigView(APIView):
             integration_id = validated.get("slack_notification_integration_id")
             integration = None
             if integration_id is not None:
-                current_team_id = request.user.current_team_id
+                current_team_id = request_team_id
                 if current_team_id is None or current_team_id not in UserPermissions(user).team_ids_visible_for_user:
                     raise serializers.ValidationError(
                         {"slack_notification_integration_id": "Unknown Slack integration for this user."}
@@ -8603,7 +8604,7 @@ class SignalUserAutonomyConfigView(APIView):
             workspace = (
                 defaults["slack_notification_integration"]
                 if integration_in_request
-                else saved_notification_integration(user, request.user.current_team_id)
+                else saved_notification_integration(user, request_team_id)
             )
             if wants_direct_message:
                 defaults["slack_notification_channel"] = resolve_own_direct_message_target(user, workspace)

@@ -1,8 +1,10 @@
 import json
+from typing import Any
 
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
+from django.apps import apps
 from django.core.cache import cache
 
 from rest_framework.test import APIClient
@@ -39,7 +41,6 @@ from products.signals.backend.slack_inbox_notifications import (
     dispatch_reviewer_added_notifications,
 )
 from products.signals.backend.slack_report_threads import dispatch_implementation_pr_notifications
-from products.tasks.backend.models import Task
 
 
 @pytest.mark.parametrize(
@@ -211,25 +212,40 @@ def _create_ready_report_with_reviewer(team: Team, reviewer: User) -> SignalRepo
     return report
 
 
-def _fake_slack_client() -> MagicMock:
-    client = MagicMock()
-    client.chat_postMessage.return_value = {"ok": True, "ts": "1700000000.000100", "channel": "D999999"}
-    client.chat_update.return_value = {"ok": True}
-    client.users_info.return_value = {
-        "ok": True,
-        "user": {
-            "id": "U123456",
-            "team_id": "T123",
-            "name": "sam",
-            "deleted": False,
-            "is_bot": False,
-            "is_restricted": False,
-            "is_ultra_restricted": False,
-            "profile": {"display_name": "Sam"},
-        },
-    }
-    client.users_lookupByEmail.return_value = {"ok": True, "user": {"id": "U123456"}}
-    return client
+class _FakeSlackClient:
+    def __init__(self, *, email_found: bool = True) -> None:
+        self.email_found = email_found
+        self.retry_handlers: list[Any] = []
+        self.posted: list[dict[str, Any]] = []
+        self.updated: list[dict[str, Any]] = []
+
+    def chat_postMessage(self, **kwargs: Any) -> dict[str, Any]:
+        self.posted.append(kwargs)
+        return {"ok": True, "ts": "1700000000.000100", "channel": "D999999"}
+
+    def chat_update(self, **kwargs: Any) -> dict[str, Any]:
+        self.updated.append(kwargs)
+        return {"ok": True}
+
+    def users_info(self, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "user": {
+                "id": "U123456",
+                "team_id": "T123",
+                "name": "sam",
+                "deleted": False,
+                "is_bot": False,
+                "is_restricted": False,
+                "is_ultra_restricted": False,
+                "profile": {"display_name": "Sam"},
+            },
+        }
+
+    def users_lookupByEmail(self, **kwargs: Any) -> dict[str, Any]:
+        if not self.email_found:
+            return {"ok": False, "error": "users_not_found"}
+        return {"ok": True, "user": {"id": "U123456"}}
 
 
 @pytest.mark.django_db
@@ -253,7 +269,7 @@ def test_dispatch_personal_dm_runs_independently_and_updates_in_place_on_repeat(
     SignalUserAutonomyConfig.objects.create(user=user, personal_slack_bot_notifications_enabled=True)
     report = _create_ready_report_with_reviewer(team, user)
 
-    fake_client = _fake_slack_client()
+    fake_client = _FakeSlackClient()
     with (
         patch("posthog.models.integration.slack.WebClient", return_value=fake_client),
         patch(
@@ -265,8 +281,8 @@ def test_dispatch_personal_dm_runs_independently_and_updates_in_place_on_repeat(
         assert dispatch_inbox_item_notifications(str(report.id), team.id) == 0
         sent = dispatch_personal_slack_notifications(report_id=str(report.id), team_id=team.id)
         assert sent == 1
-        fake_client.chat_postMessage.assert_called_once()
-        post_kwargs = fake_client.chat_postMessage.call_args.kwargs
+        assert len(fake_client.posted) == 1
+        post_kwargs = fake_client.posted[0]
         assert post_kwargs["channel"] == "U123456"
         assert "attachments" in post_kwargs
         assert "blocks" not in post_kwargs
@@ -283,10 +299,10 @@ def test_dispatch_personal_dm_runs_independently_and_updates_in_place_on_repeat(
         # Re-dispatch updates the existing DM card in place instead of posting a second DM.
         sent_again = dispatch_personal_slack_notifications(report_id=str(report.id), team_id=team.id)
         assert sent_again == 1
-        assert fake_client.chat_postMessage.call_count == 1
-        fake_client.chat_update.assert_called_once()
-        assert fake_client.chat_update.call_args.kwargs["channel"] == "D999999"
-        assert fake_client.chat_update.call_args.kwargs["ts"] == "1700000000.000100"
+        assert len(fake_client.posted) == 1
+        assert len(fake_client.updated) == 1
+        assert fake_client.updated[0]["channel"] == "D999999"
+        assert fake_client.updated[0]["ts"] == "1700000000.000100"
 
 
 @pytest.mark.django_db
@@ -322,9 +338,7 @@ def test_dispatch_personal_dm_enforces_opt_in_flag_and_mapping(
     )
     report = _create_ready_report_with_reviewer(team, user)
 
-    fake_client = _fake_slack_client()
-    if not has_slack_mapping:
-        fake_client.users_lookupByEmail.return_value = {"ok": False, "error": "users_not_found"}
+    fake_client = _FakeSlackClient(email_found=has_slack_mapping)
 
     with (
         patch("posthog.models.integration.slack.WebClient", return_value=fake_client),
@@ -336,7 +350,7 @@ def test_dispatch_personal_dm_enforces_opt_in_flag_and_mapping(
     ):
         sent = dispatch_personal_slack_notifications(report_id=str(report.id), team_id=team.id)
         assert sent == expected_sent
-        assert fake_client.chat_postMessage.call_count == expected_sent
+        assert len(fake_client.posted) == expected_sent
 
 
 @pytest.mark.django_db
@@ -359,7 +373,8 @@ def test_pr_opened_and_state_changes_update_personal_dm_in_place_without_thread_
         default_slack_notification_integration_id=integration.id,
     )
     report = _create_ready_report_with_reviewer(team, user)
-    task = Task.objects.create(team=team, title="Fix checkout", repository="posthog/posthog")
+    task_model = apps.get_model("tasks", "Task")
+    task = task_model.objects.create(team=team, title="Fix checkout", repository="posthog/posthog")
     SignalReportTask.objects.create(
         team=team,
         report=report,
@@ -394,7 +409,7 @@ def test_pr_opened_and_state_changes_update_personal_dm_in_place_without_thread_
         recipient_user_ids=[user.id],
     )
 
-    fake_client = _fake_slack_client()
+    fake_client = _FakeSlackClient()
     with patch("posthog.models.integration.slack.WebClient", return_value=fake_client):
         updated = dispatch_implementation_pr_notifications(
             team_id=team.id,
@@ -402,16 +417,20 @@ def test_pr_opened_and_state_changes_update_personal_dm_in_place_without_thread_
             pr_url=pr.url,
         )
         assert updated == 1
-        fake_client.chat_postMessage.assert_not_called()
-        fake_client.chat_update.assert_called_once()
-        update_kwargs = fake_client.chat_update.call_args.kwargs
+        assert fake_client.posted == []
+        assert len(fake_client.updated) == 1
+        update_kwargs = fake_client.updated[0]
         assert update_kwargs["channel"] == "D999999"
         assert update_kwargs["ts"] == "1700000000.000100"
         assert update_kwargs["blocks"] == []
         assert "PR ready for review" in update_kwargs["text"]
 
+        scheduled_syncs: list[tuple[int, str]] = []
         with (
-            patch("products.signals.backend.tasks.sync_personal_slack_report_cards_task.delay") as mock_sync_delay,
+            patch(
+                "products.signals.backend.tasks.sync_personal_slack_report_cards_task.delay",
+                side_effect=lambda *, team_id, report_id: scheduled_syncs.append((team_id, report_id)),
+            ),
             django_capture_on_commit_callbacks(execute=True),
         ):
             update_pull_request_review_decision(
@@ -426,11 +445,11 @@ def test_pr_opened_and_state_changes_update_personal_dm_in_place_without_thread_
                 number=42,
                 state=SignalReportPullRequest.State.MERGED,
             )
-        assert mock_sync_delay.call_count >= 1
+        assert (team.id, str(report.id)) in scheduled_syncs
 
-        fake_client.chat_update.reset_mock()
+        fake_client.updated.clear()
         assert sync_personal_slack_report_cards(team_id=team.id, report_id=str(report.id)) == 1
-        merged_kwargs = fake_client.chat_update.call_args.kwargs
+        merged_kwargs = fake_client.updated[0]
         assert "PR merged" in merged_kwargs["text"] or "Resolved" in merged_kwargs["text"]
 
 
@@ -460,10 +479,10 @@ def test_sync_skips_personal_dm_when_recipient_loses_org_membership() -> None:
     )
     OrganizationMembership.objects.filter(user=user, organization=org).delete()
 
-    fake_client = _fake_slack_client()
+    fake_client = _FakeSlackClient()
     with patch("posthog.models.integration.slack.WebClient", return_value=fake_client):
         assert sync_personal_slack_report_cards(team_id=team.id, report_id=str(report.id)) == 0
-        fake_client.chat_update.assert_not_called()
+        assert fake_client.updated == []
 
 
 @pytest.mark.django_db
@@ -487,7 +506,7 @@ def test_reviewer_added_dispatches_personal_dm_without_legacy_channel() -> None:
     SignalUserAutonomyConfig.objects.create(user=user, personal_slack_bot_notifications_enabled=True)
     report = _create_ready_report_with_reviewer(team, user)
 
-    fake_client = _fake_slack_client()
+    fake_client = _FakeSlackClient()
     with (
         patch("posthog.models.integration.slack.WebClient", return_value=fake_client),
         patch(
@@ -503,7 +522,7 @@ def test_reviewer_added_dispatches_personal_dm_without_legacy_channel() -> None:
             added_user_uuids=[str(user.uuid)],
         )
         assert sent == 1
-        fake_client.chat_postMessage.assert_called_once()
+        assert len(fake_client.posted) == 1
 
 
 @pytest.mark.django_db
