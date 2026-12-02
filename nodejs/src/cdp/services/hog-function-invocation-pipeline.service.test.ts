@@ -104,7 +104,7 @@ describe('HogFunctionInvocationPipeline', () => {
             quotaLimiting,
             redis: {} as any,
             valkeyShadow: { writer: {} as any, reader: {} as any },
-            organizationAdmission: new OrganizationAdmission('off', { getTeams: jest.fn() }),
+            organizationAdmission: new OrganizationAdmission('off', {} as any),
         })
 
         rateLimitGroupedMock = (pipeline as any).hogRateLimiter.rateLimitGrouped as jest.Mock

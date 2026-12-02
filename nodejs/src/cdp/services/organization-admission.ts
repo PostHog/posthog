@@ -1,8 +1,8 @@
 import { Counter } from 'prom-client'
 
-import { PostgresRouter } from '~/common/utils/db/postgres'
+import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
+import { LazyLoader } from '~/common/utils/lazy-loader'
 import { logger } from '~/common/utils/logger'
-import { TeamManager } from '~/common/utils/team-manager'
 import { Team } from '~/types'
 
 export type DeactivatedOrganizationsMode = 'off' | 'shadow'
@@ -29,22 +29,31 @@ export function parseDeactivatedOrganizationsMode(value: string): DeactivatedOrg
     return mode
 }
 
-const SHADOW_LOOKUP_CONNECTION_TIMEOUT_MS = 5_000
+const SHADOW_LOOKUP_TIMEOUT_MS = 5_000
 
 export function createOrganizationAdmission(modeValue: string, postgres: PostgresRouter): OrganizationAdmission {
     const mode = parseDeactivatedOrganizationsMode(modeValue)
-    const lookupPostgres =
-        mode === 'shadow' ? postgres.withConnectionTimeout(SHADOW_LOOKUP_CONNECTION_TIMEOUT_MS) : postgres
-    return new OrganizationAdmission(mode, new TeamManager(lookupPostgres))
+    return new OrganizationAdmission(
+        mode,
+        mode === 'shadow' ? postgres.withConnectionTimeout(SHADOW_LOOKUP_TIMEOUT_MS) : postgres
+    )
 }
 
 export class OrganizationAdmission {
     private inFlight = new Map<AdmissionStage, Promise<void>>()
+    private organizationActive: LazyLoader<boolean>
 
     constructor(
         public readonly mode: DeactivatedOrganizationsMode,
-        private teamManager: Pick<TeamManager, 'getTeams'>
-    ) {}
+        private postgres: PostgresRouter
+    ) {
+        this.organizationActive = new LazyLoader({
+            name: 'OrganizationAdmission',
+            refreshAgeMs: 2 * 60 * 1000,
+            refreshJitterMs: 30 * 1000,
+            loader: (teamIds) => this.fetchOrganizationActive(teamIds),
+        })
+    }
 
     public countTeam(team: Pick<Team, 'organization_active'> | null, stage: AdmissionStage): void {
         if (this.mode === 'shadow' && team?.organization_active === false) {
@@ -70,12 +79,40 @@ export class OrganizationAdmission {
 
     private async countLoaded(teamIds: number[], stage: AdmissionStage): Promise<void> {
         try {
-            const teams = await this.teamManager.getTeams([...new Set(teamIds)])
-            teamIds.forEach((teamId) => this.countTeam(teams[String(teamId)] ?? null, stage))
+            const active = await this.organizationActive.getMany([...new Set(teamIds)].map(String))
+            teamIds.forEach((teamId) => this.countTeam({ organization_active: active[String(teamId)] ?? null }, stage))
         } catch (error) {
             logger.warn('⚠️', 'Could not load the teams to count work of deactivated organizations', {
                 error: String(error),
             })
         }
+    }
+
+    private async fetchOrganizationActive(teamIds: string[]): Promise<Record<string, boolean | null>> {
+        const { rows } = await this.postgres.transaction(
+            PostgresUse.COMMON_READ,
+            'fetch-organization-active',
+            async (tx) => {
+                await this.postgres.query(
+                    tx,
+                    `SET LOCAL statement_timeout = ${SHADOW_LOOKUP_TIMEOUT_MS}`,
+                    undefined,
+                    'fetch-organization-active'
+                )
+                return await this.postgres.query<{ id: number; is_active: boolean | null }>(
+                    tx,
+                    `SELECT t.id, o.is_active FROM posthog_team t
+                 JOIN posthog_organization o ON o.id = t.organization_id
+                 WHERE t.id = ANY($1)`,
+                    [teamIds.map(Number)],
+                    'fetch-organization-active'
+                )
+            }
+        )
+        const activeByTeam: Record<string, boolean | null> = Object.fromEntries(teamIds.map((teamId) => [teamId, null]))
+        rows.forEach((row) => {
+            activeByTeam[String(row.id)] = row.is_active
+        })
+        return activeByTeam
     }
 }

@@ -682,6 +682,36 @@ describe('CdpCyclotronWorker', () => {
             expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
         })
 
+        it('counts each invocation of a deactivated organization in a batch that mixes organizations', async () => {
+            await setOrganizationActive(false)
+            const activeTeam = (await createTestTeamFixture(hub.postgres)).team
+            const activeFn = await insertHogFunction(
+                hub.postgres,
+                activeTeam.id,
+                createHogFunction({
+                    ...HOG_EXAMPLES.simple_fetch,
+                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                    ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
+                })
+            )
+            const countBefore = await deactivatedWorkCount()
+            const worker = workerIn('shadow')
+            const queuedFor = (hogFunction: HogFunctionType): CyclotronJobInvocationHogFunction => {
+                const { hogFunction: _unloaded, ...rest } = createExampleInvocation(hogFunction, globals)
+                return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
+            }
+
+            const results = await worker.processInvocations([queuedFor(fn), queuedFor(fn), queuedFor(activeFn)])
+            await worker.organizationAdmission.settled()
+
+            expect(results.map((x) => [x.invocation.functionId, x.finished, x.error])).toEqual([
+                [fn.id, true, undefined],
+                [fn.id, true, undefined],
+                [activeFn.id, true, undefined],
+            ])
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(2)
+        })
+
         it.each<[string, { id?: string; enabled?: boolean }, string]>([
             ['missing', { id: new UUIDT().toString() }, 'function_not_found'],
             ['disabled', { enabled: false }, 'function_disabled'],

@@ -47,6 +47,22 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
     }
 
+    const waitForTeamQueryOnLock = async (): Promise<void> => {
+        for (let attempt = 0; attempt < 100; attempt++) {
+            const { rows } = await hub.postgres.query<{ waiting: number }>(
+                PostgresUse.COMMON_READ,
+                `SELECT count(*)::int AS waiting FROM pg_locks WHERE relation = 'posthog_organization'::regclass AND NOT granted`,
+                [],
+                'teamQueryWaitingOnLock'
+            )
+            if (rows[0].waiting > 0) {
+                return
+            }
+            await new Promise((resolve) => setTimeout(resolve, 20))
+        }
+        throw new Error('The team query of the count never waited on the organization lock')
+    }
+
     beforeEach(async () => {
         hub = await createHub()
         team = (await createTestTeamFixture(hub.postgres)).team
@@ -82,12 +98,14 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         )
         const lockHolder = await hub.postgres.connect(PostgresUse.COMMON_WRITE)
         await lockHolder.query('BEGIN')
-        await lockHolder.query("SET LOCAL idle_in_transaction_session_timeout = '5s'")
+        await lockHolder.query("SET LOCAL idle_in_transaction_session_timeout = '8s'")
         await lockHolder.query('LOCK TABLE posthog_organization IN ACCESS EXCLUSIVE MODE')
 
         const results = []
         try {
-            for (const hogFunction of [fn, fn, uncached]) {
+            results.push(...(await worker.processInvocations([queuedFor(fn)])))
+            await waitForTeamQueryOnLock()
+            for (const hogFunction of [fn, uncached]) {
                 results.push(...(await worker.processInvocations([queuedFor(hogFunction)])))
             }
         } finally {
@@ -104,5 +122,36 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         ])
         expect((await skippedCount()) - skippedBefore).toEqual(2)
         expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
+    })
+
+    it('ends a team query of the count that waits on the lock past its statement timeout', async () => {
+        const fn = await insertFetchFunction()
+        const countBefore = await deactivatedWorkCount()
+        const worker = new CdpCyclotronWorker(
+            { ...hub, HOG_INVOCATION_RESULTS_ENABLED: true, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
+            createCdpConsumerDeps(hub),
+            createMockJobQueue()
+        )
+        const lockHolder = await hub.postgres.connect(PostgresUse.COMMON_WRITE)
+        await lockHolder.query('BEGIN')
+        await lockHolder.query("SET LOCAL idle_in_transaction_session_timeout = '15s'")
+        await lockHolder.query('LOCK TABLE posthog_organization IN ACCESS EXCLUSIVE MODE')
+
+        let lockHeldWhenSettled = false
+        try {
+            await worker.processInvocations([queuedFor(fn)])
+            await waitForTeamQueryOnLock()
+            await worker.organizationAdmission.settled()
+            lockHeldWhenSettled = await lockHolder.query('SELECT 1').then(
+                () => true,
+                () => false
+            )
+        } finally {
+            await lockHolder.query('ROLLBACK').catch(() => undefined)
+            lockHolder.release(true)
+        }
+
+        expect(lockHeldWhenSettled).toBe(true)
+        expect((await deactivatedWorkCount()) - countBefore).toEqual(0)
     })
 })
