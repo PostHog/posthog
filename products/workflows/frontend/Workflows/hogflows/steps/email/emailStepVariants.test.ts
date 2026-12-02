@@ -63,7 +63,7 @@ describe('email step variants', () => {
         })
     })
 
-    it.each([
+    it.each<[string, 'hog' | undefined, 'hog' | 'liquid']>([
         ['runs as Liquid without templating', undefined, 'liquid'],
         ['keeps explicit Hog templating', 'hog', 'hog'],
     ])('builds a sandbox step from an own step that %s', (_name, templating, expected) => {
