@@ -439,6 +439,16 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com/?authorization=[REDACTED]&x=1 done',
         ],
         [
+            'bearer_with_encoded_plus_in_url',
+            'GET https://example.com/?h=Bearer%20abc%2Bdef done',
+            'GET https://example.com/?h=[REDACTED] done',
+        ],
+        [
+            'plus_joined_name_ending_in_a_credential_word_kept',
+            'GET https://example.com/?page+code=500&x=1 done',
+            'GET https://example.com/?page+code=500&x=1 done',
+        ],
+        [
             'bearer_in_url_without_digit',
             'GET https://example.com/?h=Bearer%20onlyletterstoken done',
             'GET https://example.com/?h=[REDACTED] done',

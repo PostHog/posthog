@@ -8,9 +8,31 @@ import { KAFKA_LOG_REDACTION, Logger } from './logger'
 describe('Logger', () => {
     let logger: Logger
 
+    const loggerAtLevel = (level: string): { Logger: typeof Logger; trace: typeof trace } => {
+        const previous = process.env.LOG_LEVEL
+        process.env.LOG_LEVEL = level
+        try {
+            let loaded = { Logger, trace }
+            jest.isolateModules(() => {
+                loaded = {
+                    Logger: jest.requireActual<typeof import('./logger')>('./logger').Logger,
+                    trace: jest.requireActual<typeof import('@opentelemetry/api')>('@opentelemetry/api').trace,
+                }
+            })
+            return loaded
+        } finally {
+            if (previous === undefined) {
+                delete process.env.LOG_LEVEL
+            } else {
+                process.env.LOG_LEVEL = previous
+            }
+        }
+    }
+
+    const atDebug = loggerAtLevel('debug')
+
     beforeEach(() => {
-        logger = new Logger('test')
-        logger['pino'].level = 'debug'
+        logger = new atDebug.Logger('test')
         jest.spyOn(logger['pino'], 'info')
         jest.spyOn(logger['pino'], 'debug')
         jest.spyOn(logger['pino'], 'warn')
@@ -39,24 +61,6 @@ describe('Logger', () => {
             ]
         `)
     })
-
-    const loggerClassAtLevel = (level: string): typeof Logger => {
-        const previous = process.env.LOG_LEVEL
-        process.env.LOG_LEVEL = level
-        try {
-            let loaded: typeof Logger = Logger
-            jest.isolateModules(() => {
-                loaded = jest.requireActual<typeof import('./logger')>('./logger').Logger
-            })
-            return loaded
-        } finally {
-            if (previous === undefined) {
-                delete process.env.LOG_LEVEL
-            } else {
-                process.env.LOG_LEVEL = previous
-            }
-        }
-    }
 
     const captureLogger = (
         LoggerClass: typeof Logger = Logger
@@ -138,7 +142,7 @@ describe('Logger', () => {
         ],
         ['a proxied function', 1, (logger: Logger) => logger.error('lookup failed', { handler: throwingProxy })],
     ])('does not read throwing getters for %s', (_name, emitted, log) => {
-        const { logger, records } = captureLogger(loggerClassAtLevel('info'))
+        const { logger, records } = captureLogger(loggerAtLevel('info').Logger)
         expect(() => log(logger)).not.toThrow()
         expect(records()).toHaveLength(emitted)
     })
@@ -171,7 +175,7 @@ describe('Logger', () => {
     })
 
     it('should add the active trace context', () => {
-        const getActiveSpan = jest.spyOn(trace, 'getActiveSpan').mockReturnValue(
+        const getActiveSpan = jest.spyOn(atDebug.trace, 'getActiveSpan').mockReturnValue(
             trace.wrapSpanContext({
                 traceId: '0af7651916cd43dd8448eb211c80319c',
                 spanId: 'b7ad6b7169203331',

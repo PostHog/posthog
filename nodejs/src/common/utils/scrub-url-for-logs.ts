@@ -71,7 +71,7 @@ const decodeEscapes = (token: string): string =>
 const hasDigit = (token: string): boolean => /[0-9]/.test(decodeEscapes(token))
 const looksLikeToken = (token: string): boolean => token.length >= 16 && hasDigit(token)
 const looksLikeTokenInUrl = (token: string): boolean =>
-    token.length >= 16 || hasDigit(token) || /[._~/=-]/.test(decodeEscapes(token))
+    token.length >= 16 || hasDigit(token) || /[._~+/=-]/.test(decodeEscapes(token))
 const startsLikeTokenInQuery = (token: string): boolean => looksLikeTokenInUrl(token.split('+')[0])
 
 const redactSecretShapes = (text: string, bearer: RegExp, isToken: (token: string) => boolean): string =>
@@ -124,7 +124,8 @@ const QUERY_OR_FRAGMENT = /[?#]/g
 const PARAMETER_MARK = /[=&]/g
 
 const QUOTE_IN_USER = /^[^:]*'/
-const HOST_AFTER_AT = /^(?:[^/\\?#&=]*[.:[][^/\\?#&=]*|localhost)$/i
+const looksLikeHost = (text: string): boolean =>
+    !/[/\\?#&=]/.test(text) && (/[.:[]/.test(text) || text.toLowerCase() === 'localhost')
 
 const stripUserInfo = (text: string, inText: boolean): string => {
     const authority = authorityStart(text)
@@ -144,10 +145,7 @@ const stripUserInfo = (text: string, inText: boolean): string => {
             next < 0 || beyond(query) || beyond(joined)
                 ? -1
                 : text.lastIndexOf('@', delimiterAfter(text, next, special) - 1)
-        if (
-            at >= start &&
-            !HOST_AFTER_AT.test(text.slice(at + 1, delimiterAfter(text, at + 1, special)).replace(/[&=].*/s, '='))
-        ) {
+        if (at >= start && !looksLikeHost(text.slice(at + 1, delimiterAfter(text, at + 1, special)))) {
             at = -1
         }
     }
@@ -191,7 +189,7 @@ const PLAIN_VALUE_END = /&/g
 const CREDENTIAL_VALUE_END = /&/g
 const REDIRECT_VALUE = /[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|[/\\]/y
 const TOKEN_VALUE = /(?:[A-Za-z0-9._~+/=:@*$?-]|%[0-9A-Fa-f]{2})*/y
-const NAME_AT_END = /[A-Za-z0-9_.%-]*$/
+const NAME_CHARACTER = /[A-Za-z0-9_.%+-]/
 
 const safeValueEnd = (params: string, valueStart: number): number => {
     REDIRECT_VALUE.lastIndex = valueStart
@@ -204,7 +202,13 @@ const tokenValueEnd = (params: string, valueStart: number): number => {
     return TOKEN_VALUE.lastIndex
 }
 
-const nameInText = (name: string): string => NAME_AT_END.exec(name)?.[0] ?? ''
+const nameInText = (name: string): string => {
+    let start = name.length
+    while (start > 0 && NAME_CHARACTER.test(name[start - 1])) {
+        start--
+    }
+    return name.slice(start)
+}
 
 const redactParams = (params: string, inText: boolean): string => {
     let output = ''
