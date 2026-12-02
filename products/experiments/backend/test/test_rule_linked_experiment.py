@@ -443,7 +443,6 @@ class TestRuleLinkedLaunch(RuleLinkedExperimentTestCase):
             "metric_all_zero",
             "early_significance",
             "metrics_not_matured",
-            "result_ready",
             "stale_experiment",
         }
         assert {reason for status, reason in statuses.values() if status == "not_checked"} == {NOT_ON_FLAG_RULE}
