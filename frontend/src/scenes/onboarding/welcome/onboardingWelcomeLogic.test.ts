@@ -6,57 +6,97 @@ import posthog from 'posthog-js'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
+import type { ConnectedAppApi } from '~/generated/core/api.schemas'
+import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { PreflightStatus, Region } from '~/types'
 
-import { onboardingWelcomeLogic } from './onboardingWelcomeLogic'
+import { onboardingWelcomeLogic, signupConnectedApp } from './onboardingWelcomeLogic'
 
-interface MountOptions {
-    cloud?: boolean
-    region?: Region
-    ingestedEvent?: boolean
+const CLAUDE: ConnectedAppApi = {
+    id: 'claude',
+    name: 'Claude',
+    logo_uri: null,
+    scopes: ['*'],
+    authorized_at: '2026-11-30T10:00:00Z',
+    is_verified: true,
+    is_first_party: false,
+    requires_access_confirmation: false,
+    is_self_registered: true,
+}
+const CURSOR: ConnectedAppApi = { ...CLAUDE, id: 'cursor', name: 'Cursor', authorized_at: '2026-12-01T10:00:00Z' }
+const WIZARD: ConnectedAppApi = {
+    ...CLAUDE,
+    id: 'wizard',
+    name: 'PostHog Wizard',
+    authorized_at: '2026-11-29T10:00:00Z',
+    is_first_party: true,
+    is_self_registered: false,
 }
 
 describe('onboardingWelcomeLogic', () => {
+    const originalClipboard = navigator.clipboard
     let logic: ReturnType<typeof onboardingWelcomeLogic.build>
     let captured: [string, unknown][]
+    let clipboard: string[]
+    let firstEventSent: boolean
+    let teamRequests: number
 
-    async function mountWith({ cloud = true, region, ingestedEvent = false }: MountOptions = {}): Promise<void> {
+    async function mountWith({
+        region,
+        fakeTimers = false,
+    }: { region?: Region; fakeTimers?: boolean } = {}): Promise<void> {
         await expectLogic(preflightLogic).toFinishAllListeners()
-        preflightLogic.actions.loadPreflightSuccess({ cloud, region } as PreflightStatus)
+        preflightLogic.actions.loadPreflightSuccess({ cloud: true, region } as PreflightStatus)
         await expectLogic(teamLogic).toFinishAllListeners()
-        teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, ingested_event: ingestedEvent })
+        teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, ingested_event: false })
 
+        if (fakeTimers) {
+            jest.useFakeTimers()
+        }
         logic = onboardingWelcomeLogic()
         logic.mount()
     }
 
-    function welcomeEvents(): [string, unknown][] {
-        return captured.filter(([event]) => event.startsWith('onboarding welcome'))
-    }
-
     beforeEach(() => {
+        firstEventSent = false
+        teamRequests = 0
+        useMocks({
+            get: {
+                '/api/oauth/connected-apps/': [CLAUDE],
+                '/api/projects/:team_id/': () => {
+                    teamRequests++
+                    return [200, { ...MOCK_DEFAULT_TEAM, ingested_event: firstEventSent }]
+                },
+            },
+        })
         initKeaTests()
         captured = []
+        clipboard = []
         jest.spyOn(posthog, 'capture').mockImplementation((event, properties) => {
             captured.push([event, properties])
             return undefined
         })
+        const writeText = (text: string): Promise<void> => {
+            clipboard.push(text)
+            return Promise.resolve()
+        }
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
     })
 
     afterEach(() => {
         logic?.unmount()
+        jest.useRealTimers()
         jest.restoreAllMocks()
+        Object.defineProperty(navigator, 'clipboard', { value: originalClipboard, configurable: true })
     })
 
-    it.each<[string, MountOptions, boolean]>([
-        ['shows the reminder while the project has no events', {}, true],
-        ['hides the reminder once the project has events', { ingestedEvent: true }, false],
-        ['shows nothing on self-hosted', { cloud: false }, false],
-    ])('%s', async (_, options, expectedReminder) => {
-        await mountWith(options)
-
-        expect(logic.values.showsSetupReminder).toBe(expectedReminder)
+    it.each<[string, ConnectedAppApi[], string | null]>([
+        ['names the first app the person authorized', [CURSOR, CLAUDE], 'Claude'],
+        ["skips PostHog's own apps", [WIZARD, CURSOR], 'Cursor'],
+        ['names no app when only PostHog apps are connected', [WIZARD], null],
+    ])('%s', (_, connectedApps, expectedName) => {
+        expect(signupConnectedApp(connectedApps)?.name ?? null).toBe(expectedName)
     })
 
     it.each<[string, Region, string | null]>([
@@ -70,12 +110,45 @@ describe('onboardingWelcomeLogic', () => {
         expect(accountLines).toEqual(expectedCloud ? [`My PostHog account is on ${expectedCloud}.`] : null)
     })
 
-    it('reports the reminder once per visit', async () => {
+    it('shows the first event once it arrives, then stops reloading the team', async () => {
+        await mountWith({ fakeTimers: true })
+
+        firstEventSent = true
+        await jest.advanceTimersByTimeAsync(5000)
+        expect(logic.values.hasFirstEvent).toBe(true)
+
+        const requestsAfterFirstEvent = teamRequests
+        await jest.advanceTimersByTimeAsync(30_000)
+        expect(teamRequests).toBe(requestsAfterFirstEvent)
+    })
+
+    it.each<[string, (actions: typeof logic.actions) => void, [string, unknown], string[]]>([
+        [
+            'copying the setup prompt',
+            (actions) => actions.copyHogSetupPrompt(),
+            ['onboarding welcome install copied', { copied: 'prompt' }],
+            ['PROMPT'],
+        ],
+        [
+            'copying a question',
+            (actions) => actions.copyQuestion('top_pages', 'Which pages get the most views?'),
+            ['onboarding welcome question copied', { question: 'top_pages' }],
+            ['Which pages get the most views?'],
+        ],
+        [
+            'opening the website builder guides',
+            (actions) => actions.reportSiteBuilderGuidesOpened(),
+            ['onboarding welcome site builder guides opened', undefined],
+            [],
+        ],
+    ])('reports %s', async (_, act, expectedEvent, expectedClipboard) => {
         await mountWith()
 
-        logic.actions.reportSetupReminderShown()
-        logic.actions.reportSetupReminderShown()
+        act(logic.actions)
 
-        expect(welcomeEvents()).toEqual([['onboarding welcome setup reminder shown', undefined]])
+        expect(captured.filter(([event]) => event.startsWith('onboarding welcome'))).toEqual([expectedEvent])
+        expect(clipboard).toEqual(
+            expectedClipboard.map((text) => (text === 'PROMPT' ? logic.values.hogSetupPrompt : text))
+        )
     })
 })
