@@ -75,6 +75,12 @@ describe('OrganizationAdmission', () => {
         await closeHub(hub)
     })
 
+    it.each([0, -1_000, 1.5, 60_001, Number.NaN])('refuses a lookup timeout of %s', (lookupTimeoutMs) => {
+        expect(() => createOrganizationAdmission('shadow', hub.postgres, lookupTimeoutMs)).toThrow(
+            'CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS must be a whole number from 1 to 60000'
+        )
+    })
+
     it('issues no organization lookup in off mode', async () => {
         const { team } = await createTestTeamFixture(hub.postgres)
         const connect = jest.spyOn(hub.postgres, 'connect')

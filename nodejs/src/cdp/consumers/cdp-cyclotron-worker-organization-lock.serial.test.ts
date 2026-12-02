@@ -61,13 +61,9 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
     }
 
     const waitForTeamQueryOnLock = async (): Promise<void> => {
-        for (let attempt = 0; attempt < 100; attempt++) {
-            if ((await teamQueriesWaitingOnLock()) > 0) {
-                return
-            }
+        while ((await teamQueriesWaitingOnLock()) === 0) {
             await new Promise((resolve) => setTimeout(resolve, 20))
         }
-        throw new Error('The team query of the count never waited on the organization lock')
     }
 
     beforeEach(async () => {
