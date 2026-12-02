@@ -35,10 +35,9 @@ AUTH_401_403_ERRORS: dict[str, str | None] = auth_non_retryable_errors()
 
 
 # PostHog's own egress proxy throttling (429) or briefly unreachable (5xx tunnel, refused, timed
-# out, or hanging up before it answers the CONNECT): nothing on the customer's side is wrong and the
-# next attempt recovers. Statuses are allowlisted and connect failures name their inner exception so
-# a 407 (proxy auth, deterministic) stays reportable despite sharing the "Unable to connect to proxy"
-# prefix. The hang and hang-up shapes depend on `egress_proxy_errors.install()`.
+# out): nothing on the customer's side is wrong and the next attempt recovers. Statuses are
+# allowlisted and connect failures name their inner exception so a 407 (proxy auth, deterministic)
+# stays reportable despite sharing the "Unable to connect to proxy" prefix.
 TRANSIENT_EGRESS_PROXY_ERRORS: tuple[str, ...] = (
     "Tunnel connection failed: 429",
     "Tunnel connection failed: 502",

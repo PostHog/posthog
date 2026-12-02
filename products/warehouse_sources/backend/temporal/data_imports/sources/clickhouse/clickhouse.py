@@ -168,11 +168,8 @@ _TRANSIENT_CONNECT_DROP_SUBSTRINGS = (
     # HTTP statuses keep their existing handling (404 is non-retryable in the
     # source, 5xx stay retryable via Temporal).
     "received HTTP status 429",
-    # Our own egress proxy timing out, or hanging up before it answers the CONNECT, which urllib3
-    # wraps as `ProxyError('Unable to connect to proxy', ...)` (see `egress_proxy_errors`). This is
-    # our proxy being briefly unreachable, so a fresh attempt recovers. Matching the inner exception
-    # keeps these apart from a 407 proxy-auth response, which shares the prefix and must stay
-    # non-retryable.
+    # Our egress proxy timing out or hanging up on the CONNECT. Matching the inner exception keeps
+    # these apart from a non-retryable 407 proxy-auth response, which shares the prefix.
     "Unable to connect to proxy', ConnectTimeoutError",
     "Unable to connect to proxy', ReadTimeoutError",
     "Unable to connect to proxy', RemoteDisconnected",
