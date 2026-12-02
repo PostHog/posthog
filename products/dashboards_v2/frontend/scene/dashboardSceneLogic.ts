@@ -123,6 +123,9 @@ export interface dashboardSceneLogicActions {
     setFilterValues: (values: Record<string, unknown>) => {
         values: Record<string, unknown>
     }
+    syncFilterValues: () => {
+        value: true
+    }
     undo: () => {
         value: true
     }
@@ -197,6 +200,8 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
         openDashboard: (dashboard: Dashboard) => ({ dashboard }),
         setFilterValue: (id: string, value: unknown) => ({ id, value }),
         setFilterValues: (values: Record<string, unknown>) => ({ values }),
+        /** Drops the values of filters the board no longer has, and brings back those of filters undo or redo restored. */
+        syncFilterValues: true,
     }),
     reducers({
         activeTabId: [null as string | null, { setActiveTab: (_, { tabId }) => tabId }],
@@ -317,7 +322,28 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
                 tabWhenLeft.set(values.dashboard, tabId)
             }
         },
+        syncFilterValues: () => {
+            const ids = new Set((values.dashboard?.filters ?? []).map((filter) => filter.id))
+            const parked: Record<string, unknown> = (cache.parkedFilterValues ??= {})
+            let next = values.filterValues
+            for (const [id, value] of Object.entries(values.filterValues)) {
+                if (!ids.has(id)) {
+                    parked[id] = value
+                    next = withFilterValue(next, id, undefined)
+                }
+            }
+            for (const id of ids) {
+                if (next[id] === undefined && parked[id] !== undefined) {
+                    next = withFilterValue(next, id, parked[id])
+                    delete parked[id]
+                }
+            }
+            if (next !== values.filterValues) {
+                actions.setFilterValues(next)
+            }
+        },
         stepHistory: () => {
+            actions.syncFilterValues()
             const { activeTabId, dashboard } = values
             if (dashboard && activeTabId !== null && !dashboard.tabs.some((tab) => tab.id === activeTabId)) {
                 actions.setActiveTab(tabWhenLeft.get(dashboard) ?? activeGridTab(dashboard, null).id)
@@ -333,6 +359,7 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
             if (!next || next === dashboard) {
                 return
             }
+            actions.syncFilterValues()
             // With no tab in the URL the first tab shows, so a reorder would switch tabs unless the shown one is pinned.
             if (edit.edit === 'moveTab' && activeTabId === null && activeTab) {
                 actions.setActiveTab(activeTab.id)
@@ -342,9 +369,9 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
             }
         },
     })),
-    actionToUrl(({ values }) => ({
+    actionToUrl(({ values }) => {
         // Filters, time range included, live in the URL so a shared or reloaded link shows the same view.
-        setFilterValue: () => {
+        const filtersUrl = (): [string, Record<string, any>, Record<string, any>, { replace: boolean }] => {
             const { filters: _, ...rest } = router.values.searchParams
             const filters = values.filterValues
             return [
@@ -353,20 +380,24 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
                 router.values.hashParams,
                 { replace: true },
             ]
-        },
-        setActiveTab: ({ tabId }) => {
-            if (tabId === null) {
-                return
-            }
-            return [
-                router.values.location.pathname,
-                // While the board loads there is no tab to check the id against, so the requested one stays in the URL.
-                { ...router.values.searchParams, tab: values.dashboard ? values.activeTab?.id : tabId },
-                router.values.hashParams,
-                { replace: true },
-            ]
-        },
-    })),
+        }
+        return {
+            setFilterValue: filtersUrl,
+            setFilterValues: filtersUrl,
+            setActiveTab: ({ tabId }) => {
+                if (tabId === null) {
+                    return
+                }
+                return [
+                    router.values.location.pathname,
+                    // While the board loads there is no tab to check the id against, so the requested one stays in the URL.
+                    { ...router.values.searchParams, tab: values.dashboard ? values.activeTab?.id : tabId },
+                    router.values.hashParams,
+                    { replace: true },
+                ]
+            },
+        }
+    }),
     beforeUnmount(({ cache }) => {
         cache.boardCreationRequest = null
     }),

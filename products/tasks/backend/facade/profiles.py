@@ -115,6 +115,8 @@ class NetworkPolicy:
     include_default_domains: bool = False
     # False drops the shared `*.posthog.com` and direct provider hosts, keeping only the run's own endpoints.
     shared_infrastructure: bool = True
+    # A picked environment sets only the network access, never its variables or image.
+    picked_environment_network_only: bool = False
 
     def __post_init__(self) -> None:
         if not self.levels:
@@ -219,6 +221,7 @@ class TaskProfile:
     # True gives the agent a finish tool that moves the task to done.
     finish_tool: bool
     done_on_turn_close: bool
+    done_when_pull_requests_close: bool
 
     # How long the sandbox stays up after a turn closes, in case someone replies. After that the
     # task snapshots, releases the sandbox and goes idle. TaskRunOptions.idle_minutes can lower it.

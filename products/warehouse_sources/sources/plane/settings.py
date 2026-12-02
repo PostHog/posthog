@@ -142,6 +142,33 @@ ENDPOINTS: dict[str, PlaneEndpointConfig] = {
         primary_keys=["project_id", "id"],
         fanout=_PROJECT_FANOUT_NO_ARCHIVE_FILTER,
     ),
+    "milestones": PlaneEndpointConfig(
+        name="milestones",
+        path="/workspaces/{slug}/projects/{project_id}/milestones/",
+        description="Dated milestones of every project.",
+        fanout=_PROJECT_FANOUT_NO_ARCHIVE_FILTER,
+    ),
+    # The workspace list needs a workspace admin key, but one series replaces a request per work item.
+    # It leaves out archived projects and projects with time tracking off.
+    "worklogs": PlaneEndpointConfig(
+        name="worklogs",
+        path="/workspaces/{slug}/worklogs/",
+        description="Time logged against work items across the workspace, in minutes. Needs an API key from a workspace owner or admin.",
+        params=dict(_CURSOR),
+    ),
+    "initiatives": PlaneEndpointConfig(
+        name="initiatives",
+        path="/workspaces/{slug}/initiatives/",
+        description="Workspace initiatives that group projects and work items under one objective.",
+        params=dict(_CURSOR),
+    ),
+    # Project releases have a per-project route of their own and never appear in this list.
+    "releases": PlaneEndpointConfig(
+        name="releases",
+        path="/workspaces/{slug}/releases/",
+        description="Workspace releases with their status and dates.",
+        params=dict(_CURSOR),
+    ),
     # Full refresh only: the fan-out sends one request per work item either way, and a watermark taken
     # across work items skips rows written to an earlier work item while the run is still going.
     "work_item_comments": PlaneEndpointConfig(

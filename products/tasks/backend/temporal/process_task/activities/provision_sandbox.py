@@ -662,7 +662,8 @@ def _build_environment_variables(
     }
 
     sandbox_environment = None
-    if ctx.sandbox_environment_id:
+    profile = task.stored_profile
+    if ctx.sandbox_environment_id and not (profile and profile.network.picked_environment_network_only):
         sandbox_environment = ctx.get_sandbox_environment()
         if sandbox_environment and sandbox_environment.environment_variables:
             safe_vars, skipped_keys = filter_user_sandbox_env_vars(sandbox_environment.environment_variables)
