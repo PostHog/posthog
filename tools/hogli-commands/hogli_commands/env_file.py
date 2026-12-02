@@ -8,7 +8,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 
 _ASSIGNMENT_RE = re.compile(r"^(?P<prefix>\s*(?:export\s+)?)(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*=(?P<value>.*)$")
-_SAFE_VALUE_RE = re.compile(r"[A-Za-z0-9_\-.:/,@+=]*")
+_SAFE_VALUE_RE = re.compile(r"[A-Za-z0-9_\-.:/,@+=*]*")
 _INLINE_COMMENT_RE = re.compile(r"\s+#.*$")
 
 
