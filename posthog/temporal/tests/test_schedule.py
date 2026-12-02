@@ -17,7 +17,6 @@ from posthog.temporal.common.registration import TemporalRegistration
 from posthog.temporal.schedule import (
     a_init_general_queue_schedules,
     cleanup_non_cloud_ai_observability_schedules,
-    cleanup_replay_count_metrics_schedule,
     create_batch_trace_summarization_schedule,
     create_evaluation_sampler_schedule,
     create_run_quota_limiting_schedule,
@@ -174,38 +173,6 @@ async def test_fixed_window_schedules_preserve_coverage(
     interval = schedule.spec.intervals[0]
     assert interval.every + (schedule.spec.jitter or timedelta(0)) <= lookback
     assert (interval.offset or timedelta(0)) == timedelta(0)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("schedule_exists", [False, True])
-@pytest.mark.parametrize("running_workflows", [False, True])
-async def test_replay_count_metrics_schedule_is_removed(schedule_exists: bool, running_workflows: bool) -> None:
-    client = mock.MagicMock(spec=Client)
-    handle = client.get_schedule_handle.return_value
-    handle.describe = mock.AsyncMock(
-        side_effect=None if schedule_exists else RPCError("not found", RPCStatusCode.NOT_FOUND, b"")
-    )
-    handle.delete = mock.AsyncMock()
-    handle.update = mock.AsyncMock()
-    execution = mock.MagicMock(id="replay-count-metrics-schedule-run", run_id="run-id")
-    client.list_workflows.return_value.__aiter__.return_value = [execution] if running_workflows else []
-    workflow_handle = client.get_workflow_handle.return_value
-    workflow_handle.terminate = mock.AsyncMock()
-
-    await cleanup_replay_count_metrics_schedule(client)
-
-    client.get_schedule_handle.assert_called_with("replay-count-metrics-schedule")
-    assert handle.delete.await_count == int(schedule_exists)
-    handle.update.assert_not_awaited()
-    client.create_schedule.assert_not_awaited()
-    client.list_workflows.assert_called_once_with(
-        query='WorkflowType = "replay-count-metrics" AND ExecutionStatus = "Running"'
-    )
-    if running_workflows:
-        client.get_workflow_handle.assert_called_once_with(execution.id, run_id=execution.run_id)
-        workflow_handle.terminate.assert_awaited_once()
-    else:
-        client.get_workflow_handle.assert_not_called()
 
 
 @pytest.mark.asyncio
