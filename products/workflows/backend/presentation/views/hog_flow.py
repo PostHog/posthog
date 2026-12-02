@@ -1979,7 +1979,9 @@ class HogFlowActionSerializer(serializers.Serializer):
             "entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout "
             "falls through the 'continue' edge. "
             "ab_test: {arms: [{key: 'control', weight}, {key, weight, holdout?}], metric: 'conversion' | "
-            "'clicks'}. Splits people between control and one challenger, and each person keeps their arm. "
+            "'clicks', goal?}. Splits people between control and one challenger, and each person keeps their arm. "
+            "goal: the test's own conversion goal, same shape as the workflow's conversion (events, filters, "
+            "window); required when metric is 'conversion'. "
             "Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm "
             "that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. "
             "Needs an event, cohort or persons batch trigger. "
@@ -2464,6 +2466,11 @@ class HogFlowActionSerializer(serializers.Serializer):
                 unchanged=get_team is None or (stored_config is not None and stored_config == data.get("config")),
                 enabled=lambda: self.context.setdefault("_ab_tests_enabled", ab_tests_enabled(get_team())),
             )
+            if data["config"].get("goal") is not None:
+                goal = HogFlowConversionSerializer(data=data["config"]["goal"])
+                if not goal.is_valid():
+                    raise serializers.ValidationError({"config": {"goal": goal.errors}})
+                data["config"]["goal"] = goal.validated_data
             return data
 
         trigger_is_function = False

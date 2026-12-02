@@ -70,6 +70,12 @@ class TestABTestSteps(APIBaseTest):
             ("challenger_named_control", _with(lambda g, c: c["arms"][1].update(key="control")), "first arm"),
             ("holdout_control", _with(lambda g, c: c["arms"][0].update(holdout=True)), "Only the challenger"),
             ("unknown_metric", _with(lambda g, c: c.update(metric="opens")), "valid choice"),
+            ("conversion_without_goal", _with(lambda g, c: c.update(metric="conversion")), "needs a goal"),
+            (
+                "goal_with_zero_window",
+                _with(lambda g, c: c.update(metric="conversion", goal={"filters": [{"key": "plan"}], "window": "0d"})),
+                "longer than zero",
+            ),
             ("missing_arm_edge", _with(lambda g, c: g["edges"].pop()), "add index 1"),
             ("personless_trigger", _graph("schedule"), "always have a person"),
         ]

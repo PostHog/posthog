@@ -32,6 +32,13 @@ class _ArmSerializer(serializers.Serializer):
 class ABTestConfigSerializer(serializers.Serializer):
     arms = _ArmSerializer(many=True)
     metric = serializers.ChoiceField(choices=["conversion", "clicks"])
+    goal = serializers.JSONField(required=False, allow_null=True)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        goal = attrs.get("goal") or {}
+        if attrs["metric"] == "conversion" and not (goal.get("events") or goal.get("filters")):
+            raise serializers.ValidationError({"goal": "A conversion metric needs a goal with an event or a property."})
+        return attrs
 
     def validate_arms(self, arms: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if len(arms) != AB_TEST_ARM_COUNT:
