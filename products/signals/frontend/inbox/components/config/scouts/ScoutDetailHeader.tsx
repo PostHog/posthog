@@ -12,7 +12,7 @@ import type { SignalScoutConfigApi as SignalScoutConfig } from 'products/signals
 import { scoutFleetLogic } from '../../../logics/scoutFleetLogic'
 import { scoutPausedByLine } from '../../../utils/scoutGroups'
 import { scoutDisplayName, ScoutRollup } from '../../../utils/scoutRunsWindow'
-import { ScoutExemptionBadge } from './ScoutBadges'
+import { ScoutExemptionBadge, ScoutRunBillingBadge } from './ScoutBadges'
 import { ScoutDetailActions } from './ScoutDetailActions'
 import { ScoutHealthStrip } from './ScoutHealthStrip'
 import { LeaveScoutNoteButton } from './ScoutNotesPanel'
@@ -99,6 +99,7 @@ export function ScoutDetailHeader({
                 </LemonTag>
                 {/* The page has no roster group, and the role is not a windowed judgment anyway. */}
                 <ScoutExemptionBadge config={config} group="watching" />
+                <ScoutRunBillingBadge config={config} />
                 <ScoutOwners config={config} />
                 <span className="flex-1" />
                 <ScoutDetailActions config={config} rollup={rollup} />

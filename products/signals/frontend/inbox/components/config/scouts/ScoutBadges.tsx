@@ -120,7 +120,7 @@ export function ScoutExemptionBadge({
 }): JSX.Element | null {
     if (config.scout_role === 'operational') {
         return (
-            <Tooltip title="Part of the self-driving system rather than this project's fleet. It checks whether shipped fixes held, so it keeps running and is never paused for being quiet.">
+            <Tooltip title="Part of the self-driving system rather than this project's fleet, so it keeps running and is never paused for being quiet.">
                 <LemonTag type="muted" size="small">
                     Operational
                 </LemonTag>
@@ -135,6 +135,23 @@ export function ScoutExemptionBadge({
         )
     }
     return null
+}
+
+/**
+ * Says when the project pays nothing for this scout's runs, so nobody pauses it to cut cost. The
+ * server decides with the same check that bills the run, which is why an edited copy reads as billed.
+ */
+export function ScoutRunBillingBadge({ config }: { config: SignalScoutConfig }): JSX.Element | null {
+    if (config.run_billing !== 'included') {
+        return null
+    }
+    return (
+        <Tooltip title="PostHog runs this scout at no charge, so pausing it doesn't lower your costs. If you edit it, its runs are charged like a custom scout's.">
+            <LemonTag type="success" size="small">
+                No charge
+            </LemonTag>
+        </Tooltip>
+    )
 }
 
 /** Canonical (PostHog-maintained) vs Custom (team-authored) scout badge. */

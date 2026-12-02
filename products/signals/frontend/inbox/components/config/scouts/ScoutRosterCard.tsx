@@ -15,7 +15,7 @@ import { nextRunAt, SCOUT_GROUP_LABEL, ScoutRosterRow, scoutSubtitle } from '../
 import { runStripEmptyLabel, scoutDisplayName } from '../../../utils/scoutRunsWindow'
 import { inboxCardRowClassName } from '../../cards/inboxCardRowClassName'
 import { ScoutSpendLabel } from '../../spend/ScoutSpendLabel'
-import { ScoutDeprecationBadge, ScoutExemptionBadge, ScoutLifecycleBadge } from './ScoutBadges'
+import { ScoutDeprecationBadge, ScoutExemptionBadge, ScoutLifecycleBadge, ScoutRunBillingBadge } from './ScoutBadges'
 import { ScoutCadenceLabel } from './ScoutCadenceLabel'
 import { ScoutEnabledSwitch } from './ScoutConfigControls'
 import { ScoutNextRunLabel } from './ScoutNextRunLabel'
@@ -77,6 +77,7 @@ export const ScoutRosterCard = memo(function ScoutRosterCard({ row }: { row: Sco
                         <ScoutReportActionsTag reportActions={config.report_actions} emit={config.emit} />
                         <ScoutToolsTag allowedTools={config.allowed_mcp_tools} />
                         <ScoutExemptionBadge config={config} group={group} />
+                        <ScoutRunBillingBadge config={config} />
                         <ScoutLifecycleBadge config={config} />
                         <ScoutDeprecationBadge config={config} />
                     </div>
