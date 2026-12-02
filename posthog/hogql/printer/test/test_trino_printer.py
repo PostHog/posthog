@@ -2353,7 +2353,7 @@ def test_lowers_filter_joins(join: str) -> None:
     assert "ANTI" not in sql
     assert 'SELECT DISTINCT "other"."user_id"' in sql
     if "ANTI" in join:
-        assert '"other"."__hogql_anti_match" IS NULL' in sql
+        assert '"other"."__hogql_filter_join_match" IS NULL' in sql
 
 
 @pytest.mark.parametrize("join", ["RIGHT ANY JOIN", "RIGHT SEMI JOIN", "RIGHT ANTI JOIN"])
