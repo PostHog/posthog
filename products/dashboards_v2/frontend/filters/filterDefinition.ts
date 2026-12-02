@@ -1,6 +1,6 @@
 import type { ComponentType } from 'react'
 
-import type { DashboardFilter } from '../dashboard/document/dashboardTypes'
+import type { DashboardFilter, SavedFilter } from '../dashboard/document/dashboardTypes'
 import type { FilterSpec } from './filterSpec'
 
 export const INCOMPLETE_LABEL = 'Pick a value'
@@ -15,14 +15,30 @@ export type FilterControlProps<Config = unknown, Value = unknown> = {
     onChange: (value: Value | undefined) => void
     /** Set on a filter the person just added, so its picker opens and picking a value is the next step. */
     defaultOpen?: boolean
+    /** The filter's own actions, such as Edit and Remove, which the control shows below its values. */
+    actions?: FilterAction[]
 }
+
+export type FilterAction = { key: string; label: string; dataAttr: string; onSelect: () => void; destructive?: boolean }
 
 export type FilterDefinition<Config = unknown, Value = unknown> = FilterSpec<Config> & {
     Control: ComponentType<FilterControlProps<Config, Value>>
     Picker?: ComponentType<FilterPickerProps<Config>>
+    /** Edits a filter's settings, such as a variable's options. Left out, a filter's settings can't be changed. */
+    Editor?: ComponentType<FilterEditorProps<Config>>
+}
+
+export type FilterEditorProps<Config = unknown> = {
+    filter: DashboardFilter<Config>
+    /** The dashboard's other filters, so an editor can refuse a change that clashes with one. */
+    others: SavedFilter[]
+    onSave: (change: { label?: string; config: Config }) => void
+    onCancel: () => void
 }
 
 export type FilterPickerProps<Config = unknown> = {
+    /** The dashboard's filters, so a picker can refuse one that clashes, such as a variable name in use. */
+    filters: SavedFilter[]
     onPick: (filter: Omit<DashboardFilter<Config>, 'id'>) => void
     onClose: () => void
 }
