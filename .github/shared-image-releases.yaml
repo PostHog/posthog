@@ -1179,6 +1179,7 @@ filters:
         - products/mcp_analytics/backend/constants.py
         - products/mcp_analytics/backend/models.py
         - products/mcp_analytics/backend/logic.py
+        - posthog/api/capture.py
         - products/error_tracking/backend/indexed_embedding.py
         - posthog/api/embedding_worker.py
         - products/ui_customization/backend/facade/api.py
@@ -1492,6 +1493,8 @@ filters:
         - posthog/schema.py
         - posthog/enums.py
         - posthog/errors.py
+        - posthog/shared_link_user.py
+        - posthog/synthetic_user.py
         - posthog/event_usage.py
         - posthog/dns_utils.py
         - posthog/persons_db.py
@@ -1511,6 +1514,7 @@ filters:
         - 'posthog/integrations/**'
         - 'posthog/credentials_service/**'
         - 'posthog/hogql*/**'
+        - '!posthog/hogql_{client,service}/**/test_*.py'
         - 'posthog/clickhouse/**'
         - 'common/hogvm/**'
         - 'posthog/egress/firecrawl/**'
