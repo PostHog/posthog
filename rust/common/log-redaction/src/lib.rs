@@ -47,7 +47,7 @@ static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static LEADING_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^([A-Za-z](?:[A-Za-z0-9_.-]|%[0-9A-Fa-f]{2})*)[:=]")
+    Regex::new(r"^([A-Za-z](?:[A-Za-z0-9_.-]|%[0-9A-Fa-f]{2}){0,48}?)(?:[:=]|%3[Dd])")
         .expect("the leading name pattern is valid")
 });
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
