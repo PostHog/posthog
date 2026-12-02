@@ -168,8 +168,8 @@ export const AiVisibilitySetupReviewStep = ({ onStartAgain }: { onStartAgain: ()
                                 <>
                                     <ul className="m-0 flex list-none flex-wrap gap-2 p-0">
                                         {keywordRows.map((row) => (
-                                            <li key={row.keyword}>
-                                                <label className="flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1">
+                                            <li key={row.keyword} className="min-w-0 max-w-full">
+                                                <label className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md border px-2 py-1">
                                                     <Switch
                                                         size="sm"
                                                         checked={row.id !== null}
@@ -179,15 +179,24 @@ export const AiVisibilitySetupReviewStep = ({ onStartAgain }: { onStartAgain: ()
                                                         }
                                                         data-attr="ai-visibility-setup-review-keyword"
                                                     />
-                                                    <span
-                                                        className={
-                                                            row.id !== null
-                                                                ? 'whitespace-nowrap'
-                                                                : 'whitespace-nowrap text-muted-foreground'
-                                                        }
-                                                    >
-                                                        {row.keyword}
-                                                    </span>
+                                                    <Tooltip>
+                                                        <TooltipTrigger
+                                                            render={
+                                                                <span
+                                                                    className={
+                                                                        row.id !== null
+                                                                            ? 'min-w-0 truncate'
+                                                                            : 'min-w-0 truncate text-muted-foreground'
+                                                                    }
+                                                                />
+                                                            }
+                                                        >
+                                                            {row.keyword}
+                                                        </TooltipTrigger>
+                                                        <TooltipContent className="max-w-80 break-words">
+                                                            {row.keyword}
+                                                        </TooltipContent>
+                                                    </Tooltip>
                                                 </label>
                                             </li>
                                         ))}

@@ -79,18 +79,36 @@ describe('aiVisibilitySetupReviewLogic', () => {
         jest.mocked(aeoKeywordsList).mockResolvedValue([keyword('k1', 'scheduling'), keyword('k2', 'dental software')])
 
         logic.actions.setKeywordDraft('Dental   Software, scheduling')
-        await expectLogic(logic, () => logic.actions.addKeywords(logic.values.newDraftKeywords)).toDispatchActions([
-            'addKeywordsDone',
-            'loadKeywordsSuccess',
-        ])
+        // The new keyword has its id by the time it stops saving, so it never shows as off.
+        await expectLogic(logic, () => logic.actions.addKeywords(logic.values.newDraftKeywords))
+            .toDispatchActions(['addKeywordsDone'])
+            .toMatchValues({
+                keywordRows: [
+                    { keyword: 'scheduling', id: 'k1' },
+                    { keyword: 'dental software', id: 'k2' },
+                ],
+                keywordsUpdating: {},
+                keywordDraft: '',
+            })
 
         expect(aeoKeywordsCreate).toHaveBeenCalledWith(expect.any(String), { keywords: ['dental software'] })
-        expect(logic.values.keywordRows).toEqual([
-            { keyword: 'scheduling', id: 'k1' },
-            { keyword: 'dental software', id: 'k2' },
-        ])
-        expect(logic.values.keywordDraft).toBe('')
-        expect(logic.values.keywordsUpdating).toEqual({})
+        logic.unmount()
+    })
+
+    it('keeps text typed while a keyword saves', async () => {
+        const logic = await mountWithKeywords([keyword('k1', 'scheduling')])
+        let finish = (): void => {}
+        jest.mocked(aeoKeywordsCreate).mockImplementation(
+            () => new Promise((resolve) => (finish = () => resolve({ created: 1, skipped: 0 })))
+        )
+        jest.mocked(aeoKeywordsList).mockResolvedValue([keyword('k1', 'scheduling'), keyword('k2', 'dental software')])
+
+        logic.actions.setKeywordDraft('dental software')
+        logic.actions.addKeywords(logic.values.newDraftKeywords)
+        logic.actions.setKeywordDraft('dental software, billing')
+        await expectLogic(logic, finish).toDispatchActions(['addKeywordsDone'])
+
+        expect(logic.values.keywordDraft).toBe('dental software, billing')
         logic.unmount()
     })
 
@@ -107,7 +125,6 @@ describe('aiVisibilitySetupReviewLogic', () => {
         logic.actions.setKeywordDraft('dental software')
         await expectLogic(logic, () => logic.actions.addKeywords(logic.values.newDraftKeywords)).toDispatchActions([
             'addKeywordsDone',
-            'loadKeywordsSuccess',
         ])
 
         expect(logic.values.keywordRows).toEqual([{ keyword: 'scheduling', id: 'k1' }])

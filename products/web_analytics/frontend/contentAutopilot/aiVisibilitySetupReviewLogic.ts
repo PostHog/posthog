@@ -18,6 +18,7 @@ import type {
     AEOEngineSettingApi,
     CheckFrequencyEnumApi,
     AEOKeywordApi,
+    AEOKeywordCreateResultApi,
     AEOPromptApi,
     AEOSetupContextApi,
 } from 'products/web_analytics/frontend/generated/api.schemas'
@@ -109,8 +110,10 @@ export interface aiVisibilitySetupReviewLogicActions {
     }
     addKeywordsDone: (
         keywords: string[],
-        saved: string[]
+        saved: string[],
+        draft: string
     ) => {
+        draft: string
         keywords: string[]
         saved: string[]
     }
@@ -235,7 +238,8 @@ export const aiVisibilitySetupReviewLogic = kea<aiVisibilitySetupReviewLogicType
         setKeywordDraft: (text: string) => ({ text }),
         addKeywords: (keywords: string[]) => ({ keywords }),
         // `saved` lists the keywords the server stored. The rest come off the list, and the draft stays for a retry.
-        addKeywordsDone: (keywords: string[], saved: string[]) => ({ keywords, saved }),
+        // `draft` is the text that was submitted, so text typed while the request ran is kept.
+        addKeywordsDone: (keywords: string[], saved: string[], draft: string) => ({ keywords, saved, draft }),
         toggleEngine: (engine: string, enabled: boolean) => ({ engine, enabled }),
         setEngineFrequency: (engine: string, frequency: CheckFrequencyEnumApi) => ({ engine, frequency }),
         toggleEngineDone: (engine: string) => ({ engine }),
@@ -277,7 +281,11 @@ export const aiVisibilitySetupReviewLogic = kea<aiVisibilitySetupReviewLogicType
             '',
             {
                 setKeywordDraft: (_, { text }) => text,
-                addKeywordsDone: (state, { keywords, saved }) => (saved.length === keywords.length ? '' : state),
+                addKeywordsDone: (state, { keywords, saved, draft }) =>
+                    saved.length === keywords.length &&
+                    keywordLines(state).join('\n') === keywordLines(draft).join('\n')
+                        ? ''
+                        : state,
             },
         ],
         promptsUpdating: [
@@ -379,23 +387,34 @@ export const aiVisibilitySetupReviewLogic = kea<aiVisibilitySetupReviewLogicType
             actions.loadSetupContext()
         },
         addKeywords: async ({ keywords }) => {
-            let saved: string[] = []
+            const teamId = String(values.currentTeamIdStrict)
+            const draft = values.keywordDraft
+            let result: AEOKeywordCreateResultApi
             try {
-                const result = await aeoKeywordsCreate(String(values.currentTeamIdStrict), { keywords })
-                // pinned: analytics event name, renaming it breaks dashboards
-                posthog.capture('web analytics ai visibility setup review keywords added', { count: result.created })
-                if (result.skipped) {
-                    // The response counts what it skipped without naming it, so the reload puts back what was stored.
-                    lemonToast.warning(keywordsAddedMessage(result))
-                } else {
-                    saved = keywords
-                }
+                result = await aeoKeywordsCreate(teamId, { keywords })
             } catch (error) {
                 const detail = error instanceof ApiError && error.status === 400 ? error.detail : null
                 lemonToast.error(detail || "Couldn't add the keywords. Try again.")
+                actions.addKeywordsDone(keywords, [], draft)
+                return
             }
-            actions.addKeywordsDone(keywords, saved)
-            actions.loadKeywords()
+            // pinned: analytics event name, renaming it breaks dashboards
+            posthog.capture('web analytics ai visibility setup review keywords added', { count: result.created })
+            if (result.skipped) {
+                lemonToast.warning(keywordsAddedMessage(result))
+            }
+            let saved = result.skipped ? [] : keywords
+            try {
+                // The rows get their ids before the saving state ends, so a new keyword never shows as off. The
+                // response doesn't name what it skipped, so the list says which keywords were stored.
+                const loaded = await aeoKeywordsList(teamId)
+                actions.loadKeywordsSuccess(loaded)
+                const stored = new Set(loaded.map(({ keyword }) => keyword))
+                saved = keywords.filter((keyword) => stored.has(keyword))
+            } catch {
+                actions.loadKeywords()
+            }
+            actions.addKeywordsDone(keywords, saved, draft)
             actions.loadSetupContext()
         },
         toggleEngine: async ({ engine, enabled }) => {

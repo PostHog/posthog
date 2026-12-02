@@ -18,6 +18,7 @@ import type { CheckFrequencyEnumApi } from 'products/web_analytics/frontend/gene
 import { CostRange, estimateCost } from './checkCosts'
 import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
 import { frequencyLabel } from './engineFrequency'
+import { engineLabel } from './utils'
 
 // A maximum from the 90th-percentile cost per check, since most checks cost less and a budget needs the top end.
 const upTo = ({ high }: CostRange, precision: number): string => `up to about ${humanFriendlyCurrency(high, precision)}`
@@ -92,9 +93,11 @@ export const AiVisibilitySetupCostPanel = ({
                         <dt className="flex items-center gap-1 font-semibold">
                             Per month
                             <Info label="How the cost is estimated">
-                                Approximate maximums from measured checks, using a long answer (the 90th percentile).
-                                It's usually less. A month counts 30 daily runs, 10 every 72 hours, or about 4 weekly
-                                ones.
+                                {`Approximate maximums from measured checks, using a long answer (the 90th percentile). It's usually less. A month counts 30 daily runs, 10 every 72 hours, or about 4 weekly ones.${
+                                    estimate.unpriced.length > 0
+                                        ? ` ${estimate.unpriced.map(engineLabel).join(' and ')} ${estimate.unpriced.length === 1 ? "isn't" : "aren't"} included.`
+                                        : ''
+                                }`}
                             </Info>
                         </dt>
                         <dd
