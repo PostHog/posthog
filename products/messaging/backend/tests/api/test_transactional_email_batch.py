@@ -548,7 +548,7 @@ class TestTransactionalEmailBatch(APIBaseTest):
         }
         if public_code == "delivery_unavailable":
             assert "same `idempotency_key`" in refused["error"]["detail"]
-            assert "24 hours" in refused["error"]["detail"]
+            assert "7 days" in refused["error"]["detail"]
 
     @parameterized.expand(
         [
