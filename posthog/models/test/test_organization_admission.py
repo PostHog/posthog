@@ -3,6 +3,8 @@ import uuid
 import socket
 import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
+from functools import partial
 
 import pytest
 
@@ -215,30 +217,60 @@ def test_a_primary_that_never_answers_the_connection_times_out(
     assert len(errors) == 1
 
 
-@pytest.mark.django_db(transaction=True, databases=["default", REPLICA])
-def test_a_primary_read_that_never_returns_does_not_stop_the_reloads() -> None:
-    team = _team_in_organization(is_active=False)
-    released = threading.Event()
+class HeldReads:
+    def __init__(self, *aliases: str) -> None:
+        self.released = {alias: threading.Event() for alias in aliases}
+        self.started = {alias: threading.Event() for alias in aliases}
 
-    def hold_forever(execute, sql, params, many, context):
+    def on_connection(self, sender, connection, **kwargs) -> None:
+        if connection.alias in self.released and threading.current_thread().name == RELOAD_THREAD_NAME:
+            connection.execute_wrappers.append(partial(self._hold, connection.alias))
+
+    def _hold(self, alias, execute, sql, params, many, context):
         if 'FROM "posthog_organization"' in sql:
-            released.wait()
+            self.started[alias].set()
+            self.released[alias].wait()
         return execute(sql, params, many, context)
 
-    def on_primary_connection(sender, connection, **kwargs) -> None:
-        if connection.alias == "default" and threading.current_thread().name == RELOAD_THREAD_NAME:
-            connection.execute_wrappers.append(hold_forever)
 
+@contextmanager
+def _reloading(held: HeldReads) -> Iterator[tuple[OrganizationAdmission, list[Exception | None]]]:
     admission = OrganizationAdmission(clock=FakeClock(), replica=REPLICA, refresh_interval=0.05, read_deadline=0.5)
     outcomes: list[Exception | None] = []
-    connection_created.connect(on_primary_connection, weak=False)
+    connection_created.connect(held.on_connection, weak=False)
     try:
         admission.start_reloading(outcomes.append)
-        wait_until(lambda: None in outcomes)
+        yield admission, outcomes
     finally:
-        released.set()
+        for released in held.released.values():
+            released.set()
         admission.stop_reloading()
-        connection_created.disconnect(on_primary_connection)
+        connection_created.disconnect(held.on_connection)
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", REPLICA])
+def test_a_primary_read_that_never_returns_falls_back_to_the_replica_in_the_same_reload() -> None:
+    team = _team_in_organization(is_active=False)
+    held = HeldReads("default")
+
+    with _reloading(held) as (admission, outcomes):
+        wait_until(lambda: outcomes)
+        primary_still_held = held.started["default"].is_set() and not held.released["default"].is_set()
+
+    assert outcomes[0] is None
+    assert primary_still_held
+    assert admission.check(team_id=team.id) == Admission.DEACTIVATED
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", REPLICA])
+def test_a_stuck_replica_read_does_not_stop_a_recovered_primary() -> None:
+    team = _team_in_organization(is_active=False)
+    held = HeldReads("default", REPLICA)
+
+    with _reloading(held) as (admission, outcomes):
+        wait_until(lambda: outcomes)
+        held.released["default"].set()
+        wait_until(lambda: None in outcomes)
 
     assert isinstance(outcomes[0], TimeoutError)
     assert admission.check(team_id=team.id) == Admission.DEACTIVATED
