@@ -17,6 +17,7 @@ from hogli.manifest import REPO_ROOT
 from hogli_commands import env_file
 from hogli_commands.devbox import coder
 from hogli_commands.tasks._shared import (
+    ALL_PRODUCTS,
     ENV,
     ENV_LOCAL,
     GATEWAY_PRODUCT,
@@ -35,6 +36,7 @@ from hogli_commands.tasks._shared import (
     print_check,
     print_remaining,
     print_write,
+    product_entries,
     read_env,
     token_refresh_reason,
     token_step,
@@ -45,6 +47,7 @@ ENV_EXAMPLE = ".env.example"
 
 SECRET_KEYS = frozenset({*MODAL_KEYS, TOKEN_KEY})
 MODAL_REASON = "shared Modal dev token"
+ALL_PRODUCTS_REASON = "routes every product (DEBUG-only)"
 OP_ITEM = "op://General/Modal Development Token"
 OP_TIMEOUT_SECONDS = 30
 
@@ -87,6 +90,7 @@ class Desired:
     reason: str
     overwrite_ok: bool = False
     manual: bool = False
+    notable: bool = False
 
 
 @dataclass(frozen=True)
@@ -98,6 +102,7 @@ class Row:
     action: Action
     reason: str
     needs_force: bool = False
+    notable: bool = False
 
 
 @dataclass(frozen=True)
@@ -140,6 +145,20 @@ def _validate_funnel_host(_context: click.Context, _param: click.Parameter, valu
     return host
 
 
+def _validate_products(_context: click.Context, _param: click.Parameter, value: str | None) -> str | None:
+    if value is None:
+        return None
+    entries = product_entries(value)
+    if not entries:
+        raise click.BadParameter("expected product names like posthog_code,slack_app")
+    if ALL_PRODUCTS in entries and len(entries) > 1:
+        raise click.BadParameter(f"{ALL_PRODUCTS} already routes every product, so pass it alone")
+    products = ",".join(entries)
+    if not env_file.is_safe_value(products):
+        raise click.BadParameter(f"product names may not contain spaces or quotes, got {value!r}")
+    return products
+
+
 @click.command(name="tasks:setup", help="Configure your env files so local Tasks runs use Modal sandboxes.")
 @click.option("--dry-run", is_flag=True, help="Print the plan and change nothing.")
 @click.option("--yes", is_flag=True, help="Apply the plan without asking. Required without a terminal.")
@@ -154,6 +173,11 @@ def _validate_funnel_host(_context: click.Context, _param: click.Parameter, valu
     "--funnel-host",
     callback=_validate_funnel_host,
     help="Tailscale Funnel host, for when the Funnel runs on another machine such as your laptop.",
+)
+@click.option(
+    "--products",
+    callback=_validate_products,
+    help="AI gateway products to route, comma-separated, to match production. Without it, every product (*).",
 )
 @click.option("--verbose", is_flag=True, help="Also list the keys that stay unchanged.")
 @click.option(
@@ -172,13 +196,22 @@ def tasks_setup(
     non_interactive: bool,
     refresh_token: bool,
     funnel_host: str | None,
+    products: str | None,
     verbose: bool,
     as_json: bool,
 ) -> None:
     root = Path(REPO_ROOT)
     texts = read_env(root)
     unattended = non_interactive or as_json
-    plan = build_plan(texts, env_file.read(root / ENV_EXAMPLE), os.environ, funnel_host, refresh_token, unattended)
+    plan = build_plan(
+        texts,
+        env_file.read(root / ENV_EXAMPLE),
+        os.environ,
+        funnel_host,
+        refresh_token,
+        unattended,
+        products=products,
+    )
     if not as_json:
         _print_plan(plan, verbose=verbose)
 
@@ -218,6 +251,7 @@ def build_plan(
     funnel_host: str | None,
     refresh_token: bool,
     non_interactive: bool,
+    products: str | None = None,
 ) -> Plan:
     parsed = parsed_env(texts)
     current = {key: effective(parsed, key) for key in (*MODAL_KEYS, TOKEN_KEY, "SANDBOX_AI_GATEWAY_PRODUCTS")}
@@ -226,7 +260,7 @@ def build_plan(
     desired: dict[str, Desired] = {"SANDBOX_PROVIDER": Desired(PROVIDER, "Modal sandboxes, like production")}
     desired.update(_modal_desired(current, remaining))
     desired["SANDBOX_AI_GATEWAY_URL"] = Desired(GATEWAY_URL, "production AI gateway")
-    desired["SANDBOX_AI_GATEWAY_PRODUCTS"] = _products_desired(current["SANDBOX_AI_GATEWAY_PRODUCTS"])
+    desired["SANDBOX_AI_GATEWAY_PRODUCTS"] = _products_desired(current["SANDBOX_AI_GATEWAY_PRODUCTS"], products)
     token = _token_desired(current[TOKEN_KEY], refresh_token, non_interactive, remaining)
     if token is not None:
         desired[TOKEN_KEY] = token
@@ -264,7 +298,7 @@ def _row(parsed: Mapping[str, Mapping[str, list[str]]], key: str, want: Desired,
     if current is None:
         return Row(key, file, None, want.value, "add", want.reason)
     if current == want.value:
-        return Row(key, file, current, want.value, "keep", want.reason)
+        return Row(key, file, current, want.value, "keep", want.reason, notable=want.notable)
     needs_force = bool(current) and not want.overwrite_ok and current not in defaults
     return Row(key, file, current, want.value, "update", want.reason, needs_force)
 
@@ -338,12 +372,17 @@ def _op_read_modal() -> dict[str, str] | None:
     return tokens
 
 
-def _products_desired(current: str | None) -> Desired:
-    entries = [entry.strip() for entry in (current or "").split(",") if entry.strip()]
-    if GATEWAY_PRODUCT in entries:
-        return Desired(current, f"routes {GATEWAY_PRODUCT} to the gateway")
-    reason = f"adds {GATEWAY_PRODUCT}, keeping the existing entries" if entries else f"routes {GATEWAY_PRODUCT}"
-    return Desired(",".join([*entries, GATEWAY_PRODUCT]), reason, overwrite_ok=True)
+def _products_desired(current: str | None, products: str | None) -> Desired:
+    if products is not None:
+        return Desired(products, "the list passed with --products", overwrite_ok=True)
+    entries = product_entries(current)
+    if entries == [ALL_PRODUCTS]:
+        return Desired(current, ALL_PRODUCTS_REASON)
+    if not entries:
+        return Desired(ALL_PRODUCTS, ALL_PRODUCTS_REASON, overwrite_ok=True)
+    if entries == [GATEWAY_PRODUCT]:
+        return Desired(ALL_PRODUCTS, f"{ALL_PRODUCTS_REASON}, not only {GATEWAY_PRODUCT}", overwrite_ok=True)
+    return Desired(current, "your explicit list, left alone (--products changes it)", notable=True)
 
 
 def _token_desired(
@@ -363,10 +402,11 @@ def _print_plan(plan: Plan, *, verbose: bool) -> None:
     echo(click.style("Plan for local Tasks runs on Modal", bold=True))
     manual = [row for row in plan.rows if row.action == "manual"]
     kept = [row for row in plan.rows if row.action == "keep"]
-    for row in [*plan.changes, *manual, *(kept if verbose else [])]:
+    shown = [row for row in kept if verbose or row.notable]
+    for row in [*plan.changes, *manual, *shown]:
         _print_row(row)
-    if kept and not verbose:
-        echo(click.style(f"  {len(kept)} unchanged (--verbose to show)", dim=True))
+    if len(shown) < len(kept):
+        echo(click.style(f"  {len(kept) - len(shown)} unchanged (--verbose to show)", dim=True))
     echo()
     echo(_summary(plan.rows))
     if not plan.changes:

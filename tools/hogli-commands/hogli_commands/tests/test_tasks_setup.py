@@ -23,7 +23,7 @@ _SECRETS = (_MODAL_ID, _MODAL_SECRET, _OLD_TOKEN, _NEW_TOKEN)
 _EXAMPLE = "SANDBOX_PROVIDER=docker\nSANDBOX_MCP_URL=http://host.docker.internal:8787/mcp\n"
 _CONFIGURED = (
     f"SANDBOX_PROVIDER=MODAL_DOCKER\nMODAL_TOKEN_ID={_MODAL_ID}\nMODAL_TOKEN_SECRET={_MODAL_SECRET}\n"
-    "SANDBOX_AI_GATEWAY_URL=https://ai-gateway.us.posthog.com\nSANDBOX_AI_GATEWAY_PRODUCTS=posthog_code\n"
+    "SANDBOX_AI_GATEWAY_URL=https://ai-gateway.us.posthog.com\nSANDBOX_AI_GATEWAY_PRODUCTS=*\n"
     f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_OLD_TOKEN}\nSANDBOX_API_URL=https://{_DNS}\n"
     f"SANDBOX_MCP_URL=https://{_DNS}:10000/mcp\n"
 )
@@ -85,9 +85,15 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def _build(sandbox: Sandbox, *, funnel_host: str | None = None, environ: dict[str, str] | None = None) -> setup.Plan:
+def _build(
+    sandbox: Sandbox,
+    *,
+    funnel_host: str | None = None,
+    environ: dict[str, str] | None = None,
+    products: str | None = None,
+) -> setup.Plan:
     texts = {name: sandbox.read(name) for name in (".env", ".env.local")}
-    return setup.build_plan(texts, _EXAMPLE, environ or {}, funnel_host, False, False)
+    return setup.build_plan(texts, _EXAMPLE, environ or {}, funnel_host, False, False, products=products)
 
 
 def _plan(sandbox: Sandbox, *, funnel_host: str | None = None) -> dict[tuple[str, str], setup.Row]:
@@ -105,7 +111,6 @@ def _plan(sandbox: Sandbox, *, funnel_host: str | None = None) -> dict[tuple[str
         ("SANDBOX_PROVIDER=\n", "", "SANDBOX_PROVIDER", (".env", "update", False)),
         ("", "SANDBOX_PROVIDER=modal\n", "SANDBOX_PROVIDER", (".env.local", "update", True)),
         ("SANDBOX_PROVIDER=docker\n", "SANDBOX_PROVIDER=modal\n", "SANDBOX_PROVIDER", (".env", "update", False)),
-        ("SANDBOX_AI_GATEWAY_PRODUCTS=slack_app\n", "", "SANDBOX_AI_GATEWAY_PRODUCTS", (".env", "update", False)),
         (
             "SANDBOX_AI_GATEWAY_PRODUCTS=posthog_code, slack_app\n",
             "",
@@ -149,10 +154,43 @@ def test_a_remote_worker_url_is_left_alone(sandbox: Sandbox) -> None:
     assert "SANDBOX_AI_GATEWAY_WORKER_URL" not in {key for key, _file in _plan(sandbox)}
 
 
-def test_products_append_posthog_code_and_keep_existing_entries(sandbox: Sandbox) -> None:
-    sandbox.write(".env", "SANDBOX_AI_GATEWAY_PRODUCTS=slack_app\n")
+@pytest.mark.parametrize(
+    "current,products,expected",
+    [
+        (None, None, ("add", "*")),
+        ("", None, ("update", "*")),
+        ("posthog_code", None, ("update", "*")),
+        ("*", None, ("keep", "*")),
+        ("slack_app", None, ("keep", "slack_app")),
+        ("slack_app,posthog_code", None, ("keep", "slack_app,posthog_code")),
+        ("*", "posthog_code,slack_app", ("update", "posthog_code,slack_app")),
+        ("slack_app", "*", ("update", "*")),
+    ],
+)
+def test_products_default_to_every_product_but_keep_an_explicit_list(
+    sandbox: Sandbox, current: str | None, products: str | None, expected: tuple[str, str]
+) -> None:
+    if current is not None:
+        sandbox.write(".env", f"SANDBOX_AI_GATEWAY_PRODUCTS={current}\n")
 
-    assert _plan(sandbox)["SANDBOX_AI_GATEWAY_PRODUCTS", ".env"].new == "slack_app,posthog_code"
+    row = next(row for row in _build(sandbox, products=products).rows if row.key == "SANDBOX_AI_GATEWAY_PRODUCTS")
+
+    assert (row.action, row.new, row.needs_force) == (*expected, False)
+
+
+def test_an_explicit_products_list_shows_in_the_plan_without_verbose(sandbox: Sandbox) -> None:
+    sandbox.write(".env", _CONFIGURED.replace("PRODUCTS=*", "PRODUCTS=slack_app"))
+
+    result = sandbox.run("--dry-run")
+
+    assert "keep SANDBOX_AI_GATEWAY_PRODUCTS slack_app .env · your explicit list, left alone" in _flat(result.stdout)
+
+
+@pytest.mark.parametrize("value", ["", " , ", "posthog_code,*", "slack app"])
+def test_products_option_rejects_an_unusable_list(sandbox: Sandbox, value: str) -> None:
+    result = sandbox.run("--dry-run", "--products", value)
+
+    assert result.exit_code == 2
 
 
 def test_funnel_host_override_wins_over_tailscale(sandbox: Sandbox) -> None:
@@ -200,7 +238,7 @@ def test_new_keys_are_appended_to_env_local_under_a_header(sandbox: Sandbox) -> 
     assert sandbox.read(".env.local") == (
         f"MINE=1\n\n{_shared.HEADER}\nSANDBOX_PROVIDER=MODAL_DOCKER\nMODAL_TOKEN_ID={_MODAL_ID}\n"
         f"MODAL_TOKEN_SECRET={_MODAL_SECRET}\nSANDBOX_AI_GATEWAY_URL=https://ai-gateway.us.posthog.com\n"
-        f"SANDBOX_AI_GATEWAY_PRODUCTS=posthog_code\nSANDBOX_API_URL=https://{_DNS}\n"
+        f"SANDBOX_AI_GATEWAY_PRODUCTS=*\nSANDBOX_API_URL=https://{_DNS}\n"
         f"SANDBOX_MCP_URL=https://{_DNS}:10000/mcp\nSANDBOX_AI_GATEWAY_DEV_TOKEN={_NEW_TOKEN}\n"
     )
     assert sandbox.minted == [7 * 24 * 60 * 60]
@@ -360,13 +398,15 @@ def test_funnel_host_rejects_anything_but_a_dns_name(sandbox: Sandbox, value: st
     assert result.exit_code == 2
 
 
-def test_unsafe_merged_value_becomes_a_manual_step_instead_of_a_write(sandbox: Sandbox) -> None:
-    sandbox.write(".env.local", "SANDBOX_AI_GATEWAY_PRODUCTS='slack_app $HOME'\n")
+def test_unsafe_value_becomes_a_manual_step_instead_of_a_write(
+    sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(setup.coder, "tailscale_self_dns", lambda: "odd host.ts.net")
 
     plan = _build(sandbox)
 
-    assert "SANDBOX_AI_GATEWAY_PRODUCTS" not in {row.key for row in plan.rows}
-    assert "SANDBOX_AI_GATEWAY_PRODUCTS" in plan.remaining["unsafe:SANDBOX_AI_GATEWAY_PRODUCTS"]
+    assert "SANDBOX_API_URL" not in {row.key for row in plan.rows}
+    assert "SANDBOX_API_URL" in plan.remaining["unsafe:SANDBOX_API_URL"]
 
 
 def test_a_legacy_key_still_exported_after_disabling_asks_to_reactivate_flox(sandbox: Sandbox) -> None:

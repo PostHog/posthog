@@ -19,6 +19,7 @@ HEADER = "# Local Tasks sandboxes on Modal (written by hogli tasks:setup)"
 PROVIDER = "MODAL_DOCKER"
 GATEWAY_URL = "https://ai-gateway.us.posthog.com"
 GATEWAY_PRODUCT = "posthog_code"
+ALL_PRODUCTS = "*"
 TOKEN_KEY = "SANDBOX_AI_GATEWAY_DEV_TOKEN"
 TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
 TOKEN_REFRESH_WINDOW = timedelta(days=1)
@@ -60,6 +61,10 @@ def disable_reason(key: str, value: str) -> str | None:
     if any(host in value for host in LOCAL_HOSTS):
         return "points at a local gateway"
     return None
+
+
+def product_entries(value: str | None) -> list[str]:
+    return [entry.strip() for entry in (value or "").split(",") if entry.strip()]
 
 
 def token_refresh_reason(current: str | None, refresh_token: bool) -> str | None:
