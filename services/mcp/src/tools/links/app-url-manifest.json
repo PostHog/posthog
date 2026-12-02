@@ -589,6 +589,11 @@
         "params": [],
         "scope": "project"
     },
+    "dashboardsV2": {
+        "template": "/dashboards-v2",
+        "params": [],
+        "scope": "project"
+    },
     "dataCatalog": {
         "template": "/data-catalog",
         "params": [],
