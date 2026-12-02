@@ -360,6 +360,16 @@ describe('ToolExecutor guidance notices', () => {
             nodeEnv: 'production',
             request: () => ({ setup_state: 'not_started' }),
         },
+        {
+            status: 'not_started',
+            mode: 'exec',
+            flag: true,
+            nodeEnv: 'production',
+            request: () => ({ setup_state: 'not_started' }),
+            callerKind: 'an eval harness run',
+            caller: evalHarnessRun,
+            eligible: false,
+        },
         ...(
             [
                 ['impersonated', { isImpersonated: true }, false],
@@ -390,7 +400,7 @@ describe('ToolExecutor guidance notices', () => {
         async ({ status, mode, flag, request, ...row }) => {
             const nodeEnv = 'nodeEnv' in row ? row.nodeEnv : 'test'
             const eligible = 'eligible' in row ? row.eligible : true
-            const expectNote = status === 'not_started' && flag && nodeEnv === 'test' && eligible
+            const expectNote = status === 'not_started' && flag && eligible
             const issueTools = ['query-error-tracking-issues-list', 'query-error-tracking-issue']
             const baseTools = [...issueTools, 'self-driving-status-get'].map((name) => makeTool(name, () => ({})))
             const state = makeToolExecutorState(baseTools, {
@@ -452,7 +462,7 @@ describe('ToolExecutor guidance notices', () => {
             expect(descriptions[0]).toContain(expectNote ? 'reports from agents on these issues' : 'Synthetic')
             expect(descriptions[1]).toContain(expectNote ? 'reports from agents on this issue' : 'Synthetic')
             expect(inboxStatusReads(state.context.api.request) > 0).toBe(
-                flag && nodeEnv === 'test' && eligible && status !== 'not_started with an unreadable delivery cap'
+                flag && eligible && status !== 'not_started with an unreadable delivery cap'
             )
         }
     )

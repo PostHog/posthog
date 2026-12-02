@@ -233,9 +233,9 @@ describe('MessageTemplate', () => {
     )
 
     it.each([
-        ['a sensitive template, whose links are never tagged', true, 'Not measured', false],
+        ['a sensitive template, whose links without a query get the tag', true, 'Link tracking is off', true],
         ['any other template', false, 'Link tracking is off', true],
-    ])('offers to turn on link tracking from the Impact tab only for %s', async (_, sensitive, label, offered) => {
+    ])('offers to turn on link tracking from the Impact tab for %s', async (_, sensitive, label, offered) => {
         useMocks({
             get: {
                 '/api/environments/:team_id/messaging_templates/:id/': { ...PASSWORD_RESET_WITH_DRAFT, sensitive },

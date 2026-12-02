@@ -94,7 +94,6 @@ from products.messaging.backend.facade.templates import (
 from products.messaging.backend.facade.transactional_email import (
     SENDER_ADDRESS_MAX_LENGTH,
     SENDER_ADDRESS_PATTERN,
-    TRANSACTIONAL_EMAIL_API_FLAG,
     AttachmentNotUploaded,
     AttachmentsRefused,
     CodeEmail,
@@ -128,6 +127,7 @@ from products.messaging.backend.presentation.views.code_send_fields import (
     AddressListField,
     AttachmentListField,
     CustomHeadersField,
+    EmailTagsField,
     EmailTrackingField,
     NullableOmittableBooleanField,
     attachment_size,
@@ -152,7 +152,6 @@ from products.workflows.backend.facade.api import (
     get_enforced_email_sending_daily_cap,
     max_email_sending_tier,
 )
-from products.workflows.backend.facade.transactional_emails import EMAIL_FROM_CODE_FLAG
 from products.workflows.backend.facade.workflows import get_workflow_ref
 
 if TYPE_CHECKING:
@@ -466,7 +465,9 @@ class MessageTemplateSerializer(serializers.Serializer):
         required=False,
         help_text="For emails that carry login codes, reset links or other secrets. PostHog keeps no copy of each sent "
         "email's body or filled-in subject, turns click tracking off by default, and records only the site address "
-        "when click tracking is on. Can change at any time.",
+        "when click tracking is on. With click tracking and the project's workflow link tagging on, a link to the "
+        "sender's domain without a query can also get the workflow run tag, so its clicks can count as sessions. "
+        "PostHog adds no run tag to a link with a query. Can change at any time.",
     )
     click_tracking_enabled = NullableOmittableBooleanField(
         required=False,
@@ -673,11 +674,7 @@ class SendTransactionalEmailSerializer(TransactionalEmailMessageSerializer):
             )
         if isinstance(data, Mapping) and data.get("scheduled_at") is not None:
             team = self.context.get("team")
-            if (
-                team is not None
-                and _flag_enabled(team, EMAIL_SCHEDULED_SENDS_FLAG)
-                and _flag_enabled(team, TRANSACTIONAL_EMAIL_API_FLAG)
-            ):
+            if team is not None and _flag_enabled(team, EMAIL_SCHEDULED_SENDS_FLAG):
                 route = f"/api/projects/{team.id}/messaging/send/email/"
                 fix = f"To schedule it, send it with `template_id` on `{route}`, or leave out"
             else:
@@ -866,7 +863,9 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
         "the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a "
         "non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass "
         "`tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or "
-        "`tracking: { clicks: false }` to keep links direct even if its matched template opted in. A link with "
+        "`tracking: { clicks: false }` to keep links direct even if its matched template opted in. Click tracking "
+        "on a sensitive email, with the project's workflow link tagging on, can also put the workflow run tag on its "
+        "links to the sender's domain without a query. A link with "
         "`data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open "
         "tracking. A project whose admin turned engagement capture off captures nothing, whatever the send "
         "says. The object form needs a JSON body.",
@@ -878,6 +877,15 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
         "`In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` "
         "headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the "
         "`List-Unsubscribe` of a marketing email, keeps PostHog's value.",
+    )
+    tags = EmailTagsField(
+        required=False,
+        allow_null=True,
+        help_text="Tags for the email your code rendered, as an object of name and value, such as "
+        '`{"plan": "pro"}`: up to 10, each a name of 1 to 64 and a value of 1 to 256 letters, numbers, `_` and `-`, '
+        "with the name starting with a letter or digit. Needs a JSON body. PostHog adds them as `$email_tags` to "
+        "the email's sent, delivered, opened, clicked and bounced events. Break down by one with "
+        "`properties.$email_tags.plan`.",
     )
     scheduled_at = ScheduledAtField(
         required=False,
@@ -894,7 +902,10 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
         help_text="Mark the email as sensitive when it carries login links, reset tokens, or codes. Sensitive emails "
         "leave the subject off engagement events, turn click tracking off by default (unless the matched sensitive "
         "template opted in or `tracking` enables clicks), record only the site address of a clicked link when click "
-        "tracking is on, and keep the content out of logs. Pass `tracking: { clicks: false }` to keep links direct "
+        "tracking is on, and keep the content out of logs. With click tracking and the project's workflow link "
+        "tagging on, a link to the sender's domain without a query can also get the workflow run tag, so its clicks "
+        "can count as sessions, and PostHog adds no run tag to a link with a query. Pass `tracking: { clicks: false }` to keep "
+        "links direct "
         "even on a sensitive template that opted in. Defaults to the matched template's setting, or true when no "
         "template matches. It can't be false when the matched template is sensitive.",
     )
@@ -1205,10 +1216,6 @@ def transactional_email_authorized_by(request: Any, required_scope: str) -> str:
     return legacy_scope_object_used(request, required_scope) or "transactional_email"
 
 
-def require_transactional_email_api(team: Any) -> None:
-    _require_flag(team, TRANSACTIONAL_EMAIL_API_FLAG)
-
-
 def require_email_batch_sends(team: Any) -> None:
     _require_flag(team, EMAIL_BATCH_FLAG)
 
@@ -1219,15 +1226,6 @@ def require_transactional_push_api(team: Any) -> None:
 
 def require_email_impact(team: Any) -> None:
     _require_flag(team, EMAIL_IMPACT_FLAG)
-
-
-def require_email_from_code(team: Any) -> None:
-    _require_flag(team, EMAIL_FROM_CODE_FLAG)
-
-
-def require_email_status_read(team: Any) -> None:
-    if not (_flag_enabled(team, TRANSACTIONAL_EMAIL_API_FLAG) or _flag_enabled(team, EMAIL_FROM_CODE_FLAG)):
-        raise NotFound()
 
 
 def _require_flag(team: Any, flag: str) -> None:
@@ -1411,9 +1409,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
             observe_transactional_email_stage("validation", time.monotonic() - self._validation_started_at)
         self._validation_started_at = None
 
-    def _require_transactional_email_flag(self) -> None:
-        require_transactional_email_api(self.team)
-
     def _queue_transactional_email(self, request: Any, template: MessageTemplateRow) -> Response:
         with transactional_email_stage("workflow_access"):
             if template.transactional_hog_flow_id:
@@ -1507,9 +1502,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
             return
         key = request.user.project_secret_api_key
         if key.created_by_id is None:
-            return
-        # A code send passed this flag before it went out, so only a send by template id checks it here.
-        if addressed_by != "template_key" and not _flag_enabled(self.team, EMAIL_FROM_CODE_FLAG):
             return
         transaction.on_commit(lambda: self._report_first_code_send(key, addressed_by))
 
@@ -1824,8 +1816,6 @@ class MessageTemplatesViewSet(
     @action(detail=True, methods=["POST"], pagination_class=None, required_scopes=[TRANSACTIONAL_EMAIL_SEND_SCOPE])
     def send(self, request: Any, *args: Any, **kwargs: Any) -> Response:
         self._end_request_validation()
-        with transactional_email_stage("feature_flag"):
-            self._require_transactional_email_flag()
         with transactional_email_stage("template_lookup"):
             template = self.get_object()
         return self._queue_transactional_email(request, template)
@@ -1865,8 +1855,6 @@ class MessageTemplatesViewSet(
             )
         if template.type == "push":
             require_transactional_push_api(self.team)
-        else:
-            self._require_transactional_email_flag()
         was_transactional = template.transactional_hog_flow_id is not None
         # Access to one workflow lets a member through the viewset's checks, but this can create a new one, also
         # when the linked workflow was deleted.
@@ -1952,7 +1940,6 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
         if "template_key" in request.validated_data:
             return self._send_code_email(request)
         with transactional_email_stage("feature_flag"):
-            self._require_transactional_email_flag()
             self._check_scheduled_at(request.validated_data.get("scheduled_at"))
         with transactional_email_stage("template_lookup"):
             template = self.get_object()
@@ -1960,7 +1947,6 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
 
     def _send_code_email(self, request: Any) -> Response:
         with transactional_email_stage("feature_flag"):
-            require_email_from_code(self.team)
             self._check_scheduled_at(request.validated_data.get("scheduled_at"))
             self._require_categories_flag(request.validated_data)
         data = request.validated_data
@@ -2043,6 +2029,7 @@ def code_email(data: Mapping[str, Any], category: EmailCategory | None = None) -
         attachments=tuple(EmailAttachment(**attachment) for attachment in data.get("attachments") or ()),
         category=category,
         headers=tuple((data.get("headers") or {}).items()),
+        tags=tuple((data.get("tags") or {}).items()),
     )
 
 

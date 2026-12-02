@@ -624,8 +624,7 @@ def view_ready_for_enrichment(saved_query: DataWarehouseSavedQuery) -> bool:
     """The content half of the dispatch decision: enrichable view whose descriptions could have changed.
 
     Not deleted/test/managed, has a query and columns, and its enrichment hash differs from the stored one.
-    The team half (AI consent) is `enrichment_gates_pass`. Split out so a backfill can check the
-    team gate once per team and this once per view.
+    The team half (AI consent) is `enrichment_gates_pass`.
     """
     if saved_query.deleted or saved_query.is_test or saved_query.managed_viewset_id:
         return False
@@ -640,8 +639,8 @@ def view_ready_for_enrichment(saved_query: DataWarehouseSavedQuery) -> bool:
 def enrichment_dispatch_pending(saved_query: DataWarehouseSavedQuery) -> bool:
     """Whether a saved view passes every query-free gate + hash pre-check and should enqueue enrichment.
 
-    Shared by the save-signal dispatch path and the backfill command. The activity re-checks every gate,
-    so this is a cheap best-effort filter, not the source of truth.
+    Used by the save-signal dispatch path. The activity re-checks every gate, so this is a cheap
+    best-effort filter, not the source of truth.
     """
     return view_ready_for_enrichment(saved_query) and enrichment_gates_pass(saved_query)
 
