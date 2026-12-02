@@ -108,7 +108,11 @@ fn safe_url() -> impl Strategy<Value = String> {
 }
 
 static QUOTED_USER_WITH_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#":[/\\]{2}[^\s"<>`,/\\?#@:]*'[^\s"<>`,/\\?#@]*:[^\s"<>`,/\\?#@]*@"#).unwrap()
+    let span = r#"[^\s"<>`]*"#;
+    Regex::new(&format!(
+        r":[/\\]{{2}}(?:{span}'{span}:|{span}:{span}'){span}@"
+    ))
+    .unwrap()
 });
 
 fn safe_text() -> impl Strategy<Value = String> {

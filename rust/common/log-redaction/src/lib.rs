@@ -160,9 +160,6 @@ static TOKEN_VALUE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the token value pattern is valid")
 });
 
-static PORT_THEN_QUOTE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[^:]*:[0-9]+'").expect("the port then quote pattern is valid"));
-
 static SCHEME_AND_SLASHES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}")
         .expect("the scheme and slashes pattern is valid")
@@ -541,18 +538,16 @@ fn strip_user_info(text: &str, place: Place) -> Cow<'_, str> {
 }
 
 fn keeps_quoted_user(user_info: &str) -> bool {
-    (user_info.contains('\'') && !user_info.contains(':')) || PORT_THEN_QUOTE.is_match(user_info)
+    user_info.contains('\'') && !user_info.contains(':')
 }
 
 fn clear_parsed_user_info(text: Cow<'_, str>, place: Place) -> Cow<'_, str> {
     let Ok(mut url) = Url::parse(&text) else {
         return text;
     };
-    let user_info = format!("{}:{}", url.username(), url.password().unwrap_or(""));
-    let quoted_user_alone = url.password().is_none()
+    let quoted_user = place == Place::InText
+        && url.password().is_none()
         && (url.username().contains('\'') || url.username().contains("%27"));
-    let quoted_user =
-        place == Place::InText && (quoted_user_alone || PORT_THEN_QUOTE.is_match(&user_info));
     if (url.username().is_empty() && url.password().is_none()) || quoted_user {
         return text;
     }
@@ -950,7 +945,8 @@ mod tests {
             ("lowercase_bearer_token_in_a_header", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz", "Authorization: [REDACTED]"),
             ("short_bearer_token_in_a_json_header", r#"headers {"authorization": "Bearer abcdefgh"} sent"#, r#"headers {"authorization": "[REDACTED]"} sent"#),
             ("json_newline_after_scheme_slashes_kept", r#"{"msg":"see https://\nuser:pw@example.com/a"}"#, r#"{"msg":"see https://\nuser:pw@example.com/a"}"#),
-            ("port_then_apostrophe_then_email_kept", "see http://a0a.example.com:0'someone@example.com done", "see http://a0a.example.com:0'someone@example.com done"),
+            ("port_then_apostrophe_then_email", "see http://a0a.example.com:0'someone@example.com done", "see http://example.com done"),
+            ("digits_then_apostrophe_in_a_password", "GET https://alice:123'fixture@example.com/a done", "GET https://example.com/a done"),
             ("short_bearer_token_in_an_authorization_parameter", "GET https://example.com/?authorization=Bearer%20OnlyLetters&page=2 failed", "GET https://example.com/?authorization=[REDACTED]&page=2 failed"),
             ("json_escaped_backslash_before_closing_quote", r#"{"url":"https://example.com/?token=ab\\","status":500}"#, r#"{"url":"https://example.com/?token=[REDACTED]\\","status":500}"#),
             ("credential_before_a_comma_joined_url", "hosts https://a.example.com/?token=fake,https://u:pw@b.example.com/?event=signup done", "hosts https://a.example.com/?token=[REDACTED],https://b.example.com/?event=signup done"),
