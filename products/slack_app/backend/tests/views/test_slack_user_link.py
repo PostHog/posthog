@@ -260,11 +260,14 @@ class TestCallbackView:
             patch("products.slack_app.backend.analytics.ph_background_capture") as mock_ph,
             patch("products.slack_app.backend.views.slack_user_link.request_onboarding") as mock_refresh_card,
         ):
+            calls = MagicMock()
+            calls.attach_mock(connect_slack_mcp, "connect_slack_mcp")
+            calls.attach_mock(work_focus, "start_work_focus")
             response = client.get(f"/complete/slack-link/?code=abc&state={state}")
 
         self._assert_settings_redirect_success(response)
         assert exchange.call_args.kwargs["search_scopes"] is search_scopes
-        assert work_focus.called is search_scopes
+        assert [call[0] for call in calls.mock_calls][-1] == "start_work_focus"
         assert connect_slack_mcp.called is (search_scopes and slack_mcp and project_access)
         assert mock_refresh_card.call_args.args[1] == SLACK_USER_ID
         mock_ph.return_value.alias.assert_called_once_with(
