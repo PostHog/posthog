@@ -1,3 +1,5 @@
+import './ValueList.css'
+
 import { useMemo, useState } from 'react'
 
 import { Combobox, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from '@posthog/quill'
@@ -54,15 +56,20 @@ export function ValueList({ load, selected, onChange }: ValueListProps): JSX.Ele
         >
             <ComboboxInput placeholder={load ? 'Search values' : 'Type a value'} showTrigger={false} autoFocus />
             <ComboboxEmpty>{emptyText(!!load, loading, failed)}</ComboboxEmpty>
-            <ComboboxList className="max-h-64">
+            <ComboboxList className="ValueList__list">
                 {(value: string) => {
                     const count = counts.get(value)
                     return (
                         // quill reserves the check mark's gutter only inside a popup, so an inline list adds it here.
-                        <ComboboxItem key={value} value={value} className="ps-7" data-attr="dashboard-v2-filter-value">
-                            <span className="min-w-0 flex-1 truncate">{value}</span>
+                        <ComboboxItem
+                            key={value}
+                            value={value}
+                            className="ValueList__item"
+                            data-attr="dashboard-v2-filter-value"
+                        >
+                            <span className="ValueList__value">{value}</span>
                             {count !== undefined && total > 0 && (
-                                <span className="text-xs tabular-nums text-muted-foreground">
+                                <span className="ValueList__count">
                                     {humanFriendlyNumber(count)} · {Math.round((count / total) * 100)}%
                                 </span>
                             )}

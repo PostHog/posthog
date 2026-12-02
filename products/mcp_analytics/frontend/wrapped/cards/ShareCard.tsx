@@ -1,6 +1,5 @@
 import { forwardRef } from 'react'
 
-import { colors } from '@posthog/brand/colors'
 import { IconBolt, IconCheckCircle, IconClock, IconTerminal, IconWrench } from '@posthog/icons'
 
 import { BrandMark } from 'lib/components/BrandMark/BrandMark'
@@ -21,13 +20,12 @@ import { WrappedCard } from '../WrappedCard'
 import { shareTheme } from '../wrappedTheme'
 import { SharePlug } from './SharePlug'
 
-// Each number gets its own brand colour, so the list reads like a poster rather than a table.
 const STAT_ICONS = {
-    calls: { Icon: IconTerminal, color: colors.tangerine.core },
-    tool: { Icon: IconWrench, color: colors.cobalt.core },
-    reliability: { Icon: IconCheckCircle, color: colors.green.darker },
-    rush_hour: { Icon: IconClock, color: colors.yellow.core },
-    speed: { Icon: IconBolt, color: colors.violet.core },
+    calls: IconTerminal,
+    tool: IconWrench,
+    reliability: IconCheckCircle,
+    rush_hour: IconClock,
+    speed: IconBolt,
 } as const
 
 function StatIcon({ tile }: { tile: ShareTile }): JSX.Element {
@@ -42,12 +40,9 @@ function StatIcon({ tile }: { tile: ShareTile }): JSX.Element {
             </span>
         )
     }
-    const { Icon, color } = STAT_ICONS[tile.kind]
+    const Icon = STAT_ICONS[tile.kind]
     return (
-        <span
-            className="flex size-6 shrink-0 items-center justify-center rounded-full text-white"
-            style={{ background: color }}
-        >
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-white text-black">
             <Icon className="size-3.5" />
         </span>
     )
@@ -64,11 +59,11 @@ function valueClassName(tile: ShareTile): string {
     }
     if (tile.kind === 'app' || tile.kind === 'model' || tile.kind === 'rush_hour') {
         return cn(
-            'line-clamp-2 [overflow-wrap:anywhere]',
+            'line-clamp-2 font-semibold [overflow-wrap:anywhere]',
             toolNameSize(tile.value, ['text-base', 'text-base', 'text-sm'])
         )
     }
-    return 'truncate text-base'
+    return 'truncate text-base font-semibold'
 }
 
 /** The poster at the end of the story, which the share actions turn into an image. */
@@ -80,19 +75,18 @@ export const ShareCard = forwardRef<HTMLDivElement, { cards: MCPWrappedCardsApi;
         const tiles = shareTiles(cards)
         return (
             <WrappedCard ref={ref} cardKey="share" kicker="MCP Wrapped · by PostHog" theme={theme} hideHoggie>
-                <h2 className="MCPWrapped__rise m-0 text-2xl font-bold leading-tight [overflow-wrap:anywhere]">
-                    {projectName}'s MCP {cards.intro.server_count > 1 ? 'servers' : 'server'} in{' '}
+                <h2 className="MCPWrapped__rise m-0 text-2xl font-semibold leading-tight [overflow-wrap:anywhere]">
+                    {projectName} MCP server in{' '}
                     {year}
                 </h2>
                 {/* The hedgehog takes the space the title and stats leave, so a long project or tool name shrinks
                     it rather than pushing the stats off the poster. */}
                 <div className="MCPWrapped__pop flex min-h-0 flex-1 flex-col items-center gap-1 text-center">
                     <div className="relative flex min-h-0 flex-1 items-end justify-center">
-                        <span className="absolute bottom-[10%] size-32 rounded-full bg-white/15 blur-2xl" />
                         <Hoggie className="MCPWrapped__hero-hoggie relative h-full max-h-40 w-auto" loading="eager" />
                     </div>
-                    <p className="m-0 text-3xl font-bold leading-tight">{ARCHETYPE_NAMES[archetype]}</p>
-                    <p className="m-0 text-sm opacity-75">{ARCHETYPE_TAGLINES[archetype]}</p>
+                    <p className="m-0 text-3xl font-semibold leading-tight">{ARCHETYPE_NAMES[archetype]}</p>
+                    <p className="m-0 text-sm">{ARCHETYPE_TAGLINES[archetype]}</p>
                 </div>
                 <dl className="MCPWrapped__rise m-0 grid grid-cols-2 gap-x-5">
                     {tiles.map((tile, index) => (
@@ -106,8 +100,8 @@ export const ShareCard = forwardRef<HTMLDivElement, { cards: MCPWrappedCardsApi;
                         >
                             <StatIcon tile={tile} />
                             <div className="min-w-0">
-                                <dt className="text-xs opacity-75">{tile.label}</dt>
-                                <dd className={cn('m-0 font-bold', valueClassName(tile))} title={tile.value}>
+                                <dt className="text-xs">{tile.label}</dt>
+                                <dd className={cn('m-0', valueClassName(tile))} title={tile.value}>
                                     {tile.kind === 'tool' ? wrappableToolName(tile.value) : tile.value}
                                 </dd>
                             </div>

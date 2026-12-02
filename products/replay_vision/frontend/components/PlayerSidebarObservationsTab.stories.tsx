@@ -44,7 +44,7 @@ const quota = {
 // The mock recording lasts 11 seconds, so key moments sit inside it to land on the seekbar.
 const monitorWithReasoning = ((): ReplayObservationApi => {
     const monitor = checkoutMonitor(5_000)
-    const output = monitor.scanner_result!.model_output as Record<string, unknown>
+    const output = monitor.scanner_result!.model_output
     return {
         ...monitor,
         scanner_result: {

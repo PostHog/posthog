@@ -18,6 +18,15 @@ class KnowledgeLibraryCreateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=255, help_text="Name for the new library.")
 
 
+class KnowledgeLibraryAddSourcesSerializer(serializers.Serializer):
+    source_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        min_length=1,
+        max_length=1000,
+        help_text="Sources to add to this library. Sources already in it, and every other source in it, stay.",
+    )
+
+
 class KnowledgeLibraryUpdateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=255, required=False, help_text="New name. Omit to keep the current name.")
     source_ids = serializers.ListField(

@@ -304,7 +304,13 @@ export type InboxQueryChange =
     | 'created_window'
 
 /** Surface a scout-management event fired from. Matches the desktop values. */
-export type ScoutSurface = 'fleet_list' | 'scout_detail' | 'empty_state' | 'replay_vision_scanner' | 'report_detail'
+export type ScoutSurface =
+    | 'fleet_list'
+    | 'scout_detail'
+    | 'empty_state'
+    | 'replay_vision_scanner'
+    | 'report_detail'
+    | 'slack_channel_scouts'
 
 /** Which control a scout delete came from, where one surface offers more than one. */
 export type ScoutDeleteEntryPoint = 'header' | 'settings'
@@ -343,6 +349,7 @@ export type ScoutActionType =
     | 'filter_owner'
     | 'search_scouts'
     | 'expand_run_group'
+    | 'load_older'
     | 'sort_roster'
     | 'choose_create_path'
     | 'switch_create_path'
@@ -352,6 +359,8 @@ export type ScoutActionType =
     | 'ask_ai'
     | 'save_note_from_ai'
     | 'stop_run'
+    | 'open_instructions_file'
+    | 'switch_instructions_version'
 
 /** What a scout chat CTA was asking for. Matches the desktop values. */
 export type ScoutChatType = 'author_scout' | 'fleet_overview' | 'recent_signals'
@@ -1128,8 +1137,11 @@ export function captureSignalSourceSteeringChanged(params: {
     })
 }
 
-export function captureSlackChannelScoutFormOpened(params: { channelCount: number }): void {
-    captureInboxEvent(INBOX_EVENTS.SLACK_CHANNEL_SCOUT_FORM_OPENED, { channel_count: params.channelCount })
+export function captureSlackChannelScoutFormOpened(params: { channelCount: number; sourceCount: number }): void {
+    captureInboxEvent(INBOX_EVENTS.SLACK_CHANNEL_SCOUT_FORM_OPENED, {
+        channel_count: params.channelCount,
+        source_count: params.sourceCount,
+    })
 }
 
 export function captureSlackChannelScoutCreateFailed(params: { channelCount: number; status: number | null }): void {

@@ -3,12 +3,19 @@ from typing import Optional, cast
 from products.warehouse_sources.sources.expo._config import ExpoSourceConfig
 from products.warehouse_sources.sources.expo.expo import (
     EXPO_GRAPHQL_URL,
+    OBSERVE_NOT_IN_PLAN_ERROR,
     PROJECT_NOT_FOUND_ERROR,
+    REPEATED_CURSOR_ERROR,
     ExpoResumeConfig,
     expo_source,
     validate_credentials as validate_expo_credentials,
 )
-from products.warehouse_sources.sources.expo.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.expo.settings import (
+    DEFAULT_INCREMENTAL_LOOKBACK_SECONDS,
+    ENDPOINTS,
+    INCREMENTAL_FIELDS,
+    SHOULD_SYNC_DEFAULT,
+)
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     DataWarehouseSourceCategory,
@@ -57,6 +64,9 @@ class ExpoSource(ResumableSource[ExpoSourceConfig, ExpoResumeConfig]):
             # Expo's GraphQL error when the project ID is wrong or the project was deleted.
             "Expo API error: Experience with id": unknown_project,
             PROJECT_NOT_FOUND_ERROR: unknown_project,
+            OBSERVE_NOT_IN_PLAN_ERROR: "This Expo account's plan does not include Expo Observe. Upgrade the plan, or turn off the Observe tables.",
+            # A retry resumes from the saved cursor and gets the same repeat, so it can never pass.
+            REPEATED_CURSOR_ERROR: "Expo returned the same page of results twice, so the sync stopped to avoid reading the same rows again. Reset the table to start the sync from the beginning.",
         }
 
     def get_retryable_errors(self) -> set[str]:
@@ -76,7 +86,7 @@ class ExpoSource(ResumableSource[ExpoSourceConfig, ExpoResumeConfig]):
             name=ExternalDataSourceType.EXPO,
             category=DataWarehouseSourceCategory.ENGINEERING___MONITORING,
             label="Expo (EAS)",
-            caption="""Enter an Expo access token and a project ID to sync your EAS builds and store submissions into the PostHog Data warehouse, including build duration, queue time, and failure reasons.
+            caption="""Enter an Expo access token and a project ID to sync your EAS builds, store submissions, updates, and workflow runs into the PostHog Data warehouse, including build duration, queue time, and failure reasons. Projects that use Expo Observe can also sync error reports and update download statistics.
 
 Create a personal access token at [expo.dev under Access tokens](https://expo.dev/settings/access-tokens), or use a robot user's token for an account-owned integration.
 
@@ -124,7 +134,15 @@ Find the project ID by running `eas project:info`, or in the project's page on e
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(
+            ENDPOINTS,
+            INCREMENTAL_FIELDS,
+            names,
+            # Late errors rely on the lookback and on merge dedupe, which append does not have.
+            merge_only=("observe_errors",),
+            should_sync_default=SHOULD_SYNC_DEFAULT,
+            default_incremental_lookback_seconds=DEFAULT_INCREMENTAL_LOOKBACK_SECONDS,
+        )
 
     def validate_credentials(
         self,
@@ -153,4 +171,8 @@ Find the project ID by running `eas project:info`, or in the project's page on e
             endpoint=inputs.schema_name,
             logger=inputs.logger,
             resumable_source_manager=resumable_source_manager,
+            should_use_incremental_field=inputs.should_use_incremental_field,
+            db_incremental_field_last_value=inputs.db_incremental_field_last_value
+            if inputs.should_use_incremental_field
+            else None,
         )

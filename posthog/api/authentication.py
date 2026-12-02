@@ -149,6 +149,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger("posthog.auth")
 mfa_logger = structlog.get_logger("posthog.auth.mfa")
+oidc_logger = structlog.get_logger("posthog.auth.oidc")
 
 
 class WebauthnCredentialPrecheck(TypedDict):
@@ -225,6 +226,18 @@ def axes_locked_out(*args, **kwargs):
     )
 
 
+def _log_sso_login_start_failure(request: HttpRequest, backend: str, error: Exception) -> None:
+    if backend == "oidc":
+        oidc_logger.warning(
+            "oidc_sign_in_start_failed",
+            failure_type=type(error).__name__,
+            identity_provider_config_id=request.session.get("oidc_config_id"),
+            organization_id=request.session.get("oidc_organization_id"),
+        )
+    else:
+        logger.warning("SSO login failed, redirecting to login page", exc_info=error)
+
+
 def sso_login(request: HttpRequest, backend: str) -> HttpResponse:
     sso_login_throttle = SSOLoginThrottle()
     if not sso_login_throttle.allow_request(cast(Request, request), view=cast(APIView, None)):
@@ -284,7 +297,7 @@ def sso_login(request: HttpRequest, backend: str) -> HttpResponse:
     except (AuthFailed, AuthMissingParameter, AuthConnectionError) as e:
         # AuthConnectionError covers an unreachable IdP or a TLS cert that fails during OIDC discovery -
         # it's a sibling of AuthFailed (not a subclass), so it would otherwise surface as an unhandled 500.
-        logger.warning("SSO login failed, redirecting to login page", exc_info=e)
+        _log_sso_login_start_failure(request, backend, e)
         return redirect(sso_failure_redirect_url(request, "improperly_configured_sso", is_reauth=is_reauth))
 
 
@@ -675,7 +688,7 @@ class LoginSerializer(serializers.Serializer):
                 user.id, timezone.now(), short_user_agent, ip_address, backend_name
             )
 
-        report_user_logged_in(user, social_provider="")
+        report_user_logged_in(user, request=request, social_provider="")
         return user
 
 
@@ -889,7 +902,7 @@ class DevLoginSerializer(serializers.Serializer):
         login(request, user, backend="django.contrib.auth.backends.ModelBackend")
         request.session["reauth"] = "false"
         request.session.save()
-        report_user_logged_in(user, social_provider="")
+        report_user_logged_in(user, request=request, social_provider="")
         return user
 
     def _create_fresh_account(self) -> Any:
@@ -910,7 +923,7 @@ class DevLoginSerializer(serializers.Serializer):
         login(request, user, backend="django.contrib.auth.backends.ModelBackend")
         request.session["reauth"] = "false"
         request.session.save()
-        report_user_logged_in(user, social_provider="")
+        report_user_logged_in(user, request=request, social_provider="")
         return user
 
 
@@ -1016,7 +1029,7 @@ class TwoFactorViewSet(NonCreatingViewSetMixin, viewsets.GenericViewSet):
         login(request, user, backend="django.contrib.auth.backends.ModelBackend")
         otp_login(request, device)
         set_two_factor_verified_in_session(request)
-        report_user_logged_in(user, social_provider="")
+        report_user_logged_in(user, request=request, social_provider="")
         device.throttle_reset()
 
         # Clean up pre-2FA session keys to prevent reuse
@@ -1087,7 +1100,7 @@ class TwoFactorViewSet(NonCreatingViewSetMixin, viewsets.GenericViewSet):
             # Complete 2FA verification
             login(request, user, backend="django.contrib.auth.backends.ModelBackend")
             set_two_factor_verified_in_session(request)
-            report_user_logged_in(user, social_provider="")
+            report_user_logged_in(user, request=request, social_provider="")
 
             # Clean up pre-2FA session keys to prevent reuse
             request.session.pop("user_authenticated_but_no_2fa", None)
@@ -1454,7 +1467,7 @@ class CodeBasedVerificationViewSet(NonCreatingViewSetMixin, viewsets.GenericView
             _complete_idp_login(request, user, sso)
         else:
             login(request, user, backend="django.contrib.auth.backends.ModelBackend")
-            report_user_logged_in(user, social_provider="")
+            report_user_logged_in(user, request=request, social_provider="")
         set_two_factor_verified_in_session(request)
         mfa_logger.info("Code-based verification successful", user_id=user.pk)
         LOGIN_CODE_VERIFICATION_COUNTER.labels(result="success").inc()
@@ -1607,7 +1620,7 @@ class PasswordResetCompleteSerializer(serializers.Serializer):
         # action, so revoke every existing login session for this user.
         revoke_other_sessions(user, keep_session_key=None)
 
-        report_user_password_reset(user)
+        report_user_password_reset(user, request=self.context["request"])
         return {"email": user.email}
 
 
@@ -2010,7 +2023,7 @@ def social_grant_staff_to_google_workspace_members(
 
 
 def _notify_social_login(request: HttpRequest, user: User, backend_name: str) -> None:
-    report_user_logged_in(user, social_provider=backend_name)
+    report_user_logged_in(user, request=request, social_provider=backend_name)
     if not has_valid_known_device_cookie(request, user):
         login_from_new_device_notification.delay(
             user.id, timezone.now(), get_short_user_agent(request), get_ip_address(request), backend_name
@@ -2018,11 +2031,18 @@ def _notify_social_login(request: HttpRequest, user: User, backend_name: str) ->
 
 
 def social_login_notification(
-    strategy: DjangoStrategy, backend, user: User | None = None, is_new: bool = False, **kwargs
-):
+    strategy: DjangoStrategy, backend: BaseAuth, user: User | None = None, is_new: bool = False, **kwargs: Any
+) -> None:
     """Final pipeline step to notify on OAuth/SAML login"""
     if not user:
         return
+
+    if backend.name == "oidc":
+        setattr(
+            strategy.request,
+            signal_handlers.OIDC_LOGIN_CONFIG_ATTR,
+            cast("MultitenantOIDCAuth", backend).identity_provider_config,
+        )
 
     if strategy.session_get("reauth") == "true":
         return
