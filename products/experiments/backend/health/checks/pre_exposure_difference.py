@@ -159,6 +159,13 @@ def _readout(ctx: HealthContext) -> _Readout | CheckSkip:
     pre_exposure = metric.pre_exposure
     if pre_exposure is None:
         return not_applicable(NEEDS_CUPED)
+    comparisons = _comparisons(pre_exposure)
+    if isinstance(comparisons, CheckSkip):
+        return comparisons
+    return _Readout(metric=metric, pre_exposure=pre_exposure, comparisons=comparisons)
+
+
+def _comparisons(pre_exposure: PreExposure) -> tuple[_Comparison, ...] | CheckSkip:
     baseline = pre_exposure.baseline
     if baseline.number_of_samples < MINIMUM_SAMPLES_PER_VARIANT:
         return not_applicable(NEEDS_EXPOSURES)
@@ -170,33 +177,39 @@ def _readout(ctx: HealthContext) -> _Readout | CheckSkip:
     # That says nothing about balance, so the check doesn't pass it.
     if not comparisons:
         return not_applicable(NO_ACTIVITY_BEFORE_EXPOSURE)
-    return _Readout(metric=metric, pre_exposure=pre_exposure, comparisons=comparisons)
+    return comparisons
 
 
 def _compare(control: PreExposureVariant, variant: PreExposureVariant) -> _Comparison | None:
-    control_mean, control_variance = _moments(control)
-    variant_mean, variant_variance = _moments(variant)
+    control_moments, variant_moments = _moments(control), _moments(variant)
     standard_error = math.sqrt(
-        control_variance / control.number_of_samples + variant_variance / variant.number_of_samples
+        control_moments.variance / control.number_of_samples + variant_moments.variance / variant.number_of_samples
     )
     if standard_error == 0:
         return None
-    z = (variant_mean - control_mean) / standard_error
+    z = (variant_moments.mean - control_moments.mean) / standard_error
     return _Comparison(
         variant=variant,
-        control_mean=control_mean,
-        variant_mean=variant_mean,
+        control_mean=control_moments.mean,
+        variant_mean=variant_moments.mean,
         p_value=float(2 * norm.sf(abs(z))),
     )
 
 
-def _moments(group: PreExposureVariant) -> tuple[float, float]:
-    """The sample mean and the unbiased variance of the group's pre-exposure values, from their sum and sum of squares."""
+@frozen
+class _Moments:
+    mean: float
+    # Unbiased: divided by n - 1.
+    variance: float
+
+
+def _moments(group: PreExposureVariant) -> _Moments:
+    """The group's pre-exposure moments, from the sum and the sum of squares that the stored result carries."""
     n = group.number_of_samples
     mean = group.sum / n
     # Floating-point sums can make the variance of a constant slightly negative.
     variance = max(group.sum_squares / n - mean * mean, 0.0) * n / (n - 1)
-    return mean, variance
+    return _Moments(mean=mean, variance=variance)
 
 
 def _gap(comparison: _Comparison, control: str, metric_name: str) -> str:
