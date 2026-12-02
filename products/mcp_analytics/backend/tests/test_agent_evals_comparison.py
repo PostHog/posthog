@@ -1,5 +1,6 @@
 import json
 import tempfile
+from collections.abc import Mapping, Sequence
 from io import StringIO
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from products.mcp_analytics.backend.agent_evals.comparison import (
 )
 from products.mcp_analytics.backend.agent_evals.grading import GradedReport, TrialGrade, Verdict
 
-type TrialPassesByScenario = dict[str, tuple[bool | None, ...]]
+type TrialPassesByScenario = Mapping[str, Sequence[bool | None]]
 
 
 def _report(
