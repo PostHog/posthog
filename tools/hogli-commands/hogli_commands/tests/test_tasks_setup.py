@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import json
 import fcntl
 import contextlib
@@ -90,8 +91,9 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
     monkeypatch.setattr(setup, "_terminal", lambda: box.terminal)
     monkeypatch.setattr(_shared, "_today", lambda: "20261127")
     monkeypatch.setattr(setup, "_new_jwt_key", lambda: _NEW_JWT)
-    for key in (*_shared.LEGACY_KEYS, "SANDBOX_PROVIDER", "SANDBOX_API_URL"):
-        monkeypatch.delenv(key, raising=False)
+    for key in list(os.environ):
+        if key.startswith(("SANDBOX_", "MODAL_")):
+            monkeypatch.delenv(key, raising=False)
     return box
 
 
