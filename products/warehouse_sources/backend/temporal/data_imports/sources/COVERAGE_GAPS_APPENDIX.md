@@ -9824,10 +9824,10 @@ Diffed against: <https://docs.metronome.com/openapi.json>
 - [x] `Rate schedules (POST /v1/contract-pricing/rate-cards/getRateSchedule; POST /v1/contracts/getContractRateSchedule)` — resolve rate card IDs into prices and customer overrides to explain billed amounts (high)
 - [x] `List balances (POST /v1/contracts/customerBalances/list)` — measure remaining commitments and credits, including balances and transaction ledgers across contracts (high)
 - [x] `List invoice breakdowns (GET /v1/customers/{customer_id}/invoices/breakdowns)` — reconcile daily or hourly billed costs with usage, beyond invoice totals and unpriced usage aggregates (high)
-- [ ] `List historical balances (POST /v1/contracts/historicalBalances/list)` — analyze retired commitments, credit consumption, and historical ledger transactions (medium)
-- [ ] `Get subscription quantity history (POST /v1/contracts/getSubscriptionQuantityHistory)` — measure changes in recurring quantities and prices for seat-based revenue analysis (medium)
-- [ ] `Get subscription seats history (POST /v1/contracts/getSubscriptionSeatsHistory)` — track seat assignments and quantities over time for each subscription (medium)
-- [ ] `Get contract edit history (POST /v2/contracts/getEditHistory)` — explain changes to contract terms, discounts, and subscription quantities (medium)
+- [x] `List historical balances (POST /v1/contracts/historicalBalances/list)` — analyze retired commitments, credit consumption, and historical ledger transactions (medium)
+- [x] `Get subscription quantity history (POST /v1/contracts/getSubscriptionQuantityHistory)` — measure changes in recurring quantities and prices for seat-based revenue analysis (medium)
+- [x] `Get subscription seats history (POST /v1/contracts/getSubscriptionSeatsHistory)` — track seat assignments and quantities over time for each subscription (medium)
+- [x] `Get contract edit history (POST /v2/contracts/getEditHistory)` — explain changes to contract terms, discounts, and subscription quantities (medium)
 - [ ] `Get billable metrics for a customer (GET /v1/customers/{customer_id}/billable-metrics)` — connect each customer to available metrics and the metrics on the current plan (medium)
 
 Note: The official OpenAPI paths were compared with every configured GET and POST read operation. Contracts already contain commits and credits, so separate lists of those objects are excluded. Balance queries can add ledgers and balances that the current contract request does not request. Customer, contract, and subscription children need parent requests; event search requires known transaction IDs and cannot enumerate events.
