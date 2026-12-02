@@ -208,6 +208,18 @@ describe('messageTemplateTestSendLogic', () => {
         expect(logic.values.sendDisabledReason).toContain('valid email')
     })
 
+    it('does not preview output that expands past the size cap', async () => {
+        templateLogic.actions.setTemplateValue('content.email.subject', 'Hi')
+        templateLogic.actions.setTemplateValue(
+            'content.email.html',
+            `{% for i in (1..20000) %}${'<b>x</b>'.repeat(128)}{% endfor %}`
+        )
+        logic.actions.setModalOpen(true)
+        await expectLogic(logic).toDispatchActions(['setPreviewInputs'])
+
+        expect(logic.values.previewEmail).toMatchObject({ html: '', error: expect.stringContaining('too large') })
+    })
+
     it.each(['', '   '])('treats cleared variables %j as no overrides', (variables) => {
         logic.actions.setVariables(variables)
         logic.actions.setRecipientEmail('tester@example.com')

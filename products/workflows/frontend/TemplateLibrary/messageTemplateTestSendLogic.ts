@@ -45,6 +45,8 @@ import { MessageTemplate } from './types'
 // Fixed id for the single email action in the synthetic test flow - referenced by the edges
 // below and passed as `current_action_id` so the CDP worker executes just this one node.
 const TEST_EMAIL_ACTION_ID = 'send_test_email'
+const PREVIEW_OUTPUT_LIMIT_CHARS = 1_000_000
+const PREVIEW_TOO_LARGE_ERROR = 'This template is too large to preview. Use a test send to check it.'
 
 export interface PreviewInputs {
     recipientEmail: string
@@ -508,18 +510,25 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
                 try {
                     const render = (value: string | undefined, plainText: boolean): string =>
                         LiquidRenderer.renderKeepingUnresolved(value ?? '', globals, undefined, plainText)
-                    return {
+                    const rendered = {
                         subject: render(template.content.email?.subject, true),
                         html: render(template.content.email?.html, false),
                         text: render(template.content.email?.text, true),
                     }
+                    if (
+                        rendered.subject.length + rendered.html.length + rendered.text.length >
+                        PREVIEW_OUTPUT_LIMIT_CHARS
+                    ) {
+                        return { subject: '', html: '', text: '', error: PREVIEW_TOO_LARGE_ERROR }
+                    }
+                    return rendered
                 } catch (error) {
                     return {
                         subject: '',
                         html: '',
                         text: '',
                         error: /limit/i.test(error instanceof Error ? error.message : '')
-                            ? 'This template is too large to preview. Use a test send to check it.'
+                            ? PREVIEW_TOO_LARGE_ERROR
                             : 'Could not preview this template. Check its Liquid expressions.',
                     }
                 }
