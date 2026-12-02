@@ -30,6 +30,8 @@ sender_unusable_notice_failures_total = Counter(
     labelnames=["step"],
 )
 
+_FUNCTION_STEP_TYPES = ("function", "function_email", "function_sms")
+
 _HAS_EMAIL_STEP = Q(actions__contains=[{"type": "function_email"}]) | Q(
     actions__contains=[{"config": {"template_id": "template-email"}}]
 )
@@ -214,8 +216,11 @@ def _unusable_steps(
 def _is_email_step(action: Any) -> bool:
     if not isinstance(action, Mapping):
         return False
-    return (
-        action.get("type") == "function_email" or _mapping(action.get("config")).get("template_id") == "template-email"
+    # The worker runs a step's template only for the function step types, so another step type keeps a leftover
+    # template_id without sending.
+    return action.get("type") == "function_email" or (
+        action.get("type") in _FUNCTION_STEP_TYPES
+        and _mapping(action.get("config")).get("template_id") == "template-email"
     )
 
 

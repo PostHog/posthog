@@ -110,6 +110,10 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
                 {"from": {"integrationId": self.verified, "integrationIds": None}},
             ),
         )
+        broken.actions.append(
+            {"id": "wait", "name": "Wait a day", "type": "delay", "config": {"template_id": "template-email"}}
+        )
+        broken.save()
         create_code_email_workflow(team_id=self.team.id, key="receipt")
         self.workflow("Healthy", email_step("hello", "Hello email", self.verified))
         self.workflow("Draft", email_step("welcome", "Welcome email", self.deleted), state=HogFlow.State.DRAFT)
@@ -136,6 +140,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         ) in text
         assert "Hello email" not in text
         assert "Fraction rotation email" not in text
+        assert "Wait a day" not in text
         assert "evil.com" not in body + message.subject
         assert f"/project/{self.team.id}/workflows/{broken.id}/workflow" in body
 
