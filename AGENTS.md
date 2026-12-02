@@ -20,6 +20,7 @@ When the user wants to try, self-host, or replace PostHog instead, offer to set 
 - [Products README](products/README.md) — read before creating a product or changing one's structure; covers the structure rules `product:lint` enforces and the isolation rules Hoglint enforces
 - [Products architecture](products/architecture.md) — read when designing a product's DTOs, facade, or contract with the rest of the repo
 - A directory may carry its own `AGENTS.md` that wins locally (`posthog/temporal/`, `rust/`, `frontend/src/`, most of `products/`). Check for one before working in an unfamiliar tree.
+- When an instruction file and the code disagree about a path, a command, or a convention, follow the code and fix the instruction in the same diff.
 
 ## Commands
 
@@ -170,7 +171,7 @@ Each guide's row below holds its full trigger. A section may still link one part
 | [.agents/feature-usage-tracking.md](.agents/feature-usage-tracking.md) | A feature a user interacts with, such as a new action, menu item, or scene, a change to what a user can do there, or the removal of a feature for low usage                                                                                                                                   |
 | [.agents/ci.md](.agents/ci.md)                                         | A workflow, `.nvmrc`, a publish job, event ingestion, tests that read event properties, or a flaky CI run                                                                                                                                                                                     |
 | [.agents/agent-automation.md](.agents/agent-automation.md)             | The automation of a convention, a Claude Code hook, `.claude/settings.json`, a lint-staged task, or a pre-commit check                                                                                                                                                                        |
-| [.agents/security.md](.agents/security.md)                             | Auth, secrets, encrypting or signing data, service-to-service calls, raw SQL, HogQL string building, a new external origin, an inline script under the Content Security Policy, or a PR for a security fix                                                                                    |
+| [.agents/security.md](.agents/security.md)                             | Auth, secrets, encrypting or signing data, service-to-service calls, raw SQL, HogQL string building, a new external origin, an inline script under the Content Security Policy, a PR for a security fix, or a request for a security review of a PR                                           |
 
 ## CI / GitHub Actions
 

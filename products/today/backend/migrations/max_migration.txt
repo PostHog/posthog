@@ -1,1 +1,1 @@
-0009_todayseasonalprogress
+0010_drop_seasonalcampaign_tables

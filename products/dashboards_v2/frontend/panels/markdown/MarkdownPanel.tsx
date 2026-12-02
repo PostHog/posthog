@@ -128,10 +128,7 @@ export function MarkdownPanel({ panel, setConfig }: PanelComponentProps<Markdown
             {editable && <FormatMenu editor={editor} linkHost={linkHost} />}
             <EditorContent
                 editor={editor}
-                className={clsx(
-                    'TileGrid__text dash-MarkdownPanel text-sm',
-                    editable && 'dash-MarkdownPanel--editable'
-                )}
+                className={clsx('TileGrid__text dash-MarkdownPanel', editable && 'dash-MarkdownPanel--editable')}
             />
         </>
     )
@@ -371,7 +368,7 @@ function LinkButton({
             >
                 <IconLink />
             </PopoverTrigger>
-            <PopoverContent container={container} className="w-72 p-2">
+            <PopoverContent container={container} className="dash-MarkdownPanel__linkPopover">
                 <form
                     onSubmit={(event) => {
                         event.preventDefault()
