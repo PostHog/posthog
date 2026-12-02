@@ -29,6 +29,9 @@ from products.workflows.backend.presentation.views.workflow_step_auth import Wor
 SLACK_DM_TEAM_MEMBER_TEMPLATE_ID = "template-posthog-slack-dm-team-member"
 
 
+logger = structlog.get_logger(__name__)
+
+
 class WorkflowSlackTeamMemberMessageJWTAuthentication(WorkflowStepJWTAuthentication):
     purpose = WORKFLOW_SLACK_DM_TEAM_MEMBER_PURPOSE
 
@@ -106,54 +109,53 @@ class WorkflowSlackTeamMemberMessageViewSet(viewsets.GenericViewSet):
     def create(self, request: Request, **kwargs: Any) -> Response:
         # The team comes from the verified token, not the URL or body.
         team_id = cast(int, cast(InternalAPIUser, request.user).current_team_id)
-        team = Team.objects.filter(id=team_id).first()
-        try:
-            available = team is not None and cdp_facade.is_hog_function_template_available(
-                SLACK_DM_TEAM_MEMBER_TEMPLATE_ID, team, raise_when_unknown=True
-            )
-        except cdp_facade.HogFunctionTemplateAvailabilityUnknown:
-            count_team_member_slack_dm_failure("flag_unavailable")
-            return _respond(
-                "PostHog could not check whether messaging a team member on Slack is on. Trying again.",
-                status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
-        if not available:
-            return _respond(
-                "Messaging a team member on Slack is switched off for this project.", status.HTTP_403_FORBIDDEN
-            )
-
         serializer = WorkflowSlackTeamMemberMessageRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        with structlog.contextvars.bound_contextvars(
+            hog_flow_id=str(request.auth), step_dispatch_key=data["idempotency_key"]
+        ):
+            return _send(team_id, data)
 
-        try:
-            with structlog.contextvars.bound_contextvars(
-                hog_flow_id=str(request.auth), step_dispatch_key=data["idempotency_key"]
-            ):
-                result = send_team_member_slack_dm(
-                    team_id=team_id,
-                    integration_id=data["integration_id"],
-                    message=TeamMemberSlackDm(
-                        recipient=data["recipient"],
-                        text=data["text"],
-                    ),
-                    idempotency_key=data["idempotency_key"],
-                )
-        except TeamMemberSlackDmIntegrationNotFound:
-            return _respond(
-                "The Slack workspace connection no longer exists. Select a connected Slack workspace.",
-                status.HTTP_404_NOT_FOUND,
-            )
-        except TeamMemberSlackDmInFlight:
-            return _respond("This Slack message is already being sent. Trying again.", status.HTTP_409_CONFLICT)
-        except TeamMemberSlackDmLookupUnavailable:
-            return _respond(
-                "Slack could not look up the team member right now. Trying again.", status.HTTP_503_SERVICE_UNAVAILABLE
-            )
-        except TeamMemberSlackDmUndeliverable as exc:
-            return _respond(str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY)
 
-        return Response(WorkflowSlackTeamMemberMessageResponseSerializer(result).data)
+def _send(team_id: int, data: dict[str, Any]) -> Response:
+    team = Team.objects.filter(id=team_id).first()
+    try:
+        available = team is not None and cdp_facade.is_hog_function_template_available(
+            SLACK_DM_TEAM_MEMBER_TEMPLATE_ID, team, raise_when_unknown=True
+        )
+    except cdp_facade.HogFunctionTemplateAvailabilityUnknown:
+        count_team_member_slack_dm_failure("flag_unavailable")
+        logger.warning("slack_dm_team_member_flag_unavailable", team_id=team_id)
+        return _respond(
+            "PostHog could not check whether messaging a team member on Slack is on. Trying again.",
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    if not available:
+        return _respond("Messaging a team member on Slack is switched off for this project.", status.HTTP_403_FORBIDDEN)
+
+    try:
+        result = send_team_member_slack_dm(
+            team_id=team_id,
+            integration_id=data["integration_id"],
+            message=TeamMemberSlackDm(recipient=data["recipient"], text=data["text"]),
+            idempotency_key=data["idempotency_key"],
+        )
+    except TeamMemberSlackDmIntegrationNotFound:
+        return _respond(
+            "The Slack workspace connection no longer exists. Select a connected Slack workspace.",
+            status.HTTP_404_NOT_FOUND,
+        )
+    except TeamMemberSlackDmInFlight:
+        return _respond("This Slack message is already being sent. Trying again.", status.HTTP_409_CONFLICT)
+    except TeamMemberSlackDmLookupUnavailable:
+        return _respond(
+            "Slack could not look up the team member right now. Trying again.", status.HTTP_503_SERVICE_UNAVAILABLE
+        )
+    except TeamMemberSlackDmUndeliverable as exc:
+        return _respond(str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY)
+
+    return Response(WorkflowSlackTeamMemberMessageResponseSerializer(result).data)
 
 
 def _respond(detail: str, http_status: int) -> Response:

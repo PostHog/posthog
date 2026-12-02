@@ -60,7 +60,9 @@ def _slack_error(
     return SlackApiError(code or f"HTTP {status_code}", response)
 
 
-@override_settings(WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRETS=[SECRET])
+@override_settings(
+    WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRETS=[SECRET], EMAIL_ENABLED=True, EMAIL_HOST="smtp.example.com"
+)
 class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -102,13 +104,6 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         )
         flag_patch.start()
         self.addCleanup(flag_patch.stop)
-        self.email_available = True
-        email_patch = patch(
-            "products.workflows.backend.services.slack_team_member_dm.is_email_available",
-            side_effect=lambda: self.email_available,
-        )
-        email_patch.start()
-        self.addCleanup(email_patch.stop)
 
     def _lookup_by_email(self, email: str) -> dict:
         if email not in self.slack_directory:
@@ -211,20 +206,27 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(self._sent_to(), [])
 
-    def test_flag_that_cannot_be_read_asks_for_a_retry_that_sends_once(self) -> None:
-        flags_on = self.flags_on
-
-        def flag_service_down(key: str, distinct_id: str, **_: object) -> bool:
-            raise TimeoutError("flags timed out")
-
+    @parameterized.expand(
+        [
+            ("sdk_raises", TimeoutError("flags timed out")),
+            ("sdk_answers_none_after_its_own_timeout", None),
+        ]
+    )
+    def test_flag_that_cannot_be_read_asks_for_a_retry_that_sends_once(
+        self, _name: str, sdk_result: Exception | None
+    ) -> None:
         before = _failures("flag_unavailable")
-        with patch("posthoganalytics.feature_enabled", side_effect=flag_service_down):
-            failed = self._post()
-        self.flags_on = flags_on
-        retried = self._post()
+        with (
+            patch("posthoganalytics.feature_enabled", side_effect=[sdk_result]),
+            capture_logs(processors=[structlog.contextvars.merge_contextvars]) as logs,
+        ):
+            failed = self._post(idempotency_key="run-3:dm:0")
+        retried = self._post(idempotency_key="run-3:dm:0")
 
         self.assertEqual(failed.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
         self.assertEqual(_failures("flag_unavailable") - before, 1)
+        failure = next(log for log in logs if log["event"] == "slack_dm_team_member_flag_unavailable")
+        self.assertEqual(failure["step_dispatch_key"], "run-3:dm:0")
         self.assertEqual(retried.status_code, status.HTTP_200_OK)
         self.assertEqual(self._sent_to(), ["U-by-email"])
 
@@ -234,11 +236,11 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
     def test_instance_without_email_never_resolves_the_member_by_email(
         self, _name: str, linked: str | None, expected_sends: list[str]
     ) -> None:
-        self.email_available = False
         if linked:
             self._link_slack(linked)
 
-        self._post()
+        with self.settings(EMAIL_HOST=""):
+            self._post()
 
         self.assertEqual(self._sent_to(), expected_sends)
         self.slack_client.users_lookupByEmail.assert_not_called()
@@ -381,9 +383,10 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         [
             ("slack_internal_error", _slack_error("internal_error")),
             ("bare_http_503", _slack_error("", status_code=503)),
+            ("socket_timeout", TimeoutError("timed out")),
         ]
     )
-    def test_temporary_lookup_error_asks_for_a_retry_that_sends_once(self, _name: str, error: SlackApiError) -> None:
+    def test_temporary_lookup_error_asks_for_a_retry_that_sends_once(self, _name: str, error: Exception) -> None:
         self.slack_client.users_lookupByEmail.side_effect = [error, {"ok": True, "user": {"id": "U-by-email"}}]
         before = _failures("lookup_unavailable")
 

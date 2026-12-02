@@ -26,18 +26,16 @@ def gated_template_enabled(flag_key: str, team: "Team") -> bool:
 def gated_template_flag(flag_key: str, team: "Team") -> bool | None:
     """The flag's value for this team, or None when it could not be evaluated."""
     try:
-        return bool(
-            posthoganalytics.feature_enabled(
-                flag_key,
-                str(team.uuid),
-                groups={"organization": str(team.organization_id), "project": str(team.id)},
-                group_properties={
-                    "organization": {"id": str(team.organization_id)},
-                    # A team id repeats across PostHog instances (self-hosted, local dev), so a flag that
-                    # must reach one project matches on the uuid.
-                    "project": {"id": str(team.id), "uuid": str(team.uuid)},
-                },
-            )
+        value = posthoganalytics.feature_enabled(
+            flag_key,
+            str(team.uuid),
+            groups={"organization": str(team.organization_id), "project": str(team.id)},
+            group_properties={
+                "organization": {"id": str(team.organization_id)},
+                # A team id repeats across PostHog instances (self-hosted, local dev), so a flag that
+                # must reach one project matches on the uuid.
+                "project": {"id": str(team.id), "uuid": str(team.uuid)},
+            },
         )
     except Exception:
         logger.warning(
@@ -47,6 +45,7 @@ def gated_template_flag(flag_key: str, team: "Team") -> bool | None:
             exc_info=True,
         )
         return None
+    return None if value is None else bool(value)
 
 
 def hidden_gated_template_ids(team: "Team") -> list[str]:

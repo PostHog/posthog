@@ -256,6 +256,10 @@ def _resolve_slack_member(
         raise TeamMemberSlackDmUndeliverable(
             f"Slack did not answer the member lookup ({_slack_error_code(exc) or 'unknown error'})."
         ) from exc
+    except OSError as exc:
+        count_team_member_slack_dm_failure("lookup_unavailable")
+        logger.warning("slack_dm_team_member_lookup_unavailable", error=type(exc).__name__)
+        raise TeamMemberSlackDmLookupUnavailable() from exc
 
 
 def _linked_slack_member_id(user: User, integration: IntegrationRecord) -> str | None:
