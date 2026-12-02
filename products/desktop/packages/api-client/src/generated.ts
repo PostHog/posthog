@@ -867,6 +867,11 @@ export namespace Schemas {
         url_matching?: (ActionStepMatchingEnum | NullEnum) | undefined;
     };
     /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = "human" | "service_account";
+    /**
      * * `engineering` - Engineering
      * * `data` - Data
      * * `product` - Product Management
@@ -892,6 +897,13 @@ export namespace Schemas {
         id: number;
         uuid: string;
         distinct_id?: (string | null) | undefined;
+        /**
+         * Whether this user is a human or a service account.
+         *
+         * * `human` - Human
+         * * `service_account` - Service account
+         */
+        type: UserTypeEnum & unknown;
         first_name?: string | undefined;
         last_name?: string | undefined;
         email: string;
@@ -5521,6 +5533,12 @@ export namespace Schemas {
      */
     export type BucketingIdentifierEnum = "distinct_id" | "device_id";
     /**
+     * * `add` - add
+     * * `remove` - remove
+     * * `set` - set
+     */
+    export type BulkUpdateTagsActionEnum = "add" | "remove" | "set";
+    /**
      * * `zip` - zip
      */
     export type BundleFormatEnum = "zip";
@@ -9994,6 +10012,30 @@ export namespace Schemas {
      * * `reject` - Reject
      */
     export type SchemaEnforcementModeEnum = "allow" | "reject";
+    export type QueryUsageDay = {
+        /**
+         * Day in the project's timezone.
+         */
+        date: string;
+        /**
+         * Query executions on this day.
+         */
+        count: number;
+    };
+    export type QueryUsage = {
+        /**
+         * Query executions that referenced this definition in the last 30 days, including cached insight views. The window starts at midnight 29 days ago in the project's timezone and includes today.
+         */
+        total: number;
+        /**
+         * Query executions in the 30 days before that window, up to the same time of day as now. Null on list responses, and when usage tracking did not cover that whole period.
+         */
+        previous_total: number | null;
+        /**
+         * Query executions per day for the last 30 days, oldest first. The last day is today and is still in progress.
+         */
+        daily: Array<QueryUsageDay>;
+    };
     /**
      * Serializer mixin that handles tags for objects.
      */
@@ -10030,6 +10072,10 @@ export namespace Schemas {
          * Serializer mixin that handles tags for objects.
          */
         post_to_slack?: boolean | undefined;
+        /**
+         * How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time.
+         */
+        query_usage: QueryUsage | null;
     };
     /**
      * * `exit_on_conversion` - Conversion
@@ -13037,7 +13083,7 @@ export namespace Schemas {
         | "person-updates"
         | "data-warehouse-table"
         | "data-warehouse-view";
-    export type HogFunctionFilters = Partial<{
+    export type HogFlowFilters = Partial<{
         source: HogFunctionFiltersSourceEnum & unknown;
         actions: Array<Record<string, unknown>>;
         events: Array<Record<string, unknown>>;
@@ -13053,7 +13099,7 @@ export namespace Schemas {
         /**
          * Event/action filters for this conversion event, same shape as trigger filters: {events: [{id, name, type: 'events', properties?: [<cond>]}], actions?: [...], properties?: [<cond>]}. bytecode is compiled server-side.
          */
-        filters: HogFunctionFilters;
+        filters: HogFlowFilters;
     };
     export type HogFlowConversion = Partial<{
         filters: Array<Record<string, unknown>>;
@@ -13147,7 +13193,7 @@ export namespace Schemas {
         on_error?: (OnErrorEnum | NullEnum) | undefined;
         created_at?: number | undefined;
         updated_at?: number | undefined;
-        filters?: (HogFunctionFilters | null) | undefined;
+        filters?: (HogFlowFilters | null) | undefined;
         /**
          * One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
          *
@@ -13179,7 +13225,7 @@ export namespace Schemas {
                             /**
                              * Property conditions, e.g. {properties: [{key, value, operator, type}]}.
                              */
-                            filters: HogFunctionFilters | null;
+                            filters: HogFlowFilters | null;
                             /**
                              * Optional display name.
                              */
@@ -13195,7 +13241,7 @@ export namespace Schemas {
                                 /**
                                  * Event/action filters; the workflow wakes when a matching event fires. Must target at least one event or action (entries targeting neither are dropped).
                                  */
-                                filters: HogFunctionFilters | null;
+                                filters: HogFlowFilters | null;
                                 /**
                                  * Optional display name.
                                  */
@@ -16808,6 +16854,13 @@ export namespace Schemas {
         date_joined: string;
         uuid: string;
         distinct_id: string | null;
+        /**
+         * Whether this user is a human or a service account.
+         *
+         * * `human` - Human
+         * * `service_account` - Service account
+         */
+        type: UserTypeEnum & unknown;
         first_name?: string | undefined;
         last_name?: string | undefined;
         email: string;
@@ -17661,11 +17714,13 @@ export namespace Schemas {
         sla_due_at: string | null;
         snoozed_until: string | null;
         tags: Array<string>;
+        tags_mode: BulkUpdateTagsActionEnum & unknown;
     }>;
     export type PatchedUser = Partial<{
         date_joined: string;
         uuid: string;
         distinct_id: string | null;
+        type: UserTypeEnum & unknown;
         first_name: string;
         last_name: string;
         email: string;
@@ -19739,6 +19794,7 @@ export namespace Schemas {
         sla_due_at: string | null;
         snoozed_until: string | null;
         tags: Array<string>;
+        tags_mode: BulkUpdateTagsActionEnum & unknown;
     }>;
     export type UserGithubLogin = {
         /**

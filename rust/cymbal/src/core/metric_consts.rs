@@ -152,6 +152,7 @@ pub const TEAM_DB_SLOTS_IN_FLIGHT_BUCKETS: &[f64] = &[
 pub const MAIN_LANE_BUDGET_EXCEEDED: &str = "cymbal_main_lane_budget_exceeded_total";
 pub const MAIN_LANE_BUDGET_UNFINISHED_EVENTS: &str =
     "cymbal_main_lane_budget_unfinished_events_total";
+pub const SHED_EVENTS: &str = "cymbal_shed_events_total";
 
 // Spike detection metrics
 pub const SPIKE_INCREMENT_ISSUE_BUCKETS_TIME: &str = "cymbal_spike_increment_issue_buckets_time";

@@ -59,6 +59,7 @@ const meta: Meta<typeof AddIntegrationButton> = {
                             AppleSearchAds: 'apple_search_ads.png',
                             OpenAIAds: 'openai_ads.svg',
                             AmazonAds: 'amazon_ads.png',
+                            RoktAds: 'rokt_ads.png',
                             TwitterAds: 'twitter_ads.png',
                             BigQuery: 'bigquery.png',
                             AmazonS3: 'aws-s3.png',
@@ -79,7 +80,6 @@ const meta: Meta<typeof AddIntegrationButton> = {
         featureFlags: [
             FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS,
             FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_AMAZON_ADS,
             FEATURE_FLAGS.MARKETING_ANALYTICS_TWITTER_ADS,
         ],
         testOptions: { viewport: { width: 520, height: 1024 } },
@@ -152,6 +152,6 @@ export const SourcesDisabled: Story = {
         const body = within(canvasElement.ownerDocument.body)
         await body.findByText('Native integrations')
         expect(body.queryByText('Apple Ads')).not.toBeInTheDocument()
-        expect(body.queryAllByText(/^new$/i)).toHaveLength(0)
+        expect(body.queryAllByText(/^new$/i)).toHaveLength(1)
     },
 }

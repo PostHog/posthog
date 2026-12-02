@@ -18,7 +18,6 @@ from products.business_knowledge.backend.models import KnowledgeDocument, Safety
 
 
 @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestProjectSecretKeyAccess(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -60,12 +59,12 @@ class TestProjectSecretKeyAccess(APIBaseTest):
             ("library_retrieve", "/libraries/{library}/"),
         ]
     )
-    def test_read_key_reads_knowledge(self, _ff: Any, _embed: Any, _name: str, path: str) -> None:
+    def test_read_key_reads_knowledge(self, _embed: Any, _name: str, path: str) -> None:
         self._use_key()
         response = self.client.get(self._base() + path.format(document=self.document.id, library=self.library.id))
         assert response.status_code == status.HTTP_200_OK, response.content
 
-    def test_search_returns_the_project_content(self, _ff: Any, _embed: Any) -> None:
+    def test_search_returns_the_project_content(self, _embed: Any) -> None:
         self._use_key()
         response = self.client.get(f"{self._base()}/documents/search/?query=lorem")
         assert response.status_code == status.HTTP_200_OK, response.content
@@ -83,7 +82,7 @@ class TestProjectSecretKeyAccess(APIBaseTest):
         ]
     )
     def test_read_key_reaches_nothing_else(
-        self, _ff: Any, _embed: Any, _name: str, method: str, path: str, body: dict[str, str] | None
+        self, _embed: Any, _name: str, method: str, path: str, body: dict[str, str] | None
     ) -> None:
         self._use_key()
         response = getattr(self.client, method)(
@@ -91,7 +90,7 @@ class TestProjectSecretKeyAccess(APIBaseTest):
         )
         assert response.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN), response.content
 
-    def test_key_without_the_scope_is_forbidden(self, _ff: Any, _embed: Any) -> None:
+    def test_key_without_the_scope_is_forbidden(self, _embed: Any) -> None:
         self._use_key(scopes=["logs:read"])
         response = self.client.get(f"{self._base()}/documents/search/?query=lorem")
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
@@ -103,7 +102,7 @@ class TestProjectSecretKeyAccess(APIBaseTest):
             ("library_list", "/libraries/"),
         ]
     )
-    def test_key_from_another_project_is_forbidden(self, _ff: Any, _embed: Any, _name: str, path: str) -> None:
+    def test_key_from_another_project_is_forbidden(self, _embed: Any, _name: str, path: str) -> None:
         other = Team.objects.create(organization=self.organization, name="Other project")
         self._use_key(team=other)
         response = self.client.get(self._base() + path.format(document=self.document.id))
@@ -111,7 +110,7 @@ class TestProjectSecretKeyAccess(APIBaseTest):
 
     @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
     @patch("products.business_knowledge.backend.api.throttles.KnowledgeBurstRateThrottle.rate", new="1/minute")
-    def test_key_requests_are_throttled(self, _enabled: Any, _ff: Any, _embed: Any) -> None:
+    def test_key_requests_are_throttled(self, _enabled: Any, _embed: Any) -> None:
         cache.clear()
         self.addCleanup(cache.clear)
         self._use_key()
@@ -125,9 +124,7 @@ class TestProjectSecretKeyAccess(APIBaseTest):
             ("library_list", "/libraries/"),
         ]
     )
-    def test_child_environment_key_does_not_read_parent_knowledge(
-        self, _ff: Any, _embed: Any, _name: str, path: str
-    ) -> None:
+    def test_child_environment_key_does_not_read_parent_knowledge(self, _embed: Any, _name: str, path: str) -> None:
         child = self._child_environment()
         self._use_key(team=child)
         response = self.client.get(self._base(child) + path.format(document=self.document.id))
@@ -140,7 +137,7 @@ class TestProjectSecretKeyAccess(APIBaseTest):
         ]
     )
     def test_child_environment_key_cannot_tell_which_parent_libraries_exist(
-        self, _ff: Any, _embed: Any, _name: str, path: str
+        self, _embed: Any, _name: str, path: str
     ) -> None:
         child = self._child_environment()
         self._use_key(team=child)

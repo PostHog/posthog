@@ -1,7 +1,8 @@
 """Per-metric query counts, so that a team can see which metrics its queries read and which they never read."""
 
 import datetime as dt
-from collections.abc import Iterable
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from uuid import UUID
 
 from django.db import DatabaseError, connections, router, transaction
@@ -27,20 +28,28 @@ _HISTOGRAM_BUCKET_SUFFIX = "_bucket"
 
 def record_metric_queries(team: Team, metric_names: Iterable[str]) -> None:
     """Count one query for each distinct metric name. A failure is logged and never reaches the query."""
-    # Sorted, so that two concurrent upserts lock the rows of a team in the same order and cannot deadlock.
-    names = sorted({name for name in metric_names if name and len(name) <= _MAX_METRIC_NAME_LENGTH})[
+    _record_counts(team, dict.fromkeys(_counted_names(metric_names), 1))
+
+
+def _counted_names(metric_names: Iterable[str]) -> list[str]:
+    return sorted({name for name in metric_names if name and len(name) <= _MAX_METRIC_NAME_LENGTH})[
         :_MAX_METRICS_PER_QUERY
     ]
+
+
+def _record_counts(team: Team, counts: Mapping[str, int]) -> None:
+    # Sorted, so that two concurrent upserts lock the rows of a team in the same order and cannot deadlock.
+    names = sorted(counts)
     if not names:
         return
     # The model is scoped to the root team, so the rows of an environment belong to its parent team.
     team_id = team.parent_team_id or team.pk
     now = timezone.now()
     table = MetricDailyQueryCount._meta.db_table  # Trusted: from Django ORM metadata
-    values = ", ".join(["(%s, %s, %s, %s, 1, %s)"] * len(names))
+    values = ", ".join(["(%s, %s, %s, %s, %s, %s)"] * len(names))
     params: list[UUID | int | str | dt.date | dt.datetime] = []
     for name in names:
-        params.extend([MetricDailyQueryCount._meta.pk.get_default(), team_id, name, now.date(), now])
+        params.extend([MetricDailyQueryCount._meta.pk.get_default(), team_id, name, now.date(), counts[name], now])
     # One statement adds to the row of the day or creates it, so concurrent queries do not lose counts.
     sql = f"""
         INSERT INTO {table} (id, team_id, metric_name, date, query_count, last_queried_at)
@@ -69,16 +78,25 @@ def record_metric_queries(team: Team, metric_names: Iterable[str]) -> None:
 
 
 def record_promql_query(team: Team, expr: str) -> None:
-    """Count one query for each metric that a PromQL expression selects.
+    """Count one query for each metric that a PromQL expression selects."""
+    record_promql_queries(team, [expr])
+
+
+def record_promql_queries(team: Team, exprs: Iterable[str]) -> None:
+    """Count each expression as one query of every metric it selects, in one write.
 
     An expression longer than the API accepts does not count, so that tokenizing it stays cheap.
     """
-    if len(expr) > MAX_PROMQL_LENGTH:
-        return
     # promql_text imports the promql module, which imports this module, so a module-level import is circular.
     from products.metrics.backend.dashboard_import.promql_text import metric_names  # noqa: PLC0415
 
-    record_metric_queries(team, (name.removesuffix(_HISTOGRAM_BUCKET_SUFFIX) or name for name in metric_names(expr)))
+    counts: Counter[str] = Counter()
+    for expr in exprs:
+        if len(expr) <= MAX_PROMQL_LENGTH:
+            counts.update(
+                _counted_names(name.removesuffix(_HISTOGRAM_BUCKET_SUFFIX) or name for name in metric_names(expr))
+            )
+    _record_counts(team, counts)
 
 
 def list_metric_query_counts(

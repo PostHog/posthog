@@ -42,7 +42,7 @@ from products.autoresearch.backend.models import (
     AutoresearchTrainingRun,
 )
 from products.autoresearch.backend.query import QueryCost
-from products.autoresearch.backend.training import artifacts
+from products.autoresearch.backend.training import artifacts, evidence
 from products.autoresearch.backend.training.recipe_validation import RecipeValidationError, validate_model_class
 from products.autoresearch.backend.training.shadow_set import (
     ARCHIVED_REASON_METRIC_KEY,
@@ -433,6 +433,20 @@ def _verified_report_notebook(training_run: AutoresearchTrainingRun, short_id: s
     return ""
 
 
+def _research_evidence(
+    training_run: AutoresearchTrainingRun, *, champion: AutoresearchModel | None, today: date
+) -> dict[str, Any] | None:
+    """The run's research evidence for its summary, or None when it cannot be computed.
+    The model result matters more than the evidence, so a failure never fails completion."""
+    try:
+        # A savepoint, so a failed read does not abort the completion's transaction.
+        with transaction.atomic():
+            return evidence.compute_research_evidence(training_run, champion=champion, today=today).to_summary()
+    except Exception:
+        logger.exception("autoresearch_research_evidence_failed", training_run_id=str(training_run.pk))
+        return None
+
+
 def _activate_pipeline(pipeline: AutoresearchPipeline) -> None:
     """A pipeline with its first champion goes live: flip Draft/Bootstrapping -> Running so the
     daily coordinator starts scoring it. Mirrors the stub path (stub_training); pause/resume
@@ -789,6 +803,10 @@ def _finalize_under_lock(
             "completed_at",
         ]
     )
+    research_evidence = _research_evidence(training_run, champion=model if promoted else current, today=now.date())
+    if research_evidence is not None:
+        training_run.summary = {**training_run.summary, evidence.SUMMARY_KEY: research_evidence}
+        training_run.save(update_fields=["summary"])
 
     status_before = pipeline.status
     if promoted:

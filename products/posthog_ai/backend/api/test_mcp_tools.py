@@ -41,7 +41,7 @@ from posthog.exceptions_capture import ambient_exception_properties, capture_exc
 from posthog.models import Organization, Team
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
-from products.business_knowledge.backend.facade.contracts import DocsPage
+from products.business_knowledge.backend.facade.contracts import DocsLibrarySearch, DocsPage
 
 from ee.hogai.mcp_tool import MCPToolResult
 from ee.hogai.tool_errors import MaxToolRetryableError
@@ -684,7 +684,9 @@ class TestDocsSearchAction(APIBaseTest):
     ) -> None:
         from django.test import override_settings
 
-        mock_library.return_value = library_pages
+        mock_library.return_value = DocsLibrarySearch(
+            outcome="found" if library_pages else "empty", pages=library_pages
+        )
         mock_inkeep.return_value = "Found 1 relevant documentation page(s):\n\n# From Inkeep\nURL: …\n\nDocs."
 
         with override_settings(INKEEP_API_KEY="test-key"):
