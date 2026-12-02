@@ -40,3 +40,26 @@ fn scrubs_chains_of_rejected_candidates_in_linear_time() {
     let token = format!("Bearer {}", "aB1".repeat(7_000));
     assert_scrubs_within(&token, "Bearer [REDACTED]", limit);
 }
+
+fn fastest_of_three(input: &str) -> Duration {
+    (0..3)
+        .map(|_| {
+            let started = Instant::now();
+            scrub_log_text(input);
+            started.elapsed()
+        })
+        .min()
+        .expect("three runs")
+}
+
+#[test]
+fn scrubbing_time_grows_linearly_with_chain_length() {
+    for unit in ["a=", "a=a?", "bearer+", "password=", "Bearer aB1"] {
+        let short = fastest_of_three(&unit.repeat(2_000));
+        let long = fastest_of_three(&unit.repeat(8_000));
+        assert!(
+            long < short * 8 + Duration::from_millis(5),
+            "{unit}: {short:?} for 2000 repeats, {long:?} for 8000"
+        );
+    }
+}
