@@ -140,7 +140,7 @@ def compare_precomputed_values(
         max_rel_difference=max(
             (abs(live - stored) / max(abs(live), 1.0) for live, stored in differing.values()), default=0.0
         ),
-        newest_difference_hours_back=round((max(compared) - max(differing)).total_seconds() / 3600)
+        newest_difference_hours_back=round((max(live_by_bucket) - max(differing)).total_seconds() / 3600)
         if differing
         else None,
         freshly_built=precomputed.freshly_built,

@@ -555,6 +555,7 @@ class TestComparePrecomputedValues(SimpleTestCase):
         [
             ("late_events_on_an_older_day", [6, 2, 3], 3, (1, 0, 1.0, 1 / 6, 48)),
             ("stored_above_a_live_zero_on_the_newest_day", [6, 2, 0], 2, (2, 1, 2.0, 2.0, 0)),
+            ("age_counted_from_a_newer_live_day_without_a_stored_value", [6, 2, 3, 4], 3, (1, 0, 1.0, 1 / 6, 72)),
         ]
     )
     def test_a_mismatch_records_the_size_and_age_of_its_differences(
@@ -563,7 +564,7 @@ class TestComparePrecomputedValues(SimpleTestCase):
         precomputed = PrecomputedSeriesValues(
             values={datetime(2024, 1, 13): 5, datetime(2024, 1, 14): 2, datetime(2024, 1, 15): stored_newest}
         )
-        live = [{"days": ["2024-01-13", "2024-01-14", "2024-01-15"], "data": live_values}]
+        live = [{"days": [f"2024-01-{13 + day}" for day in range(len(live_values))], "data": live_values}]
 
         comparison = compare_precomputed_values(precomputed, live)
 
