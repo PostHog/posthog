@@ -36,11 +36,19 @@ export const AiVisibilityTopicInput = ({
     const { namedTopics } = useValues(aiVisibilityTopicsLogic)
     const typed = value.trim()
     const isNew = typed !== '' && !namedTopics.some(({ topic }) => sameTopic(topic, typed))
+    // A field that already holds a topic (when editing, or after a pick) lists every topic, so another one is a click
+    // away. The list narrows only once the text stops naming a topic.
     const items = [...namedTopics.map(({ topic }) => topic), ...(isNew ? [typed] : [])]
     const promptCounts = new Map(namedTopics.map(({ topic, prompts }) => [topic, prompts]))
 
     return (
-        <Autocomplete items={items} value={value} onValueChange={(next: string) => onChange(next)} openOnInputClick>
+        <Autocomplete
+            items={items}
+            value={value}
+            onValueChange={(next: string) => onChange(next)}
+            filter={typed !== '' && !isNew ? null : undefined}
+            openOnInputClick
+        >
             <AutocompleteInput
                 id={id}
                 showSearchIcon={false}
