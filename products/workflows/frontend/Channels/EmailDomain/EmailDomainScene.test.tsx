@@ -368,7 +368,8 @@ describe('EmailDomainScene', () => {
 
         expect(screen.getByText('Your sender')).toBeInTheDocument()
         expect(screen.getByText(`Send email from ${DOMAIN}`)).toBeInTheDocument()
-        expect(screen.queryByText(/first/i)).toBeNull()
+        expect(screen.queryByText('Your first sender')).toBeNull()
+        expect(screen.queryByText(/Send your first email/)).toBeNull()
     })
 
     it('keeps the edited sender name on screen when the save fails, and saves it on the next try', async () => {
@@ -657,12 +658,7 @@ describe('EmailDomainScene', () => {
         }
         seedSender()
         backend.verifyDomain(DOMAIN)
-        useMocks({
-            get: {
-                '/api/projects/:team_id/messaging_provider_imports/': [],
-                '/api/projects/:team_id/messaging_provider_imports/providers/': [RESEND_IMPORTER],
-            },
-        })
+        backend.importProviders = [RESEND_IMPORTER]
         await open(urls.workflowsEmailDomain(SENDER_ID))
         expectStep(/You can send from/)
         expect(picks()).toEqual([])

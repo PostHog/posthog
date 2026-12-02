@@ -103,6 +103,7 @@ const seededBackend = (
     const backend = new FakeEmailDomainBackend()
     backend.hostDnsAt('acme.com', host)
     backend.addSender({ email })
+    backend.importProviders = [RESEND_IMPORTER]
     seed?.(backend)
     return backend
 }
@@ -124,15 +125,7 @@ function PickedProvider({ integrationId, provider }: { integrationId: number; pr
 function DomainPage({ host, email, seed, stage, aiApproved = false, pickedProvider }: DomainPageArgs): JSX.Element {
     const backend = useMemo(() => seededBackend(host, seed, email), [host, seed, email])
     const id = String(backend.sender(42)?.id)
-    const mocks = backend.mocks()
-    useStorybookMocks({
-        ...mocks,
-        get: {
-            ...mocks.get,
-            '/api/projects/:team_id/messaging_provider_imports/': [],
-            '/api/projects/:team_id/messaging_provider_imports/providers/': [RESEND_IMPORTER],
-        },
-    })
+    useStorybookMocks(backend.mocks())
     const { loadCurrentOrganizationSuccess } = useActions(organizationLogic)
     useEffect(() => {
         loadCurrentOrganizationSuccess({ ...MOCK_DEFAULT_ORGANIZATION, is_ai_data_processing_approved: aiApproved })

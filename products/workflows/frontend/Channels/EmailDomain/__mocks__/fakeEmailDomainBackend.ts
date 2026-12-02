@@ -9,6 +9,7 @@ import type {
     IntegrationConfigApi,
     PaginatedIntegrationConfigListApi,
 } from 'products/integrations/frontend/generated/api.schemas'
+import type { ImportProviderOptionApi } from 'products/messaging/frontend/generated/api.schemas'
 
 import type { DataSuggestionApi, DataSuggestionsResponseApi } from '../../../generated/api.schemas'
 import { HogflowTestResult } from '../../../Workflows/hogflows/steps/types'
@@ -32,6 +33,8 @@ export type FakeEndpoint =
     | 'test_email'
     | 'data_suggestions_generate'
     | 'data_suggestions_current'
+    | 'import_providers'
+    | 'import_runs'
 
 export interface FakeFailure {
     status: number
@@ -180,6 +183,8 @@ export class FakeEmailDomainBackend {
     eventHosts: [host: string, count: number][] = []
     /** What the AI workflow suggestions answer. The real backend answers unavailable when it can make none. */
     dataSuggestions: Omit<DataSuggestionsResponseApi, 'email_sender_ready'> = { status: 'unavailable', suggestions: [] }
+    /** The import tools the project's flags turn on. The real backend leaves out a tool whose flag is off. */
+    importProviders: ImportProviderOptionApi[] = []
 
     private senders = new Map<number, IntegrationConfigApi>()
     private domains = new Map<string, FakeDomain>()
@@ -417,6 +422,11 @@ export class FakeEmailDomainBackend {
                     'data_suggestions_current',
                     () => this.dataSuggestionsResponse()
                 ),
+                '/api/projects/:team_id/messaging_provider_imports/providers/': this.serve(
+                    'import_providers',
+                    () => this.importProviders
+                ),
+                '/api/projects/:team_id/messaging_provider_imports/': this.serve('import_runs', () => []),
             },
             post: {
                 '/api/environments/:team_id/integrations/': this.serve('integration_create', (_, body) =>
