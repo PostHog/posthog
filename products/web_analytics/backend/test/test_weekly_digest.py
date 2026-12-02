@@ -161,7 +161,9 @@ class TestAutoSelectProjectForUser(APIBaseTest):
 
     def _select(self, *, persist: bool = True) -> bool:
         org_team_ids = [self.team.pk, self.team_b.pk]
-        team_id = choose_project_for_user(self.user, {self.team.pk: 10, self.team_b.pk: 50}, org_team_ids=org_team_ids)
+        team_id = choose_project_for_user(
+            self.user, {self.team.pk: 10, self.team_b.pk: 50}, visit_days={}, org_team_ids=org_team_ids
+        )
         if team_id is None or not persist:
             return False
         return save_project_selection(self.user, team_id, org_team_ids=org_team_ids)
