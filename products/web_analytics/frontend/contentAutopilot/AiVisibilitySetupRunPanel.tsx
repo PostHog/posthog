@@ -139,7 +139,7 @@ export const AiVisibilitySetupRunPanel = (): JSX.Element | null => {
         <Card size="sm" data-attr="ai-visibility-setup-not-run">
             <CardHeader>
                 <CardTitle role="heading" aria-level={4} className="flex items-center gap-1">
-                    {stopRequested ? 'You stopped the first check' : "The first check hasn't run"}
+                    <span>{stopRequested ? 'You stopped the first check' : "The first check hasn't run"}</span>
                     <Tooltip>
                         <TooltipTrigger delay={0} render={<Button size="icon-xs" aria-label="About the first check" />}>
                             <IconInfo />
