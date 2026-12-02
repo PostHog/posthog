@@ -49,7 +49,6 @@ describe('shared-image publication bindings and fingerprints', () => {
     const committedImages = ['posthog-cloud']
     expect(Object.keys(policy.images).sort()).toEqual([...committedImages].sort())
     expect(committedImages).toContain(workflowRepository)
-    expect(Object.prototype.hasOwnProperty.call(policy.images, workflowRepository)).toBe(true)
     const channels = policy.images[workflowRepository].channels
     const bindings = bindChannels(policy, workflowRepository)[workflowRepository]
     expect(Object.keys(bindings).sort()).toEqual(Object.keys(channels).sort())

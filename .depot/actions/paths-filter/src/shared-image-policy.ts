@@ -13,6 +13,14 @@ export interface Policy {
   filters: {[name: string]: Paths}
   images: {[image: string]: {channels: {[channel: string]: Channel}}}
 }
+
+export function isEcrRepositoryPath(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length >= 2 && value.length <= 256 &&
+    /^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*\/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(value)
+  )
+}
 function object(value: unknown, location: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`${location}: expected a mapping`)
@@ -94,6 +102,7 @@ export function loadPolicy(text: string): Policy {
   validatedMatcherYaml(filters)
   const images: Policy['images'] = Object.create(null)
   for (const [image, value] of Object.entries(object(root.images, 'images'))) {
+    if (!isEcrRepositoryPath(image)) throw new Error(`images.${image}: invalid ECR repository path`)
     const definition = object(value, `images.${image}`)
     shape(definition, ['channels'], [], `images.${image}`)
     const channels: {[name: string]: Channel} = Object.create(null)
@@ -102,11 +111,7 @@ export function loadPolicy(text: string): Policy {
       if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) throw new Error(`${location}: invalid channel key`)
       const channel = object(channelValue, location)
       shape(channel, ['repository', 'filter'], ['bootstrapPolicyDigest'], location)
-      if (
-        typeof channel.repository !== 'string' ||
-        channel.repository.length < 2 || channel.repository.length > 256 ||
-        !/^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*\/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(channel.repository)
-      ) throw new Error(`${location}.repository: invalid ECR repository path`)
+      if (!isEcrRepositoryPath(channel.repository)) throw new Error(`${location}.repository: invalid ECR repository path`)
       if (typeof channel.filter !== 'string' || !Object.prototype.hasOwnProperty.call(filters, channel.filter)) {
         throw new Error(`${location}.filter: unknown filter`)
       }

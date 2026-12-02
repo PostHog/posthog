@@ -20,18 +20,21 @@ export function bindChannels(policy: Policy, sourceRepository: string): ChannelB
   if (!isEcrRepositoryPath(sourceRepository)) throw new Error(`Invalid source build repository: ${sourceRepository}`)
   const destinations = new Set<string>()
   const sources = new Set<string>([sourceRepository, ...Object.keys(policy.images)])
-  const resolved: ChannelBindings = Object.create(null)
   for (const [image, definition] of Object.entries(policy.images)) {
-    const selected = image === sourceRepository ? Object.create(null) as {[channel: string]: DestinationBinding} : undefined
-    if (selected) resolved[image] = selected
     for (const [name, channel] of Object.entries(definition.channels)) {
       const location = `images.${image}.channels.${name}`
       if (sources.has(channel.repository)) throw new Error(`${location}: destination conflicts with source build repository`)
       if (destinations.has(channel.repository)) throw new Error(`${location}: conflicting destination ${channel.repository}`)
       destinations.add(channel.repository)
-      if (selected) selected[name] = {repository: channel.repository}
     }
   }
+  const resolved: ChannelBindings = Object.create(null)
+  if (!Object.prototype.hasOwnProperty.call(policy.images, sourceRepository)) return resolved
+  const channels: {[channel: string]: DestinationBinding} = Object.create(null)
+  for (const [name, channel] of Object.entries(policy.images[sourceRepository].channels)) {
+    channels[name] = {repository: channel.repository}
+  }
+  resolved[sourceRepository] = channels
   return resolved
 }
 

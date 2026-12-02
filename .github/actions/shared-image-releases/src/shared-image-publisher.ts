@@ -57,15 +57,14 @@ export function validateRequests(
   if (!Array.isArray(force) || force.some(key => typeof key !== 'string' || !configured.has(key))) {
     throw new Error(`Force requires explicit configured channel keys: ${JSON.stringify(force)}`)
   }
-  const forceKeys = force as string[]
-  const foreignForce = forceKeys.find(key => !own.has(key))
+  const foreignForce = force.find(key => !own.has(key))
   if (foreignForce !== undefined) {
     throw new Error(`Force channel ${foreignForce} belongs to another image's build`)
   }
-  if (bootstrap === undefined) return {force: forceKeys}
+  if (bootstrap === undefined) return {force}
   const seeds: unknown[] = Array.isArray(bootstrap) ? bootstrap : [bootstrap]
   if (!seeds.length) throw new Error('Bootstrap requires at least one seed')
-  if (forceKeys.length) throw new Error('Bootstrap requires an empty force list')
+  if (force.length) throw new Error('Bootstrap requires an empty force list')
   const named = new Set<string>()
   seeds.forEach((value, index) => {
     const seed = value as Bootstrap
@@ -80,7 +79,7 @@ export function validateRequests(
     if (named.has(seed.channel)) throw new Error(`Bootstrap requires each channel once: seed ${index} repeats ${seed.channel}`)
     named.add(seed.channel)
   })
-  return {force: forceKeys, bootstrap: seeds as Bootstrap[]}
+  return {force, bootstrap: seeds as Bootstrap[]}
 }
 
 function selectedPolicy(policy: Policy | undefined, image: string, name: string, current: Channel): string | undefined {
