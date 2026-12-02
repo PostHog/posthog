@@ -1,6 +1,7 @@
 import json
 from datetime import timedelta
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
@@ -3162,6 +3163,25 @@ class TestEvaluationsOverviewAccessControl(ClickhouseTestMixin, _EvaluationAcces
                 "Enter a date (YYYY-MM-DD), an ISO 8601 datetime or a relative date such as -7d.",
             ),
             (
+                "relative date past the supported range",
+                "overview/?date_from=2026-03-01&date_to=-999999y",
+                "date_to",
+                "The period is outside the supported date range.",
+            ),
+            *(
+                (
+                    name,
+                    f"overview/?date_from={quote(date_from)}",
+                    "date_from",
+                    "Enter a date (YYYY-MM-DD), an ISO 8601 datetime or a relative date such as -7d.",
+                )
+                for name, date_from in [
+                    ("relative date with a non-ASCII digit", "-\u0661d"),
+                    ("relative date too long to parse", "-" + "1" * 8000 + "\u0661d"),
+                    ("relative date with too many digits", "-20000000h"),
+                ]
+            ),
+            (
                 "outcome without a passing rule",
                 "{id}/runs/?outcome=failed",
                 "outcome",
@@ -3190,7 +3210,7 @@ class TestEvaluationsOverviewAccessControl(ClickhouseTestMixin, _EvaluationAcces
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert (response.json()["attr"], response.json()["detail"]) == (attr, detail)
 
-    @parameterized.expand([("all time", "all"), ("180 days", "-180d")])
+    @parameterized.expand([("all time", "all"), ("180 days", "-180d"), ("days before year one", "-999999d")])
     def test_a_period_too_long_returns_400_with_its_code(self, _name: str, date_from: str) -> None:
         response = self.client.get(f"/api/projects/{self.team.id}/evaluations/overview/?date_from={date_from}")
 

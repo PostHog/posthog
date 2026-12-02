@@ -79,6 +79,12 @@ def _result(
             [],
             [],
         ),
+        (
+            "created after the period ended and backfilled into it can be worse",
+            {"created_at": PERIOD_END},
+            [_bucket(BUCKETS[0], passed=88, failed=12), _bucket(None, passed=90, failed=10)],
+            ["worse"],
+        ),
         # The error status disables the evaluation, so it has no results, but it is neither silent nor ignored.
         ("errored", {"enabled": False, "errored": True}, [_bucket(None, passed=80, failed=20)], ["errored"]),
         (
