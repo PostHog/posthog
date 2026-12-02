@@ -57,6 +57,7 @@ export const AiVisibilityTopicInput = ({
             <AutocompleteInput
                 id={id}
                 showSearchIcon={false}
+                surface="field"
                 maxLength={maxLength}
                 placeholder={placeholder}
                 autoFocus={autoFocus}
