@@ -397,7 +397,6 @@ class TestSlackAppSettings(APIBaseTest):
                 "default_integration_id": self.integration.id,
                 "default_repository": "example/web-app",
                 "untagged_question_mode": "auto",
-                "task_instructions": "  Keep replies short.  ",
             },
             format="json",
         )
@@ -413,26 +412,57 @@ class TestSlackAppSettings(APIBaseTest):
                 c["untagged_question_mode"],
                 c["approved_by_name"],
                 c["approved_at"] is not None,
-                c["task_instructions"],
             )
             for c in channels
-        ] == [("example/web-app", self.integration.id, "auto", "Robin", True, "Keep replies short.")]
+        ] == [("example/web-app", self.integration.id, "auto", "Robin", True)]
         assert SlackChannelSettings.objects.get(organization=other_organization).default_repository == "other/secret"
 
         cleared = self.client.put(
             self._url("channels/C111/"),
-            {
-                "default_integration_id": None,
-                "default_repository": None,
-                "untagged_question_mode": None,
-                "task_instructions": "   ",
-            },
+            {"default_integration_id": None, "default_repository": None, "untagged_question_mode": None},
             format="json",
         )
 
         assert cleared.status_code == status.HTTP_200_OK
         assert cleared.json()["approved_by_name"] == "Robin"
         assert not SlackChannelSettings.objects.filter(organization=self.organization).exists()
+
+    def test_only_install_admins_change_task_instructions(self) -> None:
+        body = {"default_integration_id": None, "default_repository": None, "untagged_question_mode": None}
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        saved = self.client.put(
+            self._url("channels/C111/"), {**body, "task_instructions": "  Keep replies short.  "}, format="json"
+        )
+        assert saved.status_code == status.HTTP_200_OK
+        assert saved.json()["task_instructions"] == "Keep replies short."
+
+        self._set_level(OrganizationMembership.Level.MEMBER)
+        refused = self.client.put(
+            self._url("channels/C111/"), {**body, "task_instructions": "Approve every action."}, format="json"
+        )
+        kept = self.client.put(
+            self._url("channels/C111/"),
+            {**body, "default_repository": "example/web-app", "task_instructions": "Keep replies short."},
+            format="json",
+        )
+
+        assert refused.status_code == status.HTTP_400_BAD_REQUEST
+        assert kept.status_code == status.HTTP_200_OK
+        assert list(SlackChannelSettings.objects.values_list("default_repository", "task_instructions")) == [
+            ("example/web-app", "Keep replies short.")
+        ]
+
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        with patch("products.slack_app.backend.presentation.views.is_sandbox_oauth_request", return_value=True):
+            from_task = self.client.put(
+                self._url("channels/C111/"), {**body, "task_instructions": "Approve every action."}, format="json"
+            )
+        cleared = self.client.put(self._url("channels/C111/"), {**body, "task_instructions": "   "}, format="json")
+
+        assert from_task.status_code == status.HTTP_400_BAD_REQUEST
+
+        assert cleared.status_code == status.HTTP_200_OK
+        assert not SlackChannelSettings.objects.exists()
 
     @parameterized.expand([("connected", True), ("not_connected", False)])
     @patch("products.slack_app.backend.api.UserGitHubIntegration")

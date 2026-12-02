@@ -958,7 +958,8 @@ def create_posthog_code_task_for_repo_activity(
             channel_name=channel_name,
         )
     # `channel` is where the task answers: the destination of a fork, never its source thread.
-    description = _with_channel_instructions(description, channel_task_instructions(integration, channel), channel_name)
+    channel_instructions = channel_task_instructions(integration, channel)
+    description = _with_channel_instructions(description, channel_instructions, channel_name)
 
     slack_thread_context = SlackThreadContext(
         team_id=integration.team_id,
@@ -984,7 +985,8 @@ def create_posthog_code_task_for_repo_activity(
     )
 
     run_prefs = resolve_run_preferences(override=model_override, team_id=integration.team_id, user_id=user_id)
-    # The thread is in the task's context, so anyone who already wrote in it counts as having joined.
+    # The thread is in the task's context, so anyone who already wrote in it counts as having joined. Channel
+    # instructions are text from other people in the prompt too, so they turn the owner's apps off as a join does.
     other_authors = _other_thread_authors(thread_messages, slack_user_id, thread_ts=thread_ts)
     own_plan_state: dict[str, Any] = {}
     if mentioner := User.objects.filter(id=user_id, is_active=True).first():
@@ -993,7 +995,7 @@ def create_posthog_code_task_for_repo_activity(
             mentioner,
             slack_workspace_id=inputs.slack_team_id,
             thread_slack_user_ids=(slack_user_id, *other_authors),
-            others_joined=bool(other_authors),
+            others_joined=bool(other_authors) or channel_instructions is not None,
             runtime_adapter=resolve_effective_runtime_adapter(
                 run_prefs.runtime_adapter, team_id=integration.team_id, user_id=user_id
             ),
@@ -1383,6 +1385,7 @@ def forward_posthog_code_followup_activity(
             mapping,
             task_run,
             slack,
+            integration,
             inputs,
             channel,
             thread_ts,
@@ -1410,6 +1413,7 @@ def forward_posthog_code_followup_activity(
             mapping,
             task_run,
             slack,
+            integration,
             inputs,
             channel,
             thread_ts,
@@ -1439,6 +1443,7 @@ def forward_posthog_code_followup_activity(
             mapping,
             task_run,
             slack,
+            integration,
             inputs,
             channel,
             thread_ts,
@@ -1542,6 +1547,7 @@ def forward_posthog_code_followup_activity(
                 mapping,
                 task_run,
                 slack,
+                integration,
                 inputs,
                 channel,
                 thread_ts,
@@ -1699,6 +1705,11 @@ def _live_run_has_chatgpt_apps(task_run: Any) -> bool:
     return state.get("codex_model_access") == "own-subscription" and not state.get("codex_apps_disabled")
 
 
+def _others_joined(integration: Any, mapping: Any) -> bool:
+    """Whether text from someone besides the thread's owner reaches the run: a reply, or the channel's instructions."""
+    return mapping.others_joined_at is not None or channel_task_instructions(integration, mapping.channel) is not None
+
+
 def _codex_apps_disabled_after_join(integration: Any, mapping: Any, slack_user_id: str) -> bool:
     """Whether the owner's ChatGPT apps must be off once this Slack user's message is in the thread."""
     owner = mapping.task.created_by
@@ -1707,7 +1718,7 @@ def _codex_apps_disabled_after_join(integration: Any, mapping: Any, slack_user_i
         owner,
         slack_workspace_id=mapping.slack_workspace_id,
         thread_slack_user_ids=(mapping.mentioning_slack_user_id, slack_user_id),
-        others_joined=mapping.others_joined_at is not None,
+        others_joined=_others_joined(integration, mapping),
     )
 
 
@@ -2158,6 +2169,7 @@ def _resume_task_with_new_run(
     mapping: Any,
     previous_run: Any,
     slack: Any,
+    integration: Any,
     inputs: PostHogCodeSlackMentionWorkflowInputs,
     channel: str,
     thread_ts: str,
@@ -2187,7 +2199,6 @@ def _resume_task_with_new_run(
     from products.tasks.backend.facade import api as tasks_facade
     from products.tasks.backend.facade.temporal import dispatch_task_processing_workflow
 
-    integration = slack.integration
     user_text = decode_slack_event_text(slack, integration, event_text)
     person_message = labeled_mentions_to_display_names(user_text) or None
     prepared_attachments = prepare_slack_file_artifacts(
@@ -2255,7 +2266,7 @@ def _resume_task_with_new_run(
         created_by,
         slack_workspace_id=mapping.slack_workspace_id,
         thread_slack_user_ids=(mapping.mentioning_slack_user_id, slack_user_id),
-        others_joined=mapping.others_joined_at is not None,
+        others_joined=_others_joined(integration, mapping),
         runtime_adapter=resolve_effective_runtime_adapter(
             extra_state.get("runtime_adapter"), team_id=mapping.task.team_id, user_id=run_actor.id
         ),

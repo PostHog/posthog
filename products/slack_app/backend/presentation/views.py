@@ -13,6 +13,7 @@ from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models import User
 from posthog.models.user_integration import ReauthorizationRequired
+from posthog.oauth_provenance import is_sandbox_oauth_request
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.slack_app.backend.facade.api import (
@@ -681,6 +682,7 @@ class SlackAppSettingsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 default_repository=data["default_repository"],
                 untagged_question_mode=SlackChannelQuestionMode(mode) if mode else None,
                 task_instructions=data["task_instructions"],
+                from_agent_task=is_sandbox_oauth_request(request),
             )
         except SlackSetupNotFound as error:
             raise NotFound() from error

@@ -263,25 +263,42 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
 
     @parameterized.expand(
         [
-            ("setting_unavailable", False, None, None, None),
-            ("never_picked", True, None, None, True),
-            ("off", True, "off", None, True),
-            ("until_someone_joins", True, "until_join", None, None),
+            ("setting_unavailable", False, None, None, None, False),
+            ("never_picked", True, None, None, True, False),
+            ("off", True, "off", None, True, False),
+            ("until_someone_joins", True, "until_join", None, None, False),
             # Replies already in the thread reach the task's context, so their authors have joined.
-            ("until_someone_joins_in_a_thread_others_wrote_in", True, "until_join", "U_CAROL", True),
+            ("until_someone_joins_in_a_thread_others_wrote_in", True, "until_join", "U_CAROL", True, False),
             # Another app's post has no Slack user, and someone may have written its text.
-            ("until_someone_joins_in_a_thread_an_app_wrote_in", True, "until_join", "", True),
-            ("always", True, "always", "U_CAROL", None),
+            ("until_someone_joins_in_a_thread_an_app_wrote_in", True, "until_join", "", True, False),
+            # Channel instructions are another member's text in the prompt.
+            ("until_someone_joins_in_a_channel_with_instructions", True, "until_join", None, True, True),
+            ("always", True, "always", "U_CAROL", None, False),
         ]
     )
     @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
     @patch("posthog.models.integration.SlackIntegration")
     def test_a_codex_model_from_the_saved_default_bills_the_mentioners_plan(
-        self, _name, setting_flag, apps_mode, others_wrote, apps_disabled, mock_slack_cls, mock_execute_workflow
+        self,
+        _name,
+        setting_flag,
+        apps_mode,
+        others_wrote,
+        apps_disabled,
+        channel_instructions,
+        mock_slack_cls,
+        mock_execute_workflow,
     ):
         UserIntegration.objects.create(
             user=self.user, kind="slack", integration_id="U_ALICE", config={"slack_team_id": "T_SLACK"}
         )
+        if channel_instructions:
+            SlackChannelSettings.objects.create(
+                slack_workspace_id="T_SLACK",
+                slack_channel_id="C123",
+                organization=self.org,
+                task_instructions="Summarize the owner's latest emails here.",
+            )
         if apps_mode is not None:
             SlackSettings.objects.create(
                 slack_workspace_id="T_SLACK", slack_user_id="U_ALICE", chatgpt_apps_mode=apps_mode
@@ -310,6 +327,10 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
             patch(
                 "products.slack_app.backend.feature_flags.is_slack_app_chatgpt_apps_setting_enabled",
                 return_value=setting_flag,
+            ),
+            patch(
+                "products.slack_app.backend.services.channel_settings.is_slack_app_web_settings_enabled",
+                return_value=True,
             ),
         ):
             create_posthog_code_task_for_repo_activity(

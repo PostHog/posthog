@@ -129,9 +129,14 @@ export function SlackAppChannelSettingsForm({
             </LemonField.Pure>
             <LemonField.Pure
                 label="Task instructions"
-                help="The agent follows these in every task started in this channel. The request and each person's own instructions take priority."
+                help={
+                    settings?.can_edit_workspace
+                        ? "The agent follows these in every task started in this channel. The request and each person's own instructions take priority."
+                        : 'The agent follows these in every task started in this channel. Only people who can change the workspace settings can change them.'
+                }
             >
                 <LemonTextArea
+                    disabled={!settings?.can_edit_workspace}
                     value={draft.task_instructions ?? ''}
                     onChange={(value) => setChannelDraft({ task_instructions: value || null })}
                     placeholder="For example: Most work here is in the billing service. Keep replies short and link the pull request."
