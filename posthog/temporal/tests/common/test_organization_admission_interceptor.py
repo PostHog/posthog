@@ -20,9 +20,9 @@ from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.models import Organization, Team, organization_admission
-from posthog.models.organization_admission import RELOAD_THREAD_NAME, OrganizationAdmission
+from posthog.models.organization_admission import OrganizationAdmission
 from posthog.temporal.common.interceptor import is_task_queue_supported
-from posthog.temporal.common.worker import interceptor_classes
+from posthog.temporal.common.worker import create_worker, get_free_port, interceptor_classes
 from posthog.test.waiting import wait_until
 
 OUTCOMES = ("admitted", "would_skip", "unresolved", "unavailable", "error")
@@ -87,7 +87,7 @@ class ReadBoundary:
         self.held = threading.Event()
 
     def __call__(self, execute, sql, params, many, context):
-        if "posthog_organization" in sql:
+        if 'FROM "posthog_organization"' in sql:
             self.reads += 1
             if not self.release.is_set():
                 self.held.set()
@@ -109,15 +109,14 @@ def reads(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> 
     monkeypatch.setattr(organization_admission, "ORGANIZATION_ADMISSION", admission)
     boundary = ReadBoundary()
 
-    def on_reload_thread(sender, connection, **kwargs) -> None:
-        if threading.current_thread().name == RELOAD_THREAD_NAME:
-            connection.execute_wrappers.append(boundary)
+    def on_any_connection(sender, connection, **kwargs) -> None:
+        connection.execute_wrappers.append(boundary)
 
-    connection_created.connect(on_reload_thread, weak=False)
+    connection_created.connect(on_any_connection, weak=False)
     yield boundary
     boundary.release.set()
     admission.stop_reloading()
-    connection_created.disconnect(on_reload_thread)
+    connection_created.disconnect(on_any_connection)
 
 
 @pytest.fixture
@@ -246,13 +245,13 @@ async def test_an_activity_never_waits_for_a_pending_read(
 
     reads.hold()
     async with _probe_worker(pydantic_client) as task_queue:
-        await sync_to_async(reads.held.wait)(10)
+        assert await sync_to_async(reads.held.wait)(10)
         cold_result, cold = await _run_probe(pydantic_client, task_queue, inputs)
         reads.release.set()
         await _refreshed()
 
         reads.hold()
-        await sync_to_async(reads.held.wait)(10)
+        assert await sync_to_async(reads.held.wait)(10)
         await _set_active(team, False)
         warm_result, warm = await _run_probe(pydantic_client, task_queue, inputs)
         reads.release.set()
@@ -295,9 +294,18 @@ async def test_off_reads_nothing_and_counts_nothing(pydantic_client: Client, set
     assert reads.reads == 0
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["enforce", "Shadow"])
-def test_worker_refuses_an_unknown_mode(settings, mode: str) -> None:
+async def test_worker_refuses_an_unknown_mode(settings, mode: str) -> None:
     settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = mode
 
     with pytest.raises(ValueError):
-        [cls() for cls in interceptor_classes()]
+        await create_worker(
+            settings.TEMPORAL_HOST,
+            int(settings.TEMPORAL_PORT),
+            metrics_port=get_free_port(),
+            namespace=settings.TEMPORAL_NAMESPACE,
+            task_queue=f"admission-{uuid.uuid4()}",
+            workflows=[AdmissionProbeWorkflow],
+            activities=[tenant_probe_activity, pydantic_probe_activity, bare_probe_activity],
+        )

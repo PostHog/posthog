@@ -7,7 +7,7 @@ from enum import StrEnum
 from typing import TypeVar
 
 from django.conf import settings
-from django.db import DatabaseError, close_old_connections, connections, transaction
+from django.db import DatabaseError, connections, transaction
 
 from posthog.dataclasses import frozen
 from posthog.models.organization import Organization
@@ -15,6 +15,8 @@ from posthog.models.organization import Organization
 REFRESH_INTERVAL_SECONDS = 30.0
 READ_TIMEOUT_MILLISECONDS = 5_000
 CONNECT_TIMEOUT_SECONDS = 3
+READ_DEADLINE_SECONDS = 15.0
+MAX_STUCK_READS = 2
 RELOAD_THREAD_NAME = "organization-admission-reload"
 
 _Read = TypeVar("_Read")
@@ -44,12 +46,15 @@ class OrganizationAdmission:
         primary: str = "default",
         replica: str = "replica",
         refresh_interval: float = REFRESH_INTERVAL_SECONDS,
+        read_deadline: float = READ_DEADLINE_SECONDS,
     ) -> None:
         self._clock = clock
         self._primary = primary
         self._replica = replica
         self._refresh_interval = refresh_interval
+        self._read_deadline = read_deadline
         self._deactivated: _DeactivatedTenants | None = None
+        self._swap_lock = threading.Lock()
         self._reloader: threading.Thread | None = None
         self._reloader_lock = threading.Lock()
         self._stop = threading.Event()
@@ -65,12 +70,14 @@ class OrganizationAdmission:
             return Admission.DEACTIVATED if team_id in deactivated.team_ids else Admission.ADMITTED
         return Admission.DEACTIVATED if parsed_organization_id in deactivated.organization_ids else Admission.ADMITTED
 
-    def refresh(self) -> None:
+    def refresh(self, *, from_primary: bool = True) -> None:
         loaded_at = self._clock()
-        organization_ids, team_ids = self._read(_load_deactivated)
-        self._deactivated = _DeactivatedTenants(
-            organization_ids=organization_ids, team_ids=team_ids, loaded_at=loaded_at
-        )
+        organization_ids, team_ids = self._read(_load_deactivated, from_primary)
+        with self._swap_lock:
+            if self._deactivated is None or loaded_at >= self._deactivated.loaded_at:
+                self._deactivated = _DeactivatedTenants(
+                    organization_ids=organization_ids, team_ids=team_ids, loaded_at=loaded_at
+                )
 
     def start_reloading(self, on_reload: Callable[[Exception | None], None]) -> None:
         with self._reloader_lock:
@@ -78,7 +85,7 @@ class OrganizationAdmission:
                 return
             self._stop.clear()
             self._reloader = threading.Thread(
-                target=self._reload_forever, args=(on_reload,), name=RELOAD_THREAD_NAME, daemon=True
+                target=self._reload_forever, args=(on_reload,), name=f"{RELOAD_THREAD_NAME}-schedule", daemon=True
             )
             self._reloader.start()
 
@@ -90,27 +97,42 @@ class OrganizationAdmission:
             self._reloader = None
 
     def _reload_forever(self, on_reload: Callable[[Exception | None], None]) -> None:
-        try:
-            while not self._stop.is_set():
-                error: Exception | None = None
-                try:
-                    close_old_connections()
-                    self.refresh()
-                except Exception as read_error:
-                    error = read_error
+        stuck: list[threading.Thread] = []
+        while not self._stop.is_set():
+            stuck = [reader for reader in stuck if reader.is_alive()]
+            if len(stuck) < MAX_STUCK_READS:
+                outcome: list[Exception | None] = []
+                reader = threading.Thread(
+                    target=self._reload_once, args=(outcome, not stuck), name=RELOAD_THREAD_NAME, daemon=True
+                )
+                reader.start()
+                reader.join(self._read_deadline)
+                if reader.is_alive():
+                    stuck.append(reader)
+                    outcome.append(TimeoutError("the reload read passed its deadline"))
                 with contextlib.suppress(Exception):
-                    on_reload(error)
-                self._stop.wait(self._refresh_interval)
+                    on_reload(outcome[0])
+            self._stop.wait(self._refresh_interval)
+
+    def _reload_once(self, outcome: list[Exception | None], from_primary: bool) -> None:
+        try:
+            self.refresh(from_primary=from_primary)
+            outcome.append(None)
+        except Exception as error:
+            outcome.append(error)
         finally:
             connections.close_all()
 
-    def _read(self, query: Callable[[str], _Read]) -> _Read:
-        try:
-            return query(self._primary)
-        except DatabaseError:
-            if self._replica not in settings.DATABASES:
-                raise
-            return query(self._replica)
+    def _read(self, query: Callable[[str], _Read], from_primary: bool) -> _Read:
+        if from_primary:
+            try:
+                return query(self._primary)
+            except DatabaseError:
+                if self._replica not in settings.DATABASES:
+                    raise
+        elif self._replica not in settings.DATABASES:
+            raise DatabaseError("the primary read is stuck and no replica is configured")
+        return query(self._replica)
 
 
 def _load_deactivated(database: str) -> tuple[frozenset[uuid.UUID], frozenset[int]]:

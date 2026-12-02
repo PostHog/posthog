@@ -1,13 +1,25 @@
 import time
 import uuid
+import socket
 import threading
+from collections.abc import Iterator
 
 import pytest
 
+from django.conf import settings as django_settings
 from django.db import OperationalError, connections
+from django.db.backends.signals import connection_created
 
 from posthog.models import Organization, Team, organization_admission
-from posthog.models.organization_admission import Admission, AdmissionUnavailable, OrganizationAdmission
+from posthog.models.organization_admission import (
+    RELOAD_THREAD_NAME,
+    Admission,
+    AdmissionUnavailable,
+    OrganizationAdmission,
+)
+from posthog.test.waiting import wait_until
+
+REPLICA = "admission_test_replica"
 
 
 class FakeClock:
@@ -30,12 +42,8 @@ class PrimaryFault:
 
 
 class StuckRead:
-    def __init__(self) -> None:
-        self.stuck = True
-
     def __call__(self, execute, sql, params, many, context):
-        if self.stuck and "posthog_organization" in sql:
-            self.stuck = False
+        if 'FROM "posthog_organization"' in sql:
             return execute("SELECT pg_sleep(10)", None, many, context)
         return execute(sql, params, many, context)
 
@@ -49,6 +57,26 @@ def _loaded(clock: FakeClock | None = None, **kwargs) -> OrganizationAdmission:
     admission = OrganizationAdmission(clock=clock or FakeClock(), **kwargs)
     admission.refresh()
     return admission
+
+
+@pytest.fixture(scope="module")
+def silent_port() -> Iterator[int]:
+    silent = socket.socket()
+    silent.bind(("127.0.0.1", 0))
+    silent.listen()
+    yield silent.getsockname()[1]
+    silent.close()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def replica_alias(django_db_setup) -> Iterator[None]:
+    default = connections.settings["default"]
+    mirror = {**default, "TEST": {**default.get("TEST", {}), "MIRROR": "default"}}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(connections.settings, REPLICA, mirror)
+        patch.setitem(django_settings.DATABASES, REPLICA, mirror)
+        yield
+        connections[REPLICA].close()
 
 
 @pytest.mark.django_db
@@ -140,36 +168,38 @@ def test_an_unloaded_set_is_unavailable() -> None:
         OrganizationAdmission(clock=FakeClock()).check(team_id=1)
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True, databases=["default", REPLICA])
 def test_reads_the_replica_when_the_primary_fails() -> None:
     team = _team_in_organization(is_active=False)
 
-    with connections["default"].execute_wrapper(PrimaryFault(failures=1)):
-        assert _loaded(replica="default").check(team_id=team.id) == Admission.DEACTIVATED
+    with connections["default"].execute_wrapper(PrimaryFault(failures=100)):
+        assert _loaded(replica=REPLICA).check(team_id=team.id) == Admission.DEACTIVATED
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True, databases=["default", REPLICA])
 def test_a_stuck_primary_read_times_out_and_reads_the_replica(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(organization_admission, "READ_TIMEOUT_MILLISECONDS", 200)
     team = _team_in_organization(is_active=False)
 
     started = time.monotonic()
     with connections["default"].execute_wrapper(StuckRead()):
-        admission = _loaded(replica="default")
+        admission = _loaded(replica=REPLICA)
 
     assert time.monotonic() - started < 5
     assert admission.check(team_id=team.id) == Admission.DEACTIVATED
 
 
 @pytest.mark.django_db
-def test_a_primary_that_never_answers_the_connection_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_primary_that_never_answers_the_connection_times_out(
+    monkeypatch: pytest.MonkeyPatch, silent_port: int
+) -> None:
     monkeypatch.setattr(organization_admission, "CONNECT_TIMEOUT_SECONDS", 1)
-    admission = OrganizationAdmission(clock=FakeClock())
+    admission = OrganizationAdmission(clock=FakeClock(), replica="absent")
     errors: list[Exception] = []
 
-    def refresh_against_an_unreachable_host() -> None:
+    def refresh() -> None:
         connection = connections["default"]
-        connection.settings_dict = {**connection.settings_dict, "HOST": "192.0.2.1"}
+        connection.settings_dict = {**connection.settings_dict, "HOST": "127.0.0.1", "PORT": silent_port}
         try:
             admission.refresh()
         except OperationalError as error:
@@ -177,9 +207,38 @@ def test_a_primary_that_never_answers_the_connection_times_out(monkeypatch: pyte
         finally:
             connections.close_all()
 
-    reload = threading.Thread(target=refresh_against_an_unreachable_host, daemon=True)
+    reload = threading.Thread(target=refresh, daemon=True)
     reload.start()
     reload.join(timeout=10)
 
     assert not reload.is_alive()
     assert len(errors) == 1
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", REPLICA])
+def test_a_primary_read_that_never_returns_does_not_stop_the_reloads() -> None:
+    team = _team_in_organization(is_active=False)
+    released = threading.Event()
+
+    def hold_forever(execute, sql, params, many, context):
+        if 'FROM "posthog_organization"' in sql:
+            released.wait()
+        return execute(sql, params, many, context)
+
+    def on_primary_connection(sender, connection, **kwargs) -> None:
+        if connection.alias == "default" and threading.current_thread().name == RELOAD_THREAD_NAME:
+            connection.execute_wrappers.append(hold_forever)
+
+    admission = OrganizationAdmission(clock=FakeClock(), replica=REPLICA, refresh_interval=0.05, read_deadline=0.5)
+    outcomes: list[Exception | None] = []
+    connection_created.connect(on_primary_connection, weak=False)
+    try:
+        admission.start_reloading(outcomes.append)
+        wait_until(lambda: None in outcomes)
+    finally:
+        released.set()
+        admission.stop_reloading()
+        connection_created.disconnect(on_primary_connection)
+
+    assert isinstance(outcomes[0], TimeoutError)
+    assert admission.check(team_id=team.id) == Admission.DEACTIVATED
