@@ -1,5 +1,6 @@
 import uuid
 import hashlib
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlparse, urlsplit
 
@@ -3840,7 +3841,7 @@ class TestOAuthIssuerSpoofingProtection(ClickhouseTestMixin, APIBaseTest, QueryM
                 "legacy_issuer_mismatch", ["https://other.example.com"], supports_issuer=False, exchange_expected=False
             ),
             param("duplicate_issuer", ["https://auth.example.com"] * 2, exchange_expected=False),
-            param("observe_mismatch", ["https://other.example.com"], enforce=False, issuer_warning=True),
+            param("observe_mismatch", ["https://other.example.com"], log_only=True, issuer_warning=True),
             param("reconnect_matching_issuer", ["https://auth.example.com"], reconnect=True),
             param(
                 "token_endpoint_changed",
@@ -3852,7 +3853,7 @@ class TestOAuthIssuerSpoofingProtection(ClickhouseTestMixin, APIBaseTest, QueryM
                 "token_endpoint_changed_in_log_only_mode",
                 ["https://auth.example.com"],
                 change_token_endpoint=True,
-                enforce=False,
+                log_only=True,
                 exchange_expected=False,
             ),
             param(
@@ -3877,7 +3878,7 @@ class TestOAuthIssuerSpoofingProtection(ClickhouseTestMixin, APIBaseTest, QueryM
         _allow_url: MagicMock,
         *,
         supports_issuer: bool = True,
-        enforce: bool = True,
+        log_only: bool = False,
         reconnect: bool = False,
         change_token_endpoint: bool = False,
         clear_pinned_endpoint: bool = False,
@@ -3923,7 +3924,10 @@ class TestOAuthIssuerSpoofingProtection(ClickhouseTestMixin, APIBaseTest, QueryM
                 installation=installation, token_hash=hashlib.sha256(state.encode()).hexdigest()
             ).update(expected_token_endpoint="")
 
-        with override_settings(MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER=enforce), capture_logs() as logs:
+        issuer_settings = (
+            override_settings(MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER=False) if log_only else nullcontext()
+        )
+        with issuer_settings, capture_logs() as logs:
             callback = self.client.get(
                 "/api/mcp_store/oauth_redirect/",
                 {

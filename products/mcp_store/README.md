@@ -153,7 +153,9 @@ To show brand icons on a self-hosted instance, create a logo.dev account, genera
 
 MCP Store requires a token endpoint when starting OAuth and saves it for the attempt. The callback refuses to exchange the code if the saved endpoint is missing or has changed. This check is always on. Attempts that began before deployment may need to restart, but existing connections and token refresh are unchanged.
 
-Issuer (`iss`) validation is log-only by default. Set `MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER=true` to reject a callback if its issuer differs or is missing from a provider that advertises RFC 9207 support. Providers that do not advertise support can still omit `iss`. Review `mcp_oauth_response_issuer_invalid` warnings and verify representative install and reconnect flows before enabling enforcement across the deployment.
+MCP Store enforces issuer (`iss`) validation by default. The callback rejects a mismatched or duplicate issuer, and rejects a missing issuer when the provider advertises RFC 9207 support. Providers that do not advertise support can still omit `iss`.
+
+For a temporary compatibility rollback, set `MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER=false` to log issuer failures as `mcp_oauth_response_issuer_invalid` without rejecting the callback. Token endpoint pinning still applies.
 
 When an OAuth token refresh returns `invalid_grant` or `invalid_client`, or there is no refresh token to send, the installation is marked `needs_reauth`.
 It drops out of agent runs, and the UI asks the user to reconnect.
