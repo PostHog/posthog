@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { handleAuthorize } from '@/handlers/authorize'
 import worker from '@/index'
@@ -34,6 +34,12 @@ function switchRequest(regionalAuthorize: URL, region: string, overrides: Record
     return new Request(`https://oauth.posthog.com/oauth/switch-region/?${query}`)
 }
 
+function callbackRequest(regionalAuthorize: URL, code: string): Request {
+    return new Request(
+        `${regionalAuthorize.searchParams.get('redirect_uri')}?code=${code}&state=${regionalAuthorize.searchParams.get('state')}`
+    )
+}
+
 async function switchedFlow(overrides: Record<string, string> = {}, region: string = 'eu'): Promise<Response> {
     const kv = createInMemoryKV()
     await storeClient(kv)
@@ -42,6 +48,10 @@ async function switchedFlow(overrides: Record<string, string> = {}, region: stri
 }
 
 describe('switch region', () => {
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
     it("restarts the flow in the other region and returns that region's code to the client with its own state", async () => {
         const kv = createInMemoryKV()
         await storeClient(kv)
@@ -114,5 +124,47 @@ describe('switch region', () => {
         expect(response.status).toBe(400)
         expect(response.headers.get('location')).toBeNull()
         expect(await response.json()).toMatchObject({ error: 'invalid_request' })
+    })
+
+    it("keeps the flow's original expiry, so switching back and forth cannot extend it", async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(new Date('2026-12-02T00:00:00Z'))
+        const kv = createInMemoryKV()
+        await storeClient(kv)
+        const usAuthorize = await startUsFlow(kv)
+
+        vi.setSystemTime(new Date('2026-12-02T00:50:00Z'))
+        const switched = await worker.fetch(switchRequest(usAuthorize, 'eu'), { AUTH_KV: kv })
+        const euAuthorize = new URL(switched.headers.get('location')!)
+
+        vi.setSystemTime(new Date('2026-12-02T00:59:30Z'))
+        const switchedBack = await worker.fetch(switchRequest(euAuthorize, 'us'), { AUTH_KV: kv })
+        expect(switchedBack.status).toBe(400)
+        expect(await switchedBack.text()).toContain('start the connection again')
+
+        vi.setSystemTime(new Date('2026-12-02T01:00:01Z'))
+        const lateCallback = await worker.fetch(callbackRequest(euAuthorize, 'eu_code'), { AUTH_KV: kv })
+        expect(lateCallback.status).toBe(400)
+    })
+
+    it.each([
+        ['the switched flow', 'eu'],
+        ['the original flow', 'us'],
+    ])('ends every nonce of the connection once %s finishes', async (_name, finishedRegion) => {
+        const kv = createInMemoryKV()
+        await storeClient(kv)
+        const usAuthorize = await startUsFlow(kv)
+        const switched = await worker.fetch(switchRequest(usAuthorize, 'eu'), { AUTH_KV: kv })
+        const euAuthorize = new URL(switched.headers.get('location')!)
+        const [finished, other] = finishedRegion === 'eu' ? [euAuthorize, usAuthorize] : [usAuthorize, euAuthorize]
+
+        const firstCallback = await worker.fetch(callbackRequest(finished, 'first_code'), { AUTH_KV: kv })
+        expect(firstCallback.status).toBe(302)
+
+        const secondCallback = await worker.fetch(callbackRequest(other, 'second_code'), { AUTH_KV: kv })
+        expect(secondCallback.status).toBe(400)
+        const switchedAgain = await worker.fetch(switchRequest(other, finishedRegion), { AUTH_KV: kv })
+        expect(switchedAgain.status).toBe(400)
+        expect(switchedAgain.headers.get('location')).toBeNull()
     })
 })

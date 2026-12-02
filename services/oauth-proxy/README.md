@@ -65,6 +65,7 @@ The app's sign-in page does this when the other region's login precheck finds an
 It sends the visitor to `/oauth/switch-region/` with the regional authorize query and `_region`.
 The worker accepts only a `redirect_uri` that is one of its own client callbacks, and finds the pending record under that path and the nonce in `state`.
 It restores the client's own `client_id`, `redirect_uri` and `state` from the record, and runs step 2 again for the other region.
+The new record keeps the original's expiry, so a switch never extends a flow.
 A missing or expired record gets a page that asks the visitor to start again from their app.
 
 Only clients that registered through the proxy get callback interception.
@@ -134,9 +135,11 @@ Without `OIDC_SIGNING_KEY` the worker serves the regional ID token unchanged and
 | `region:<sha256>`           | 1 hour | `us` or `eu`, stored under `client_id`                                                      |
 | `callback:<sha256>`         | 1 hour | The client's original `redirect_uri`, stored under `client_id`                              |
 | `pending_callback:<sha256>` | 1 hour | The client's original `redirect_uri` and `state`, under its callback path and a proxy nonce |
+| `completed_flow:<sha256>`   | 1 hour | Marks a flow finished, under the nonce of the authorize request that started it             |
 
 Key material is SHA-256 hashed because `state` and the nonce are opaque and can exceed Cloudflare's 512 byte key limit.
-`pending_callback:` records are deleted once `/oauth/callback` reads them, so a nonce is single-use.
+`pending_callback:` records are deleted once `/oauth/callback` reads them, and the callback marks the flow finished, so a nonce is single-use.
+A switch leaves the original record in place, so the mark also ends every nonce the flow had in the other region.
 KV is eventually consistent across Cloudflare's edge locations, so this single-use guarantee is best effort; the authorization code itself is still single-use at the regional server.
 
 ## Development

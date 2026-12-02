@@ -188,6 +188,7 @@ describe('handleAuthorize', () => {
             state: 'abc123',
             region: 'eu',
             client_id: 'us_id',
+            expires_at: expect.any(Number),
         })
 
         const stateHash = await hashKey('abc123')

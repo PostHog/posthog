@@ -1,5 +1,5 @@
 import { isClientCallbackPath } from '@/lib/constants'
-import { deletePendingCallback, getPendingCallback, putCodeRoute } from '@/lib/kv'
+import { deletePendingCallback, getPendingCallback, isFlowCompleted, markFlowCompleted, putCodeRoute } from '@/lib/kv'
 
 /**
  * OAuth Callback Interception — proxy receives the regional server's callback
@@ -20,7 +20,9 @@ export async function handleCallback(request: Request, kv: KVNamespace): Promise
     }
 
     const record = await getPendingCallback(kv, url.pathname, state)
-    if (!record) {
+    // A switch to another region leaves the flow's other records in place, so finishing any of them ends the flow.
+    const flowId = record?.flow_id ?? state
+    if (!record || (await isFlowCompleted(kv, flowId))) {
         return new Response('State expired or invalid', { status: 400 })
     }
 
@@ -29,6 +31,11 @@ export async function handleCallback(request: Request, kv: KVNamespace): Promise
         await deletePendingCallback(kv, url.pathname, state)
     } catch {
         console.warn(JSON.stringify({ handler: 'callback', error: 'pending_callback_delete_failed' }))
+    }
+    try {
+        await markFlowCompleted(kv, flowId)
+    } catch {
+        console.warn(JSON.stringify({ handler: 'callback', error: 'completed_flow_put_failed' }))
     }
 
     const code = url.searchParams.get('code')

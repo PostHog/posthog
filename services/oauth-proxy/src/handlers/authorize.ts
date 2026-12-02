@@ -75,7 +75,17 @@ function soleLiveRegion(cookieHeader: string | null): Region | null {
     return sole && !second ? sole : null
 }
 
-export async function redirectToRegionalAuthorize(url: URL, region: Region, kv: KVNamespace): Promise<Response> {
+export interface PendingFlow {
+    id: string
+    expiresAt: number
+}
+
+export async function redirectToRegionalAuthorize(
+    url: URL,
+    region: Region,
+    kv: KVNamespace,
+    flow?: PendingFlow
+): Promise<Response> {
     const clientId = url.searchParams.get('client_id')
     const state = url.searchParams.get('state')
     const originalRedirectUri = url.searchParams.get('redirect_uri')
@@ -106,6 +116,8 @@ export async function redirectToRegionalAuthorize(url: URL, region: Region, kv: 
                 state: state ?? null,
                 region,
                 client_id: clientId ?? undefined,
+                flow_id: flow?.id,
+                expires_at: flow?.expiresAt,
             })
         )
         if (clientId) {
