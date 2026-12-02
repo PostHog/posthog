@@ -3611,6 +3611,7 @@ describe('CDP API', () => {
                 ['a tag SES would refuse', { ...codeSend, tags: { plan: 'pro plan' } }],
                 ['a List-Id with non-ASCII text', { ...codeSend, headers: { 'List-Id': 'Café <news.example.com>' } }],
                 ['a header value with a line break', { ...codeSend, headers: { 'X-Note': 'a\r\nBcc: b@example.com' } }],
+                ['a message category', { ...codeSend, category: { id: 'news', type: 'marketing' } }],
             ])('refuses a code send with %s', async (_desc, acceptedSend) => {
                 const invalidBefore = await outcomeCount('invalid_request')
 
@@ -5637,6 +5638,14 @@ describe('CDP API', () => {
                     CODE,
                     () => ({
                         send: { ...codeSend, cc: ['cy@example.com'] },
+                        recipients: [recipient('ada@example.com')],
+                    }),
+                ],
+                [
+                    'a message category on its send',
+                    CODE,
+                    () => ({
+                        send: { ...codeSend, category: { id: 'news', type: 'marketing' } },
                         recipients: [recipient('ada@example.com')],
                     }),
                 ],
