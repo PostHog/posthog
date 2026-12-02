@@ -123,7 +123,7 @@ export function HostedSurveySettingsPanel({
     }
 
     return (
-        <aside className="flex min-w-0 flex-col gap-4 rounded border bg-surface-primary p-4">
+        <aside className="HostedSurveySettingsPanel flex min-w-0 flex-col gap-4 rounded border bg-surface-primary p-4">
             <SettingsSection
                 title={screen ? screen.title : `Question ${activePageIndex + 1}`}
                 subtitle={

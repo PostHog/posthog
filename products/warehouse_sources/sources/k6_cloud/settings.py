@@ -1,10 +1,18 @@
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Optional
 
 from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
 
 # $top caps at 1000 rows per page (the documented maximum).
 PAGE_SIZE = 1000
+
+# k6 serves the per-test-run metrics endpoints only on v5; v6 has no metrics API.
+METRICS_API_BASE_URL = "https://api.k6.io/cloud/v5"
+
+# Incremental per-run tables read the runs created this long before the watermark again, so a run that
+# was still running at the last sync is read once it has finished.
+PER_RUN_LOOKBACK = timedelta(days=1)
 
 
 @dataclass(frozen=True)
@@ -42,6 +50,30 @@ def _created_incremental_field() -> list[IncrementalField]:
             "field_type": IncrementalFieldType.DateTime,
         }
     ]
+
+
+def _test_run_created_incremental_field() -> list[IncrementalField]:
+    return [
+        {
+            "label": "test_run_created",
+            "type": IncrementalFieldType.DateTime,
+            "field": "test_run_created",
+            "field_type": IncrementalFieldType.DateTime,
+        }
+    ]
+
+
+def _test_run_fanout() -> DependentEndpointConfig:
+    # A run that has not started (or whose data has expired) answers 404; skip it, not the sync.
+    return DependentEndpointConfig(
+        parent_name="test_runs",
+        resolve_param="test_run_id",
+        resolve_field="id",
+        include_from_parent=["id", "created"],
+        parent_field_renames={"id": "test_run_id", "created": "test_run_created"},
+        parent_params={"$top": str(PAGE_SIZE)},
+        child_response_actions=[{"status_code": 404, "action": "ignore"}],
+    )
 
 
 K6_CLOUD_ENDPOINTS: dict[str, K6CloudEndpointConfig] = {
@@ -117,15 +149,33 @@ K6_CLOUD_ENDPOINTS: dict[str, K6CloudEndpointConfig] = {
         incremental_fields=[],
         paginated=False,
         should_sync_default=False,
-        fanout=DependentEndpointConfig(
-            parent_name="test_runs",
-            resolve_param="test_run_id",
-            resolve_field="id",
-            include_from_parent=["id", "created"],
-            parent_field_renames={"id": "test_run_id", "created": "test_run_created"},
-            parent_params={"$top": str(PAGE_SIZE)},
-            child_response_actions=[{"status_code": 404, "action": "ignore"}],
-        ),
+        fanout=_test_run_fanout(),
+    ),
+    # Metric metadata (name, type, origin) for each test run, the join key for metric value
+    # queries. The v5 endpoint has no time filter, so an incremental sync bounds the `test_runs`
+    # listing with `created_after` and merges the rows of those runs.
+    "test_run_metrics": K6CloudEndpointConfig(
+        name="test_run_metrics",
+        path=f"{METRICS_API_BASE_URL}/test_runs/{{test_run_id}}/metrics",
+        primary_keys=["test_run_id", "id"],
+        partition_key="test_run_created",
+        incremental_fields=_test_run_created_incremental_field(),
+        default_incremental_field="test_run_created",
+        should_sync_default=False,
+        fanout=_test_run_fanout(),
+    ),
+    # Label names on a test run's series (url, status, scenario, method, ...), one row per label. Synced
+    # like `test_run_metrics`.
+    "test_run_labels": K6CloudEndpointConfig(
+        name="test_run_labels",
+        path=f"{METRICS_API_BASE_URL}/test_runs/{{test_run_id}}/labels",
+        primary_keys=["test_run_id", "label"],
+        partition_key="test_run_created",
+        incremental_fields=_test_run_created_incremental_field(),
+        default_incremental_field="test_run_created",
+        paginated=False,
+        should_sync_default=False,
+        fanout=_test_run_fanout(),
     ),
 }
 

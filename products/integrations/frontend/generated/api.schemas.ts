@@ -221,6 +221,7 @@ export interface PaginatedIntegrationConfigListApi {
  * * `apns` - Apple Push
  * * `aws-redshift` - Aws Redshift
  * * `aws-s3` - Aws S3
+ * * `aws-warehouse-sources` - Aws Warehouse Sources
  * * `azure-blob` - Azure Blob
  * * `bing-ads` - Bing Ads
  * * `clickup` - Clickup
@@ -233,6 +234,7 @@ export interface PaginatedIntegrationConfigListApi {
  * * `firebase` - Firebase
  * * `github` - Github
  * * `gitlab` - Gitlab
+ * * `google-admob` - Google Admob
  * * `google-ads` - Google Ads
  * * `google-analytics` - Google Analytics
  * * `google-calendar` - Google Calendar
@@ -277,6 +279,7 @@ export const IntegrationKindEnumApi = {
     Apns: 'apns',
     AwsRedshift: 'aws-redshift',
     AwsS3: 'aws-s3',
+    AwsWarehouseSources: 'aws-warehouse-sources',
     AzureBlob: 'azure-blob',
     BingAds: 'bing-ads',
     Clickup: 'clickup',
@@ -289,6 +292,7 @@ export const IntegrationKindEnumApi = {
     Firebase: 'firebase',
     Github: 'github',
     Gitlab: 'gitlab',
+    GoogleAdmob: 'google-admob',
     GoogleAds: 'google-ads',
     GoogleAnalytics: 'google-analytics',
     GoogleCalendar: 'google-calendar',
@@ -338,6 +342,7 @@ export interface IntegrationConfigCreateApi {
      * * `apns` - Apple Push
      * * `aws-redshift` - Aws Redshift
      * * `aws-s3` - Aws S3
+     * * `aws-warehouse-sources` - Aws Warehouse Sources
      * * `azure-blob` - Azure Blob
      * * `bing-ads` - Bing Ads
      * * `clickup` - Clickup
@@ -350,6 +355,7 @@ export interface IntegrationConfigCreateApi {
      * * `firebase` - Firebase
      * * `github` - Github
      * * `gitlab` - Gitlab
+     * * `google-admob` - Google Admob
      * * `google-ads` - Google Ads
      * * `google-analytics` - Google Analytics
      * * `google-calendar` - Google Calendar
@@ -1196,6 +1202,7 @@ export interface IntegrationAccessRequestApi {
      * * `apns` - Apple Push
      * * `aws-redshift` - Aws Redshift
      * * `aws-s3` - Aws S3
+     * * `aws-warehouse-sources` - Aws Warehouse Sources
      * * `azure-blob` - Azure Blob
      * * `bing-ads` - Bing Ads
      * * `clickup` - Clickup
@@ -1208,6 +1215,7 @@ export interface IntegrationAccessRequestApi {
      * * `firebase` - Firebase
      * * `github` - Github
      * * `gitlab` - Gitlab
+     * * `google-admob` - Google Admob
      * * `google-ads` - Google Ads
      * * `google-analytics` - Google Analytics
      * * `google-calendar` - Google Calendar
@@ -1366,6 +1374,7 @@ export type IntegrationsListParams = {
      * * `apns` - Apple Push
      * * `aws-redshift` - Aws Redshift
      * * `aws-s3` - Aws S3
+     * * `aws-warehouse-sources` - Aws Warehouse Sources
      * * `azure-blob` - Azure Blob
      * * `bing-ads` - Bing Ads
      * * `clickup` - Clickup
@@ -1378,6 +1387,7 @@ export type IntegrationsListParams = {
      * * `firebase` - Firebase
      * * `github` - Github
      * * `gitlab` - Gitlab
+     * * `google-admob` - Google Admob
      * * `google-ads` - Google Ads
      * * `google-analytics` - Google Analytics
      * * `google-calendar` - Google Calendar
@@ -1433,6 +1443,7 @@ export const IntegrationsListKind = {
     AppleAds: 'apple-ads',
     AwsRedshift: 'aws-redshift',
     AwsS3: 'aws-s3',
+    AwsWarehouseSources: 'aws-warehouse-sources',
     AzureBlob: 'azure-blob',
     BingAds: 'bing-ads',
     Clickup: 'clickup',
@@ -1445,6 +1456,7 @@ export const IntegrationsListKind = {
     Firebase: 'firebase',
     Github: 'github',
     Gitlab: 'gitlab',
+    GoogleAdmob: 'google-admob',
     GoogleAds: 'google-ads',
     GoogleAnalytics: 'google-analytics',
     GoogleCalendar: 'google-calendar',

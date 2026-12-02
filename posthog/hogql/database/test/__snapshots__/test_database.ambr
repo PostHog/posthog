@@ -2615,6 +2615,17 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "array"
+              },
+              "saved_query_ids": {
+                  "chain": null,
+                  "description": "Ids of the views a HogQL query read, also through another view. Empty for other queries, when it read none, and after about one month.",
+                  "fields": null,
+                  "hogql_value": "saved_query_ids",
+                  "id": null,
+                  "name": "saved_query_ids",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "array"
               }
           },
           "id": "query_log",
@@ -3236,6 +3247,17 @@
                   "table": null,
                   "type": "boolean"
               },
+              "prompt_branded": {
+                  "chain": null,
+                  "description": "The prompt names one of the project's own brands. Filter it out to count non-branded prompts. Null on older checks not yet filled in.",
+                  "fields": null,
+                  "hogql_value": "prompt_branded",
+                  "id": null,
+                  "name": "prompt_branded",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "boolean"
+              },
               "num_citations": {
                   "chain": null,
                   "description": "How many URLs the answer cited.",
@@ -3356,6 +3378,17 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "float"
+              },
+              "billed_searches": {
+                  "chain": null,
+                  "description": "Web searches the provider billed for this check, where its response says (OpenAI). Null for other engines and for older checks.",
+                  "fields": null,
+                  "hogql_value": "billed_searches",
+                  "id": null,
+                  "name": "billed_searches",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
               },
               "gateway_trace_id": {
                   "chain": null,
@@ -3860,7 +3893,7 @@
               },
               "last_checked_at": {
                   "chain": null,
-                  "description": "When the alert was last evaluated. NULL for an alert the alerts platform evaluates.",
+                  "description": "When the alert was last evaluated. NULL for an alert the alerts platform evaluates, because the platform keeps its check times in its check history rather than on the alert.",
                   "fields": null,
                   "hogql_value": "last_checked_at",
                   "id": null,
@@ -3912,10 +3945,316 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "json"
+              },
+              "firing_started_at": {
+                  "chain": null,
+                  "description": "When the current firing began; for a grouped alert, the earliest start among its firing groups. Unlike last_notified_at, it stays the same for every repeat notification of one firing. NULL when the alert is not firing, and for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "firing_started_at",
+                  "id": null,
+                  "name": "firing_started_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "check_status": {
+                  "chain": null,
+                  "description": "Whether the alert's checks succeed: 'ok', 'errored' or 'broken'. NULL for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "check_status",
+                  "id": null,
+                  "name": "check_status",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "consecutive_failures": {
+                  "chain": null,
+                  "description": "How many checks in a row have failed; 0 once a check succeeds. NULL for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "consecutive_failures",
+                  "id": null,
+                  "name": "consecutive_failures",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "detector_type": {
+                  "chain": null,
+                  "description": "How the alert decides to fire: 'threshold' for a fixed bound, otherwise the anomaly detector's type, e.g. 'zscore', 'ensemble', or 'llm' for the AI detector. Never NULL.",
+                  "fields": null,
+                  "hogql_value": "detector_type",
+                  "id": null,
+                  "name": "detector_type",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "investigation_agent_enabled": {
+                  "chain": null,
+                  "description": "Whether each firing is sent to the investigation agent, which writes its findings to a notebook.",
+                  "fields": null,
+                  "hogql_value": "investigation_agent_enabled",
+                  "id": null,
+                  "name": "investigation_agent_enabled",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "boolean"
               }
           },
           "id": "system.alerts",
           "name": "system.alerts",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.alert_investigations": {
+          "certification": null,
+          "description": "Investigations the investigation agent ran on insight alert firings; one row per investigated evaluation. Join to `system.alerts` on alert_id. Rows are kept for 90 days.",
+          "fields": {
+              "id": {
+                  "chain": null,
+                  "description": "Investigation UUID.",
+                  "fields": null,
+                  "hogql_value": "id",
+                  "id": null,
+                  "name": "id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "alert_id": {
+                  "chain": null,
+                  "description": "Alert that fired, as `system.alerts.id` shows it; joins to alerts.id.",
+                  "fields": null,
+                  "hogql_value": "alert_id",
+                  "id": null,
+                  "name": "alert_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "evaluation_key": {
+                  "chain": null,
+                  "description": "Key of the alert check this investigation belongs to; one investigation per alert and key.",
+                  "fields": null,
+                  "hogql_value": "evaluation_key",
+                  "id": null,
+                  "name": "evaluation_key",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "episode_started_at": {
+                  "chain": null,
+                  "description": "When the firing episode this check belongs to started; NULL for an episode already open when the alerts platform took the alert over.",
+                  "fields": null,
+                  "hogql_value": "episode_started_at",
+                  "id": null,
+                  "name": "episode_started_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "kind": {
+                  "chain": null,
+                  "description": "'agent' for an investigation agent run, 'metrics' for a metrics-only check.",
+                  "fields": null,
+                  "hogql_value": "kind",
+                  "id": null,
+                  "name": "kind",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "status": {
+                  "chain": null,
+                  "description": "Pipeline state: 'pending', 'running', 'done', 'failed', or 'skipped' (refused by the budget or cooldown).",
+                  "fields": null,
+                  "hogql_value": "status",
+                  "id": null,
+                  "name": "status",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "verdict": {
+                  "chain": null,
+                  "description": "The agent's call on the firing: 'true_positive', 'false_positive', or 'inconclusive'; NULL until it decides.",
+                  "fields": null,
+                  "hogql_value": "verdict",
+                  "id": null,
+                  "name": "verdict",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "summary": {
+                  "chain": null,
+                  "description": "Short plain-text summary the agent wrote; NULL until it writes one.",
+                  "fields": null,
+                  "hogql_value": "summary",
+                  "id": null,
+                  "name": "summary",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "notebook_short_id": {
+                  "chain": null,
+                  "description": "Short id of the notebook with the agent's full write-up; joins to notebooks.short_id. NULL when there is none.",
+                  "fields": null,
+                  "hogql_value": "notebook_short_id",
+                  "id": null,
+                  "name": "notebook_short_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "created_at": {
+                  "chain": null,
+                  "description": "When the investigation was requested.",
+                  "fields": null,
+                  "hogql_value": "created_at",
+                  "id": null,
+                  "name": "created_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              }
+          },
+          "id": "system.alert_investigations",
+          "name": "system.alert_investigations",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.alert_checks": {
+          "certification": null,
+          "description": "Check history of insight alerts; one row per check, or one per group per check for an alert that groups by breakdown. Only alerts the alerts platform evaluates have rows here: an alert its own stack still evaluates returns none. Checks are kept for 90 days. Bound `checked_at` with a constant range, such as `checked_at > now() - INTERVAL 1 DAY`, so the read skips older checks.",
+          "fields": {
+              "alert_id": {
+                  "chain": null,
+                  "description": "Alert the check belongs to; joins to alerts.id.",
+                  "fields": null,
+                  "hogql_value": "alert_id",
+                  "id": null,
+                  "name": "alert_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "group_id": {
+                  "chain": null,
+                  "description": "Id of the breakdown group this row is for, in an alert that groups by breakdown; NULL for a row about the whole alert.",
+                  "fields": null,
+                  "hogql_value": "group_id",
+                  "id": null,
+                  "name": "group_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "checked_at": {
+                  "chain": null,
+                  "description": "When the check ran.",
+                  "fields": null,
+                  "hogql_value": "checked_at",
+                  "id": null,
+                  "name": "checked_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "previous_state": {
+                  "chain": null,
+                  "description": "State before the check: 'not_firing', 'firing', 'errored', 'snoozed' or 'broken'.",
+                  "fields": null,
+                  "hogql_value": "previous_state",
+                  "id": null,
+                  "name": "previous_state",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "state": {
+                  "chain": null,
+                  "description": "State after the check, with the same values as previous_state. The check changed the state when the two differ.",
+                  "fields": null,
+                  "hogql_value": "state",
+                  "id": null,
+                  "name": "state",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "episode_started_at": {
+                  "chain": null,
+                  "description": "Start of the firing this check concerns; on the check that resolved it, the firing it ended. NULL for a check that concerns no firing.",
+                  "fields": null,
+                  "hogql_value": "episode_started_at",
+                  "id": null,
+                  "name": "episode_started_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "value": {
+                  "chain": null,
+                  "description": "Value the check compared against the condition.",
+                  "fields": null,
+                  "hogql_value": "value",
+                  "id": null,
+                  "name": "value",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "float"
+              },
+              "error_message": {
+                  "chain": null,
+                  "description": "Why the check failed; empty for a check that succeeded.",
+                  "fields": null,
+                  "hogql_value": "error_message",
+                  "id": null,
+                  "name": "error_message",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "consecutive_failures": {
+                  "chain": null,
+                  "description": "Failed checks in a row up to and including this one.",
+                  "fields": null,
+                  "hogql_value": "consecutive_failures",
+                  "id": null,
+                  "name": "consecutive_failures",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "muted_notification": {
+                  "chain": null,
+                  "description": "Notification that a snooze or cooldown held back on this check; empty when none was held back.",
+                  "fields": null,
+                  "hogql_value": "muted_notification",
+                  "id": null,
+                  "name": "muted_notification",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "query_duration_ms": {
+                  "chain": null,
+                  "description": "How long the insight query took, in milliseconds.",
+                  "fields": null,
+                  "hogql_value": "query_duration_ms",
+                  "id": null,
+                  "name": "query_duration_ms",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              }
+          },
+          "id": "system.alert_checks",
+          "name": "system.alert_checks",
           "row_count": null,
           "type": "system"
       },
@@ -6948,20 +7287,6 @@
                   "table": null,
                   "type": "datetime"
               },
-              "tags": {
-                  "chain": null,
-                  "description": null,
-                  "fields": [
-                      "definition_id",
-                      "names"
-                  ],
-                  "hogql_value": "tags",
-                  "id": "tags",
-                  "name": "tags",
-                  "schema_valid": true,
-                  "table": "definition_tags",
-                  "type": "lazy_table"
-              },
               "description": {
                   "chain": [
                       "metadata",
@@ -7073,6 +7398,20 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "field_traverser"
+              },
+              "tags": {
+                  "chain": null,
+                  "description": null,
+                  "fields": [
+                      "definition_id",
+                      "names"
+                  ],
+                  "hogql_value": "tags",
+                  "id": "tags",
+                  "name": "tags",
+                  "schema_valid": true,
+                  "table": "definition_tags",
+                  "type": "lazy_table"
               }
           },
           "id": "system.event_definitions",
@@ -14041,20 +14380,6 @@
                   "table": null,
                   "type": "integer"
               },
-              "tags": {
-                  "chain": null,
-                  "description": null,
-                  "fields": [
-                      "definition_id",
-                      "names"
-                  ],
-                  "hogql_value": "tags",
-                  "id": "tags",
-                  "name": "tags",
-                  "schema_valid": true,
-                  "table": "definition_tags",
-                  "type": "lazy_table"
-              },
               "description": {
                   "chain": [
                       "metadata",
@@ -14152,6 +14477,20 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "field_traverser"
+              },
+              "tags": {
+                  "chain": null,
+                  "description": null,
+                  "fields": [
+                      "definition_id",
+                      "names"
+                  ],
+                  "hogql_value": "tags",
+                  "id": "tags",
+                  "name": "tags",
+                  "schema_valid": true,
+                  "table": "definition_tags",
+                  "type": "lazy_table"
               }
           },
           "id": "system.property_definitions",
@@ -14296,7 +14635,10 @@
                   "type": "integer"
               },
               "estimated_monthly_observations": {
-                  "chain": null,
+                  "chain": [
+                      "sweep_state",
+                      "estimated_monthly_observations"
+                  ],
                   "description": "Last projection of observations per month (NULL before the first estimate).",
                   "fields": null,
                   "hogql_value": "estimated_monthly_observations",
@@ -14304,10 +14646,13 @@
                   "name": "estimated_monthly_observations",
                   "schema_valid": true,
                   "table": null,
-                  "type": "integer"
+                  "type": "field_traverser"
               },
               "last_swept_at": {
-                  "chain": null,
+                  "chain": [
+                      "sweep_state",
+                      "last_swept_at"
+                  ],
                   "description": "When the scheduled sweep last ran (NULL before it has).",
                   "fields": null,
                   "hogql_value": "last_swept_at",
@@ -14315,7 +14660,7 @@
                   "name": "last_swept_at",
                   "schema_valid": true,
                   "table": null,
-                  "type": "datetime"
+                  "type": "field_traverser"
               },
               "created_by_id": {
                   "chain": null,
@@ -20045,6 +20390,17 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "array"
+              },
+              "saved_query_ids": {
+                  "chain": null,
+                  "description": "Ids of the views a HogQL query read, also through another view. Empty for other queries, when it read none, and after about one month.",
+                  "fields": null,
+                  "hogql_value": "saved_query_ids",
+                  "id": null,
+                  "name": "saved_query_ids",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "array"
               }
           },
           "id": "query_log",
@@ -20666,6 +21022,17 @@
                   "table": null,
                   "type": "boolean"
               },
+              "prompt_branded": {
+                  "chain": null,
+                  "description": "The prompt names one of the project's own brands. Filter it out to count non-branded prompts. Null on older checks not yet filled in.",
+                  "fields": null,
+                  "hogql_value": "prompt_branded",
+                  "id": null,
+                  "name": "prompt_branded",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "boolean"
+              },
               "num_citations": {
                   "chain": null,
                   "description": "How many URLs the answer cited.",
@@ -20786,6 +21153,17 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "float"
+              },
+              "billed_searches": {
+                  "chain": null,
+                  "description": "Web searches the provider billed for this check, where its response says (OpenAI). Null for other engines and for older checks.",
+                  "fields": null,
+                  "hogql_value": "billed_searches",
+                  "id": null,
+                  "name": "billed_searches",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
               },
               "gateway_trace_id": {
                   "chain": null,
@@ -21290,7 +21668,7 @@
               },
               "last_checked_at": {
                   "chain": null,
-                  "description": "When the alert was last evaluated. NULL for an alert the alerts platform evaluates.",
+                  "description": "When the alert was last evaluated. NULL for an alert the alerts platform evaluates, because the platform keeps its check times in its check history rather than on the alert.",
                   "fields": null,
                   "hogql_value": "last_checked_at",
                   "id": null,
@@ -21342,10 +21720,316 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "json"
+              },
+              "firing_started_at": {
+                  "chain": null,
+                  "description": "When the current firing began; for a grouped alert, the earliest start among its firing groups. Unlike last_notified_at, it stays the same for every repeat notification of one firing. NULL when the alert is not firing, and for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "firing_started_at",
+                  "id": null,
+                  "name": "firing_started_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "check_status": {
+                  "chain": null,
+                  "description": "Whether the alert's checks succeed: 'ok', 'errored' or 'broken'. NULL for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "check_status",
+                  "id": null,
+                  "name": "check_status",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "consecutive_failures": {
+                  "chain": null,
+                  "description": "How many checks in a row have failed; 0 once a check succeeds. NULL for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "consecutive_failures",
+                  "id": null,
+                  "name": "consecutive_failures",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "detector_type": {
+                  "chain": null,
+                  "description": "How the alert decides to fire: 'threshold' for a fixed bound, otherwise the anomaly detector's type, e.g. 'zscore', 'ensemble', or 'llm' for the AI detector. Never NULL.",
+                  "fields": null,
+                  "hogql_value": "detector_type",
+                  "id": null,
+                  "name": "detector_type",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "investigation_agent_enabled": {
+                  "chain": null,
+                  "description": "Whether each firing is sent to the investigation agent, which writes its findings to a notebook.",
+                  "fields": null,
+                  "hogql_value": "investigation_agent_enabled",
+                  "id": null,
+                  "name": "investigation_agent_enabled",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "boolean"
               }
           },
           "id": "system.alerts",
           "name": "system.alerts",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.alert_investigations": {
+          "certification": null,
+          "description": "Investigations the investigation agent ran on insight alert firings; one row per investigated evaluation. Join to `system.alerts` on alert_id. Rows are kept for 90 days.",
+          "fields": {
+              "id": {
+                  "chain": null,
+                  "description": "Investigation UUID.",
+                  "fields": null,
+                  "hogql_value": "id",
+                  "id": null,
+                  "name": "id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "alert_id": {
+                  "chain": null,
+                  "description": "Alert that fired, as `system.alerts.id` shows it; joins to alerts.id.",
+                  "fields": null,
+                  "hogql_value": "alert_id",
+                  "id": null,
+                  "name": "alert_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "evaluation_key": {
+                  "chain": null,
+                  "description": "Key of the alert check this investigation belongs to; one investigation per alert and key.",
+                  "fields": null,
+                  "hogql_value": "evaluation_key",
+                  "id": null,
+                  "name": "evaluation_key",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "episode_started_at": {
+                  "chain": null,
+                  "description": "When the firing episode this check belongs to started; NULL for an episode already open when the alerts platform took the alert over.",
+                  "fields": null,
+                  "hogql_value": "episode_started_at",
+                  "id": null,
+                  "name": "episode_started_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "kind": {
+                  "chain": null,
+                  "description": "'agent' for an investigation agent run, 'metrics' for a metrics-only check.",
+                  "fields": null,
+                  "hogql_value": "kind",
+                  "id": null,
+                  "name": "kind",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "status": {
+                  "chain": null,
+                  "description": "Pipeline state: 'pending', 'running', 'done', 'failed', or 'skipped' (refused by the budget or cooldown).",
+                  "fields": null,
+                  "hogql_value": "status",
+                  "id": null,
+                  "name": "status",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "verdict": {
+                  "chain": null,
+                  "description": "The agent's call on the firing: 'true_positive', 'false_positive', or 'inconclusive'; NULL until it decides.",
+                  "fields": null,
+                  "hogql_value": "verdict",
+                  "id": null,
+                  "name": "verdict",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "summary": {
+                  "chain": null,
+                  "description": "Short plain-text summary the agent wrote; NULL until it writes one.",
+                  "fields": null,
+                  "hogql_value": "summary",
+                  "id": null,
+                  "name": "summary",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "notebook_short_id": {
+                  "chain": null,
+                  "description": "Short id of the notebook with the agent's full write-up; joins to notebooks.short_id. NULL when there is none.",
+                  "fields": null,
+                  "hogql_value": "notebook_short_id",
+                  "id": null,
+                  "name": "notebook_short_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "created_at": {
+                  "chain": null,
+                  "description": "When the investigation was requested.",
+                  "fields": null,
+                  "hogql_value": "created_at",
+                  "id": null,
+                  "name": "created_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              }
+          },
+          "id": "system.alert_investigations",
+          "name": "system.alert_investigations",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.alert_checks": {
+          "certification": null,
+          "description": "Check history of insight alerts; one row per check, or one per group per check for an alert that groups by breakdown. Only alerts the alerts platform evaluates have rows here: an alert its own stack still evaluates returns none. Checks are kept for 90 days. Bound `checked_at` with a constant range, such as `checked_at > now() - INTERVAL 1 DAY`, so the read skips older checks.",
+          "fields": {
+              "alert_id": {
+                  "chain": null,
+                  "description": "Alert the check belongs to; joins to alerts.id.",
+                  "fields": null,
+                  "hogql_value": "alert_id",
+                  "id": null,
+                  "name": "alert_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "group_id": {
+                  "chain": null,
+                  "description": "Id of the breakdown group this row is for, in an alert that groups by breakdown; NULL for a row about the whole alert.",
+                  "fields": null,
+                  "hogql_value": "group_id",
+                  "id": null,
+                  "name": "group_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "checked_at": {
+                  "chain": null,
+                  "description": "When the check ran.",
+                  "fields": null,
+                  "hogql_value": "checked_at",
+                  "id": null,
+                  "name": "checked_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "previous_state": {
+                  "chain": null,
+                  "description": "State before the check: 'not_firing', 'firing', 'errored', 'snoozed' or 'broken'.",
+                  "fields": null,
+                  "hogql_value": "previous_state",
+                  "id": null,
+                  "name": "previous_state",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "state": {
+                  "chain": null,
+                  "description": "State after the check, with the same values as previous_state. The check changed the state when the two differ.",
+                  "fields": null,
+                  "hogql_value": "state",
+                  "id": null,
+                  "name": "state",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "episode_started_at": {
+                  "chain": null,
+                  "description": "Start of the firing this check concerns; on the check that resolved it, the firing it ended. NULL for a check that concerns no firing.",
+                  "fields": null,
+                  "hogql_value": "episode_started_at",
+                  "id": null,
+                  "name": "episode_started_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "value": {
+                  "chain": null,
+                  "description": "Value the check compared against the condition.",
+                  "fields": null,
+                  "hogql_value": "value",
+                  "id": null,
+                  "name": "value",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "float"
+              },
+              "error_message": {
+                  "chain": null,
+                  "description": "Why the check failed; empty for a check that succeeded.",
+                  "fields": null,
+                  "hogql_value": "error_message",
+                  "id": null,
+                  "name": "error_message",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "consecutive_failures": {
+                  "chain": null,
+                  "description": "Failed checks in a row up to and including this one.",
+                  "fields": null,
+                  "hogql_value": "consecutive_failures",
+                  "id": null,
+                  "name": "consecutive_failures",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "muted_notification": {
+                  "chain": null,
+                  "description": "Notification that a snooze or cooldown held back on this check; empty when none was held back.",
+                  "fields": null,
+                  "hogql_value": "muted_notification",
+                  "id": null,
+                  "name": "muted_notification",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "query_duration_ms": {
+                  "chain": null,
+                  "description": "How long the insight query took, in milliseconds.",
+                  "fields": null,
+                  "hogql_value": "query_duration_ms",
+                  "id": null,
+                  "name": "query_duration_ms",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              }
+          },
+          "id": "system.alert_checks",
+          "name": "system.alert_checks",
           "row_count": null,
           "type": "system"
       },
@@ -24378,20 +25062,6 @@
                   "table": null,
                   "type": "datetime"
               },
-              "tags": {
-                  "chain": null,
-                  "description": null,
-                  "fields": [
-                      "definition_id",
-                      "names"
-                  ],
-                  "hogql_value": "tags",
-                  "id": "tags",
-                  "name": "tags",
-                  "schema_valid": true,
-                  "table": "definition_tags",
-                  "type": "lazy_table"
-              },
               "description": {
                   "chain": [
                       "metadata",
@@ -24503,6 +25173,20 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "field_traverser"
+              },
+              "tags": {
+                  "chain": null,
+                  "description": null,
+                  "fields": [
+                      "definition_id",
+                      "names"
+                  ],
+                  "hogql_value": "tags",
+                  "id": "tags",
+                  "name": "tags",
+                  "schema_valid": true,
+                  "table": "definition_tags",
+                  "type": "lazy_table"
               }
           },
           "id": "system.event_definitions",
@@ -31471,20 +32155,6 @@
                   "table": null,
                   "type": "integer"
               },
-              "tags": {
-                  "chain": null,
-                  "description": null,
-                  "fields": [
-                      "definition_id",
-                      "names"
-                  ],
-                  "hogql_value": "tags",
-                  "id": "tags",
-                  "name": "tags",
-                  "schema_valid": true,
-                  "table": "definition_tags",
-                  "type": "lazy_table"
-              },
               "description": {
                   "chain": [
                       "metadata",
@@ -31582,6 +32252,20 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "field_traverser"
+              },
+              "tags": {
+                  "chain": null,
+                  "description": null,
+                  "fields": [
+                      "definition_id",
+                      "names"
+                  ],
+                  "hogql_value": "tags",
+                  "id": "tags",
+                  "name": "tags",
+                  "schema_valid": true,
+                  "table": "definition_tags",
+                  "type": "lazy_table"
               }
           },
           "id": "system.property_definitions",
@@ -31726,7 +32410,10 @@
                   "type": "integer"
               },
               "estimated_monthly_observations": {
-                  "chain": null,
+                  "chain": [
+                      "sweep_state",
+                      "estimated_monthly_observations"
+                  ],
                   "description": "Last projection of observations per month (NULL before the first estimate).",
                   "fields": null,
                   "hogql_value": "estimated_monthly_observations",
@@ -31734,10 +32421,13 @@
                   "name": "estimated_monthly_observations",
                   "schema_valid": true,
                   "table": null,
-                  "type": "integer"
+                  "type": "field_traverser"
               },
               "last_swept_at": {
-                  "chain": null,
+                  "chain": [
+                      "sweep_state",
+                      "last_swept_at"
+                  ],
                   "description": "When the scheduled sweep last ran (NULL before it has).",
                   "fields": null,
                   "hogql_value": "last_swept_at",
@@ -31745,7 +32435,7 @@
                   "name": "last_swept_at",
                   "schema_valid": true,
                   "table": null,
-                  "type": "datetime"
+                  "type": "field_traverser"
               },
               "created_by_id": {
                   "chain": null,

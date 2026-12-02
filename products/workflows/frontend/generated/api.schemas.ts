@@ -168,20 +168,20 @@ export const HogFunctionFiltersSourceEnumApi = {
     DataWarehouseView: 'data-warehouse-view',
 } as const
 
-export type HogFunctionFiltersApiActionsItem = { [key: string]: unknown }
+export type HogFlowFiltersApiActionsItem = { [key: string]: unknown }
 
-export type HogFunctionFiltersApiEventsItem = { [key: string]: unknown }
+export type HogFlowFiltersApiEventsItem = { [key: string]: unknown }
 
-export type HogFunctionFiltersApiDataWarehouseItem = { [key: string]: unknown }
+export type HogFlowFiltersApiDataWarehouseItem = { [key: string]: unknown }
 
-export type HogFunctionFiltersApiPropertiesItem = { [key: string]: unknown }
+export type HogFlowFiltersApiPropertiesItem = { [key: string]: unknown }
 
-export interface HogFunctionFiltersApi {
+export interface HogFlowFiltersApi {
     source?: HogFunctionFiltersSourceEnumApi
-    actions?: HogFunctionFiltersApiActionsItem[]
-    events?: HogFunctionFiltersApiEventsItem[]
-    data_warehouse?: HogFunctionFiltersApiDataWarehouseItem[]
-    properties?: HogFunctionFiltersApiPropertiesItem[]
+    actions?: HogFlowFiltersApiActionsItem[]
+    events?: HogFlowFiltersApiEventsItem[]
+    data_warehouse?: HogFlowFiltersApiDataWarehouseItem[]
+    properties?: HogFlowFiltersApiPropertiesItem[]
     bytecode?: unknown
     transpiled?: unknown
     filter_test_accounts?: boolean
@@ -236,7 +236,7 @@ export interface HogFlowTemplateActionApi {
     on_error?: OnErrorEnumApi | null
     created_at?: number
     updated_at?: number
-    filters?: HogFunctionFiltersApi | null
+    filters?: HogFlowFiltersApi | null
     /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
      *
      * * `trigger` - trigger
@@ -431,6 +431,30 @@ export const HogFlowOriginProductEnumApi = {
     TransactionalPush: 'transactional_push',
 } as const
 
+export type WorkflowKindEnumApi = (typeof WorkflowKindEnumApi)[keyof typeof WorkflowKindEnumApi]
+
+export const WorkflowKindEnumApi = {
+    Messaging: 'messaging',
+    Automation: 'automation',
+    Loop: 'loop',
+    Broadcast: 'broadcast',
+    TransactionalEmail: 'transactional_email',
+    TransactionalPush: 'transactional_push',
+} as const
+
+/**
+ * * `email` - Email
+ * * `sms` - SMS
+ * * `push` - Push
+ */
+export type MessageChannelEnumApi = (typeof MessageChannelEnumApi)[keyof typeof MessageChannelEnumApi]
+
+export const MessageChannelEnumApi = {
+    Email: 'email',
+    Sms: 'sms',
+    Push: 'push',
+} as const
+
 /**
  * * `engineering` - Engineering
  * * `data` - Data
@@ -528,6 +552,10 @@ export interface HogFlowMinimalApi {
     readonly version: number
     readonly status: HogFlowStateEnumApi
     readonly origin_product: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     readonly created_at: string
     readonly created_by: UserBasicApi
     readonly updated_at: string
@@ -587,7 +615,7 @@ export type HogFlowApiActionRedirects = { [key: string]: string } | null
 
 export interface HogFlowConversionEventApi {
     /** Event/action filters for this conversion event, same shape as trigger filters: {events: [{id, name, type: 'events', properties?: [<cond>]}], actions?: [...], properties?: [<cond>]}. bytecode is compiled server-side. */
-    filters: HogFunctionFiltersApi
+    filters: HogFlowFiltersApi
 }
 
 export type HogFlowConversionApiFiltersItem = { [key: string]: unknown }
@@ -668,14 +696,14 @@ export type HogFlowActionApiConfig =
           /** Property-based wait condition; continues when the person matches. A condition with no property filters is ignored — the wait then relies on 'events' and the max_wait_duration timeout. */
           condition?: {
               /** Property conditions, e.g. {properties: [{key, value, operator, type}]}. */
-              filters?: HogFunctionFiltersApi | null
+              filters?: HogFlowFiltersApi | null
               /** Optional display name. */
               name?: string
           }
           /** Events to wait for: continues when ANY entry fires (OR'd with 'condition'). Each entry: {filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}. */
           events?: {
               /** Event/action filters; the workflow wakes when a matching event fires. Must target at least one event or action (entries targeting neither are dropped). */
-              filters?: HogFunctionFiltersApi | null
+              filters?: HogFlowFiltersApi | null
               /** Optional display name. */
               name?: string
           }[]
@@ -706,7 +734,7 @@ export interface HogFlowActionApi {
     /** Updated at (epoch ms). Frontend-managed. */
     updated_at?: number
     /** Property filters gating this action. */
-    filters?: HogFunctionFiltersApi | null
+    filters?: HogFlowFiltersApi | null
     /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
      *
      * * `trigger` - trigger
@@ -804,6 +832,10 @@ export interface HogFlowApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     origin_product?: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     /**
      * The record another product's entry point started this workflow from, as '<kind>:<id>'. Set only when creating a workflow. Filter the list with `?source_record=`.
      * @maxLength 255
@@ -928,6 +960,10 @@ export interface HogFlowUpdateApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     readonly origin_product: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     readonly created_at: string
     readonly created_by: UserBasicApi
     readonly updated_at: string
@@ -1040,6 +1076,10 @@ export interface PatchedHogFlowUpdateApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     readonly origin_product?: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind?: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels?: readonly MessageChannelEnumApi[]
     readonly created_at?: string
     readonly created_by?: UserBasicApi
     readonly updated_at?: string
@@ -3190,7 +3230,7 @@ export interface CustomerioCampaignApi {
 
 export interface CustomerioSenderIdentityApi {
     /** The sender identity's id, which templates name in `from_identity_id`. */
-    id: string
+    id: string | number
     /** The address the sender sends from. */
     email: string
     /** The sender's display name. */
@@ -3198,11 +3238,8 @@ export interface CustomerioSenderIdentityApi {
 }
 
 export interface CustomerioSegmentApi {
-    /**
-     * The segment's id.
-     * @maxLength 200
-     */
-    id: string
+    /** The segment's id. */
+    id: string | number
     /** The segment's name. */
     name: string
     /** The segment's type: `dynamic`, or `static` for a hand-made list. */

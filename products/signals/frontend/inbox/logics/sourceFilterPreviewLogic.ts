@@ -27,8 +27,9 @@ import type {
 } from 'products/signals/frontend/generated/api.schemas'
 
 import type { SourceFilterPreviewRequestError } from '../components/config/SourceFilterPreviewPanel'
-import { SignalSourceConfig } from '../types'
-import { SourceFilterFormValues, sourceReadsLinearTeams } from './sourceFilterModalLogic'
+import { captureSignalSourceFilterPreviewShown } from '../inboxAnalytics'
+import { SignalSourceConfig, sourceReadsLinearTeams } from '../types'
+import type { SourceFilterFormValues } from './sourceFilterModalLogic'
 
 export interface SourceFilterPreviewInput {
     expression: string
@@ -117,6 +118,7 @@ export interface sourceFilterPreviewLogicValues {
     previewLoading: boolean
     previewRequestError: SourceFilterPreviewRequestError | null
     previewResult: SourceFilterPreviewResponseApi | null
+    validatedExpression: string | null
     validation: SourceFilterValidateResponseApi | null
 }
 
@@ -143,7 +145,11 @@ export interface sourceFilterPreviewLogicActions {
     validatePreviewInput: (immediate: boolean) => {
         immediate: boolean
     }
-    validationLoaded: (validation: SourceFilterValidateResponseApi) => {
+    validationLoaded: (
+        validation: SourceFilterValidateResponseApi,
+        expression: string
+    ) => {
+        expression: string
         validation: SourceFilterValidateResponseApi
     }
 }
@@ -179,7 +185,10 @@ export const sourceFilterPreviewLogic: LogicWrapper<sourceFilterPreviewLogicType
         previewInputChanged: (input: SourceFilterPreviewInput) => ({ input }),
         validatePreviewInput: (immediate: boolean) => ({ immediate }),
         loadPreview: true,
-        validationLoaded: (validation: SourceFilterValidateResponseApi) => ({ validation }),
+        validationLoaded: (validation: SourceFilterValidateResponseApi, expression: string) => ({
+            validation,
+            expression,
+        }),
         previewLoaded: (preview: SourceFilterPreviewResponseApi) => ({ preview }),
         previewRequestFailed: (error: SourceFilterPreviewRequestError) => ({ error }),
     }),
@@ -196,6 +205,7 @@ export const sourceFilterPreviewLogic: LogicWrapper<sourceFilterPreviewLogicType
             null as SourceFilterValidateResponseApi | null,
             { validationLoaded: (_, { validation }) => validation },
         ],
+        validatedExpression: [null as string | null, { validationLoaded: (_, { expression }) => expression }],
         lastPreview: [null as SourceFilterPreviewResponseApi | null, { previewLoaded: (_, { preview }) => preview }],
         previewLoading: [
             false,
@@ -252,6 +262,16 @@ export const sourceFilterPreviewLogic: LogicWrapper<sourceFilterPreviewLogicType
             expression: input.expression,
         })
 
+        const captureShown = (requestError: SourceFilterPreviewRequestError | null): void => {
+            captureSignalSourceFilterPreviewShown({
+                sourceProduct: logicProps.sourceConfig.source_product,
+                sourceType: logicProps.sourceConfig.source_type,
+                // The panel shows only the error notice, so an older result does not describe what the person sees.
+                result: requestError ? null : values.previewResult,
+                requestError,
+            })
+        }
+
         const requestFailed = (error: unknown): void => {
             if (isThrottled(error)) {
                 actions.previewRequestFailed('throttled')
@@ -270,6 +290,13 @@ export const sourceFilterPreviewLogic: LogicWrapper<sourceFilterPreviewLogicType
             previewInputChanged: () => {
                 schedule(PREVIEW_VALIDATE_DELAY_MS, () => actions.validatePreviewInput(false))
             },
+            validationLoaded: ({ validation }) => {
+                if (!validation.valid) {
+                    captureShown(null)
+                }
+            },
+            previewLoaded: () => captureShown(null),
+            previewRequestFailed: ({ error }) => captureShown(error),
             retryPreview: () => {
                 if (values.previewInput) {
                     cache.disposables.dispose(PREVIEW_TIMER_KEY)
@@ -296,7 +323,7 @@ export const sourceFilterPreviewLogic: LogicWrapper<sourceFilterPreviewLogicType
                 if (!isLatest(input, breakpoint)) {
                     return
                 }
-                actions.validationLoaded(validation)
+                actions.validationLoaded(validation, input.expression)
                 if (!validation.valid) {
                     return
                 }

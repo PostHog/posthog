@@ -4,10 +4,11 @@ import { LemonInput } from '@posthog/lemon-ui'
 
 import { LemonSlider } from 'lib/lemon-ui/LemonSlider'
 import { Label } from 'lib/ui/Label/Label'
+
 import {
     MINIMUM_DETECTABLE_EFFECT_MAX,
     MINIMUM_DETECTABLE_EFFECT_MIN,
-} from 'scenes/experiments/RunningTimeCalculator/calculations'
+} from 'products/experiments/frontend/modals/RunningTimeConfigModal/calculations'
 
 export interface MinimumDetectableEffectFieldProps {
     value: number

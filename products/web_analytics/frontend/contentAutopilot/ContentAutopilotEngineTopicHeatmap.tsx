@@ -1,47 +1,29 @@
-import { Button, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
+import { Button } from '@posthog/quill'
 
 import type { LemonTableColumn, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
-import { humanFriendlyNumber, percentage } from 'lib/utils/numbers'
+import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { pluralize } from 'lib/utils/strings'
 
 import { AiVisibilityCard } from './AiVisibilityCard'
+import { AiVisibilityHeatCell } from './AiVisibilityHeatCell'
 import { AiVisibilityTable } from './AiVisibilityTable'
 import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
 import type { EngineTopicCell, EngineTopicGrid, EngineTopicRow } from './promptsOverview'
+import { formatShare } from './shares'
 import { sameTopic } from './utils'
-
-// How much of the strong success color each heat step mixes over the card, lowest rate first, so the text on it keeps
-// the theme's text color in light and dark mode. A mix in a style, because quill's scoped colors take no opacity modifier.
-const HEAT_SHARES = [5, 15, 25, 35, 50]
 
 const HeatCell = ({ cell }: { cell: EngineTopicCell }): JSX.Element =>
     cell.rate === null || cell.heat === null ? (
-        <Tooltip>
-            <TooltipTrigger
-                render={<span className="block px-2 py-1 text-center text-muted-foreground" aria-label="No answers" />}
-            >
-                -
-            </TooltipTrigger>
-            <TooltipContent>No answers</TooltipContent>
-        </Tooltip>
+        <AiVisibilityHeatCell heat={null} tooltip="No answers" aria-label="No answers">
+            -
+        </AiVisibilityHeatCell>
     ) : (
-        <Tooltip>
-            <TooltipTrigger
-                render={
-                    <span
-                        className="block rounded-sm px-2 py-1 text-center whitespace-nowrap tabular-nums"
-                        style={{
-                            backgroundColor: `color-mix(in oklab, var(--success-foreground) ${HEAT_SHARES[cell.heat]}%, transparent)`,
-                        }}
-                    />
-                }
-            >
-                <span className="font-semibold">{percentage(cell.rate, 0)}</span>
-            </TooltipTrigger>
-            <TooltipContent>
-                Visible in {humanFriendlyNumber(cell.mentioned)} of {pluralize(cell.answers, 'answer')}
-            </TooltipContent>
-        </Tooltip>
+        <AiVisibilityHeatCell
+            heat={cell.heat}
+            tooltip={`Visible in ${humanFriendlyNumber(cell.mentioned)} of ${pluralize(cell.answers, 'answer')}`}
+        >
+            <span className="font-semibold">{formatShare(cell.rate)}</span>
+        </AiVisibilityHeatCell>
     )
 
 /** Mention rate per topic and engine as a grid, so an engine that skips one topic stands out. Picking a row

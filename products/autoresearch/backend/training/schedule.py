@@ -5,6 +5,10 @@ Explore starts a run on each sweep until a completed run does not promote its be
 or until ``EXPLORE_RUN_LIMIT`` research runs have run. Maintain starts one run
 ``research_interval_days`` after the latest training run of any kind, so a manual run resets the clock.
 
+Repeated failed research runs back the schedule off. From the second failed run in a row, each failure
+doubles the gap to the next scheduled run, up to ``FAILED_RUN_BACKOFF_MAX_DAYS``. A completed run of any
+kind ends the backoff. Manual runs never wait for it.
+
 A ``bootstrapping`` pipeline whose first champion rolled back follows the same schedule
 (``awaiting_first_champion()``).
 
@@ -24,6 +28,9 @@ from ..models import AutoresearchModel, AutoresearchPipeline, AutoresearchTraini
 
 # Research runs before explore ends, if no run stopped it first. Rescue runs do not count.
 EXPLORE_RUN_LIMIT = 5
+
+# The longest gap the backoff after failed research runs sets. It never shortens a longer research interval.
+FAILED_RUN_BACKOFF_MAX_DAYS = 28
 
 TrainingPhase = Literal["explore", "maintain"]
 
@@ -51,6 +58,8 @@ class ResearchSchedule:
     # The start of the UTC day from which the sweep may start the next scheduled run.
     # None when the pipeline has no scheduled research.
     next_research_at: datetime | None
+    # The failed research runs in a row that widen the gap to next_research_at. None when the gap is not widened.
+    backoff_failed_runs: int | None = None
 
     def is_due(self, now: datetime) -> bool:
         return self.next_research_at is not None and now >= self.next_research_at
@@ -62,6 +71,23 @@ def _start_of_day(moment: datetime) -> datetime:
 
 def _ends_explore(run: ScheduleRun) -> bool:
     return run.status == AutoresearchTrainingRun.Status.COMPLETED and run.champion_promoted is False
+
+
+def trailing_failed_research_runs(runs: Iterable[ScheduleRun]) -> int:
+    """The failed research runs at the end of the run history, with no completed run of any kind after them.
+
+    Rescue runs do not count, as elsewhere in the schedule.
+    """
+    failed = 0
+    for run in sorted(runs, key=lambda run: run.created_at, reverse=True):
+        if run.status == AutoresearchTrainingRun.Status.COMPLETED:
+            break
+        if (
+            run.status == AutoresearchTrainingRun.Status.FAILED
+            and run.kickoff_reason != AutoresearchTrainingRun.KickoffReason.RESCUE
+        ):
+            failed += 1
+    return failed
 
 
 def research_schedule(
@@ -83,17 +109,26 @@ def research_schedule(
         return ResearchSchedule(phase=phase, next_research_at=_start_of_day(pipeline_created_at))
     # By calendar day, like the scoring cadence: a run starts some time after the daily tick, and an
     # elapsed-time comparison would push each run one sweep later than the interval.
-    gap = timedelta(days=1 if exploring else research_interval_days)
-    return ResearchSchedule(phase=phase, next_research_at=_start_of_day(latest) + gap)
+    base_days = 1 if exploring else research_interval_days
+    gap_days = base_days
+    failed = trailing_failed_research_runs(runs)
+    if failed >= 2:
+        gap_days = max(base_days, min(base_days * 2 ** (failed - 1), FAILED_RUN_BACKOFF_MAX_DAYS))
+    return ResearchSchedule(
+        phase=phase,
+        next_research_at=_start_of_day(latest) + timedelta(days=gap_days),
+        backoff_failed_runs=failed if gap_days > base_days else None,
+    )
 
 
 def scheduled_kickoff_reason(schedule: ResearchSchedule, now: datetime) -> AutoresearchTrainingRun.KickoffReason | None:
     """Why the sweep starts a research run now, or None when none is due."""
     if schedule.next_research_at is None:
         return None
-    if schedule.phase == "explore":
+    # Explore starts a run on each sweep, unless failed runs have backed it off.
+    if schedule.phase == "explore" and (schedule.backoff_failed_runs is None or schedule.is_due(now)):
         return AutoresearchTrainingRun.KickoffReason.EXPLORE
-    if schedule.is_due(now):
+    if schedule.phase == "maintain" and schedule.is_due(now):
         return AutoresearchTrainingRun.KickoffReason.SCHEDULED
     return None
 

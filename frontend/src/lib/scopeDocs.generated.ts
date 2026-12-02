@@ -210,8 +210,7 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
     customer_analytics: {
         name: 'Customer analytics',
         plural: 'customer analytics',
-        description:
-            'Customer analytics feature requests, product areas, account tracking rules, and Slack announcements.',
+        description: 'Customer analytics account tracking rules and Slack announcements.',
         group: 'Customers & support',
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/customer-analytics/start-here',
@@ -415,6 +414,14 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         group: 'Feature flags, experiments & surveys',
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/feature-flags',
+    },
+    feature_request: {
+        name: 'Feature request',
+        plural: 'feature requests',
+        description: 'Customer analytics feature requests, their evidence and linked accounts, and product areas.',
+        group: 'Customers & support',
+        actions: ['read', 'write'],
+        docsUrl: 'https://posthog.com/docs/customer-analytics/start-here',
     },
     field_note: {
         name: 'Field note',
@@ -921,6 +928,13 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         group: 'Data warehouse & pipelines',
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/libraries/zapier',
+    },
+    wizard_run: {
+        name: 'Wizard run',
+        plural: 'Wizard runs',
+        description: 'Local and cloud runs of the setup agent in this project.',
+        group: 'Setup & data management',
+        actions: ['read'],
     },
     workload_trust_policy: {
         name: 'Workload trust policy',

@@ -235,6 +235,11 @@ You can generate a personal auth token in the **My Account** section of your [Bu
                     "Individual spans under each span group. BugSnag serves only the most recent page per "
                     "group, so this is a sample of recent spans rather than the full history. Off by default."
                 )
+            if endpoint == "saved_search_usage_summaries":
+                return (
+                    "How many notifications and performance monitors use each saved search. Off by default "
+                    "because it makes one request per saved search."
+                )
             return None
 
         def _build_schema(endpoint: str) -> SourceSchema:
