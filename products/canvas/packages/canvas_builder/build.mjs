@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { compile } from 'tailwindcss'
 
 import { installNotebookRefresh } from './notebook-refresh.mjs'
+import { runtime } from './runtime.mjs'
 
 // The platform contract (pinned dependencies, CSP, size limits) is shared with
 // the Python validator and the artifact origin via manifest.json — edit it
@@ -30,17 +31,6 @@ const forbiddenHtml = /(?:src|href)\s*=\s*["']\s*(javascript|data:text\/html|vbs
 const extensions = ['', '.ts', '.tsx', '.js', '.jsx', '.css', '.json', '.svg', '.txt']
 const runtimePath = 'assets/canvas-runtime.js'
 const notebookFrameKeyPrefix = '__posthog_notebook_frame__:'
-// The host only delivers the MessagePort after the artifact iframe's load
-// event, which fires after the app's module scripts have already run, so any
-// ph.* call issued during mount lands before the port exists. Those messages
-// queue (bounded, in case the host never connects) and flush on connect.
-// The request timer is only a backstop for a host that never answers, so it
-// must outlast the desktop's DATA_REQUEST_TIMEOUT_MS (canvasHostMessageRouter.ts).
-// The timer restarts when the port connects, so a slow iframe load does not
-// use up a request's budget. From then on, calls that wait on the viewer's
-// approval get no timer, as on the host.
-const runtime = (isNotebook) =>
-    `(()=>{const channel="posthog-canvas",pending=new Map,queued=[];let sequence=0,port;const post=(message)=>{const payload={channel,...message};if(port){port.postMessage(payload)}else if(queued.length<256){queued.push(payload)}};const waitsOnViewer=(method)=>method==="connectorCall"||method==="actionInvoke"||method==="toolCall"||method==="agentRequest"${isNotebook ? '||method==="stateSet"' : ''};const arm=(id,method,reject)=>port&&waitsOnViewer(method)?undefined:setTimeout(()=>{pending.delete(id);const queuedIndex=queued.findIndex((message)=>message.type==="data-request"&&message.id===id);if(queuedIndex>-1)queued.splice(queuedIndex,1);reject(new Error("Canvas request timed out"));},120000);const maxRetries=2,retryBaseDelay=1000;const call=(method,payload,attempt=0)=>new Promise((resolve,reject)=>{if(!port&&(method==="actionInvoke"||method==="toolCall"||method==="agentRequest")){reject(new Error("Canvas actions require a user action"));return}const id=String(++sequence);const timer=arm(id,method,reject);const fail=(error,retryable)=>{if(!retryable||attempt>=maxRetries){reject(error);return}setTimeout(()=>call(method,payload,attempt+1).then(resolve,reject),retryBaseDelay*Math.pow(2,attempt)*(0.5+Math.random()))};pending.set(id,{method,resolve,reject:fail,timer});post({type:"data-request",id,method,payload});});const applyTheme=(theme)=>{if(theme!=="dark"&&theme!=="light")return;const dark=theme==="dark";document.documentElement.classList.toggle("dark",dark);document.documentElement.style.colorScheme=dark?"dark":"light";};const fragmentParams=new URLSearchParams(location.hash.slice(1));applyTheme(fragmentParams.get("theme"));let config={};try{const rawConfig=fragmentParams.get("config");if(rawConfig)config=Object.freeze(JSON.parse(rawConfig))}catch{config={}};const receive=(event)=>{if(event.data?.channel!==channel)return;if(event.data.type==="set-theme"){applyTheme(event.data.theme);return}if(event.data.type!=="data-response")return;const request=pending.get(event.data.id);if(!request)return;pending.delete(event.data.id);clearTimeout(request.timer);event.data.ok?request.resolve(event.data.result):request.reject(new Error(event.data.error??"Canvas request failed"),event.data.retryable===true);};const capture=(event,properties,distinctId)=>{const normalized=properties??{};let serialized;try{serialized=JSON.stringify(normalized)}catch{throw new Error("Canvas capture properties must be serializable")};if(typeof serialized!=="string"||serialized.length>16384)throw new Error("Canvas capture properties are too large");return call("capture",{event,properties:normalized,distinctId})};const openExternal=(value)=>{const url=new URL(value);const github=url.hostname==="github.com"&&!url.username&&!url.password&&!url.port&&!url.search&&new RegExp("^/[a-z0-9-]+/[a-z0-9_.-]+/pull/[1-9][0-9]*(/(files|commits|checks))?/?$","i").test(url.pathname);if(url.protocol!=="https:"||!(url.hostname==="posthog.com"||url.hostname.endsWith(".posthog.com")||github))throw new Error("Canvas external URL is not allowed");post({type:"open-external",url:url.href})};window.ph={config,loadInsight:(shortId,options)=>call("loadInsight",{shortId,dateRange:options?.dateRange,variables:options?.variables,refresh:options?.refresh}),query:(query,params,options)=>call("query",typeof query==="string"?{hogql:query,params:params??{},refresh:options?.refresh}:{query,params:params??{},refresh:options?.refresh}),capture,openExternal,navigate:{toTask:(taskId)=>post({type:"navigate",nav:{target:"task",taskId}}),toNewTask:(options)=>{if(!navigator.userActivation?.isActive)throw new Error("Opening a task requires a user action");post({type:"navigate",nav:{target:options?"compose-task":"new-task",prompt:options?.prompt,repository:options?.repository}})},toCanvas:(dashboardId)=>post({type:"navigate",nav:{target:"canvas",dashboardId}}),toNewCanvas:()=>post({type:"navigate",nav:{target:"new-canvas"}})},agent:{request:(prompt)=>call("agentRequest",{prompt})},state:{get:(key,opts)=>call("stateGet",{key,scope:opts?.scope||"user"}),set:(key,value,opts)=>call("stateSet",{key,value:value===undefined?null:value,scope:opts?.scope||"user"}),list:(opts)=>call("stateList",{scope:opts?.scope})},actions:{invoke:(verb,payload)=>call("actionInvoke",{verb,payload:payload??{}})},tools:{read:(tool,args)=>call("toolRead",{tool,arguments:args??{}}),call:(tool,args)=>call("toolCall",{tool,arguments:args??{}})},connectors:{call:(provider,tool,args,options)=>call("connectorCall",{provider,tool,arguments:args??{},refresh:options?.refresh}),connect:(provider)=>{if(!navigator.userActivation?.isActive)throw new Error("Connecting a provider requires a user action");post({type:"navigate",nav:{target:"connect",provider}})}}};addEventListener("message",(event)=>{if(port||event.source!==parent||event.data?.channel!==channel||event.data?.type!=="connect"||!event.ports[0])return;port=event.ports[0];port.addEventListener("message",receive);port.start();while(queued.length){const message=queued.shift();const request=message.type==="data-request"&&pending.get(message.id);if(request){clearTimeout(request.timer);request.timer=arm(message.id,request.method,request.reject)}port.postMessage(message)}if(document.readyState!=="loading")post({type:"ready"});if(document.readyState==="complete")post({type:"rendered"});});addEventListener("error",(event)=>post({type:"error",message:event.message||"Canvas runtime error",stack:event.error?.stack}));addEventListener("unhandledrejection",(event)=>post({type:"error",message:event.reason instanceof Error?event.reason.message:String(event.reason),stack:event.reason instanceof Error?event.reason.stack:undefined}));const cspSeen=new Set();addEventListener("securitypolicyviolation",(event)=>{const directive=event.effectiveDirective||"unknown";if(cspSeen.has(directive))return;cspSeen.add(directive);post({type:"error",message:"SecurityPolicyViolationError: "+directive})});addEventListener("DOMContentLoaded",()=>post({type:"ready"}));addEventListener("load",()=>post({type:"rendered"}));})();`
 // Notebook source remains arbitrary JavaScript, and its separate AI review is advisory.
 // The cross-origin sandbox, CSP, host authorization, and frame allow-list are
 // load-bearing controls. Navigation interception is defense in depth: the Navigation
@@ -118,12 +108,9 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet) {
             }
             const label = document.createElement('label')
             label.textContent = input.label + ' '
-            const field = document.createElement(input.kind === 'select' ? 'select' : 'input')
+            const field = document.createElement(['select', 'query_select'].includes(input.kind) ? 'select' : 'input')
             if (field.tagName === 'SELECT') {
                 field.multiple = input.type === 'list'
-                for (const value of input.options ?? []) {
-                    field.add(new Option(value, value))
-                }
             } else {
                 field.type =
                     input.kind === 'slider'
@@ -138,19 +125,28 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet) {
             field.addEventListener('change', () => {
                 let value = field.value
                 if (input.type === 'boolean') {
-                    value = field.checked
+                    value = field.type === 'checkbox' ? field.checked : value === 'true'
                 }
                 if (input.type === 'number') {
                     value = value === '' ? null : Number(value)
                 }
                 if (input.type === 'list') {
-                    value = field.multiple
-                        ? Array.from(field.selectedOptions, (option) => option.value)
-                        : value
-                              .split(',')
-                              .map((item) => item.trim())
-                              .filter(Boolean)
+                    if (field.multiple) {
+                        value = Array.from(field.selectedOptions, (option) => option.value)
+                    } else {
+                        try {
+                            value = JSON.parse(value)
+                            if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+                                throw new Error('Enter a JSON array of strings, such as ["London", "Berlin"].')
+                            }
+                        } catch {
+                            field.setCustomValidity('Enter a JSON array of strings, such as ["London", "Berlin"].')
+                            field.reportValidity()
+                            return
+                        }
+                    }
                 }
+                field.setCustomValidity('')
                 setInput(name, value).catch((error) => field.setCustomValidity(error.message))
             })
             label.append(field)
@@ -159,14 +155,20 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet) {
             fallbackControls.set(name, control)
         }
         const { field } = control
-        if (input.type === 'boolean') {
+        if (field.tagName === 'SELECT') {
+            const options = input.options ?? []
+            if (JSON.stringify(Array.from(field.options, (option) => option.value)) !== JSON.stringify(options)) {
+                field.replaceChildren(...options.map((value) => new Option(value, value)))
+            }
+        }
+        if (field.type === 'checkbox') {
             field.checked = input.value === true
         } else if (field.multiple) {
             for (const option of field.options) {
                 option.selected = input.value?.includes(option.value) ?? false
             }
         } else {
-            const value = Array.isArray(input.value) ? input.value.join(', ') : String(input.value ?? '')
+            const value = Array.isArray(input.value) ? JSON.stringify(input.value) : String(input.value ?? '')
             if (field.value !== value) {
                 field.value = value
             }

@@ -1140,7 +1140,6 @@ class SweptRunRow:
 @dataclass(frozen=True)
 class FencedRunTokensRow:
     profile: str
-    outcome: str
     count: int
 
 

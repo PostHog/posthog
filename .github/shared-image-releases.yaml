@@ -2310,19 +2310,21 @@ filters:
         - *sharedWorkerBase
         - products/experiments/backend/temporal/registry.py
         - products/experiments/backend/temporal/models.py
-        - products/experiments/backend/temporal/recalculation/activities.py
-        - products/experiments/backend/temporal/recalculation/logic.py
-        - products/experiments/backend/temporal/recalculation/routing.py
-        - products/experiments/backend/temporal/recalculation/workflow.py
+        - 'products/experiments/backend/temporal/recalculation/**'
+        - '!products/experiments/backend/temporal/recalculation/dispatch.py'
+        - '!products/experiments/backend/temporal/recalculation/test_*.py'
         - 'products/experiments/backend/hogql_queries/**'
         - '!products/experiments/backend/hogql_queries/test/**'
         - products/experiments/backend/metric_calculation/config.py
         - products/experiments/backend/metric_calculation/results.py
         - 'products/experiments/backend/models/**'
         - products/experiments/backend/facade/enums.py
+        - products/experiments/backend/facade/warehouse_native_access.py
         - products/experiments/backend/metric_resolution.py
         - products/experiments/backend/metric_utils.py
         - products/experiments/backend/organization_flags.py
+        - products/experiments/backend/recalculation/kill_switch.py
+        - products/experiments/backend/recalculation/payloads.py
         - products/experiments/backend/warehouse_native_query_builder.py
         - products/experiments/backend/warehouse_native_sources.py
         - products/experiments/backend/warehouse_timestamp_validation.py
@@ -2344,17 +2346,43 @@ filters:
         - 'products/feature_flags/backend/**'
         - products/access_control/backend/property_access_control.py
         - products/access_control/backend/facade/user_access_control.py
+        - products/access_control/backend/facade/property_access.py
         - products/access_control/backend/facade/contracts.py
         - 'products/access_control/backend/models/**'
+        - 'products/data_modeling/backend/models/**'
+        - products/data_modeling/backend/facade/models.py
+        - products/data_modeling/backend/logic/incremental_filter.py
+        - 'products/data_tools/backend/models/**'
+        - 'products/revenue_analytics/backend/views/**'
+        - '!products/revenue_analytics/backend/views/**/test/**'
+        - 'products/mcp_analytics/backend/facade/**'
+        - products/mcp_analytics/backend/custom_harnesses.py
+        - products/mcp_analytics/backend/mcp_harness.py
+        - products/mcp_analytics/backend/models.py
+        - products/mcp_analytics/backend/logic.py
+        - products/data_warehouse/backend/facade/hogql.py
+        - products/data_warehouse/backend/sync_status.py
         - 'products/warehouse_sources/backend/models/**'
+        - products/warehouse_sources/backend/facade/api.py
+        - products/warehouse_sources/backend/facade/models.py
+        - products/warehouse_sources/backend/facade/source_inputs.py
         - products/warehouse_sources/backend/facade/types.py
+        - products/warehouse_sources/backend/types.py
         - products/warehouse_sources/backend/logic/source_inputs.py
         - products/warehouse_sources/backend/logic/source_credentials.py
         - products/warehouse_sources/backend/logic/source_credentials_rollout.py
         - products/warehouse_sources/backend/logic/credential_auth_types.py
+        - products/warehouse_sources/backend/facade/credential_auth_types.py
+        - products/warehouse_sources/backend/facade/credential_kinds.py
         - products/warehouse_sources/backend/facade/contracts.py
+        - products/warehouse_sources/backend/temporal/data_imports/pipelines/helpers.py
+        - products/warehouse_sources/backend/temporal/data_imports/naming_convention.py
+        - posthog/shared_link_user.py
+        - posthog/synthetic_user.py
         - posthog/helpers/encrypted_fields.py
         - posthog/event_usage.py
+        - posthog/enums.py
+        - posthog/errors.py
         - posthog/schema.py
         - posthog/sync.py
         - 'posthog/integrations/**'

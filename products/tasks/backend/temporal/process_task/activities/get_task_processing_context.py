@@ -1252,7 +1252,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     try:
         with StepTimer("agent_instructions"):
             instruction_updates, state_remove_keys = agent_instructions_state_update(
-                task, actor_user, ai_stage=state.get("ai_stage")
+                task, actor_user, ai_stage=state.get("ai_stage"), run_state=state
             )
         state_updates.update(instruction_updates)
     except Exception as e:

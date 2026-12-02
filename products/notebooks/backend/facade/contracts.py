@@ -17,6 +17,8 @@ from uuid import UUID
 
 from pydantic.dataclasses import dataclass
 
+from posthog.constants import UserType
+
 
 @dataclass(frozen=True, kw_only=True)
 class AppCanvasExport:
@@ -182,6 +184,7 @@ class NotebookActivitySummary:
 class NotebookUserInfo:
     """The creator/modifier of a notebook — raw user values, mirroring UserBasicSerializer's input."""
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None

@@ -24,9 +24,9 @@ import type { Dashboard } from '../dashboard/document/dashboardTypes'
 import { SaveConflictDialog } from '../dashboard/saved/SaveConflictDialog'
 import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { SaveStatus } from '../dashboard/saved/SaveStatus'
-import { ANALYTICS_FILTER_TYPES } from '../filters/analytics/analyticsFilterTypes'
+import { analyticsFilterKinds } from '../filters/analytics/analyticsFilterKinds'
 import { BREAKDOWN_FILTER_TYPE } from '../filters/breakdown/breakdownFilterSpec'
-import { useDashboardFilters } from '../filters/useDashboardFilters'
+import type { FiltersController } from '../filters/useFiltersController'
 import { runSampleQuery } from '../fixtures/runSampleQuery'
 import { ImportDashboardDialog } from '../import/ImportDashboardDialog'
 import type { MenuAction } from '../menu/menuAction'
@@ -70,8 +70,6 @@ export function DashboardScene({ uid }: DashboardSceneLogicProps): JSX.Element {
         </FlaggedFeature>
     )
 }
-
-const REAL_QUERY_FILTER_TYPES = ANALYTICS_FILTER_TYPES.filter((type) => type.type !== BREAKDOWN_FILTER_TYPE)
 
 /**
  * Adds "Copy link" to each tile and section, and scrolls to the tile a link names. The link carries the tab, which
@@ -130,10 +128,11 @@ function useTileLinks(
 }
 
 function DashboardV2(): JSX.Element {
-    const { dashboard, canUndo, canRedo, unavailable } = useValues(savedDashboardLogic)
+    const { dashboard, canUndo, canRedo, unavailable, invalidProblems } = useValues(savedDashboardLogic)
     const { loadBoard } = useActions(savedDashboardLogic)
-    const { activeTabId, activeTab, disabledReasonFor } = useValues(dashboardSceneLogic)
-    const { applyDashboardEdit, setActiveTab, undo, redo, openDashboard } = useActions(dashboardSceneLogic)
+    const { activeTabId, activeTab, disabledReasonFor, filterValues } = useValues(dashboardSceneLogic)
+    const { applyDashboardEdit, setActiveTab, undo, redo, openDashboard, setFilterValue } =
+        useActions(dashboardSceneLogic)
     const [importing, setImporting] = useState(false)
     const { featureFlags } = useValues(featureFlagLogic)
     // The app theme adds the tooltip z-index above app overlays and the Storybook snapshot switch.
@@ -179,10 +178,14 @@ function DashboardV2(): JSX.Element {
     }, [runsRealQueries, currentTeamId, sampleData])
     // TODO(2026-11-30): Offer the breakdown filter with real queries once the query batch request carries it.
     // The batch carries property filters only, so a breakdown there would split nothing.
-    const { filters, timeRange } = useDashboardFilters({
-        types: runsRealQueries ? REAL_QUERY_FILTER_TYPES : ANALYTICS_FILTER_TYPES,
-        time: { timezone },
-    })
+    const filterKinds = useMemo(() => {
+        const kinds = analyticsFilterKinds({ timezone })
+        return runsRealQueries ? kinds.filter((kind) => kind.type !== BREAKDOWN_FILTER_TYPE) : kinds
+    }, [runsRealQueries, timezone])
+    const filters = useMemo<FiltersController>(
+        () => ({ kinds: filterKinds, values: filterValues, onValueChange: setFilterValue }),
+        [filterKinds, filterValues, setFilterValue]
+    )
     const dashboardActions = useCallback(
         (actions: MenuAction[]): MenuAction[] => [
             {
@@ -205,6 +208,7 @@ function DashboardV2(): JSX.Element {
         return unavailable ? (
             <DashboardUnavailable
                 problem={unavailable}
+                problems={invalidProblems}
                 actions={
                     unavailable === 'error' ? (
                         <Button variant="outline" onClick={() => loadBoard()} data-attr="dashboard-v2-load-retry">
@@ -231,6 +235,7 @@ function DashboardV2(): JSX.Element {
         <ChartThemeProvider value={chartTheme}>
             <DashboardView
                 surface="dashboard-v2-scene"
+                timezone={timezone}
                 dashboard={dashboard}
                 activeTabId={activeTabId}
                 panels={panels}
@@ -242,7 +247,6 @@ function DashboardV2(): JSX.Element {
                 dashboardActions={dashboardActions}
                 refresh={{}}
                 filters={filters}
-                timeRange={timeRange}
                 header={<DashboardHeader dashboard={dashboard} />}
             />
             <SaveConflictDialog />
@@ -251,8 +255,8 @@ function DashboardV2(): JSX.Element {
                 onClose={() => setImporting(false)}
                 onOpenBoard={(imported) => {
                     openDashboard(imported)
-                    // A time range picked on the last board would hide the one the import saved.
-                    timeRange?.onChange(undefined)
+                    // Values picked on the last board would override the ranges and filters the import saved.
+                    Object.keys(filterValues).forEach((id) => setFilterValue(id, undefined))
                 }}
             />
         </ChartThemeProvider>

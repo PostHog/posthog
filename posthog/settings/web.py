@@ -698,6 +698,14 @@ SPECTACULAR_SETTINGS = {
             # Dashboard filters and data catalog metric runs both take the query schema's IntervalType,
             # a plain enum no class can carry.
             "IntervalTypeEnum": ["second", "minute", "hour", "day", "week", "month", "quarter", "year"],
+            # HogFunctionFilters and the workflows' HogFlowFilters subclass share this plain choice list.
+            "HogFunctionFiltersSourceEnum": [
+                "events",
+                "internal-events",
+                "person-updates",
+                "data-warehouse-table",
+                "data-warehouse-view",
+            ],
             # The AEO prompt and keyword suggestion jobs share this status class, and another class has the same pairs.
             "AEOSuggestionJobStatusEnum": "products.aeo.backend.facade.contracts.SuggestionJobStatus.choices",
             # AutoresearchRun.Status and AutoresearchTrainingRun.Status share this set.
