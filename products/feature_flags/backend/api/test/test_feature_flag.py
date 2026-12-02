@@ -5410,6 +5410,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 200,
             ),
             ("resend_without_display_keys", "resend_without_display_keys", True, 200),
+            ("resend_legacy_repairing_other_group", "resend_legacy_repairing_other_group", True, 200),
             ("restore_archived", "restore_archived", True, 400),
             ("edit_other_group", "edit_other_group", True, 200),
             ("viewable_create", "create", False, 201),
@@ -5435,7 +5436,10 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 "properties": [{**cohort_condition, "label": "Customers"}, email_condition],
                 "sort_key": "group-a",
             }
-        other_group = {"properties": [email_condition], "rollout_percentage": 50}
+        other_group = {
+            "properties": [email_condition],
+            "rollout_percentage": 101 if save == "resend_legacy_repairing_other_group" else 50,
+        }
         stored_filters: dict[str, Any] = {"groups": [cohort_group, other_group]}
         encrypted = save == "resend_legacy_filters_with_encrypted_payloads"
         if encrypted:
@@ -5479,6 +5483,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                     group.pop("sort_key", None)
                     for prop in group["properties"]:
                         prop.pop("label", None)
+            if save == "resend_legacy_repairing_other_group":
+                filters["groups"][1]["rollout_percentage"] = 50
             with override_settings(
                 FEATURE_FLAG_FILTERS_ENFORCED_RULES=settings.FEATURE_FLAG_FILTERS_ENFORCED_RULES
                 if filters_rules_enforced

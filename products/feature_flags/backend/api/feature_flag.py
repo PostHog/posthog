@@ -2746,20 +2746,19 @@ class FeatureFlagSerializer(
 
     def _stored_condition_group_keys(self, stored_filters: Mapping[str, Any]) -> set[str]:
         # Incoming filters reach the comparison normalized. A flag saved before a normalization rule
-        # stores the older form, so both forms of the stored groups count as unchanged. Only the
-        # groups are normalized, because an encrypted payload or another fault elsewhere would fail
-        # the whole document.
-        groups = list(stored_filters.get("groups") or [])
-        structural = FeatureFlagFiltersSerializer(
-            data={"groups": copy.deepcopy(groups)},
-            context={
-                FLAG_ID_CONTEXT_KEY: getattr(self.instance, "id", None),
-                PRESERVE_UNKNOWN_KEYS_CONTEXT_KEY: not _all_filters_rules_are_enforced(),
-            },
-        )
-        if structural.is_valid():
-            groups.extend(structural.validated_data.get("groups") or [])
-        return {_condition_group_key(group) for group in groups}
+        # stores the older form, so both forms of each stored group count as unchanged. Each group is
+        # normalized on its own, because an invalid group or payload elsewhere would fail the rest.
+        context = {
+            FLAG_ID_CONTEXT_KEY: getattr(self.instance, "id", None),
+            PRESERVE_UNKNOWN_KEYS_CONTEXT_KEY: not _all_filters_rules_are_enforced(),
+        }
+        keys: set[str] = set()
+        for group in stored_filters.get("groups") or []:
+            keys.add(_condition_group_key(group))
+            structural = FeatureFlagFiltersSerializer(data={"groups": [copy.deepcopy(group)]}, context=context)
+            if structural.is_valid():
+                keys.update(_condition_group_key(normalized) for normalized in structural.validated_data["groups"])
+        return keys
 
     def _validate_condition_cohorts(
         self, cohort_conditions: list[_FlagFilterProperty], merged: Mapping[str, Any], stored_filters: Mapping[str, Any]
