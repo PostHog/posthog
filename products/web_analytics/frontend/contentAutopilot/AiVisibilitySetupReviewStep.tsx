@@ -163,6 +163,11 @@ export const AiVisibilitySetupReviewStep = ({ onStartAgain }: { onStartAgain: ()
                             }
                             info="How often AI answers bring up these keywords. The Keywords tab shows them next to your Google search numbers. Keywords don't add checks."
                         />
+                        {keywordsFailed ? (
+                            <AiVisibilityBanner type="error" action={{ children: 'Try again', onClick: loadKeywords }}>
+                                Your keywords didn't load.
+                            </AiVisibilityBanner>
+                        ) : null}
                         {loadedKeywords ? (
                             keywordRows.length > 0 ? (
                                 <>
@@ -210,11 +215,7 @@ export const AiVisibilitySetupReviewStep = ({ onStartAgain }: { onStartAgain: ()
                             ) : (
                                 <AiVisibilitySetupKeywordAddForm />
                             )
-                        ) : keywordsFailed ? (
-                            <AiVisibilityBanner type="error" action={{ children: 'Try again', onClick: loadKeywords }}>
-                                Your keywords didn't load.
-                            </AiVisibilityBanner>
-                        ) : (
+                        ) : keywordsFailed ? null : (
                             <Skeleton className="h-16 w-full" />
                         )}
                     </section>

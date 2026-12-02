@@ -95,7 +95,7 @@ describe('aiVisibilitySetupReviewLogic', () => {
         logic.unmount()
     })
 
-    it('keeps text typed while a keyword saves', async () => {
+    it('keeps text typed while a keyword saves, and holds the next add until it ends', async () => {
         const logic = await mountWithKeywords([keyword('k1', 'scheduling')])
         let finish = (): void => {}
         jest.mocked(aeoKeywordsCreate).mockImplementation(
@@ -105,10 +105,72 @@ describe('aiVisibilitySetupReviewLogic', () => {
 
         logic.actions.setKeywordDraft('dental software')
         logic.actions.addKeywords(logic.values.newDraftKeywords)
-        logic.actions.setKeywordDraft('dental software, billing')
+        logic.actions.setKeywordDraft('billing')
+        expect(logic.values.addKeywordsDisabledReason).toBe('Saving…')
         await expectLogic(logic, finish).toDispatchActions(['addKeywordsDone'])
 
-        expect(logic.values.keywordDraft).toBe('dental software, billing')
+        expect(logic.values.keywordDraft).toBe('billing')
+        logic.unmount()
+    })
+
+    it('keeps a saved keyword saving when the reload fails, and ends the add once a retry loads its id', async () => {
+        const logic = await mountWithKeywords([keyword('k1', 'scheduling')])
+        jest.mocked(aeoKeywordsCreate).mockResolvedValue({ created: 1, skipped: 0 })
+        jest.mocked(aeoKeywordsList).mockRejectedValue(new Error('500'))
+
+        logic.actions.setKeywordDraft('dental software')
+        await expectLogic(logic, () => logic.actions.addKeywords(logic.values.newDraftKeywords))
+            .toDispatchActions(['loadKeywordsFailure'])
+            .toMatchValues({
+                keywordRows: [
+                    { keyword: 'scheduling', id: 'k1' },
+                    { keyword: 'dental software', id: null },
+                ],
+                keywordsUpdating: { 'dental software': true },
+                keywordsFailed: true,
+            })
+
+        jest.mocked(aeoKeywordsList).mockResolvedValue([keyword('k1', 'scheduling'), keyword('k2', 'dental software')])
+        await expectLogic(logic, () => logic.actions.loadKeywords())
+            .toDispatchActions(['addKeywordsDone'])
+            .toMatchValues({
+                keywordRows: [
+                    { keyword: 'scheduling', id: 'k1' },
+                    { keyword: 'dental software', id: 'k2' },
+                ],
+                keywordsUpdating: {},
+                keywordsFailed: false,
+                keywordDraft: '',
+            })
+        logic.unmount()
+    })
+
+    it('ignores a reload that started before the add, so it cannot clear the new keyword id', async () => {
+        const logic = await mountWithKeywords([keyword('k1', 'scheduling')])
+        let finishStale = (): void => {}
+        const stale = new Promise<AEOKeywordApi[]>(
+            (resolve) => (finishStale = () => resolve([keyword('k1', 'scheduling')]))
+        )
+        jest.mocked(aeoKeywordsList).mockImplementationOnce(() => stale)
+        logic.actions.loadKeywords()
+        jest.mocked(aeoKeywordsCreate).mockResolvedValue({ created: 1, skipped: 0 })
+        jest.mocked(aeoKeywordsList).mockResolvedValue([keyword('k1', 'scheduling'), keyword('k2', 'dental software')])
+
+        logic.actions.setKeywordDraft('dental software')
+        await expectLogic(logic, () => logic.actions.addKeywords(logic.values.newDraftKeywords)).toDispatchActions([
+            'addKeywordsDone',
+        ])
+        finishStale()
+        await stale
+        // The loader picks the response up a few microtasks after it resolves.
+        for (let tick = 0; tick < 5; tick++) {
+            await Promise.resolve()
+        }
+
+        expect(logic.values.keywordRows).toEqual([
+            { keyword: 'scheduling', id: 'k1' },
+            { keyword: 'dental software', id: 'k2' },
+        ])
         logic.unmount()
     })
 
