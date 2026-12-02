@@ -204,15 +204,17 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
                 self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
             )
 
-        def preview() -> int:
+        def preview(dedupe_key: str | None) -> int:
             return get_audience_size(
-                team_id=self.team.pk, filters=filters, group_type_index=None, dedupe_key=None, sends_email=False
+                team_id=self.team.pk, filters=filters, group_type_index=None, dedupe_key=dedupe_key, sends_email=False
             ).affected
 
         with self.assertRaisesMessage(ValidationError, expected_rejection):
             snapshot()
         with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
-            preview()
+            preview(None)
+        with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
+            preview("email")
 
     @parameterized.expand(
         [
