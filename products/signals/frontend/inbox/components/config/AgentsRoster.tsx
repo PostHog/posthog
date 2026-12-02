@@ -29,7 +29,6 @@ import { LemonTagType } from 'lib/lemon-ui/LemonTag/LemonTag'
 import { urls } from 'scenes/urls'
 
 import type { CISignalsSyncStatusEnumApi } from 'products/engineering_analytics/frontend/generated/api.schemas'
-import type { SourceFilterCatalogApi } from 'products/signals/frontend/generated/api.schemas'
 
 import { issueFilterCount } from '../../errorTrackingIssueFilters'
 import { isExternalSignalSource } from '../../externalSignalSources'
@@ -172,9 +171,10 @@ interface SourceExpressionFilter {
     isSet: boolean
     /** Set when the editor also holds the source's own scope (Linear teams), which then has no separate button. */
     summary?: string
+    /** Clicked while the catalog loads: the editor opens once it arrives. */
+    opening: boolean
     onOpen: () => void
     onRetry: () => void
-    disabledReason?: string
 }
 
 /** Product analytics only: which firing alerts become signals. */
@@ -514,13 +514,8 @@ function Expansion({
                                         size="xsmall"
                                         icon={<IconFilter />}
                                         onClick={expressionFilter.onOpen}
-                                        loading={expressionFilter.catalogState === 'loading'}
+                                        loading={expressionFilter.opening}
                                         tooltip="Deterministically limit the signals that fire."
-                                        disabledReason={
-                                            expressionFilter.catalogState === 'loading'
-                                                ? 'Loading filter fields'
-                                                : expressionFilter.disabledReason
-                                        }
                                         data-attr="signal-source-filter-open"
                                     >
                                         {expressionFilter.isSet ? 'Edit filter' : 'Set filter'}
@@ -910,9 +905,11 @@ export function AgentsRoster(): JSX.Element {
     const { loadFilterCatalogs } = useActions(sourceFilterCatalogLogic)
     const [expressionFilterTarget, setExpressionFilterTarget] = useState<{
         config: SignalSourceConfig
-        catalog: SourceFilterCatalogApi
         label: string
     } | null>(null)
+    const expressionFilterCatalogState = expressionFilterTarget
+        ? catalogStateFor(expressionFilterTarget.config.source_product, expressionFilterTarget.config.source_type)
+        : null
 
     const scannerEntities = useMemo(
         (): RosterEntity[] =>
@@ -1192,15 +1189,15 @@ export function AgentsRoster(): JSX.Element {
                               sourceFilterIsSet(filterConfig.config) ||
                               (teamsInEditor && linearTeamIdsFromConfig(filterConfig.config).length > 0),
                           summary: teamsInEditor ? linearTeamsSummary(filterConfig) : undefined,
-                          onOpen: () =>
-                              catalogState.status === 'ready' &&
-                              setExpressionFilterTarget({
-                                  config: filterConfig,
-                                  catalog: catalogState.catalog,
-                                  label: agent.label,
-                              }),
-                          onRetry: loadFilterCatalogs,
-                          disabledReason: state.loading ? 'Saving' : sourceConfigsLoading ? 'Refreshing' : undefined,
+                          opening:
+                              catalogState.status === 'loading' &&
+                              expressionFilterTarget?.config.id === filterConfig.id,
+                          onOpen: () => setExpressionFilterTarget({ config: filterConfig, label: agent.label }),
+                          onRetry: () => {
+                              // Otherwise a click queued before the failure pops the editor open once the retry lands.
+                              setExpressionFilterTarget(null)
+                              loadFilterCatalogs()
+                          },
                       }
                     : undefined
             const filters: SourceFilters | undefined = errorTrackingConfigs
@@ -1270,6 +1267,7 @@ export function AgentsRoster(): JSX.Element {
             externalSourceStates,
             catalogStateFor,
             loadFilterCatalogs,
+            expressionFilterTarget,
         ]
     )
 
@@ -1337,11 +1335,11 @@ export function AgentsRoster(): JSX.Element {
                     onClose={() => setIssueFiltersConfigs(null)}
                 />
             )}
-            {expressionFilterTarget && (
+            {expressionFilterTarget && expressionFilterCatalogState?.status === 'ready' && (
                 <SourceFilterModal
                     key={expressionFilterTarget.config.id}
                     sourceConfig={expressionFilterTarget.config}
-                    catalog={expressionFilterTarget.catalog}
+                    catalog={expressionFilterCatalogState.catalog}
                     sourceLabel={expressionFilterTarget.label}
                     onClose={() => setExpressionFilterTarget(null)}
                 />
