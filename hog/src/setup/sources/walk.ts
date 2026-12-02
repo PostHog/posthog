@@ -77,7 +77,8 @@ export interface FolderScan {
     manifests: Manifest[]
     envKeys: Map<string, string[]>
     scriptHosts: Map<string, string[]>
-    // False when the walk stopped at a limit or couldn't read a folder.
+    // False when the walk stopped at a limit or skipped a folder or file it couldn't read, so PostHog
+    // keeps the tools an earlier scan found instead of removing the ones this scan didn't see.
     complete: boolean
 }
 
@@ -98,18 +99,21 @@ export function reportedPath(path: string): string {
 }
 
 // The key names of a dotenv file. A quoted value can run over several lines, as a private key does,
-// and none of those lines counts as a key, so no part of a value is ever returned.
+// and none of those lines counts as a key, so no part of a value is ever returned. A value is skipped
+// also under a key that isn't reported, such as `APP.CONFIG`.
 export function parseEnvKeyNames(content: string): string[] {
     const keys: string[] = []
     const lines = content.split('\n')
     const absent = new Set<string>()
     for (let i = 0; i < lines.length; i += 1) {
         const trimmed = (lines[i] ?? '').trim()
-        const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed)
+        const match = /^(?:export\s+)?([^\s=#][^\s=]*)\s*=\s*(.*)$/.exec(trimmed)
         if (!match?.[1]) {
             continue
         }
-        keys.push(match[1])
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(match[1])) {
+            keys.push(match[1])
+        }
         const value = match[2] ?? ''
         const quote = value[0]
         if (quote === undefined || !'"\'`'.includes(quote)) {
@@ -223,7 +227,7 @@ export function catalogHostsIn(content: string, catalogHosts: readonly string[])
     return [...found]
 }
 
-function addFile(map: Map<string, string[]>, name: string, file: string, maxNames = Infinity): void {
+function addFile(map: Map<string, string[]>, name: string, file: string, maxNames = Infinity): boolean {
     const files = map.get(name)
     if (files) {
         if (files.length < MAX_FILES_PER_NAME && !files.includes(file)) {
@@ -231,7 +235,10 @@ function addFile(map: Map<string, string[]>, name: string, file: string, maxName
         }
     } else if (map.size < maxNames) {
         map.set(name, [file])
+    } else {
+        return false
     }
+    return true
 }
 
 // A UTF-8 character takes at most 3 bytes per UTF-16 unit, so a larger file is over the cap without
@@ -281,21 +288,29 @@ export async function scanFolder(runtime: Runtime, root: string, catalogHosts: r
 
             if (name.startsWith('.env')) {
                 const content = await readCapped(runtime, path, MAX_FILE_CHARS)
+                if (content === undefined) {
+                    scan.complete = false
+                }
                 for (const key of parseEnvKeyNames(content ?? '')) {
-                    addFile(scan.envKeys, key, file, MAX_ENV_KEYS)
+                    if (!addFile(scan.envKeys, key, file, MAX_ENV_KEYS)) {
+                        scan.complete = false
+                    }
                 }
             } else if (parser) {
                 const content = await readCapped(runtime, path, MAX_FILE_CHARS)
+                if (content === undefined) {
+                    scan.complete = false
+                }
                 const packages = content === undefined ? null : parser.parse(content)
                 if (packages) {
                     scan.manifests.push({ path: file, ecosystem: parser.ecosystem, packages: [...new Set(packages)] })
                 }
-            } else if (
-                catalogHosts.length > 0 &&
-                templates.length < MAX_TEMPLATES &&
-                TEMPLATE_SUFFIXES.some((suffix) => name.endsWith(suffix))
-            ) {
-                templates.push({ path, file })
+            } else if (catalogHosts.length > 0 && TEMPLATE_SUFFIXES.some((suffix) => name.endsWith(suffix))) {
+                if (templates.length < MAX_TEMPLATES) {
+                    templates.push({ path, file })
+                } else {
+                    scan.complete = false
+                }
             }
         }
 
@@ -317,10 +332,15 @@ export async function scanFolder(runtime: Runtime, root: string, catalogHosts: r
     let scriptTemplates = 0
     for (const template of templates) {
         if (scriptTemplates >= MAX_SCRIPT_TEMPLATES) {
+            scan.complete = false
             break
         }
         const content = await readCapped(runtime, template.path, MAX_TEMPLATE_CHARS)
-        if (content === undefined || !/<script\b/i.test(content)) {
+        if (content === undefined) {
+            scan.complete = false
+            continue
+        }
+        if (!/<script\b/i.test(content)) {
             continue
         }
         scriptTemplates += 1

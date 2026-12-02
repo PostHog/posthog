@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 
 import { fakeRuntime } from '@/testing'
 
-import { toDetectors } from './catalog'
+import { envKeyMatcher, toDetectors } from './catalog'
 import { workspaceFingerprint } from './fingerprint'
 import { FIXTURE_CATALOG } from './fixture-catalog'
 import { MANIFEST_PARSERS } from './manifests'
@@ -85,9 +85,39 @@ describe('warehouse source detection', () => {
         expect(MANIFEST_PARSERS.get(name)?.parse(content) ?? null).toEqual(expected)
     })
 
+    test.each([
+        ['a Gemfile of blank lines', 'Gemfile', `${'\n'.repeat(1_000_000)}gem 'pg'\n`, ['pg']],
+        [
+            'a pyproject.toml of commented-out arrays',
+            'pyproject.toml',
+            `${'# dependencies = [\n'.repeat(100_000)}dependencies = ["stripe"]\n`,
+            ['stripe'],
+        ],
+    ])('reads %s in one pass', (_case, name, content, expected) => {
+        expect(MANIFEST_PARSERS.get(name)?.parse(content)).toEqual(expected)
+    })
+
+    test.each([
+        ['^STRIPE_(SECRET|API)_KEY$', 'STRIPE_API_KEY', true],
+        ['^STRIPE_(SECRET|API)_KEY$', 'STRIPE_API_KEY_2', false],
+        ['^SUPABASE_', 'SUPABASE_URL', true],
+        ['^NEXT_(PUBLIC_)?SUPABASE_URL$', 'NEXT_SUPABASE_URL', true],
+        [`^${'(A|AA)'.repeat(30)}B$`, 'A'.repeat(60), false],
+        [`^${'(A|AA)'.repeat(30)}B$`, `${'A'.repeat(60)}B`, true],
+    ])('matches the env key pattern %s against %s without backtracking', (pattern, key, expected) => {
+        expect(envKeyMatcher(pattern)(key)).toBe(expected)
+    })
+
+    test.each([
+        ['files it could read', { '/app/.env': 'PGHOST=db\n' }, true],
+        ['an env file over the size cap', { '/app/.env': 'X'.repeat(2 * 1024 * 1024 + 1) }, false],
+    ])('reports whether a scan of %s is complete', async (_case, files, expected) => {
+        expect((await scanFolder(fakeRuntime({ files }), '/app', HOSTS)).complete).toBe(expected)
+    })
+
     test('reads .env key names and no part of a value, including one that spans lines', () => {
         const env =
-            'export STRIPE_SECRET_KEY=sk_live_x\n# PGHOST=commented\nPRIVATE="line one\nLEAKED_NAME=inside the value\n"\nPGHOST = db\n'
+            'export STRIPE_SECRET_KEY=sk_live_x\n# PGHOST=commented\nPRIVATE="line one\nLEAKED_NAME=inside the value\n"\nAPP.CONFIG="\nLEAKED_TOO=x\n"\nPGHOST = db\n'
 
         expect(parseEnvKeyNames(env)).toEqual(['STRIPE_SECRET_KEY', 'PRIVATE', 'PGHOST'])
     })

@@ -23,9 +23,35 @@ const Label = z.string().regex(/^[\w .,&()+/'!-]{1,80}$/)
 const PackageName = z.string().regex(/^[A-Za-z0-9@/._:+~-]{1,214}$/)
 const ScriptHost = z.string().regex(/^[a-z0-9.-]{1,253}$/)
 // A `^`, then literal characters or groups of literal alternatives, each optionally followed by `?`,
-// and an optional `$`. A pattern of this shape can't backtrack without bound, so a catalog entry can't
-// stall a scan.
+// and an optional `$`.
 const EnvKeyPattern = z.string().regex(/^\^(?:(?:[A-Za-z0-9_]|\((?:[A-Za-z0-9_]+\|)*[A-Za-z0-9_]+\))\??)+\$?$/)
+
+// A regex engine backtracks on a pattern such as `^(A|AA)(A|AA)...B$`, so a catalog entry could stall
+// the scan. This matcher keeps every key position the pattern can reach, which takes linear time.
+export function envKeyMatcher(pattern: string): (key: string) => boolean {
+    const toEnd = pattern.endsWith('$')
+    const parts = [...pattern.slice(1, toEnd ? -1 : undefined).matchAll(/(?:([A-Za-z0-9_])|\(([^)]+)\))(\?)?/g)].map(
+        ([, char, group = '', optional]) => ({ alternatives: char ? [char] : group.split('|'), optional: !!optional })
+    )
+    return (key) => {
+        let positions = new Set([0])
+        for (const part of parts) {
+            const next = new Set(part.optional ? positions : [])
+            for (const position of positions) {
+                for (const alternative of part.alternatives) {
+                    if (key.startsWith(alternative, position)) {
+                        next.add(position + alternative.length)
+                    }
+                }
+            }
+            if (next.size === 0) {
+                return false
+            }
+            positions = next
+        }
+        return !toEnd || positions.has(key.length)
+    }
+}
 
 const CatalogTool = z.object({
     kind: Kind,
@@ -51,7 +77,7 @@ export interface Detector {
     // Kinds that reach the same data through a more specific source. When one of them matches too,
     // this one drops out, so a Postgres database that Supabase hosts isn't imported twice.
     supersededBy: readonly string[]
-    envKeys: readonly RegExp[]
+    envKeys: readonly ((key: string) => boolean)[]
     scriptHosts: readonly string[]
     packages: Readonly<Record<string, readonly string[]>>
 }
@@ -74,7 +100,7 @@ export function toDetectors(body: unknown): Detector[] {
                 warehouseSourceType: tool.warehouse_source_type,
                 mode: tool.wizard_setup_mode,
                 supersededBy: tool.superseded_by,
-                envKeys: tool.signals.env_key_patterns.map((pattern) => new RegExp(pattern)),
+                envKeys: tool.signals.env_key_patterns.map(envKeyMatcher),
                 scriptHosts: tool.signals.script_hosts,
                 packages: tool.signals.packages,
             },

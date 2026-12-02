@@ -86,7 +86,7 @@ function matchDetector(
     if (detector.envKeys.length > 0) {
         for (const [key, files] of scan.envKeys) {
             const file = files[0]
-            if (file !== undefined && detector.envKeys.some((pattern) => pattern.test(key))) {
+            if (file !== undefined && detector.envKeys.some((matches) => matches(key))) {
                 matched.push({ source: ENV_KEY, name: key, file })
             }
         }
