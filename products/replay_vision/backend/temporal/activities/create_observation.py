@@ -186,17 +186,26 @@ def _admit_within_cap(scanner: ReplayScanner, cost: int, period: BillingPeriod) 
     # The org admission enforces a free-only ceiling, so this cache holds the scanner's own spend only.
     budget = compute_scanner_budget(scanner, period, include_free_credits=False)
     admitted = not budget.would_exceed(cost)
-    refreshed = {
-        "admission_budget_used": budget.credits_used,
-        "admission_budget_refreshed_at": timezone.now(),
-        "admission_budget_period_start": period.start,
-        # The reset supersedes every earlier increment: a fast-path admission holds its row lock to
-        # commit, so this refresh either saw its committed in-flight row in the aggregates or timed
-        # out against it — no admission can be uncommitted here with its increment surviving.
-        "admission_credits_since_refresh": cost if admitted else 0,
-    }
-    ReplayScanner.all_origins.filter(pk=scanner.pk).update(**refreshed)
-    write_scanner_admission_budget(scanner.pk, scanner.team.organization_id, locked.credit_limit, refreshed)
+    refreshed_at = timezone.now()
+    # The reset supersedes every earlier increment: a fast-path admission holds its row lock to
+    # commit, so this refresh either saw its committed in-flight row in the aggregates or timed
+    # out against it — no admission can be uncommitted here with its increment surviving.
+    credits_since_refresh = cost if admitted else 0
+    ReplayScanner.all_origins.filter(pk=scanner.pk).update(
+        admission_budget_used=budget.credits_used,
+        admission_budget_refreshed_at=refreshed_at,
+        admission_budget_period_start=period.start,
+        admission_credits_since_refresh=credits_since_refresh,
+    )
+    write_scanner_admission_budget(
+        scanner_id=scanner.pk,
+        organization_id=scanner.team.organization_id,
+        credit_limit=locked.credit_limit,
+        period_start=period.start,
+        credits_used=budget.credits_used,
+        credits_since_refresh=credits_since_refresh,
+        refreshed_at=refreshed_at,
+    )
     return None if admitted else budget
 
 

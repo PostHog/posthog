@@ -34,10 +34,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
-from products.replay_vision.backend.models.replay_vision_admission_budget import (
-    SCANNER_ADMISSION_COLUMNS,
-    ReplayVisionAdmissionBudget,
-)
+from products.replay_vision.backend.models.replay_vision_admission_budget import ReplayVisionAdmissionBudget
 from products.replay_vision.backend.quota import QuotaSnapshot
 from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
 from products.replay_vision.backend.temporal.activities.count_in_flight_applies import count_in_flight_applies
@@ -628,16 +625,22 @@ class TestCreateObservationActivity:
         )
 
     def _assert_admission_budget_matches_scanner(self, scanner: ReplayScanner) -> None:
-        cached = ReplayScanner.all_origins.values("credit_limit", *SCANNER_ADMISSION_COLUMNS.values()).get(
-            pk=scanner.pk
-        )
-        budget = ReplayVisionAdmissionBudget.objects.values(
-            "organization_id", "credit_limit", *SCANNER_ADMISSION_COLUMNS
-        ).get(scanner_id=scanner.pk)
-        assert budget == {
+        cached = ReplayScanner.all_origins.get(pk=scanner.pk)
+        budget = ReplayVisionAdmissionBudget.objects.get(scanner_id=scanner.pk)
+        assert {
+            "organization_id": budget.organization_id,
+            "credit_limit": budget.credit_limit,
+            "period_start": budget.period_start,
+            "credits_used": budget.credits_used,
+            "credits_since_refresh": budget.credits_since_refresh,
+            "refreshed_at": budget.refreshed_at,
+        } == {
             "organization_id": scanner.team.organization_id,
-            "credit_limit": cached["credit_limit"],
-            **{column: cached[source] for column, source in SCANNER_ADMISSION_COLUMNS.items()},
+            "credit_limit": cached.credit_limit,
+            "period_start": cached.admission_budget_period_start,
+            "credits_used": cached.admission_budget_used,
+            "credits_since_refresh": cached.admission_credits_since_refresh,
+            "refreshed_at": cached.admission_budget_refreshed_at,
         }
 
     def test_fresh_admission_cache_admits_without_running_the_budget_aggregates(self) -> None:
