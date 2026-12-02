@@ -127311,6 +127311,22 @@ export namespace Schemas {
       is_private_without_access: boolean;
     }
 
+    /**
+     * * `problems` - Problems and requests
+     * * `highlights` - Highlights and announcements
+     * * `unanswered_questions` - Unanswered questions
+     * * `custom` - Custom
+     */
+    export type SlackScoutGoalEnum = typeof SlackScoutGoalEnum[keyof typeof SlackScoutGoalEnum];
+
+
+    export const SlackScoutGoalEnum = {
+      Problems: 'problems',
+      Highlights: 'highlights',
+      UnansweredQuestions: 'unanswered_questions',
+      Custom: 'custom',
+    } as const;
+
     export interface SlackChannelScoutCreate {
       /**
          * Name shown wherever people identify this scout. The scout's skill name is generated from it.
@@ -127326,8 +127342,15 @@ export namespace Schemas {
          * @items.maxLength 64
          */
       channel_ids: string[];
+      /** What the scout reports. 'problems': bug reports, repeated requests, and complaints. 'highlights': announcements, decisions, and changes people should know about, where one message can be a report. 'unanswered_questions': questions with no reply after 24 hours, grouped by topic. 'custom': only what `steer` describes, so `steer` is required.
+       *
+       * * `problems` - Problems and requests
+       * * `highlights` - Highlights and announcements
+       * * `unanswered_questions` - Unanswered questions
+       * * `custom` - Custom */
+      goal?: SlackScoutGoalEnum;
       /**
-         * What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints. Ignored when `instructions` is set.
+         * What the scout looks for in the messages, in plain words. With a preset goal it narrows the goal, and blank uses the goal's default focus. Required when `goal` is 'custom' and `instructions` is blank. Ignored when `instructions` is set.
          * @maxLength 4000
          */
       steer?: string;
