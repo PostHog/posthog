@@ -36,6 +36,9 @@ from products.ai_observability.backend.api import (
 from products.ai_observability.backend.presentation.views.error_first_seen import ErrorFirstSeenViewSet
 from products.ai_observability.backend.presentation.views.error_new_count import ErrorNewCountViewSet
 from products.ai_observability.backend.presentation.views.errors import ErrorViewSet
+from products.ai_observability.backend.presentation.views.people import PeopleViewSet
+from products.ai_observability.backend.presentation.views.people_first_seen import PeopleFirstSeenViewSet
+from products.ai_observability.backend.presentation.views.people_new_count import PeopleNewCountViewSet
 from products.ai_observability.backend.presentation.views.session_people import SessionPeopleViewSet
 from products.ai_observability.backend.presentation.views.session_previews import SessionPreviewsViewSet
 from products.ai_observability.backend.presentation.views.session_resource import SESSION_LOOKUP
@@ -45,6 +48,7 @@ from products.ai_observability.backend.presentation.views.tool_trace_calls impor
 from products.ai_observability.backend.presentation.views.tool_trace_shares import ToolTraceSharesViewSet
 from products.ai_observability.backend.presentation.views.tools import ToolViewSet
 from products.ai_observability.backend.presentation.views.trace_clusters import TraceClustersViewSet
+from products.ai_observability.backend.presentation.views.trace_distributed_traces import TraceDistributedTracesViewSet
 from products.ai_observability.backend.presentation.views.trace_evaluations import TraceEvaluationsViewSet
 from products.ai_observability.backend.presentation.views.trace_exports import TraceExportViewSet
 from products.ai_observability.backend.presentation.views.trace_feedback import TraceFeedbackViewSet
@@ -84,6 +88,21 @@ def register_routes(routers: RouterRegistry) -> None:
         "project_ai_observability_instrumentation_checklist",
         ["team_id"],
     )
+    # Registered before the people, so that the people route does not read "first_seen" as an id.
+    routers.projects.register(
+        r"ai_observability/people/first_seen",
+        PeopleFirstSeenViewSet,
+        "project_ai_observability_people_first_seen",
+        ["team_id"],
+    )
+    # Registered before the people, so that the people route does not read "new_count" as an id.
+    routers.projects.register(
+        r"ai_observability/people/new_count",
+        PeopleNewCountViewSet,
+        "project_ai_observability_people_new_count",
+        ["team_id"],
+    )
+    routers.projects.register(r"ai_observability/people", PeopleViewSet, "project_ai_observability_people", ["team_id"])
     # Registered before the sessions, so that the session route does not read "previews" and "people" as a session id.
     for prefix, viewset, basename in [
         ("previews", SessionPreviewsViewSet, "project_ai_observability_session_previews"),
@@ -120,6 +139,7 @@ def register_routes(routers: RouterRegistry) -> None:
         ("search", TraceSearchViewSet, "project_ai_observability_trace_search"),
         ("summary", TraceSummaryViewSet, "project_ai_observability_trace_summary"),
         ("pull_request", TracePullRequestViewSet, "project_ai_observability_trace_pull_request"),
+        ("distributed_traces", TraceDistributedTracesViewSet, "project_ai_observability_trace_distributed_traces"),
         ("exports", TraceExportViewSet, "project_ai_observability_trace_exports"),
     ]:
         traces_router.register(prefix, viewset, basename, ["team_id", TRACE_LOOKUP])

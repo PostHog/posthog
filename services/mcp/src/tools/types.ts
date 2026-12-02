@@ -26,6 +26,13 @@ export type SessionScopedState = {
     appliedPinOrgId: string | undefined
 }
 
+export type DefaultContextState = Pick<SessionScopedState, 'defaultContext' | 'defaultProjectId'>
+
+export type CredentialDefaultsState = DefaultContextState & {
+    /** When a read of the frozen project last succeeded or failed without showing it was lost. */
+    defaultCheckedAt: number | undefined
+}
+
 /**
  * The resolver snapshots the session selection and optional pin per request.
  * The token cache is shared across sessions, so it cannot hold their selections.

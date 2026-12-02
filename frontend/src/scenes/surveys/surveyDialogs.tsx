@@ -1,4 +1,4 @@
-import { LemonDialog } from '@posthog/lemon-ui'
+import { LemonBanner, LemonDialog } from '@posthog/lemon-ui'
 
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 
@@ -104,6 +104,34 @@ export function openResumeSurveyDialog(survey: Pick<Survey, 'id' | 'type'>, onCo
             children: 'Cancel',
             type: 'tertiary',
             size: 'small',
+        },
+    })
+}
+
+export function openConvertToInAppDialog(survey: Pick<Survey, 'start_date' | 'end_date'>, onConfirm: () => void): void {
+    LemonDialog.open({
+        title: 'Convert to in-app survey?',
+        description: (
+            <div className="flex flex-col gap-3 py-2">
+                {isSurveyRunning(survey) && (
+                    <LemonBanner type="warning">
+                        This survey is running. Once you save, your app can show it to all users until you add display
+                        conditions. The hosted link also stops working. To edit it without showing it in your app, stop
+                        the survey first.
+                    </LemonBanner>
+                )}
+                <p className="m-0">
+                    This keeps the questions and style, then switches the editor back to the in-app survey setup where
+                    display conditions and placement are available.
+                </p>
+            </div>
+        ),
+        primaryButton: {
+            children: 'Convert',
+            onClick: onConfirm,
+        },
+        secondaryButton: {
+            children: 'Cancel',
         },
     })
 }

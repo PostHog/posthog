@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -12,6 +13,8 @@ from parameterized import parameterized
 
 from posthog.models import Team
 
+from products.notebooks.backend.app_releases import review_sources
+from products.notebooks.backend.facade.contracts import AppBlockSource
 from products.notebooks.backend.markdown_conversion import build_markdown_notebook_content
 from products.notebooks.backend.models import (
     GeneratedWidget,
@@ -22,12 +25,25 @@ from products.notebooks.backend.models import (
     NotebookRun,
     NotebookWidgetInstance,
 )
+from products.notebooks.backend.presentation.app_serializers import (
+    NotebookAppBlockSerializer,
+    NotebookAppLayoutSerializer,
+    NotebookAppSelectionSerializer,
+)
 from products.notebooks.backend.presentation.views.notebook import NotebookSerializer
+from products.notebooks.backend.sql_v2_state import NotebookCellState
 
 LAYOUT = {
     "tabs": [{"id": "overview", "title": "Overview"}],
     "blocks": [{"id": "intro", "kind": "text", "tab_id": "overview", "text": "## Results"}],
 }
+
+
+def test_selection_compiler_limit_returns_a_condition_error() -> None:
+    serializer = NotebookAppSelectionSerializer(data={"column": "count", "variable": "count", "condition": "value > 0"})
+    with patch("posthog.hogql.compiler.bytecode.to_bytecode", side_effect=RecursionError):
+        assert not serializer.is_valid()
+    assert "simpler expression" in serializer.errors["condition"][0]
 
 
 @pytest.mark.parametrize(
@@ -53,6 +69,108 @@ def test_partial_notebook_update_requires_a_complete_valid_app_layout(layout: di
     serializer = NotebookSerializer(data={"app_draft": layout}, partial=True)
     assert not serializer.is_valid()
     assert "app_draft" in serializer.errors
+
+
+@pytest.mark.parametrize(
+    ("condition", "variable", "tab", "valid"),
+    [
+        ("value > 0", "account", "overview", True),
+        ("value >", "account", "", False),
+        ("", "unpublished", "", False),
+        ("", "account", "removed", False),
+    ],
+)
+def test_app_selection_compiles_conditions_and_resolves_targets(
+    condition: str, variable: str, tab: str, valid: bool
+) -> None:
+    layout = NotebookAppLayoutSerializer(
+        data={
+            "tabs": LAYOUT["tabs"],
+            "blocks": [
+                {"id": "account", "kind": "input", "tab_id": "overview", "variable": "account"},
+                {
+                    "id": "table",
+                    "kind": "cell",
+                    "tab_id": "overview",
+                    "node_id": "rows",
+                    "selection": {
+                        "column": "id",
+                        "variable": variable,
+                        "tab_id": tab,
+                        "condition": condition,
+                        "condition_bytecode": ["provided"],
+                    },
+                },
+            ],
+        }
+    )
+    assert layout.is_valid() is valid
+    if valid:
+        assert layout.validated_data["blocks"][1]["selection"]["condition_bytecode"][0] == "_H"
+
+
+def test_option_column_preserves_sql_identifier_whitespace() -> None:
+    block = NotebookAppBlockSerializer(
+        data={
+            "id": "options",
+            "kind": "input",
+            "tab_id": "overview",
+            "variable": "region",
+            "input_kind": "query_select",
+            "node_id": "regions",
+            "option_column": " region ",
+        }
+    )
+    assert block.is_valid(), block.errors
+    assert block.validated_data["option_column"] == " region "
+
+
+def test_publish_review_rejects_option_sources_with_non_native_ancestors() -> None:
+    notebook = Notebook(variables=[{"name": "region", "type": "string", "value": ""}])
+    source = AppBlockSource(id="options", kind="input", input_kind="query_select", variable="region", node_id="regions")
+    with patch(
+        "products.notebooks.backend.app_releases.release_cell_states",
+        return_value={
+            "python": NotebookCellState(node_id="python", cell_type="python", dependents=["joined", "off-canvas"]),
+            "joined": NotebookCellState(node_id="joined", cell_type="sql", dependents=["regions"]),
+            "regions": NotebookCellState(node_id="regions", cell_type="sql"),
+        },
+    ):
+        review = review_sources(notebook, '<SQLV2 nodeId="regions" code="select * from joined" />', [source])
+    assert review.problems == ["options: choose a native SQL cell that only depends on native SQL."]
+
+
+@pytest.mark.parametrize(
+    ("source_tag", "column", "problem"),
+    [
+        ("SQLV2", "region", None),
+        ("SQLV2", "removed_column", "options: choose a result column from a native SQL cell."),
+        ("PythonV2", "region", "options: choose a native SQL cell for dropdown options."),
+    ],
+)
+def test_publish_review_checks_dropdown_column_against_the_saved_result(
+    source_tag: str, column: str, problem: str | None
+) -> None:
+    notebook = Notebook(variables=[{"name": "region", "type": "string", "value": ""}])
+    source = AppBlockSource(
+        id="options",
+        kind="input",
+        input_kind="query_select",
+        variable="region",
+        node_id="regions",
+        option_column=column,
+    )
+    finished = datetime(2026, 1, 15, tzinfo=UTC)
+    cell = NotebookCellState(
+        node_id="regions", cell_type="sql", status="done", last_run={"run_id": "run-1", "finished_at": finished}
+    )
+    markdown = (
+        f'<{source_tag} nodeId="regions" runId="run-1" result={{{{"columns":["region"],"first_page":[["West"]]}}}} />'
+    )
+    with patch("products.notebooks.backend.app_releases.release_cell_states", return_value={"regions": cell}):
+        review = review_sources(notebook, markdown, [source])
+    assert review.problems == ([problem] if problem else [])
+    assert review.results_as_of == (None if problem else finished)
 
 
 class TestNotebookAppLayout(APIBaseTest):

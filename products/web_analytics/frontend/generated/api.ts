@@ -21,6 +21,7 @@ import type {
     AEOKeywordReportApi,
     AEOKeywordSuggestRequestApi,
     AEOKeywordSuggestionJobApi,
+    AEOLastRunApi,
     AEOPromptApi,
     AEOPromptBulkImportRequestApi,
     AEOPromptBulkSetTopicRequestApi,
@@ -30,6 +31,7 @@ import type {
     AEOPromptSetOverviewApi,
     AEOPromptSetRankingsApi,
     AEOPromptSetSearchDetailApi,
+    AEOPromptSetTopicBrandPromptsApi,
     AEOPromptStatsApi,
     AEOPromptSuggestRequestApi,
     AEOPromptSuggestionJobApi,
@@ -58,6 +60,7 @@ import type {
     AeoPromptsOverviewParams,
     AeoPromptsRankingsParams,
     AeoPromptsSearchDetailParams,
+    AeoPromptsTopicBrandPromptsParams,
     ApplyPathCleaningSuggestionResponseApi,
     ContentAutopilotExportResponseApi,
     ContentAutopilotOpportunityApi,
@@ -334,6 +337,21 @@ export const aeoEnginesPartialUpdate = async (
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(patchedAEOEngineSettingUpdateRequestApi),
+    })
+}
+
+export const getAeoEnginesLastRunUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/aeo_engines/last_run/`
+}
+
+/**
+ * Gets when the project's latest run finished, so a report can say how fresh its counts are. Read with the engine list, which says how often each engine runs.
+ * @summary Get when the AEO engines last ran
+ */
+export const aeoEnginesLastRun = async (projectId: string, options?: RequestInit): Promise<AEOLastRunApi> => {
+    return apiMutator<AEOLastRunApi>(getAeoEnginesLastRunUrl(projectId), {
+        ...options,
+        method: 'GET',
     })
 }
 
@@ -936,6 +954,37 @@ export const aeoPromptsSuggestionRetrieve = async (
     options?: RequestInit
 ): Promise<AEOPromptSuggestionJobApi> => {
     return apiMutator<AEOPromptSuggestionJobApi>(getAeoPromptsSuggestionRetrieveUrl(projectId, jobId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAeoPromptsTopicBrandPromptsUrl = (projectId: string, params: AeoPromptsTopicBrandPromptsParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/aeo_prompts/topic_brand_prompts/?${stringifiedParams}`
+        : `/api/projects/${projectId}/aeo_prompts/topic_brand_prompts/`
+}
+
+/**
+ * Lists the prompts of one topic from 'date_from' to 'date_to' (default the last 30 days) in the project's timezone, each with the share of its answers that named the project and the share that named one ranked brand, and the average mention order of each. It is the detail behind one cell of the rankings' 'topic_brands'. Pass the 'date_from', 'date_to', 'branded', 'engine', 'topic' and 'current_prompts' values of those rankings, so the same brands rank, with the cell's topic in 'brand_topic' and its brand in 'brand'.
+ * @summary Compare the project with one brand across a topic's prompts
+ */
+export const aeoPromptsTopicBrandPrompts = async (
+    projectId: string,
+    params: AeoPromptsTopicBrandPromptsParams,
+    options?: RequestInit
+): Promise<AEOPromptSetTopicBrandPromptsApi> => {
+    return apiMutator<AEOPromptSetTopicBrandPromptsApi>(getAeoPromptsTopicBrandPromptsUrl(projectId, params), {
         ...options,
         method: 'GET',
     })

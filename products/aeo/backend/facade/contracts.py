@@ -768,6 +768,13 @@ class EngineSetting:
 
 
 @frozen
+class LastRun:
+    """When the project's latest finished run ended. None before any run has ended."""
+
+    ended_at: dt.datetime | None
+
+
+@frozen
 class EngineSettingUpdate:
     """A partial edit of one engine's setting. None leaves the field as it is."""
 
@@ -926,6 +933,51 @@ class RankedPage:
 
 
 @frozen
+class RankedTopicBrand:
+    """One brand's visibility and mention order in the answers to one topic's prompts."""
+
+    topic: str
+    domain: str
+    answers: int
+    answers_mentioning: int
+    visibility: float | None
+    # Answers whose text names the brand: the base of `average_place`. An answer that only cites it has no place.
+    answers_placed: int
+    average_place: float | None
+
+
+@frozen
+class TopicBrandPrompt:
+    """One prompt of a topic, with the project's visibility and mention order next to one brand's."""
+
+    prompt_id: str
+    prompt: str
+    answers: int
+    target_answers_mentioning: int
+    target_visibility: float | None
+    target_average_place: float | None
+    brand_answers_mentioning: int
+    brand_visibility: float | None
+    brand_average_place: float | None
+
+
+@frozen
+class PromptSetTopicBrandPrompts:
+    """The prompts of one topic, comparing the project with one ranked brand, from `window_from` to `window_to`."""
+
+    days: int
+    window_from: dt.date
+    window_to: dt.date
+    branded: BrandedSegment
+    engine: str | None
+    topic: str
+    domain: str
+    name: str
+    is_target: bool
+    prompts: tuple[TopicBrandPrompt, ...]
+
+
+@frozen
 class PromptSetRankings:
     """Brand visibility against competitors, and the domains and pages the engines cite, from
     `window_from` to `window_to`."""
@@ -942,6 +994,7 @@ class PromptSetRankings:
     daily: tuple[RankedBrandDay, ...]
     top_domains: tuple[RankedDomain, ...]
     top_pages: tuple[RankedPage, ...]
+    topic_brands: tuple[RankedTopicBrand, ...]
 
 
 @frozen
