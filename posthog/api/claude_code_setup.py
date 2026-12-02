@@ -12,24 +12,14 @@ from posthog.event_usage import report_user_action
 from posthog.models.user import User
 from posthog.utils import get_instance_region
 
-HOG_INSTALL_COMMAND = "npm install -g hog"
-HOG_INSTALL_SCRIPT = "curl -fsSL https://releases.posthog.com/hog/install.sh | sh"
-
-# hog logs an agent in to US Cloud unless the user asks for the EU, and an EU account would sign up again there.
-_CLOUD_NAMES = {"US": "US Cloud", "EU": "EU Cloud"}
+HOG_SETUP_PROMPT = "Set up PostHog with https://posthog.com/install.sh"
 
 
 def hog_setup_prompt(cloud_deployment: str | None) -> str:
-    intro = "Set up PostHog in this app with hog, PostHog's command line."
-    cloud_name = _CLOUD_NAMES.get(cloud_deployment or "")
-    return "\n".join(
-        [
-            f"{intro} My PostHog account is on {cloud_name}." if cloud_name else intro,
-            "",
-            f"1. If `hog --version` fails, install hog with `{HOG_INSTALL_COMMAND}`. If npm can't install it, run `{HOG_INSTALL_SCRIPT}` instead.",
-            "2. In the app's folder, run `hog setup`, and keep following the steps it returns until it says setup is done.",
-        ]
-    )
+    # hog logs an agent in to US Cloud unless the user asks for the EU, and an EU account would sign up again there.
+    if cloud_deployment == "EU":
+        return f"{HOG_SETUP_PROMPT}. My PostHog account is on the EU cloud."
+    return HOG_SETUP_PROMPT
 
 
 def claude_code_link(prompt: str) -> str:
