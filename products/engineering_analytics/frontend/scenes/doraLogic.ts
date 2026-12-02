@@ -12,7 +12,7 @@ import { engineeringAnalyticsFiltersLogic } from './engineeringAnalyticsFiltersL
 import {
     awaitsRepoForward,
     engineeringAnalyticsLogic,
-    formatBucket,
+    formatBuckets,
     type WorkflowGranularity,
 } from './engineeringAnalyticsLogic'
 
@@ -40,8 +40,14 @@ function toBoxPlotBuckets(
     granularity: string,
     timezone: string
 ): BoxPlotBucket[] {
-    return (series ?? []).map((bucket) => ({
-        label: formatBucket(bucket.bucket_start, granularity as WorkflowGranularity, timezone),
+    const buckets = series ?? []
+    const labels = formatBuckets(
+        buckets.map((bucket) => bucket.bucket_start),
+        granularity as WorkflowGranularity,
+        timezone
+    )
+    return buckets.map((bucket, index) => ({
+        label: labels[index],
         count: bucket.deployed_pr_count,
         minSeconds: bucket.min_seconds,
         p05Seconds: bucket.p05_seconds,

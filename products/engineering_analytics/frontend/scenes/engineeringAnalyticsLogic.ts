@@ -157,6 +157,17 @@ export function formatBucket(bucketStart: string, granularity: WorkflowGranulari
     return at.format('MMM D')
 }
 
+/** One label per bucket. A chart that keys its bands by label needs them unique, and the two 01:00
+ * hours of a fall-back night share a wall-clock label, so a repeated label gains its UTC offset. */
+export function formatBuckets(bucketStarts: string[], granularity: WorkflowGranularity, timezone: string): string[] {
+    const labels = bucketStarts.map((bucketStart) => formatBucket(bucketStart, granularity, timezone))
+    return labels.map((label, index) =>
+        labels.indexOf(label) === labels.lastIndexOf(label)
+            ? label
+            : `${label} ${dayjs(bucketStarts[index]).tz(timezone).format('Z')}`
+    )
+}
+
 export function workflowFailureSeries(
     buckets: WorkflowHealthBucket[],
     granularity: WorkflowGranularity,
