@@ -653,6 +653,7 @@ def process_artifact(artifact: Artifact) -> None:
 ### What Hoglint enforces
 
 Hoglint reads every Python file and checks the couplings between packages against the rules of the PostHog preset (`tools/hoglint/presets/posthog.toml`), which the root `hoglint.toml` extends.
+A fact about the repo, such as discovery, Django hooks or a registry, goes in `hoglint.toml`. A decision about what is allowed, such as fields, zones, exports, rules or levels, goes in the preset.
 The main boundary rules:
 
 - `public-surface`: code outside a product reaches only what the product exports, which is its facade and the registration modules core loads. Core production code may also reach a declared permanent interface (the preset's `permanent` assign).
