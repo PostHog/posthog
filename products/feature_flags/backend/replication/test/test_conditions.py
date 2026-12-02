@@ -52,6 +52,19 @@ class TestAssignConditionIds(SimpleTestCase):
         assert ids[1] == "b"
         assert (ids[0] == "a") is keeps_id
 
+    def test_matches_conditions_whatever_the_key_order(self) -> None:
+        stored = [{**EMAIL, "variant": None}, COUNTRY]
+        sent = [
+            {
+                "rollout_percentage": 100,
+                "properties": [{"value": "a@example.com", "key": "email", "operator": "exact", "type": "person"}],
+                "variant": "",
+            },
+            {"properties": [dict(reversed(COUNTRY["properties"][0].items()))], "rollout_percentage": 100},
+        ]
+
+        assert assign_condition_ids(sent, stored_groups=stored, stored_ids=["a", "b"]) == ["a", "b"]
+
     def test_removed_and_added_conditions(self) -> None:
         ids = assign_condition_ids([COUNTRY, PLAN], stored_groups=[COUNTRY], stored_ids=["b"])
 
@@ -142,6 +155,31 @@ class TestBuildReplicaFilters(SimpleTestCase):
         assert result.condition_ids == ["r"]
         assert result.filters["multivariate"] == source["multivariate"]
         assert result.filters["payloads"] == {"a": '"own a"', "b": '"b"'}
+
+    @parameterized.expand(
+        [
+            ("an override of a removed variant is cleared", "c", None),
+            ("an override of a kept variant stays", "a", "a"),
+        ]
+    )
+    def test_kept_conditions_lose_overrides_of_removed_variants(
+        self, _name: str, override: str, expected: str | None
+    ) -> None:
+        source = {"groups": [PLAN], "multivariate": {"variants": [{"key": "a", "rollout_percentage": 100}]}}
+        replica = {"groups": [_group("country", "BR", variant=override)]}
+
+        result = build_replica_filters(source, ["s"], replica_filters=replica, replica_ids=["r"], parts=[])
+
+        assert result.filters["groups"][0]["variant"] == expected
+
+    def test_a_replica_rollout_of_none_stays_none(self) -> None:
+        replica = {"groups": [_group("email", "a@example.com", rollout=None)]}
+
+        result = build_replica_filters(
+            {"groups": [EMAIL]}, ["a"], replica_filters=replica, replica_ids=["a"], parts=ALL_REPLICATED_PARTS
+        )
+
+        assert result.filters["groups"][0]["rollout_percentage"] is None
 
 
 class TestReplicatedDefinition(SimpleTestCase):

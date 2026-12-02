@@ -7,6 +7,7 @@ condition.
 """
 
 import copy
+import json
 import uuid
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
@@ -41,8 +42,9 @@ def new_condition_id() -> str:
 
 
 def _definition(group: Mapping[str, Any]) -> tuple[str, Any]:
-    # Who is eligible: the properties and the variant override, compared without the rollout.
-    return (repr(group.get("properties") or []), group.get("variant"))
+    # Who is eligible: the properties and the variant override, compared without the rollout. jsonb returns object
+    # keys in its own order and a client sends its own, so the comparison sorts them. An empty variant means none.
+    return (json.dumps(group.get("properties") or [], sort_keys=True, default=str), group.get("variant") or None)
 
 
 def _property_keys(group: Mapping[str, Any]) -> set[str]:
@@ -192,6 +194,13 @@ def build_replica_filters(
         for key in CONDITION_FILTER_KEYS:
             filters[key] = copy.deepcopy(source_filters.get(key))
         condition_ids = list(source_ids)
+    else:
+        # The replica keeps its own conditions but takes the source's variants, so an override of a variant the
+        # source removed would point at nothing, and evaluation would ignore it without notice.
+        variants = set(_variant_keys(filters))
+        for group in filters.get("groups") or []:
+            if isinstance(group, dict) and group.get("variant") and group["variant"] not in variants:
+                group["variant"] = None
     if FeatureFlagReplicatedPart.PAYLOADS in parts:
         filters["payloads"] = copy.deepcopy(source_filters.get("payloads"))
     else:
