@@ -6,7 +6,7 @@ set -uo pipefail
 PG_VERSION=$(ls /etc/postgresql | sort -V | tail -n 1)
 pg_up() { pg_isready -q -h 127.0.0.1 -p 5432; }
 redis_up() { redis-cli -h 127.0.0.1 ping >/dev/null 2>&1; }
-keeper_up() { [ "$(echo ruok | timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/2181 && cat >&3 && cat <&3" 2>/dev/null)" = imok ]; }
+keeper_up() { [ "$(timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2181 && printf ruok >&3 && read -r -n 4 -u 3 r && printf %s "$r"' 2>/dev/null)" = imok ]; }
 clickhouse_up() { clickhouse client --host 127.0.0.1 --query "SELECT 1" >/dev/null 2>&1; }
 start() {
   if ! clickhouse_up; then
