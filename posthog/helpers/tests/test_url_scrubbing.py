@@ -9,6 +9,7 @@ from urllib.parse import SplitResult, urlparse, urlsplit
 
 from django.http import QueryDict
 from django.test import SimpleTestCase
+from django.utils.functional import SimpleLazyObject
 
 import httpx
 import structlog
@@ -39,11 +40,6 @@ class _UrlWithMaskedRepr(NamedTuple):
 
 class _Link(NamedTuple):
     target: SplitResult
-
-
-class _MaskedDict(dict):
-    def __repr__(self) -> str:
-        return "<masked dict>"
 
 
 class _MaskedUserDict(UserDict):
@@ -144,6 +140,14 @@ class TestScrubLogEvent(SimpleTestCase):
             ("unreadable_mapping", _UnreadableMapping(page=2), REDACTED),
             ("credential_with_a_failing_type", {"token": _FailingType()}, {"token": REDACTED}),
             ("url_key", {urlsplit("https://user:pw@example.com/a"): 1}, {"https://example.com/a": 1}),
+            (
+                "named_tuple_key",
+                {_Link(urlsplit("https://user:pw@example.com/a")): 1},
+                {
+                    "_Link(target=SplitResult(scheme='https', netloc='example.com', path='/a', query='', fragment=''))": 1
+                },
+            ),
+            ("lazy_string", SimpleLazyObject(lambda: "https://user:pw@example.com/a"), "https://example.com/a"),
             ("bytes_key", {b"Authorization": b"Basic ZmFrZTpmYWtl"}, {"b'Authorization'": REDACTED}),
             (
                 "values_that_hold_no_credential",
@@ -193,7 +197,6 @@ class TestScrubLogEvent(SimpleTestCase):
                 "_UrlWithMaskedRepr(fake-user:***)",
                 "fake-pw",
             ),
-            ("dict_subclass", _MaskedDict(cookie="fake-cookie"), "<masked dict>", "fake-cookie"),
             (
                 "parse_result_inside",
                 _Link(urlsplit("https://user:pw@example.com/a")),

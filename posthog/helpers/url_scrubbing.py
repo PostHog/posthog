@@ -143,7 +143,7 @@ def _cannot_hold_credential(name: str, value: object) -> bool:
 
 def _walk_value(value: object, depth: int) -> object:
     if isinstance(value, str):
-        return scrub_log_text(value)
+        return scrub_log_text(str(value))
     if value is None or isinstance(value, bool | int | float):
         return value
     if isinstance(value, SplitResult | ParseResult):
@@ -151,8 +151,7 @@ def _walk_value(value: object, depth: int) -> object:
     if not isinstance(value, dict | list | tuple) and hasattr(type(value), "__structlog__"):
         return _ScrubbedObject(value)
     if isinstance(value, dict):
-        walked = {_scrub_key(key): _walk(key, item, depth + 1) for key, item in value.items()}
-        return walked if type(value) is dict else _ScrubbedDict(walked, value)
+        return {_scrub_key(key): _walk(key, item, depth + 1) for key, item in value.items()}
     if isinstance(value, Mapping):
         return _ScrubbedObject(value)
     if isinstance(value, list | tuple):
@@ -196,12 +195,6 @@ class _RendersItsSource:
         return _render(str, self._source)
 
 
-class _ScrubbedDict(_RendersItsSource, dict):
-    def __init__(self, items: dict[object, object], source: object) -> None:
-        super().__init__(items)
-        self._source = source
-
-
 class _ScrubbedSequence(_RendersItsSource, list):
     def __init__(self, items: list[object], source: object) -> None:
         super().__init__(items)
@@ -218,7 +211,7 @@ def _render(render: Callable[[object], str], value: object) -> str:
 def _scrub_key(key: object) -> object:
     if key is None or isinstance(key, (bool, int, float)):
         return key
-    return scrub_log_text(_key_text(key))
+    return scrub_log_text(_NETLOC_USER_INFO.sub(r"\1", _key_text(key)))
 
 
 def _key_text(key: object) -> str:
