@@ -18,6 +18,12 @@ from posthog.hogql.visitor import TraversingVisitor
 
 from products.customer_analytics.backend.facade.enums import AccountViewVisibility
 from products.customer_analytics.backend.models.account_view import AccountView
+from products.customer_analytics.backend.models.custom_property_definition import (
+    DATA_TYPE_BY_DISPLAY_TYPE,
+    CustomPropertyDefinition,
+    DataType,
+    DisplayType,
+)
 from products.notebooks.backend.facade import content as notebook_content
 from products.notebooks.backend.facade.contracts import NotebookMarkdownContentInvalid
 
@@ -266,6 +272,7 @@ def validate_sql_query_connection_config(config: Mapping[str, object]) -> list[s
 
 ACCOUNT_SQL_QUERY_PLACEHOLDER = "account_external_id"
 # pinned: saved tile queries reference custom properties as `{custom_<key>}`.
+CUSTOM_PROPERTY_PLACEHOLDER_PREFIX = "custom_"
 CUSTOM_PROPERTY_PLACEHOLDER_PATTERN = re.compile(r"^custom_[a-z0-9_]+$")
 
 
@@ -275,13 +282,35 @@ def _is_sql_query_widget_placeholder(field: list[str | int]) -> bool:
     )
 
 
-def _get_sql_query_widget_placeholder_globals(query: str) -> dict[str, str]:
+# Save-time stand-ins match the type each value has when the widget runs, because the printer folds constant
+# comparisons and `'' > 0` fails to print.
+_SQL_QUERY_WIDGET_VALIDATION_VALUES: dict[DataType, str | int | bool] = {
+    DataType.STRING: "",
+    DataType.NUMERIC: 0,
+    DataType.BOOLEAN: False,
+    DataType.DATETIME: "",
+}
+
+
+def _get_sql_query_widget_placeholder_globals(team_id: int, query: str) -> dict[str, str | int | bool]:
     from posthog.hogql.placeholders import find_placeholders  # noqa: PLC0415 -- keep the HogVM stdlib off startup
 
     names = {
         field[0] for field in find_placeholders(parse_select(query)).placeholder_fields if isinstance(field[0], str)
     }
-    return dict.fromkeys(names | {ACCOUNT_SQL_QUERY_PLACEHOLDER}, "")
+    keys = {name.removeprefix(CUSTOM_PROPERTY_PLACEHOLDER_PREFIX) for name in names - {ACCOUNT_SQL_QUERY_PLACEHOLDER}}
+    display_types = dict(
+        CustomPropertyDefinition.objects.for_team(team_id).filter(key__in=keys).values_list("key", "display_type")
+    )
+    return {
+        ACCOUNT_SQL_QUERY_PLACEHOLDER: "",
+        **{
+            f"{CUSTOM_PROPERTY_PLACEHOLDER_PREFIX}{key}": _SQL_QUERY_WIDGET_VALIDATION_VALUES[
+                DATA_TYPE_BY_DISPLAY_TYPE[DisplayType(display_types[key])] if key in display_types else DataType.STRING
+            ]
+            for key in keys
+        },
+    }
 
 
 def validate_sql_query_widget_config(config: dict[str, Any]) -> list[str]:
@@ -433,7 +462,7 @@ class AccountViewQueryAccess:
             HogQLMetadata(
                 language=HogLanguage.HOG_QL,
                 query=query,
-                globals=_get_sql_query_widget_placeholder_globals(query),
+                globals=_get_sql_query_widget_placeholder_globals(self.team.id, query),
                 freshSources=True,
                 connectionId=connection_id,
             ),
