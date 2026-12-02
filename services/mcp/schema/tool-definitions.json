@@ -858,5 +858,25 @@
             "openWorldHint": true,
             "readOnlyHint": false
         }
+    },
+    "screenshot": {
+        "description": "Render a saved dashboard or insight as PNG images so you can see what it looks like. Returns a short summary with the full image size and the app URL, then 1 to 4 images that run from top to bottom. Pass `type` (`dashboard` or `insight`) and `id` (a dashboard's numeric id, or an insight's numeric id or 8-character `short_id`). Use it once after you finish creating or changing a dashboard or insight, before you tell the user it is done, to check the layout, the chart types, and any empty or broken tiles. Do not call it after every edit. A render takes several seconds.",
+        "category": "Dashboards",
+        "feature": "dashboards",
+        "summary": "Render a dashboard or insight as PNG images.",
+        "title": "Screenshot a dashboard or insight",
+        "required_scopes": ["dashboard:read", "insight:read"],
+        "api_operations": [
+            "POST /api/projects/{project_id}/exports/",
+            "GET /api/projects/{project_id}/exports/{id}/",
+            "GET /api/projects/{project_id}/exports/{id}/content/",
+            "GET /api/projects/{project_id}/insights/{id}/"
+        ],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        }
     }
 }
