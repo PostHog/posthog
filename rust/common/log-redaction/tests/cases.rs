@@ -40,6 +40,11 @@ fn ends_each_value_where_the_scan_stops() {
             "auth Bearer%20[REDACTED] done",
         ),
         ("Bearer bearer aB0123456789cdef", "Bearer bearer [REDACTED]"),
+        (
+            "Bearer Abcdefghijklmnopqr done",
+            "Bearer Abcdefghijklmnopqr done",
+        ),
+        ("password: Bearer  ", "password: Bearer  "),
     ];
     for (input, expected) in cases {
         assert_eq!(scrub_log_text(input), expected, "{input}");

@@ -153,15 +153,16 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     if !ambiguous && !is_decoded_credential_name(&decoded) {
         return Err(name.end());
     }
-    let value_start = match found.name("scheme") {
-        Some(scheme) if !ambiguous && value_end(text, scheme.end()) > scheme.end() => scheme.end(),
-        _ => separator.end(),
+    let (value_start, kept_end) = match found.name("scheme") {
+        Some(scheme) if !ambiguous && decoded == "authorization" => (scheme.end(), scheme.end()),
+        Some(scheme) if !ambiguous => (scheme.end(), scheme.start()),
+        _ => (separator.end(), separator.end()),
     };
     let end = value_end(text, value_start);
     if end == value_start {
         return Err(name.end());
     }
-    let kept = &text[name.start()..value_start];
+    let kept = &text[name.start()..kept_end];
     Ok((end, format!("{lead}{kept}{REDACTED}")))
 }
 
@@ -192,7 +193,10 @@ fn looks_like_token(token: &str) -> bool {
     let decoded = percent_decode(token);
     let has_digit = decoded.bytes().any(|byte| byte.is_ascii_digit());
     let mixed_case = decoded.bytes().any(|byte| byte.is_ascii_lowercase())
-        && decoded.bytes().any(|byte| byte.is_ascii_uppercase());
+        && decoded
+            .bytes()
+            .skip(1)
+            .any(|byte| byte.is_ascii_uppercase());
     has_digit || mixed_case
 }
 
