@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from google.api_core.exceptions import ServiceUnavailable
 from google.auth.exceptions import RefreshError
+from google.auth.external_account import SupplierContext
 from google.auth.transport.requests import Request
 from google.cloud import iam_admin_v1
 
@@ -28,6 +29,8 @@ from products.warehouse_destinations.backend.destinations.bigquery.credentials i
     Boto3CredentialsSupplier,
     ServiceAccountOwnershipError,
 )
+from products.warehouse_destinations.backend.facade.api import open_bigquery_client
+from products.warehouse_destinations.backend.facade.contracts import TableReference
 
 TEAM_ID = 17
 ORGANIZATION = UUID("00000000-0000-4000-8000-000000000017")
@@ -58,7 +61,10 @@ async def test_key_file_resolves_only_for_its_team_and_can_refresh() -> None:
         )
         manager = BigQueryCredentialsManager(CredentialsCaller.WAREHOUSE_SOURCES)
         with pytest.raises(IntegrationNotFound):
-            await manager.resolve(team_id=TEAM_ID + 1, integration_id=row.id)
+            async with open_bigquery_client(
+                team_id=TEAM_ID + 1, integration_id=row.id, caller=CredentialsCaller.WAREHOUSE_SOURCES
+            ):
+                pytest.fail("opened another team's integration")
 
         result = await manager.resolve(team_id=TEAM_ID, integration_id=row.id)
         assert result.project_id == "example-project"
@@ -70,6 +76,19 @@ async def test_key_file_resolves_only_for_its_team_and_can_refresh() -> None:
             assert result.credentials.token == "first"
             result.credentials.refresh(Request(session=session))
             assert result.credentials.token == "second"
+
+            google.post(
+                "https://bigquery.googleapis.com/bigquery/v2/projects/target-project/datasets/ds/tables/events:testIamPermissions",
+                json={"permissions": ["bigquery.tables.getData"]},
+            )
+            async with open_bigquery_client(
+                team_id=TEAM_ID, integration_id=row.id, caller=CredentialsCaller.WAREHOUSE_SOURCES
+            ) as client:
+                assert client.project_id == result.project_id
+                assert await client.test_permissions(
+                    TableReference("events", ("target-project", "ds")), ["bigquery.tables.getData"]
+                )
+            assert google.calls[-1].request.headers["Authorization"].startswith("Bearer ")
 
         bad_key = backend.seed(
             team_id=TEAM_ID,
@@ -141,6 +160,9 @@ async def test_impersonation_requires_ownership_before_issuing_refreshable_crede
 
 
 def test_aws_supplier_cannot_refresh_without_aws_credentials() -> None:
-    with patch.object(boto3.Session, "get_credentials", return_value=None):
+    with patch.object(boto3.Session, "get_credentials", return_value=None), requests.Session() as session:
         with pytest.raises(RefreshError, match="Cannot obtain AWS credentials"):
-            Boto3CredentialsSupplier().get_aws_security_credentials(None, None)
+            Boto3CredentialsSupplier().get_aws_security_credentials(
+                SupplierContext(subject_token_type="urn:ietf:params:aws:token-type:aws4_request", audience="test"),
+                Request(session=session),
+            )
