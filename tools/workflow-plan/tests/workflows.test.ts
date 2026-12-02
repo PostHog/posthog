@@ -1989,9 +1989,8 @@ describe('CI workflow run plans', () => {
     const ALL = 'nodejs=true\nnodejs_e2e=true'
     const NONE = 'nodejs=false\nnodejs_e2e=false'
     const CDP_ONLY = 'nodejs=true\nnodejs_e2e=false'
-    const counts = (nodejs: string, cdp: string, all: string): Record<string, string> => ({
-        nodejs_count: nodejs,
-        cdp_outside_e2e_count: cdp,
+    const filtered = (nodeE2e: string, all: string): Record<string, string> => ({
+        node_e2e: nodeE2e,
         all_files_count: all,
     })
     const withRows = (rows: number): ReturnType<typeof pullRequest> => {
@@ -2020,11 +2019,11 @@ describe('CI workflow run plans', () => {
         ['unrelated', pullRequest(), 'false', 'false', '[]', 'false', NONE],
         ['push', push(), '', '', '[]', 'false', ALL],
         ['schedule', schedule(), '', '', '[]', 'false', ALL],
-        ['CDP code the e2e never runs', withRows(5), 'true', 'false', '[]', 'false', CDP_ONLY, counts('2', '2', '5')],
-        ['CDP and ingestion code', withRows(3), 'true', 'false', '[]', 'false', ALL, counts('3', '2', '3')],
-        ['CDP in the merge queue', mergeQueue(), 'true', 'false', '[]', 'false', ALL, counts('2', '2', '2')],
+        ['CDP code the e2e never runs', withRows(5), 'true', 'false', '[]', 'false', CDP_ONLY, filtered('false', '5')],
+        ['CDP and ingestion code', withRows(3), 'true', 'false', '[]', 'false', ALL, filtered('true', '3')],
+        ['CDP in the merge queue', mergeQueue(), 'true', 'false', '[]', 'false', ALL, filtered('false', '2')],
         // Affected-crate detection is skipped once Node changes, so a Rust change keeps the e2e.
-        ['CDP and Rust', withRows(3), 'true', 'true', '[]', 'false', ALL, counts('2', '2', '3')],
+        ['CDP and Rust', withRows(3), 'true', 'true', '[]', 'false', ALL, filtered('false', '3')],
         [
             'CDP with a truncated file list',
             withRows(3000),
@@ -2033,18 +2032,18 @@ describe('CI workflow run plans', () => {
             '[]',
             'false',
             ALL,
-            counts('2', '2', '3000'),
+            filtered('false', '3000'),
         ],
         // The base moved after the event, so only the action's own count reaches the cap.
-        ['CDP after the base moved', withRows(5), 'true', 'false', '[]', 'false', ALL, counts('2', '2', '3000')],
+        ['CDP after the base moved', withRows(5), 'true', 'false', '[]', 'false', ALL, filtered('false', '3000')],
         // A row the `**` glob cannot match keeps the action's count under the cap.
-        ['CDP with an unmatched row', withRows(3000), 'true', 'false', '[]', 'false', ALL, counts('2', '2', '2999')],
-        ['CDP without a total count', withRows(5), 'true', 'false', '[]', 'false', ALL, counts('2', '2', '')],
-        ['CDP without an event count', pullRequest(), 'true', 'false', '[]', 'false', ALL, counts('2', '2', '5')],
-        ['CDP without filter counts', withRows(2), 'true', 'false', '[]', 'false', ALL, counts('', '', '2')],
+        ['CDP with an unmatched row', withRows(3000), 'true', 'false', '[]', 'false', ALL, filtered('false', '2999')],
+        ['CDP without a total count', withRows(5), 'true', 'false', '[]', 'false', ALL, filtered('false', '')],
+        ['CDP without an event count', pullRequest(), 'true', 'false', '[]', 'false', ALL, filtered('false', '5')],
+        ['CDP without a node_e2e output', withRows(2), 'true', 'false', '[]', 'false', ALL, filtered('', '2')],
     ] as const)(
         'Node decision preserves coverage for %s',
-        (name, github, nodejs, rust, crates, rebuildAll, expected, filterCounts: Record<string, string> = {}) => {
+        (name, github, nodejs, rust, crates, rebuildAll, expected, filterOutputs: Record<string, string> = {}) => {
             const wf = workflow('ci-nodejs.yml')
             const functions = planFunctions({
                 dependenciesSucceeded: true,
@@ -2055,7 +2054,7 @@ describe('CI workflow run plans', () => {
             const context = {
                 github,
                 steps: {
-                    filter: { outputs: { nodejs, rust, ...filterCounts } },
+                    filter: { outputs: { nodejs, rust, ...filterOutputs } },
                     'rust-affected': { outputs: { crates: String(crates), 'rebuild-all': String(rebuildAll) } },
                 },
             }
@@ -2112,14 +2111,12 @@ ${script}
     )
 
     it('keeps the Node CDP skip and CI reuse filters sound', () => {
-        // The decision skips the e2e when the two filters match the same number of files,
-        // which proves every Node file is CDP-only only while one filter contains the other.
         const filterStep = workflow('ci-nodejs.yml').jobs.changes?.steps?.find((step) => step.id === 'filter')
-        const filters = load(String(filterStep?.with?.filters)) as Record<string, string[]>
-        expect(filters.nodejs).toContain('nodejs/**')
-        // A `!` entry vetoes a match, so it could drop a CDP path from nodejs alone.
-        expect(filters.nodejs.filter((glob) => glob.startsWith('!'))).toEqual([])
-        expect(filters.cdp_outside_e2e.filter((glob) => !glob.startsWith('nodejs/'))).toEqual([])
+        const filters = load(String(filterStep?.with?.filters)) as Record<string, (string | string[])[]>
+        // node_e2e is all of nodejs minus Node paths, so a file it drops still counts as a Node change.
+        const [included, ...excluded] = filters.node_e2e
+        expect(included).toEqual(filters.nodejs)
+        expect(excluded.filter((glob) => !String(glob).startsWith('!nodejs/'))).toEqual([])
         // Reuse compares its filters as one set, so the catch-all in scope would clear every reuse.
         const reuseFilters = String(filterStep?.with?.['reuse-filters']).split('\n').filter(Boolean)
         expect(reuseFilters).toEqual(Object.keys(filters).filter((name) => name !== 'all_files'))

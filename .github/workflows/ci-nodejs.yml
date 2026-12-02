@@ -134,14 +134,14 @@ jobs:
                   # Every filter but all_files: a catch-all in scope makes every push a change.
                   reuse-filters: |
                       nodejs
-                      cdp_outside_e2e
+                      node_e2e
                       rust
                       node_src
                       node_full
                   reuse-blocking-labels: ci-no-reuse
                   reuse-disabled: ${{ vars.DISABLE_CI_REUSE }}
                   filters: |
-                      nodejs:
+                      nodejs: &nodejs
                         - '.github/scripts/jest-retries.cjs'
                         - 'patches/jest-junit@16.0.0.patch'
                         - .github/workflows/ci-nodejs.yml
@@ -202,46 +202,45 @@ jobs:
                         # The compose stack mounts this ClickHouse config; the Kafka engine settings
                         # in it set how long every ClickHouse-backed Jest test waits for a row.
                         - 'docker/clickhouse/**'
-                      # CDP code the Rust ingestion consumer e2e never runs. Its worker starts
-                      # from src/index.ts, which imports most of CDP through ~/server, then runs
-                      # only IngestionApiServer. tests/server.serial.test.ts loads that same graph,
-                      # and --findRelatedTests selects it for each source file here that the graph
-                      # holds; the rest (tests, dev scripts) the worker never loads. A PR whose
-                      # `nodejs` files all match here skips the e2e. The trees left out
-                      # (hog-transformations, legacy-plugins, utils, managers, messaging,
-                      # hogflows, the push template) are code IngestionApiServer runs. Every
-                      # glob must stay inside `nodejs` above: the decision compares the counts.
-                      cdp_outside_e2e:
-                        - 'nodejs/src/cdp/**/*.test.ts'
-                        - 'nodejs/src/cdp/**/__snapshots__/**'
-                        - 'nodejs/src/cdp/_tests/**'
-                        - 'nodejs/src/cdp/async-functions/**'
-                        - 'nodejs/src/cdp/async-function-registry.ts'
-                        - 'nodejs/src/cdp/cdp-api.ts'
-                        - 'nodejs/src/cdp/cdp-services.ts'
-                        - 'nodejs/src/cdp/consumers/**'
-                        - 'nodejs/src/cdp/dev/**'
-                        - 'nodejs/src/cdp/intake/**'
-                        - 'nodejs/src/cdp/legacy-webhooks/**'
-                        - 'nodejs/src/cdp/managed-alert-events.ts'
-                        - 'nodejs/src/cdp/rerun/**'
-                        - 'nodejs/src/cdp/segment/**'
-                        - 'nodejs/src/cdp/services/captured-events/**'
-                        - 'nodejs/src/cdp/services/cohort-membership/**'
-                        - 'nodejs/src/cdp/services/cohorts/**'
-                        - 'nodejs/src/cdp/services/conversion-watchers/**'
-                        - 'nodejs/src/cdp/services/dead-letter/**'
-                        - 'nodejs/src/cdp/services/hogflow-schedule/**'
-                        - 'nodejs/src/cdp/services/job-queue/**'
-                        - 'nodejs/src/cdp/services/poison-batch/**'
-                        - 'nodejs/src/cdp/services/rate-limiter/**'
-                        - 'nodejs/src/cdp/services/usage/**'
-                        - 'nodejs/src/cdp/services/warehouse/**'
-                        - 'nodejs/src/cdp/templates/_destinations/!(push)/**'
-                        - 'nodejs/src/cdp/templates/_sources/**'
-                        - 'nodejs/src/cdp/templates/_transformations/**'
-                        - 'nodejs/src/cdp/templates/_transformations_log/**'
-                        - 'nodejs/src/cdp/templates/test/**'
+                      # `nodejs` minus the CDP code the Rust ingestion consumer e2e never runs. Its
+                      # worker starts from src/index.ts, which imports most of CDP through ~/server,
+                      # then runs only IngestionApiServer. tests/server.serial.test.ts loads that same
+                      # graph, and --findRelatedTests selects it for each source file below that the
+                      # graph holds; the rest (tests, dev scripts) the worker never loads. The trees
+                      # left in (hog-transformations, legacy-plugins, utils, managers, messaging,
+                      # hogflows, the push template) are code IngestionApiServer runs.
+                      node_e2e:
+                        - *nodejs
+                        - '!nodejs/src/cdp/**/*.test.ts'
+                        - '!nodejs/src/cdp/**/__snapshots__/**'
+                        - '!nodejs/src/cdp/_tests/**'
+                        - '!nodejs/src/cdp/async-functions/**'
+                        - '!nodejs/src/cdp/async-function-registry.ts'
+                        - '!nodejs/src/cdp/cdp-api.ts'
+                        - '!nodejs/src/cdp/cdp-services.ts'
+                        - '!nodejs/src/cdp/consumers/**'
+                        - '!nodejs/src/cdp/dev/**'
+                        - '!nodejs/src/cdp/intake/**'
+                        - '!nodejs/src/cdp/legacy-webhooks/**'
+                        - '!nodejs/src/cdp/managed-alert-events.ts'
+                        - '!nodejs/src/cdp/rerun/**'
+                        - '!nodejs/src/cdp/segment/**'
+                        - '!nodejs/src/cdp/services/captured-events/**'
+                        - '!nodejs/src/cdp/services/cohort-membership/**'
+                        - '!nodejs/src/cdp/services/cohorts/**'
+                        - '!nodejs/src/cdp/services/conversion-watchers/**'
+                        - '!nodejs/src/cdp/services/dead-letter/**'
+                        - '!nodejs/src/cdp/services/hogflow-schedule/**'
+                        - '!nodejs/src/cdp/services/job-queue/**'
+                        - '!nodejs/src/cdp/services/poison-batch/**'
+                        - '!nodejs/src/cdp/services/rate-limiter/**'
+                        - '!nodejs/src/cdp/services/usage/**'
+                        - '!nodejs/src/cdp/services/warehouse/**'
+                        - '!nodejs/src/cdp/templates/_destinations/!(push)/**'
+                        - '!nodejs/src/cdp/templates/_sources/**'
+                        - '!nodejs/src/cdp/templates/_transformations/**'
+                        - '!nodejs/src/cdp/templates/_transformations_log/**'
+                        - '!nodejs/src/cdp/templates/test/**'
                       # Every changed file. The files API stops at 3000 rows without saying so,
                       # and a count at that cap means the other filters saw a partial list.
                       all_files:
@@ -346,10 +345,7 @@ jobs:
                   RUST_CHANGED: ${{ steps.filter.outputs.rust }}
                   RUST_REBUILD_ALL: ${{ steps.rust-affected.outputs.rebuild-all }}
                   RUST_AFFECTED_CRATES: ${{ steps.rust-affected.outputs.crates }}
-                  # Counts, not file lists: Linux refuses an environment variable over 128 KiB
-                  # before bash starts, and a bulk change's file list passes that.
-                  NODEJS_COUNT: ${{ steps.filter.outputs.nodejs_count }}
-                  CDP_OUTSIDE_E2E_COUNT: ${{ steps.filter.outputs.cdp_outside_e2e_count }}
+                  NODE_E2E_CHANGED: ${{ steps.filter.outputs.node_e2e }}
                   ALL_FILES_COUNT: ${{ steps.filter.outputs.all_files_count }}
                   # The event's row count, before any glob runs. all_files covers a base that
                   # moved since the event; this covers a row the `**` glob cannot match.
@@ -371,11 +367,11 @@ jobs:
 
                   if [ "$NODEJS_CHANGED" = "true" ]; then
                     echo "nodejs=true" >> "$GITHUB_OUTPUT"
-                    # The e2e skips only when every Node change is CDP code it never runs.
-                    # cdp_outside_e2e sits inside nodejs, so equal counts mean every Node file
-                    # is in it. Everything else keeps the e2e: the merge queue's run, which
-                    # gates master; a Rust change, since affected-crate detection is skipped
-                    # once Node changes; and a file list the API may have truncated.
+                    # The e2e skips only when every Node change is CDP code it never runs,
+                    # that is when no file matches node_e2e. Everything else keeps the e2e:
+                    # the merge queue's run, which gates master; a Rust change, since
+                    # affected-crate detection is skipped once Node changes; and a file list
+                    # the API may have truncated.
                     e2e=true
                     case "$HEAD_REF" in
                       trunk-merge/*) ;;
@@ -383,7 +379,7 @@ jobs:
                         if [ "$RUST_CHANGED" != "true" ] \
                           && [[ "$ALL_FILES_COUNT" =~ ^[0-9]+$ ]] && [ "$ALL_FILES_COUNT" -lt 3000 ] \
                           && [[ "$CHANGED_FILE_COUNT" =~ ^[0-9]+$ ]] && [ "$CHANGED_FILE_COUNT" -lt 3000 ] \
-                          && [[ "$NODEJS_COUNT" =~ ^[1-9][0-9]*$ ]] && [ "$CDP_OUTSIDE_E2E_COUNT" = "$NODEJS_COUNT" ]; then
+                          && [ "$NODE_E2E_CHANGED" = "false" ]; then
                           echo "::notice::Every Node.js change is CDP code the Rust ingestion consumer e2e never runs; skipping it"
                           e2e=false
                         fi
