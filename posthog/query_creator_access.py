@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from typing import Any, Optional
 
 from django.db.models import Model
@@ -67,6 +68,22 @@ def assert_creator_can_run(user: Optional[User], team: Team, *objects: Model | O
         # A model with no scope has no access rules, so there is nothing to deny.
         if resource is not None and not user_access_control.check_access_level_for_object(obj, "viewer"):
             raise UserAccessControlError(resource, "viewer", str(obj.pk))
+
+
+def object_ids_creator_cannot_view(user: Optional[User], team: Team, objects: Iterable[Model]) -> set[Any]:
+    """The primary keys of `objects` that `user` cannot view. Empty for an ownerless job, which has no user to check.
+
+    A background render loads a dashboard's tiles directly, so nothing else applies each tile's own access rules.
+    """
+    objects = list(objects)
+    if user is None or not objects:
+        return set()
+    access_by_team = UserAccessControl(user=user, team=team).for_team_ids({obj.team_id for obj in objects})  # type: ignore[attr-defined]
+    return {
+        obj.pk
+        for obj in objects
+        if not access_by_team[obj.team_id].check_access_level_for_object(obj, "viewer")  # type: ignore[attr-defined]
+    }
 
 
 def owner_unavailable_code(error: Exception) -> str:
