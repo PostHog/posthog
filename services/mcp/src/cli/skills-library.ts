@@ -585,8 +585,7 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
             }
         }
 
-        // Only the read entry is swapped, because a lookup by every name would also match the resource's aliases,
-        // and an alias may be another skill's own name.
+        // Swap by name only, because the resource's aliases may be other skills' own names.
         const loaded = new SkillCatalog([skill]).mapText(rewrite).get(id)!
         return {
             ok: true,
