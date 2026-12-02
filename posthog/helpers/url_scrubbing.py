@@ -210,7 +210,7 @@ def _scrub_readable_value(value: object, depth: int) -> object:
     if depth <= 0 and isinstance(value, dict | list | tuple):
         return value
     if isinstance(value, dict):
-        pairs = _pairs(value)
+        pairs = list(_values_by_key(value).items())
         keys = [(key, _scrub_log_value(key, 0), item) for key, item in pairs]
         kept = {key for key, scrubbed_key, _ in keys if scrubbed_key is key or scrubbed_key == key}
         scrubbed_dict: dict[object, object] = {}
@@ -241,7 +241,7 @@ def _scrub_readable_value(value: object, depth: int) -> object:
 def _rebuilt(original: dict[object, object], items: dict[object, object]) -> object:
     try:
         rebuilt = type(original)(items)
-        rebuilt_items = dict(_pairs(rebuilt))
+        rebuilt_items = dict(_values_by_key(rebuilt).items())
         same_values = len(rebuilt_items) == len(items) and all(
             key in rebuilt_items and rebuilt_items[key] is item for key, item in items.items()
         )
@@ -252,8 +252,8 @@ def _rebuilt(original: dict[object, object], items: dict[object, object]) -> obj
     return MultiValueDict(cast(dict[object, list[object]], items)) if isinstance(original, MultiValueDict) else items
 
 
-def _pairs(mapping: dict[object, object]) -> list[tuple[object, object]]:
-    return list(mapping.lists() if isinstance(mapping, MultiValueDict) else mapping.items())
+def _values_by_key(mapping: dict[object, object]) -> dict[object, object]:
+    return dict(mapping.lists()) if isinstance(mapping, MultiValueDict) else mapping
 
 
 def _same(scrubbed: object, original: object) -> bool:
