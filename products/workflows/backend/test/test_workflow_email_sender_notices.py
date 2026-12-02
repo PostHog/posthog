@@ -108,6 +108,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
                 "Null rotation email",
                 {"from": {"integrationId": self.verified, "integrationIds": None}},
             ),
+            email_step("long_rotation", "Long rotation email", self.verified, *[self.verified] * 10),
             step_sending_as(
                 "runtime_email", "Runtime email", {"$$_extend_object": "{event.properties.email}", "subject": "Hi"}
             ),
@@ -141,7 +142,8 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             "Last call email : It has no sender. Choose a verified sender. "
             "Rotation email : A sender can't be found. "
             "Boolean rotation email : A sender can't be found. "
-            "Null rotation email : A sender can't be found. How to fix it"
+            "Null rotation email : A sender can't be found. "
+            "Long rotation email : A sender can't be found. How to fix it"
         ) in text
         assert "Hello email" not in text
         assert "Fraction rotation email" not in text
