@@ -1,0 +1,113 @@
+from copy import deepcopy
+from typing import Any
+
+from posthog.test.base import APIBaseTest
+from unittest.mock import patch
+
+from parameterized import parameterized
+
+from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
+from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+
+STEP_ID = "ab_1"
+
+
+def _flag(enabled: bool):
+    return patch(
+        "posthoganalytics.feature_enabled",
+        side_effect=lambda key, *_args, **_kwargs: enabled and key == AB_TESTS_FLAG,
+    )
+
+
+def _graph(trigger_type: str = "event") -> dict[str, Any]:
+    trigger: dict[str, Any] = {"type": trigger_type}
+    if trigger_type == "event":
+        trigger["filters"] = {"events": [{"id": "$pageview", "name": "$pageview", "type": "events", "order": 0}]}
+    return {
+        "actions": [
+            {"id": "trigger_node", "name": "trigger", "type": "trigger", "config": trigger},
+            {
+                "id": STEP_ID,
+                "name": "Subject test",
+                "type": "ab_test",
+                "config": {
+                    "arms": [{"key": "control", "weight": 50}, {"key": "shorter", "weight": 50}],
+                    "metric": "clicks",
+                },
+            },
+            {"id": "exit_a", "name": "Exit A", "type": "exit", "config": {}},
+            {"id": "exit_b", "name": "Exit B", "type": "exit", "config": {}},
+        ],
+        "edges": [
+            {"from": "trigger_node", "to": STEP_ID, "type": "continue"},
+            {"from": STEP_ID, "to": "exit_a", "type": "branch", "index": 0},
+            {"from": STEP_ID, "to": "exit_b", "type": "branch", "index": 1},
+        ],
+    }
+
+
+def _with(change) -> dict[str, Any]:
+    graph = _graph()
+    change(graph, graph["actions"][1]["config"])
+    return graph
+
+
+class TestABTestSteps(APIBaseTest):
+    def _create(self, graph: dict[str, Any]):
+        return self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {"name": "A/B flow", "status": "draft", **graph},
+            format="json",
+            # An MCP draft gets the full checks the web builder's half-built drafts skip.
+            HTTP_X_POSTHOG_CLIENT="mcp",
+        )
+
+    @parameterized.expand(
+        [
+            ("valid", _graph(), None),
+            ("three_arms", _with(lambda g, c: c["arms"].append({"key": "c", "weight": 10})), "exactly two arms"),
+            ("weights_off_100", _with(lambda g, c: c["arms"][1].update(weight=40)), "add up to 100"),
+            ("challenger_named_control", _with(lambda g, c: c["arms"][1].update(key="control")), "first arm"),
+            ("holdout_control", _with(lambda g, c: c["arms"][0].update(holdout=True)), "Only the challenger"),
+            ("unknown_metric", _with(lambda g, c: c.update(metric="opens")), "valid choice"),
+            ("missing_arm_edge", _with(lambda g, c: g["edges"].pop()), "add index 1"),
+            ("personless_trigger", _graph("schedule"), "always have a person"),
+        ]
+    )
+    def test_saving_refuses_a_step_that_could_not_split_people(self, _name: str, graph: dict, error: str | None):
+        with _flag(True):
+            response = self._create(graph)
+
+        if error is None:
+            assert response.status_code == 201, response.json()
+        else:
+            assert response.status_code == 400
+            assert error in str(response.json())
+
+    @parameterized.expand([("unchanged", False, 200), ("changed", True, 400)])
+    def test_with_the_flag_off_only_a_stored_step_saves_unchanged(self, _name: str, change: bool, expected: int):
+        flow = HogFlow.objects.create(team=self.team, name="A/B flow", status="draft", **_graph())
+        graph = deepcopy(_graph())
+        if change:
+            graph["actions"][1]["config"]["arms"][0]["weight"] = 60
+            graph["actions"][1]["config"]["arms"][1]["weight"] = 40
+
+        with _flag(False):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow.id}", {"name": "Renamed", **graph}, format="json"
+            )
+
+        assert response.status_code == expected, response.json()
+        if change:
+            assert "A/B test steps aren't available" in str(response.json())
+
+    def test_a_workflow_with_an_ab_test_step_cannot_go_live_yet(self):
+        with _flag(True):
+            flow_id = self._create(_graph()).json()["id"]
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "active"}, format="json"
+            )
+
+        assert response.status_code == 400
+        assert "can't go live yet" in str(response.json())
+        assert HogFlow.objects.get(id=flow_id).status == "draft"

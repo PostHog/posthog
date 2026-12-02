@@ -164,6 +164,13 @@ from products.tasks.backend.facade.workflow_tasks import (
     validate_sandbox_environment,
     validate_skill_names,
 )
+from products.workflows.backend.facade.ab_tests import (
+    AB_TEST_ACTION_TYPE,
+    ab_tests_enabled,
+    refuse_ab_test_go_live,
+    validate_ab_test_flow,
+    validate_ab_test_step,
+)
 from products.workflows.backend.facade.activity import (
     bulk_delete_archived_workflows,
     log_workflow_activity,
@@ -1783,6 +1790,7 @@ class HogFlowEdgeSerializer(serializers.Serializer):
         help_text=(
             "Required for type='branch'. conditional_branch: index into config.conditions[index]. "
             "random_cohort_branch: index into config.cohorts[index]. "
+            "ab_test: index into config.arms[index], so index 0 is control. "
             "wait_until_condition: use index:0 — it advances via the index:0 branch edge when it "
             "resolves (a condition match or an events entry firing)."
         ),
@@ -1970,6 +1978,11 @@ class HogFlowActionSerializer(serializers.Serializer):
             "must target at least one event or action. On resolution (a condition match or any events "
             "entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout "
             "falls through the 'continue' edge. "
+            "ab_test: {arms: [{key: 'control', weight}, {key, weight, holdout?}], metric: 'conversion' | "
+            "'clicks'}. Splits people between control and one challenger, and each person keeps their arm. "
+            "Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm "
+            "that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. "
+            "Needs an event, cohort or persons batch trigger. "
             "exit: {reason}."
         ),
     )
@@ -2440,6 +2453,18 @@ class HogFlowActionSerializer(serializers.Serializer):
 
         if data.get("type") == SANDBOX_EMAIL_ACTION_TYPE:
             return self._validate_sandbox_email(data, strict=strict)
+
+        if data.get("type") == AB_TEST_ACTION_TYPE:
+            get_team = self.context.get("get_team")
+            stored_config = (self.context.get("stored_ab_test_configs") or {}).get(data.get("id"))
+            validate_ab_test_step(
+                data,
+                # Outside a request (internal re-saves) nothing new is authored, and a stored step keeps
+                # saving when the flag is dialled down.
+                unchanged=get_team is None or (stored_config is not None and stored_config == data.get("config")),
+                enabled=lambda: self.context.setdefault("_ab_tests_enabled", ab_tests_enabled(get_team())),
+            )
+            return data
 
         trigger_is_function = False
         if data.get("type") == "trigger":
@@ -4284,6 +4309,15 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             if isinstance(action, dict) and action.get("id") and action.get("type") == SANDBOX_EMAIL_ACTION_TYPE
         }
 
+        self.context["stored_ab_test_configs"] = {
+            action["id"]: action.get("config")
+            for action in [
+                *((instance.actions if instance else None) or []),
+                *(((instance.draft or {}).get("actions") if instance else None) or []),
+            ]
+            if isinstance(action, dict) and action.get("id") and action.get("type") == AB_TEST_ACTION_TYPE
+        }
+
         self.context["stored_static_cohort_ids"] = static_cohort_ids(instance.actions if instance else None)
         self.context["stored_opt_out_category_ids"] = opt_out_category_ids(instance.actions if instance else None)
 
@@ -4618,6 +4652,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             user_save = getattr(self.context.get("view"), "action", None) in WORKFLOW_SAVE_ACTIONS
             if activating or ("actions" in data and user_save and not self.context.get("stages_draft")):
                 _refuse_unusable_email_senders(actions, team_id=get_team().id)
+                refuse_ab_test_go_live(actions)
 
         # The trigger is derived from the actions. We can trust the action level validation and pull it out
         trigger_actions = [action for action in actions if action.get("type") == "trigger"]
@@ -4626,6 +4661,9 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             raise serializers.ValidationError({"actions": "Exactly one trigger action is required"})
 
         data["trigger"] = trigger_actions[0]["config"]
+
+        if _should_validate_strictly(self.context, is_draft):
+            validate_ab_test_flow(actions, data.get("edges", instance.edges if instance else []), data["trigger"])
 
         # Store the exit condition that actually runs rather than reject one that never fires. The builder
         # shows the exit options only for event triggers, so a value kept from before a trigger change has

@@ -1,0 +1,91 @@
+from collections.abc import Callable
+from typing import Any, Final
+
+from rest_framework import serializers
+
+from posthog.models.team.team import Team
+from posthog.ph_client import feature_enabled_or_false
+
+AB_TEST_ACTION_TYPE: Final = "ab_test"
+AB_TESTS_FLAG: Final = "workflows-ab-tests"
+AB_TEST_ARM_COUNT: Final = 2
+AB_TEST_CONTROL_KEY: Final = "control"
+
+
+def ab_tests_enabled(team: Team) -> bool:
+    organization_id = str(team.organization_id)
+    return feature_enabled_or_false(
+        AB_TESTS_FLAG,
+        str(team.uuid),
+        groups={"organization": organization_id, "project": str(team.id)},
+        group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.id)}},
+        send_feature_flag_events=False,
+    )
+
+
+class _ArmSerializer(serializers.Serializer):
+    key = serializers.RegexField(r"^[a-z0-9_-]{1,64}$", help_text="Lowercase letters, digits, - and _.")
+    weight = serializers.IntegerField(min_value=1, max_value=99, help_text="Share of new people, in percent.")
+    holdout = serializers.BooleanField(required=False, help_text="Only on the challenger: an arm that sends nothing.")
+
+
+class ABTestConfigSerializer(serializers.Serializer):
+    arms = _ArmSerializer(many=True)
+    metric = serializers.ChoiceField(choices=["conversion", "clicks"])
+
+    def validate_arms(self, arms: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if len(arms) != AB_TEST_ARM_COUNT:
+            raise serializers.ValidationError("An A/B test has exactly two arms: control and one challenger.")
+        if arms[0]["key"] != AB_TEST_CONTROL_KEY or arms[1]["key"] == AB_TEST_CONTROL_KEY:
+            raise serializers.ValidationError("The first arm is 'control', and the second needs another key.")
+        if sum(arm["weight"] for arm in arms) != 100:
+            raise serializers.ValidationError("Arm weights must add up to 100.")
+        if arms[0].get("holdout"):
+            raise serializers.ValidationError("Only the challenger can be a holdout.")
+        return arms
+
+
+def validate_ab_test_step(data: dict[str, Any], *, unchanged: bool, enabled: Callable[[], bool]) -> None:
+    """Check an ab_test step's config and reduce it to the validated fields, in place."""
+    if not unchanged and not enabled():
+        raise serializers.ValidationError({"type": "A/B test steps aren't available for this project."})
+    config = ABTestConfigSerializer(data=data.get("config"))
+    if not config.is_valid():
+        raise serializers.ValidationError({"config": config.errors})
+    data["config"] = config.validated_data
+
+
+def ab_test_trigger_has_person(trigger: dict[str, Any]) -> bool:
+    """Whether every run of this trigger has a person, which a sticky arm is keyed on."""
+    if trigger.get("type") == "batch":
+        return (trigger.get("filters") or {}).get("audience_type") in (None, "persons")
+    return trigger.get("type") in ("event", "cohort")
+
+
+def validate_ab_test_flow(actions: list[dict[str, Any]], edges: list[dict[str, Any]], trigger: dict[str, Any]) -> None:
+    """Refuse a workflow whose ab_test steps can't split people: a missing arm edge, or runs with no person."""
+    steps = [action for action in actions if action.get("type") == AB_TEST_ACTION_TYPE]
+    if not steps:
+        return
+    wired = {(edge.get("from"), edge.get("index")) for edge in edges if edge.get("type") == "branch"}
+    for step in steps:
+        missing = [str(index) for index in range(AB_TEST_ARM_COUNT) if (step.get("id"), index) not in wired]
+        if missing:
+            raise serializers.ValidationError(
+                {
+                    "edges": f"A/B test '{step.get('id')}' needs one 'branch' edge per arm: add index {', '.join(missing)}."
+                }
+            )
+    if not ab_test_trigger_has_person(trigger):
+        raise serializers.ValidationError(
+            {
+                "actions": "An A/B test step needs a trigger whose runs always have a person: "
+                "an event, a cohort, or a batch of persons."
+            }
+        )
+
+
+def refuse_ab_test_go_live(actions: list[dict[str, Any]]) -> None:
+    # Remove once the worker runs ab_test steps: an older worker fails every run that reaches one.
+    if any(action.get("type") == AB_TEST_ACTION_TYPE for action in actions):
+        raise serializers.ValidationError({"actions": "Workflows with an A/B test step can't go live yet."})
