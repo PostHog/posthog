@@ -54,9 +54,7 @@ const BASE_CONFIG = {
 } as const
 // Reserve room for the hover highlight ring (radius + 2 = 6px) so it isn't clipped at the top/bottom edge.
 const LINE_MARGINS = { top: 6, right: 0, bottom: 6, left: 0 }
-// Bars have no hover ring. The bottom pixel row holds the baseline, so a zero-value bucket still
-// reads as an empty day and sparse data does not look like stray marks. The top gives a sliver of
-// headroom for the tallest stack.
+// Bars have no hover ring. The bottom pixel row holds the baseline, and the top gives the tallest stack headroom.
 const BAR_MARGINS = { top: 2, right: 0, bottom: 1, left: 0 }
 
 export function Sparkline(props: SparklineProps): React.ReactElement {

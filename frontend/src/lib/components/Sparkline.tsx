@@ -86,8 +86,7 @@ function normalizeSparklineData(
     })
 }
 
-/** Width scales with the number of buckets so short sparklines don't stretch their bars.
- *  A width in `className` replaces this default. */
+/** Width scales with the number of buckets so short sparklines don't stretch their bars. */
 function sparklineClassName(dataPointCount: number, className?: string): string {
     return cn(
         'relative',

@@ -82,7 +82,6 @@ export const Bars: Story = {
     },
 }
 
-// 30 daily buckets where most days are empty, as in a per-row usage column.
 const SPARSE_DAYS = [0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0]
 const SPARSE_CLUSTER = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 3, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
 
