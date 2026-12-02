@@ -1,5 +1,5 @@
-// Serial: resets shared Postgres once and runs one PersonHog stack for the file. Each test makes its own
-// teams, because the stack holds person state per team that a database reset would pull from under it.
+// Serial: one PersonHog stack for the file. Each test makes its own organization and teams and nothing
+// resets the database, because the stack holds person state per team that a reset would pull from under it.
 import { mockProducerObserver } from '~/tests/helpers/mocks/producer.mock'
 
 import { DecodedKafkaMessage } from '~/tests/helpers/mocks/producer.spy'
@@ -29,14 +29,7 @@ import { waitForExpect } from '~/tests/helpers/expectations'
 import { IngestionTestInfra, createIngestionTestInfra } from '~/tests/helpers/ingestion-e2e'
 import { PersonhogTestStack, startPersonhogTestStack } from '~/tests/helpers/personhog-stack'
 import { forSnapshot } from '~/tests/helpers/snapshots'
-import {
-    commonOrganizationId,
-    createTeam,
-    fetchPostgresPersons,
-    getTeam,
-    resetTestDatabase,
-    uniqueTestId,
-} from '~/tests/helpers/sql'
+import { createOrganization, createTeam, fetchPostgresPersons, getTeam, uniqueTestId } from '~/tests/helpers/sql'
 import { CookielessServerHashMode, PipelineEvent, Team } from '~/types'
 
 const DEFAULT_TEST_TIMEOUT = 60_000
@@ -118,6 +111,7 @@ describe('analytics ingestion pipeline', () => {
     let infra: IngestionTestInfra
     let team: Team
     let team2: Team
+    let organizationId: string
     let fixedTime: DateTime
     // Restored after every test, so a failed assertion cannot leave a clock or a store method replaced.
     let spies: jest.SpyInstance[] = []
@@ -177,7 +171,7 @@ describe('analytics ingestion pipeline', () => {
     }
 
     const createTestTeam = async (label: string): Promise<Team> => {
-        const teamId = await createTeam(infra.postgres, commonOrganizationId, `${label}-${uniqueTestId()}`, {
+        const teamId = await createTeam(infra.postgres, organizationId, `${label}-${uniqueTestId()}`, {
             cookieless_server_hash_mode: CookielessServerHashMode.Stateful,
         })
         return (await getTeam(infra.postgres, teamId))!
@@ -213,7 +207,6 @@ describe('analytics ingestion pipeline', () => {
     }
 
     beforeAll(async () => {
-        await resetTestDatabase()
         stack = await startPersonhogTestStack({
             personsDatabaseUrl: defaultConfig.PERSONS_DATABASE_URL,
             kafkaHosts: defaultConfig.KAFKA_HOSTS,
@@ -236,6 +229,7 @@ describe('analytics ingestion pipeline', () => {
         infra = await createIngestionTestInfra()
         ingesters = []
 
+        organizationId = await createOrganization(infra.postgres)
         team = await createTestTeam('team-a')
         team2 = await createTestTeam('team-b')
 
