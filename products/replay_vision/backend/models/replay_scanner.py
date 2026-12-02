@@ -150,6 +150,7 @@ class SweepPauseReason(models.TextChoices):
     CREDIT_LIMIT = "credit_limit", "Credit limit reached"
     EXPERIMENT_NOT_RUNNING = "experiment_not_running", "Experiment not running"
     FILTER_ERROR = "filter_error", "Filter cannot run"
+    # Legacy: a creator-less experiment scanner now turns off as `creator_lost_access`, but stored rows keep it.
     NO_PRINCIPAL = "no_principal", "No creator to run the filter as"
 
 
@@ -295,7 +296,7 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
         db_default=False,
         help_text=(
             "Run only while the organization has free credits left this billing period, so the scanner never adds "
-            "spend. When they run out it turns off with `disabled_reason` `free_credits_used`."
+            "spend. When they run out it turns off with `status_reason` `free_credits_used`."
         ),
     )
 

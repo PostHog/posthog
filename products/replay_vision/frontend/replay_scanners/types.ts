@@ -76,8 +76,6 @@ export const OBSERVATION_LIST_URL_PARAM_KEYS = [
 
 export type ObservationsUrlParams = Partial<Record<(typeof OBSERVATION_LIST_URL_PARAM_KEYS)[number], string>>
 
-export type EnabledFilter = 'enabled' | 'disabled'
-
 export type IneligibleKind =
     | 'no_recording'
     | 'no_snapshots'
@@ -288,13 +286,8 @@ export function ineligibleKindLabel(kind: IneligibleKind): string {
 export const DEFAULT_PROVIDER = 'google'
 export const DEFAULT_MODEL: ScannerModelEnumApi = ScannerModelEnumApi.Gemini3FlashPreview
 
-export const ENABLED_OPTIONS: { value: EnabledFilter; label: string }[] = [
-    { value: 'enabled', label: 'Enabled' },
-    { value: 'disabled', label: 'Disabled' },
-]
-
-// The backend bills from the same file, and the picker needs a price per model before anything is saved, so it can't
-// come from a per-instance response.
+// Mirrors the backend `OBSERVATION_CREDITS_BY_MODEL` table (the scanner/estimate API responses are authoritative);
+// the picker needs a price per model before anything is saved, so it can't come from a per-instance response.
 export const OBSERVATION_CREDITS_BY_MODEL: Record<ScannerModelEnumApi, number> = {
     [ScannerModelEnumApi.Gemini35FlashLite]: modelPricing.models['gemini-3.5-flash-lite'].credits_per_observation,
     [ScannerModelEnumApi.Gemini3FlashPreview]: modelPricing.models['gemini-3-flash-preview'].credits_per_observation,

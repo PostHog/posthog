@@ -1101,7 +1101,7 @@ export const VisionScannersCreateBody = () => zod
             .boolean()
             .optional()
             .describe(
-                'Run only while the organization has free credits left this billing period, so the scanner never adds spend. When they run out it turns off with `disabled_reason` `free_credits_used`.'
+                'Run only while the organization has free credits left this billing period, so the scanner never adds spend. When they run out it turns off with `status_reason` `free_credits_used`.'
             ),
         provider: zod
             .enum(['google'])
@@ -1330,7 +1330,7 @@ export const VisionScannersPartialUpdateBody = () => zod
             .boolean()
             .optional()
             .describe(
-                'Run only while the organization has free credits left this billing period, so the scanner never adds spend. When they run out it turns off with `disabled_reason` `free_credits_used`.'
+                'Run only while the organization has free credits left this billing period, so the scanner never adds spend. When they run out it turns off with `status_reason` `free_credits_used`.'
             ),
         provider: zod
             .enum(['google'])

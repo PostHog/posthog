@@ -1592,24 +1592,6 @@ export const ScannerStatusReasonEnumApi = {
 } as const
 
 /**
- * * `manual` - Turned off by a person
- * * `free_credits_used` - Free credits used
- * * `no_ai_consent` - No AI consent
- * * `creator_lost_access` - Creator lost access
- * * `experiment_deleted` - Experiment deleted
- */
-export type ScannerDisabledReasonEnumApi =
-    (typeof ScannerDisabledReasonEnumApi)[keyof typeof ScannerDisabledReasonEnumApi]
-
-export const ScannerDisabledReasonEnumApi = {
-    Manual: 'manual',
-    FreeCreditsUsed: 'free_credits_used',
-    NoAiConsent: 'no_ai_consent',
-    CreatorLostAccess: 'creator_lost_access',
-    ExperimentDeleted: 'experiment_deleted',
-} as const
-
-/**
  * A Replay Vision scanner: its type, targeting query, and AI configuration.
  */
 export interface ReplayScannerApi {
@@ -1677,7 +1659,7 @@ export interface ReplayScannerApi {
      * @nullable
      */
     credit_limit?: number | null
-    /** Run only while the organization has free credits left this billing period, so the scanner never adds spend. When they run out it turns off with `disabled_reason` `free_credits_used`. */
+    /** Run only while the organization has free credits left this billing period, so the scanner never adds spend. When they run out it turns off with `status_reason` `free_credits_used`. */
     free_only?: boolean
     /** LLM provider. v1 is Google-only.
      *
@@ -1740,7 +1722,7 @@ export interface ReplayScannerApi {
     readonly sweep_interval_minutes: number | null
     /** What the scanner is doing now. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, so nothing is scanned. `replay_off`: session replay is off for the project. `no_recordings`: the project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. `quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day or more after its last edit, sweeps since that edit found nothing to observe, see `status_reason`. `throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. Only callers who can read session recordings get `replay_off`, `no_recordings` or `no_matches`. */
     readonly status: ScannerStatusEnumApi
-    /** Why the scanner has its `status`, or null when no reason applies. For `off`: the same values as `disabled_reason`, null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an observation, otherwise `no_matches_since_change`. */
+    /** Why the scanner has its `status`, or null when no reason applies. For `off`: `manual` (a person turned it off), `free_credits_used` (a `free_only` scanner stopped when the free credits ran out), `no_ai_consent` (the organization has not approved AI data processing), `creator_lost_access` (the creator can no longer view recordings, or an experiment scanner has no creator, so turning it on requires `take_over_as_creator`), or `experiment_deleted`; null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an observation, otherwise `no_matches_since_change`. */
     readonly status_reason: ScannerStatusReasonEnumApi | null
     /**
      * Dashboard created for this scanner with the create_dashboard action. Null when none was created or the user deleted it.
@@ -1756,14 +1738,6 @@ export interface ReplayScannerApi {
      * @nullable
      */
     readonly filter_error: string | null
-    /** Why the scanner is off, or null when it is on or was created off. `manual`: a person turned it off. `free_credits_used`: a `free_only` scanner stopped when the free credits ran out. `no_ai_consent`: the organization has not approved AI data processing. `creator_lost_access`: the creator can no longer view recordings, which the sweep reads as them, so turning the scanner on requires `take_over_as_creator`. `experiment_deleted`: its experiment was deleted.
-     *
-     * * `manual` - Turned off by a person
-     * * `free_credits_used` - Free credits used
-     * * `no_ai_consent` - No AI consent
-     * * `creator_lost_access` - Creator lost access
-     * * `experiment_deleted` - Experiment deleted */
-    readonly disabled_reason: ScannerDisabledReasonEnumApi | null
     readonly created_at: string
     /** User who created the scanner. */
     readonly created_by: UserBasicApi | null
@@ -1852,7 +1826,7 @@ export interface PatchedReplayScannerApi {
      * @nullable
      */
     credit_limit?: number | null
-    /** Run only while the organization has free credits left this billing period, so the scanner never adds spend. When they run out it turns off with `disabled_reason` `free_credits_used`. */
+    /** Run only while the organization has free credits left this billing period, so the scanner never adds spend. When they run out it turns off with `status_reason` `free_credits_used`. */
     free_only?: boolean
     /** LLM provider. v1 is Google-only.
      *
@@ -1915,7 +1889,7 @@ export interface PatchedReplayScannerApi {
     readonly sweep_interval_minutes?: number | null
     /** What the scanner is doing now. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, so nothing is scanned. `replay_off`: session replay is off for the project. `no_recordings`: the project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. `quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day or more after its last edit, sweeps since that edit found nothing to observe, see `status_reason`. `throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. Only callers who can read session recordings get `replay_off`, `no_recordings` or `no_matches`. */
     readonly status?: ScannerStatusEnumApi
-    /** Why the scanner has its `status`, or null when no reason applies. For `off`: the same values as `disabled_reason`, null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an observation, otherwise `no_matches_since_change`. */
+    /** Why the scanner has its `status`, or null when no reason applies. For `off`: `manual` (a person turned it off), `free_credits_used` (a `free_only` scanner stopped when the free credits ran out), `no_ai_consent` (the organization has not approved AI data processing), `creator_lost_access` (the creator can no longer view recordings, or an experiment scanner has no creator, so turning it on requires `take_over_as_creator`), or `experiment_deleted`; null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an observation, otherwise `no_matches_since_change`. */
     readonly status_reason?: ScannerStatusReasonEnumApi | null
     /**
      * Dashboard created for this scanner with the create_dashboard action. Null when none was created or the user deleted it.
@@ -1931,14 +1905,6 @@ export interface PatchedReplayScannerApi {
      * @nullable
      */
     readonly filter_error?: string | null
-    /** Why the scanner is off, or null when it is on or was created off. `manual`: a person turned it off. `free_credits_used`: a `free_only` scanner stopped when the free credits ran out. `no_ai_consent`: the organization has not approved AI data processing. `creator_lost_access`: the creator can no longer view recordings, which the sweep reads as them, so turning the scanner on requires `take_over_as_creator`. `experiment_deleted`: its experiment was deleted.
-     *
-     * * `manual` - Turned off by a person
-     * * `free_credits_used` - Free credits used
-     * * `no_ai_consent` - No AI consent
-     * * `creator_lost_access` - Creator lost access
-     * * `experiment_deleted` - Experiment deleted */
-    readonly disabled_reason?: ScannerDisabledReasonEnumApi | null
     readonly created_at?: string
     /** User who created the scanner. */
     readonly created_by?: UserBasicApi | null
@@ -3492,6 +3458,11 @@ export interface EstimateResponseApi {
 }
 
 /**
+ * `highlight_count` split by scanner id. A scanner with no highlights is left out.
+ */
+export type HighlightFeedResponseApiHighlightCountsByScanner = { [key: string]: number }
+
+/**
  * * `embedding_pick` - Embedding Pick
  * * `unviewed_recent` - Unviewed Recent
  * * `recent` - Recent
@@ -3566,6 +3537,15 @@ export interface HighlightFeedResponseApi {
     has_more: boolean
     /** The time this feed ranks as of. Send it back with later pages. */
     as_of: string
+    /** How many items across every page carry a finding (`embedding_pick`), so a reader can be told how many highlights the window holds. Padding rows are not counted. */
+    highlight_count: number
+    /** `highlight_count` split by scanner id. A scanner with no highlights is left out. */
+    highlight_counts_by_scanner: HighlightFeedResponseApiHighlightCountsByScanner
+    /**
+     * Succeeded observations in the window from the scanners the feed reads, highlighted or not, so the highlights can be shown against everything that was scanned. Null on later pages, which repeat the first page's window.
+     * @nullable
+     */
+    observation_count: number | null
 }
 
 /**

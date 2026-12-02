@@ -342,8 +342,8 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
             self.assertEqual(resp.status_code, 200, resp.json())
             self.assertIsNone(resp.json()["experiment_targeting"])
             self.assertEqual(
-                (resp.json()["status"], resp.json()["status_reason"], resp.json()["disabled_reason"]),
-                (status, None, None),
+                (resp.json()["status"], resp.json()["status_reason"]),
+                (status, None),
             )
 
             # The creator, who can view the experiment, still sees it.
@@ -351,8 +351,8 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
             resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
             self.assertEqual(resp.json()["experiment_targeting"], targeting)
             self.assertEqual(
-                (resp.json()["status"], resp.json()["status_reason"], resp.json()["disabled_reason"]),
-                (status, pause_reason or state.get("disabled_reason"), state.get("disabled_reason")),
+                (resp.json()["status"], resp.json()["status_reason"]),
+                (status, pause_reason or state.get("disabled_reason")),
             )
 
     @parameterized.expand([("column",), ("config",)])

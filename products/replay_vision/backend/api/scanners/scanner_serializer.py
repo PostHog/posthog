@@ -36,7 +36,6 @@ from products.replay_vision.backend.core.scanners.stored_config import parse_exp
 from products.replay_vision.backend.models.replay_observation import ReplayObservation, jsonb_typeof
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
-    ScannerDisabledReason,
     ScannerModel,
     ScannerProvider,
     ScannerType,
@@ -417,24 +416,15 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
     )
     status_reason = serializers.SerializerMethodField(
         help_text=(
-            "Why the scanner has its `status`, or null when no reason applies. For `off`: the same values as "
-            "`disabled_reason`, null when it was created off. For `limit_reached`: `free_credits_used` when the "
+            "Why the scanner has its `status`, or null when no reason applies. For `off`: `manual` (a person turned "
+            "it off), `free_credits_used` (a `free_only` scanner stopped when the free credits ran out), "
+            "`no_ai_consent` (the organization has not approved AI data processing), `creator_lost_access` (the "
+            "creator can no longer view recordings, or an experiment scanner has no creator, so turning it on "
+            "requires `take_over_as_creator`), or `experiment_deleted`; null when it was created off. For `limit_reached`: `free_credits_used` when the "
             "organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: "
             "`experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, "
             "`filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an "
             "observation, otherwise `no_matches_since_change`."
-        ),
-    )
-    disabled_reason = serializers.ChoiceField(
-        choices=ScannerDisabledReason.choices,
-        read_only=True,
-        allow_null=True,
-        help_text=(
-            "Why the scanner is off, or null when it is on or was created off. `manual`: a person turned it off. "
-            "`free_credits_used`: a `free_only` scanner stopped when the free credits ran out. `no_ai_consent`: the "
-            "organization has not approved AI data processing. `creator_lost_access`: the creator can no longer "
-            "view recordings, which the sweep reads as them, so turning the scanner on requires "
-            "`take_over_as_creator`. `experiment_deleted`: its experiment was deleted."
         ),
     )
     last_swept_at = serializers.DateTimeField(
@@ -501,7 +491,6 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             "dashboard_suggested",
             "last_swept_at",
             "filter_error",
-            "disabled_reason",
             "created_at",
             "created_by",
             "updated_at",
@@ -1342,8 +1331,6 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             or data.get("status_reason") == ScannerStatusReason.EXPERIMENT_DELETED
         ):
             data["status_reason"] = None
-        if experiment_hidden and data.get("disabled_reason") == ScannerDisabledReason.EXPERIMENT_DELETED:
-            data["disabled_reason"] = None
         return data
 
     @extend_schema_field(serializers.CharField(allow_null=True))
