@@ -427,10 +427,8 @@ jobs:
                         # resolver at tools/owners.
                         - 'tools/owners/**'
                         # A product's turbo.json overrides its backend:test task, which
-                        # turbo-discover reads. product:lint --all checks the isolation baseline
-                        # against the ledger's level lines, so a baseline-only edit must run it.
+                        # turbo-discover reads.
                         - 'products/*/turbo.json'
-                        - products/isolation_baseline.txt
                         # Make sure we run if someone is explicitly changing the workflow
                         - .depot/workflows/ci-backend.yml
                         - .github/new-events-schema-targets.txt
@@ -599,17 +597,19 @@ jobs:
                       tasks_temporal:
                         - 'products/tasks/backend/temporal/**/*'
                       repo_invariants:
-                        # posthog/test/repo_invariants/ reads AGENTS.md, the .agents/
-                        # guides, and the semgrep rule ids they name. All are excluded
-                        # from the backend filter (markdown is dropped outright,
-                        # .semgrep is not listed), so a change to any would skip repo-checks and report green while
-                        # leaving a tag pointing at a rule that no longer exists.
                         # The out-of-band domain ratchet reads these trees, so a resolver added there must run it.
                         - 'nodejs/src/**'
                         - 'rust/**'
                         - 'products/desktop/**'
-                        - 'AGENTS.md'
-                        - '.agents/*.md'
+                        # posthog/test/repo_invariants/ reads every agent instruction file, and the semgrep
+                        # rule ids and repo paths they name. The backend filter drops markdown and does not list
+                        # .semgrep, so without these lines a change would skip repo-checks and leave a stale reference.
+                        # An instruction file can name any path, so deleting or renaming any file can break a reference.
+                        - deleted: '**'
+                        - '**/AGENTS.md'
+                        - '**/CLAUDE.md'
+                        - '**/.agents/**/*.md'
+                        - '**/.claude/**/*.md'
                         - '.semgrep/**'
                         - 'pyproject.toml'
                         # A generated file in a frontend-only PR still needs a known producer.
@@ -1989,8 +1989,18 @@ jobs:
             # secrets — fork PRs get validated too (the --live slug check runs in
             # the fork-gated validate-product-yamls job instead).
             - parallel:
+                  # A pull request is judged against its base, the merge commit's first parent that
+                  # "Fetch the pull request base" makes readable: a product that does not pass Hoglint's
+                  # Isolated level there may not start failing it here. A base that git cannot resolve
+                  # or read fails the step. A push to master runs without --base, because its pull
+                  # request was judged already.
                   - name: Lint product structure
-                    run: ./bin/hogli product:lint --all
+                    run: |
+                        if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+                            ./bin/hogli product:lint --all --base HEAD^1
+                        else
+                            ./bin/hogli product:lint --all
+                        fi
                   - name: Lint owners.yaml files
                     run: ./bin/hogli owners:lint
                   - name: Check version specifiers

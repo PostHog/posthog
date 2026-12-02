@@ -60,8 +60,14 @@ class CloudsmithEndpointConfig:
     data_selector: str | None = None
     # False for endpoints that return everything in one response and take no page params.
     paginated: bool = True
+    # True for endpoints that page with an opaque cursor and return the next page URL in the
+    # body's `next` key, rather than taking a page number.
+    cursor_paginated: bool = False
     # Response fields dropped from every row before it is yielded.
     strip_fields: tuple[str, ...] = ()
+    # Top-level columns copied from a nested object (column -> (object key, field)), so a
+    # primary key can name an identifier that the API only returns inside a nested object.
+    nested_id_fields: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 # Every repository-scoped endpoint fans out from the workspace's repository list, binding the
@@ -79,6 +85,24 @@ _REPOSITORY_FANOUT = DependentEndpointConfig(
     # (`-created_at` is the API default, and `downloads`/`package_count` would shift mid-walk).
     parent_params={"sort": "created_at"},
 )
+
+_TEAM_FANOUT = DependentEndpointConfig(
+    parent_name="teams",
+    resolve_param="team",
+    resolve_field="slug",
+    include_from_parent=["slug", "slug_perm"],
+    parent_field_renames={"slug": "team_slug", "slug_perm": "team_slug_perm"},
+    # The members request takes no page params, so the page size of the teams walk is sent here
+    # rather than through the fan-out helper's page-size param, which would add it to both.
+    parent_params={"sort": "name", "page_size": PAGE_SIZE},
+    # A team deleted between the teams page and its members fetch must not sink the run.
+    child_response_actions=[{"status_code": 404, "action": "ignore"}],
+)
+
+_POLICY_VIOLATION_ID_FIELDS = {
+    "package_identifier": ("package", "identifier"),
+    "policy_slug_perm": ("policy", "slug_perm"),
+}
 
 
 CLOUDSMITH_ENDPOINTS: dict[str, CloudsmithEndpointConfig] = {
@@ -191,6 +215,35 @@ CLOUDSMITH_ENDPOINTS: dict[str, CloudsmithEndpointConfig] = {
         path="/orgs/{owner}/teams/",
         primary_key="slug_perm",
         params={"sort": "name"},
+    ),
+    "team_members": CloudsmithEndpointConfig(
+        name="team_members",
+        path="/orgs/{owner}/teams/{team}/members",
+        # Without a `user_kind` filter the endpoint returns user accounts only, one row per user.
+        primary_key=["team_slug_perm", "user"],
+        data_selector="members",
+        paginated=False,
+        fanout=_TEAM_FANOUT,
+    ),
+    # Both lists hold the organization's current violations, so a package is listed once for each
+    # policy it breaks. The rows carry no identifier of their own.
+    "license_policy_violations": CloudsmithEndpointConfig(
+        name="license_policy_violations",
+        path="/orgs/{owner}/license-policy-violation/",
+        primary_key=["package_identifier", "policy_slug_perm"],
+        data_selector="results",
+        cursor_paginated=True,
+        partition_key="event_at",
+        nested_id_fields=_POLICY_VIOLATION_ID_FIELDS,
+    ),
+    "vulnerability_policy_violations": CloudsmithEndpointConfig(
+        name="vulnerability_policy_violations",
+        path="/orgs/{owner}/vulnerability-policy-violation/",
+        primary_key=["package_identifier", "policy_slug_perm"],
+        data_selector="results",
+        cursor_paginated=True,
+        partition_key="event_at",
+        nested_id_fields=_POLICY_VIOLATION_ID_FIELDS,
     ),
 }
 
