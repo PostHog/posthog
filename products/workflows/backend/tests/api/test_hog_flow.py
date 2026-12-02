@@ -1250,6 +1250,8 @@ class TestHogFlowAPI(APIBaseTest):
         hog_flow, action = self._create_hog_flow_with_action({"template_id": "template-email", "inputs": inputs})
         action["type"] = step_type
         action["name"] = "Welcome email"
+        if step_type == "delay":
+            action["config"]["delay_duration"] = "1h"
         return hog_flow
 
     @parameterized.expand(
@@ -1260,6 +1262,7 @@ class TestHogFlowAPI(APIBaseTest):
             ("malformed_sender_id", "malformed", "function_email", "can't be found"),
             ("verified_sender_id_stored_as_text", "text_id", "function_email", "can't be found"),
             ("generic_step_running_the_email_template", "unverified", "function", "isn't verified yet"),
+            ("delay_step_with_a_leftover_email_template", "deleted", "delay", "can't be found"),
         ]
     )
     def test_going_live_refuses_an_email_sender_that_cannot_send(self, _name, case, step_type, fragment):
@@ -1291,14 +1294,18 @@ class TestHogFlowAPI(APIBaseTest):
         [
             ("rotation_replaces_an_unverified_single_sender", "rotation"),
             ("verified_sender_id_as_integral_float", "integral_float"),
+            ("no_sender_with_the_run_link_tag_on", "no_sender"),
+            ("null_rotation_next_to_a_verified_sender", "null_rotation"),
         ]
     )
-    def test_going_live_accepts_a_sender_that_can_send(self, _name, case):
+    def test_going_live_accepts_an_email_step_the_sender_check_allows(self, _name, case):
         verified = self._email_sender(verified=True)
         unverified = self._email_sender(verified=False)
         senders: dict[str, dict[str, Any]] = {
             "rotation": {"integrationId": unverified.id, "integrationIds": [verified.id]},
             "integral_float": {"integrationId": float(verified.id)},
+            "no_sender": {"integrationId": None},
+            "null_rotation": {"integrationId": verified.id, "integrationIds": None},
         }
         hog_flow = self._email_flow(senders[case])
 
