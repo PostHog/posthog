@@ -209,6 +209,18 @@ struct Flag {
     distinct_values: u64,
 }
 
+pub struct TakenFlags {
+    token_hash: u64,
+    flags: Vec<Flag>,
+    header: String,
+}
+
+impl TakenFlags {
+    pub fn header(&self) -> &str {
+        &self.header
+    }
+}
+
 struct NewSeriesCount {
     window: i64,
     count: u32,
@@ -603,14 +615,25 @@ impl LabelCardinality {
         }
     }
 
-    /// The flags of `token` as JSON, once. The caller sends them with the token's next batch,
-    /// so the consumer, which knows the team, can report them.
-    pub fn take_flags(&self, token: &str) -> Option<String> {
+    /// The flags of `token`, once. The caller sends them with the token's next batch, so the
+    /// consumer, which knows the team, can report them.
+    pub fn take_flags(&self, token: &str) -> Option<TakenFlags> {
         if self.pending_flags.is_empty() {
             return None;
         }
-        let (_, flags) = self.pending_flags.remove(&token_key(token))?;
-        serde_json::to_string(&flags).ok()
+        let (token_hash, flags) = self.pending_flags.remove(&token_key(token))?;
+        let header = serde_json::to_string(&flags).ok()?;
+        Some(TakenFlags {
+            token_hash,
+            flags,
+            header,
+        })
+    }
+
+    pub fn restore_flags(&self, taken: TakenFlags) {
+        let mut pending = self.pending_flags.entry(taken.token_hash).or_default();
+        pending.extend(taken.flags);
+        pending.truncate(MAX_PENDING_FLAGS);
     }
 
     fn prune(&self, now: i64) {
@@ -901,14 +924,17 @@ mod tests {
         detector.note_new_series(TOKEN, &ids, &all_rows_new(&ids), &rw());
         end_window(&detector, &now);
 
-        assert_eq!(detector.take_flags("phc_other"), None);
-        let flags: serde_json::Value =
-            serde_json::from_str(&detector.take_flags(TOKEN).unwrap()).unwrap();
+        assert!(detector.take_flags("phc_other").is_none());
+        let taken = detector.take_flags(TOKEN).unwrap();
+        let flags: serde_json::Value = serde_json::from_str(taken.header()).unwrap();
         assert_eq!(flags[0]["metric"], "jobs");
         assert_eq!(flags[0]["scope"], "attribute");
         assert_eq!(flags[0]["key"], "request_id");
         assert!(flags[0]["distinct_values"].as_u64().unwrap() >= LIMIT);
-        assert_eq!(detector.take_flags(TOKEN), None);
+        assert!(detector.take_flags(TOKEN).is_none());
+
+        detector.restore_flags(taken);
+        assert!(detector.take_flags(TOKEN).is_some());
     }
 
     #[test]
