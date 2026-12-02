@@ -1,5 +1,6 @@
 import io
 import json
+import zlib
 import base64
 import zipfile
 from datetime import timedelta
@@ -36,7 +37,10 @@ from products.skills.backend.marketplace.auth import MarketplaceGitBasicAuthenti
 from ...api import skill_services
 from ...api.skill_serializers import validate_skill_file_path
 from ...api.skill_services import archive_skill, set_skill_owners
-from ...marketplace import adapters
+from ...marketplace import (
+    adapters,
+    git_smart_http as git,
+)
 from ...marketplace.adapters import build_team_marketplace_tree
 from ...marketplace.credentials import issue_marketplace_credential
 from ...marketplace.packaging import SkillExport, SkillFileExport, build_skill_zip
@@ -673,6 +677,61 @@ class TestSkillMarketplaceGit(APIBaseTest):
         assert response["Content-Type"] == "application/x-git-upload-pack-result"
         assert len(response.content) > 0
 
+    def _cloned_object_data(self, token: str) -> bytes:
+        response = self.client.post(
+            self._upload_pack_url(),
+            data=b"00000009done\n",
+            content_type="application/x-git-upload-pack-request",
+            HTTP_AUTHORIZATION=_basic_header(token),
+        )
+        assert response.status_code == status.HTTP_200_OK, response.content
+        pack = b"".join(line[1:] for line in git._parse_pkt_lines(response.content) if line[:1] == b"\x01")
+        object_count = int.from_bytes(pack[8:12], "big")
+        rest = pack[12:]
+        contents = []
+        for _ in range(object_count):
+            header_length = 1
+            while rest[header_length - 1] & 0x80:
+                header_length += 1
+            inflater = zlib.decompressobj()
+            contents.append(inflater.decompress(rest[header_length:]))
+            rest = inflater.unused_data
+        return b"".join(contents)
+
+    def test_clone_leaves_out_a_skill_the_user_is_denied(self):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+        ]
+        self.organization.save()
+        member = User.objects.create_and_join(self.organization, "member@posthog.com", None)
+        for name in ("open-skill", "restricted-skill"):
+            LLMSkill.objects.create(
+                team=self.team,
+                name=name,
+                description="d",
+                body=f"{name}-body-marker",
+                version=1,
+                is_latest=True,
+                created_by=self.user,
+            )
+        AccessControl.objects.create(
+            team=self.team,
+            resource="llm_skill",
+            resource_id=str(LLMSkill.objects.get(name="restricted-skill").id),
+            access_level="none",
+            organization_member=OrganizationMembership.objects.get(user=member, organization=self.organization),
+        )
+        _mint_pak(self.user, scopes=["llm_skill:read"], scoped_teams=[self.team.id])
+        _mint_pak(member, scopes=["llm_skill:read"], scoped_teams=[self.team.id], token="phx_membertoken456")
+
+        # The creator clones first, so a repo cached per team alone would be served to the member.
+        assert b"restricted-skill-body-marker" in self._cloned_object_data(_PAK_TOKEN)
+        member_clone = self._cloned_object_data("phx_membertoken456")
+
+        assert b"open-skill-body-marker" in member_clone
+        assert b"restricted-skill-body-marker" not in member_clone
+
 
 class TestSkillFilePathValidation:
     @pytest.mark.parametrize(
@@ -722,7 +781,7 @@ class TestMarketplaceResilience(APIBaseTest):
         for path in paths:
             LLMSkillFile.objects.create(skill=bad, path=path, content="x", content_type="text/markdown")
 
-        tree = build_team_marketplace_tree(self.team)
+        tree = build_team_marketplace_tree(self.team, LLMSkill.objects.all())
         assert [key for key in tree if key.endswith("/SKILL.md")] == [
             "plugins/posthog-skill-store/skills/good/SKILL.md"
         ]
@@ -742,7 +801,7 @@ class TestMarketplaceResilience(APIBaseTest):
             )
 
         with patch.object(adapters, "_SKIPPED_LOG_SAMPLE_SIZE", 1), patch.object(adapters, "logger") as logger:
-            build_team_marketplace_tree(self.team)
+            build_team_marketplace_tree(self.team, LLMSkill.objects.all())
 
         args, kwargs = logger.warning.call_args
         assert args == ("skills_marketplace_skipped_unsafe_skills",)
@@ -752,7 +811,7 @@ class TestMarketplaceResilience(APIBaseTest):
 
 class TestMarketplaceVersion(APIBaseTest):
     def _plugin_version_epoch(self) -> int:
-        tree = build_team_marketplace_tree(self.team)
+        tree = build_team_marketplace_tree(self.team, LLMSkill.objects.all())
         version = json.loads(tree[".claude-plugin/marketplace.json"])["plugins"][0]["version"]
         return int(version.rsplit(".", 1)[1])
 
@@ -763,7 +822,7 @@ class TestMarketplaceVersion(APIBaseTest):
         now = timezone.now().replace(microsecond=100)
         LLMSkill.objects.filter(pk=skill.pk).update(updated_at=now)
         cache.clear()
-        before = adapters.synthesize_team_marketplace_repo(self.team)
+        before = adapters.synthesize_team_marketplace_repo(self.team, LLMSkill.objects.all())
         version_before = skill_services.team_skills_version(self.team)
 
         LLMSkill.objects.filter(pk=skill.pk).update(body="new body", updated_at=now + timedelta(microseconds=1))
@@ -771,7 +830,7 @@ class TestMarketplaceVersion(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         version = response["X-Skills-Version"]
         assert version != version_before
-        after = adapters.synthesize_team_marketplace_repo(self.team)
+        after = adapters.synthesize_team_marketplace_repo(self.team, LLMSkill.objects.all())
         assert after.head_sha != before.head_sha
         assert version.encode() in b"".join(obj.data for obj in after.objects)
 
@@ -1046,7 +1105,7 @@ class TestImportAndCreateValidation(APIBaseTest):
             team=self.team, name="zzz", description="d", body="y" * 100, version=1, is_latest=True, created_by=self.user
         )
         with patch.object(adapters, "_MAX_MARKETPLACE_TREE_BYTES", 150):
-            tree = build_team_marketplace_tree(self.team)
+            tree = build_team_marketplace_tree(self.team, LLMSkill.objects.all())
         # First skill fits the (patched) ceiling; the second crosses it and is skipped rather than OOM.
         assert "plugins/posthog-skill-store/skills/aaa/SKILL.md" in tree
         assert "plugins/posthog-skill-store/skills/zzz/SKILL.md" not in tree

@@ -5,8 +5,11 @@ from asgiref.sync import async_to_sync
 from parameterized import parameterized
 from pydantic import ValidationError
 
-from posthog.models import Team
+from posthog.constants import AvailableFeature
+from posthog.models import Team, User
+from posthog.models.organization import OrganizationMembership
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.skills.backend.api.skill_serializers import SPEC_DESCRIPTION_MAX_LENGTH
 from products.skills.backend.models.skills import LLMSkill, LLMSkillFile
 from products.skills.backend.tools.skills import (
@@ -20,7 +23,7 @@ from products.skills.backend.tools.skills import (
     UpdateSkillArgs,
 )
 
-from ee.hogai.tool_errors import MaxToolFatalError, MaxToolRetryableError
+from ee.hogai.tool_errors import MaxToolAccessDeniedError, MaxToolFatalError, MaxToolRetryableError
 
 
 def _run(tool, **kwargs):
@@ -322,6 +325,51 @@ class TestArchiveLLMSkillTool(BaseTest):
 
         with self.assertRaisesRegex(MaxToolFatalError, "missing"):
             _run(tool, skill_name="missing")
+
+
+class TestSkillToolsObjectAccess(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+        ]
+        self.organization.save()
+        self.member = User.objects.create_and_join(self.organization, "member@posthog.com", None)
+        self.restricted = LLMSkill.objects.create(
+            team=self.team, name="restricted-skill", description="d", body="restricted body", created_by=self.user
+        )
+        LLMSkillFile.objects.create(skill=self.restricted, path="notes.md", content="restricted file")
+        AccessControl.objects.create(
+            team=self.team,
+            resource="llm_skill",
+            resource_id=str(self.restricted.id),
+            access_level="none",
+            organization_member=OrganizationMembership.objects.get(user=self.member, organization=self.organization),
+        )
+
+    def test_list_leaves_out_a_denied_skill(self):
+        LLMSkill.objects.create(team=self.team, name="open-skill", description="d", body="b", created_by=self.user)
+
+        result, _ = _run(ListLLMSkillsTool(team=self.team, user=self.member))
+
+        assert "open-skill" in result
+        assert "restricted-skill" not in result
+
+    @parameterized.expand(
+        [
+            ("get", GetLLMSkillTool, {}),
+            ("get_file", GetLLMSkillFileTool, {"file_path": "notes.md"}),
+            ("update", UpdateLLMSkillTool, {"base_version": 1, "body": "overwritten"}),
+            ("archive", ArchiveLLMSkillTool, {}),
+        ]
+    )
+    def test_denied_skill_is_neither_read_nor_changed(self, _name, tool_class, kwargs):
+        with self.assertRaises(MaxToolAccessDeniedError):
+            _run(tool_class(team=self.team, user=self.member), skill_name="restricted-skill", **kwargs)
+
+        live = LLMSkill.objects.get(team=self.team, name="restricted-skill", deleted=False)
+        assert (live.id, live.body) == (self.restricted.id, "restricted body")
 
 
 class TestSkillToolDescriptionCap(TestCase):

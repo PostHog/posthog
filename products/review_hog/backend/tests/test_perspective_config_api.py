@@ -3,8 +3,11 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
+from posthog.constants import AvailableFeature
 from posthog.models import Team, User
+from posthog.models.organization import OrganizationMembership
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.review_hog.backend.models import ReviewSkillConfig
 from products.review_hog.backend.reviewer.lazy_seed import sync_canonical_perspectives
 from products.review_hog.backend.reviewer.skill_loader import (
@@ -111,6 +114,31 @@ class TestReviewPerspectiveConfigAPI(APIBaseTest):
         assert _CUSTOM not in {item["skill_name"] for item in listing.json()}
         assert patched.status_code == 404
         assert not ReviewSkillConfig.objects.for_team(self.team.id).filter(skill_name=_CUSTOM).exists()
+
+    def test_a_perspective_the_user_is_denied_is_hidden_and_not_enableable(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+        ]
+        self.organization.save()
+        member = User.objects.create_and_join(self.organization, "member-perspectives@example.com", None)
+        denied = CANONICAL_PERSPECTIVE_SKILL_NAMES[0]
+        AccessControl.objects.create(
+            team=self.team,
+            resource="llm_skill",
+            resource_id=str(LLMSkill.objects.get(team=self.team, name=denied, is_latest=True).id),
+            access_level="none",
+            organization_member=OrganizationMembership.objects.get(user=member, organization=self.organization),
+        )
+        self.client.force_login(member)
+
+        listing = self.client.get(f"{self.base}/")
+        patched = self.client.patch(f"{self.base}/{denied}/", {"enabled": False}, format="json")
+
+        assert listing.status_code == 200
+        names = {item["skill_name"] for item in listing.json()}
+        assert names == set(CANONICAL_PERSPECTIVE_SKILL_NAMES) - {denied}
+        assert patched.status_code == 404
 
     def test_environment_url_resolves_to_the_canonical_team(self) -> None:
         # With an environment (child team) id in the URL, the canonicalized `for_team` filter and a
