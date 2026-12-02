@@ -76,15 +76,15 @@ Sandbox runs call the production gateway at `https://ai-gateway.us.posthog.com` 
 
 It plans, asks, then writes these keys:
 
-| Key                                     | Value                                                              |
-| --------------------------------------- | ------------------------------------------------------------------ |
-| `SANDBOX_PROVIDER`                      | `MODAL_DOCKER`                                                     |
-| `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` | The shared Modal token                                             |
-| `SANDBOX_AI_GATEWAY_URL`                | `https://ai-gateway.us.posthog.com`                                |
-| `SANDBOX_AI_GATEWAY_PRODUCTS`           | Your existing entries plus `posthog_code`                          |
-| `SANDBOX_AI_GATEWAY_DEV_TOKEN`          | Your dev mode token, minted when missing or within a day of expiry |
-| `SANDBOX_API_URL`                       | `https://<machine>.<tailnet>.ts.net`                               |
-| `SANDBOX_MCP_URL`                       | `https://<machine>.<tailnet>.ts.net:10000/mcp`                     |
+| Key                                     | Value                                                                                 |
+| --------------------------------------- | ------------------------------------------------------------------------------------- |
+| `SANDBOX_PROVIDER`                      | `MODAL_DOCKER`                                                                        |
+| `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` | The shared Modal token                                                                |
+| `SANDBOX_AI_GATEWAY_URL`                | `https://ai-gateway.us.posthog.com`                                                   |
+| `SANDBOX_AI_GATEWAY_PRODUCTS`           | `*`, which routes every product (DEBUG-only). An explicit list you set stays as it is |
+| `SANDBOX_AI_GATEWAY_DEV_TOKEN`          | Your dev mode token, minted when missing or within a day of expiry                    |
+| `SANDBOX_API_URL`                       | `https://<machine>.<tailnet>.ts.net`                                                  |
+| `SANDBOX_MCP_URL`                       | `https://<machine>.<tailnet>.ts.net:10000/mcp`                                        |
 
 - It writes each key to the file where it wins. `flox activate` sources `.env` into the shell, so a value in `.env` beats `.env.local`.
 - It backs up each file it changes to `<file>.bak-tasks-setup-<date>`, and comments out legacy keys (`SANDBOX_LLM_GATEWAY_URL`, and `SANDBOX_AI_GATEWAY_WORKER_URL` when it points at a local gateway) instead of deleting them.
@@ -101,6 +101,7 @@ It plans, asks, then writes these keys:
 | `--refresh-token`     | Mint a new dev token even if the current one is live                                     |
 | `--token-stdin`       | Read a live dev token from stdin instead of minting one (`tasks:funnel` uses this)       |
 | `--funnel-host <dns>` | Point the Funnel URLs at another machine, such as your laptop                            |
+| `--products <a,b>`    | Write this product list instead of `*`, to reproduce production routing                  |
 
 A plan that moves an old gateway host to the new one:
 
@@ -115,8 +116,8 @@ Plan for local Tasks runs on Modal
            .env · shared Modal dev token
   keep     MODAL_TOKEN_SECRET           …3c4d
            .env · shared Modal dev token
-  keep     SANDBOX_AI_GATEWAY_PRODUCTS  posthog_code
-           .env.local · routes posthog_code to the gateway
+  keep     SANDBOX_AI_GATEWAY_PRODUCTS  *
+           .env.local · routes every product (DEBUG-only)
   keep     SANDBOX_AI_GATEWAY_DEV_TOKEN phe_…5e6f
            .env.local · dev token is live for more than a day
   keep     SANDBOX_API_URL              https://<machine>.<tailnet>.ts.net
@@ -184,7 +185,7 @@ It exits 1 when a check fails; warnings don't fail it. `--json` prints the same 
 | `shadowing`        | No `.env` value hides a different `.env.local` value                                                                               |
 | `modal`            | Modal accepts the token                                                                                                            |
 | `gateway_url`      | `SANDBOX_AI_GATEWAY_URL` is the AI gateway host. The legacy host answers 404 to dev tokens                                         |
-| `gateway_products` | `SANDBOX_AI_GATEWAY_PRODUCTS` lists `posthog_code`                                                                                 |
+| `gateway_products` | `SANDBOX_AI_GATEWAY_PRODUCTS` is `*` or lists `posthog_code`                                                                       |
 | `dev_token`        | The dev token is live, when it expires, and its remaining budget                                                                   |
 | `funnel_api`       | The API Funnel answers 404 without a token, so the gate is in place                                                                |
 | `funnel_mcp`       | The MCP Funnel answers 401 without a token                                                                                         |
@@ -203,7 +204,7 @@ Local Tasks on Modal
   ✓ shadowing         no .env value hides a different .env.local value
   ✓ modal             Modal accepts token …1a2b
   ✗ gateway_url       https://gateway.us.posthog.com is the legacy gateway, which answers 404 for dev tokens
-  ✓ gateway_products  posthog_code
+  ✓ gateway_products  * (every product)
   ✓ dev_token         phe_…5e6f expires in 5d 21h, $23.84 of $25.00 left
   ✓ funnel_api        https://<machine>.<tailnet>.ts.net answers 404 without a token, as expected
   ✓ funnel_mcp        https://<machine>.<tailnet>.ts.net:10000/mcp answers 401 without a token, as expected
@@ -249,7 +250,7 @@ Start with `hogli tasks:doctor`; most problems map to one of its checks.
 | Symptom                                                     | Check                                | Fix                                                                                                                                                                                  |
 | ----------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Model calls fail with 404                                   | `gateway_url`                        | `SANDBOX_AI_GATEWAY_URL` must be `https://ai-gateway.us.posthog.com`; the legacy host 404s dev tokens. Run `hogli tasks:setup --force`, since the plan treats the old value as yours |
-| The run can't get a gateway token                           | `dev_token`, `gateway_products`      | Run `hogli tasks:setup --refresh-token`. For a product other than `posthog_code`, add it to `SANDBOX_AI_GATEWAY_PRODUCTS` by hand                                                    |
+| The run can't get a gateway token                           | `dev_token`, `gateway_products`      | Run `hogli tasks:setup --refresh-token`. With an explicit product list, add the run's product, or run `hogli tasks:setup --products '*'`                                             |
 | Model calls fail with an auth error                         | `dev_token`                          | The token expired or ran out of budget. Run `hogli tasks:setup --refresh-token`, then restart as below                                                                               |
 | A change to the env doesn't take effect                     | `shell`, `worker`                    | Re-activate flox, then run `hogli stop && hogli up -d`. Restarting only the worker keeps the old env                                                                                 |
 | A value in `.env.local` is ignored                          | `shadowing`                          | `.env` wins over `.env.local`. Keep the key in one file only                                                                                                                         |
@@ -475,6 +476,8 @@ reported to error tracking and ignored, so the product keeps its built-in cap.
 ### Which gateway a sandbox run uses
 
 The sandbox connects to the Go AI gateway at `SANDBOX_AI_GATEWAY_URL`. If the Tasks worker reaches that gateway at a different address, set `SANDBOX_AI_GATEWAY_WORKER_URL` for token minting, revocation, and usage lookups. Modal evals use localhost for the worker and Tailscale Funnel for the remote agent.
+
+In `DEBUG`, `SANDBOX_AI_GATEWAY_PRODUCTS=*` lists every mintable product, and `hogli tasks:setup` writes it unless you pass `--products`.
 
 A run reaches the Go gateway only when its `ai_product` is listed in
 `SANDBOX_AI_GATEWAY_PRODUCTS` and the worker minted a scoped token for it. When the
