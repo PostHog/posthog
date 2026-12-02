@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 
 export function labelAddedAfterEvent(labeledAt, eventUpdatedAt) {
     const event = Date.parse(eventUpdatedAt)
-    return labeledAt.some((time) => Date.parse(time) > event)
+    return labeledAt.some((time) => Date.parse(time) >= event)
 }
 
 function gh(args) {

@@ -94,7 +94,7 @@ jobs:
         # runs the paths-filter action out of the checkout. See "Runners" in
         # /authoring-ci-workflows.
         runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-        timeout-minutes: 5
+        timeout-minutes: 7
         # A draft PR labeled `no-ci` skips this workflow entirely (prototypes):
         # every other job needs this one, and the gates treat skipped as success.
         # ready_for_review re-runs everything, so the merge gate is unaffected.
