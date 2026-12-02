@@ -630,7 +630,8 @@ The deployment's values set both for each region. Neither is a Temporal limit, s
 | Insight queries       | `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS`   | 10            | None of its own: a query runs inside a check's slot                               |
 | Insight chart renders | `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHART_RENDERS` | 3             | While the export workflow draws the chart, up to the export's render timeout      |
 | Logs batches          | `ALERTS_PLATFORM_LOGS_MAX_INFLIGHT_BATCHES`          | 5             | While the batch runs. The wait for a pool slot is a workflow timer and holds none |
-| Metrics batches       | `ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES`       | 5             | While the batch runs                                                              |
+| Metrics batches       | `ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES`       | 5             | While the batch runs. Slots are shared fairly between teams                       |
+| Metrics queries       | `ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES`       | 5             | None of its own: a query runs on a thread inside its batch's slot                 |
 | Traces batches        | `ALERTS_PLATFORM_TRACES_MAX_INFLIGHT_BATCHES`        | 5             | While the batch runs                                                              |
 
 Billing and warehouse checks have no pool of their own. Their keys per tick bound them.
@@ -659,7 +660,7 @@ More slots do not raise these limits:
 - **ClickHouse.** Each source queries as its own user, so the user's concurrent query limit bounds the source's query pool, whatever the slot count. Size the insight query cap from refused queries, as the rollout steps above describe.
 - **The export fleet.** A chart render runs as an export workflow on `analytics-platform-task-queue`. That fleet also runs other exports and autoscales on its own slot use, up to a maximum pod count. A larger render pool moves load there, so check its slot use at peak before raising the render pool.
 - **The render browser.** The export draws the chart in Browserless, an external browser service with its own limit on concurrent sessions.
-- **Snuffle.** Metrics checks send PromQL to Snuffle, so its capacity bounds the metrics pool.
+- **Snuffle.** Metrics checks send PromQL to Snuffle, so its capacity and the metrics ClickHouse cluster bound the metrics query pool. A batch runs up to `ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH` queries at once, each holding a query token, so the query pool and not the batch pool sets the load on ClickHouse.
 
 ### Sizing a new source
 

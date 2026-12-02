@@ -32,6 +32,12 @@ export type SendEmailApiTracking =
  */
 export type SendEmailApiHeaders = { [key: string]: string } | null
 
+/**
+ * Tags for the email your code rendered, as an object of name and value, such as `{"plan": "pro"}`: up to 10, each a name of 1 to 64 and a value of 1 to 256 letters, numbers, `_` and `-`, with the name starting with a letter or digit. Needs a JSON body. PostHog adds them as `$email_tags` to the email's sent, delivered, opened, clicked and bounced events. Break down by one with `properties.$email_tags.plan`.
+ * @nullable
+ */
+export type SendEmailApiTags = { [key: string]: string } | null
+
 export interface EmailAttachmentApi {
     /**
      * SHA-256 of a file uploaded through `POST /api/projects/{project_id}/messaging/attachments/uploads/`, as 64 lowercase hex characters.
@@ -107,6 +113,11 @@ export interface SendEmailApi {
      * @nullable
      */
     headers?: SendEmailApiHeaders
+    /**
+     * Tags for the email your code rendered, as an object of name and value, such as `{"plan": "pro"}`: up to 10, each a name of 1 to 64 and a value of 1 to 256 letters, numbers, `_` and `-`, with the name starting with a letter or digit. Needs a JSON body. PostHog adds them as `$email_tags` to the email's sent, delivered, opened, clicked and bounced events. Break down by one with `properties.$email_tags.plan`.
+     * @nullable
+     */
+    tags?: SendEmailApiTags
     /**
      * When to send the email, as `YYYY-MM-DDThh:mm:ss.sss` followed by a UTC offset, such as `2026-11-20T09:00:00Z` or `2026-11-20T10:00:00+01:00`. Seconds and their fraction are optional. PostHog holds the email until then, at most 7 days after the request, and rounds a finer time up to the next millisecond. A time that has passed sends the email now. Leave it out or send null to send now. Send it once: a JSON body that repeats it keeps the last value, and a form body that repeats it gets a 400. Scheduling is on only in some projects so far, and a project without it refuses a time with a 400.
      * @nullable
@@ -1742,7 +1753,17 @@ export interface TransactionalEmailActivitySessionApi {
     started_after_send: boolean
 }
 
-export interface TransactionalEmailActivityApi {
+export interface TransactionalEmailClickApi {
+    /** When the recipient clicked. */
+    at: string
+    /**
+     * The link that was clicked, with no path for an email marked sensitive. Null when no engagement event of the click carries a link: the project or the send turned engagement events off, the send named no distinct ID, or the link could not be read.
+     * @nullable
+     */
+    link_url: string | null
+}
+
+export interface TransactionalEmailSendActivityApi {
     /** The distinct ID the send named. Empty when it named none, and then there are no events. */
     distinct_id: string
     /** When the email went to the provider, or when it was queued if it was never sent. */
@@ -1757,6 +1778,10 @@ export interface TransactionalEmailActivityApi {
     has_more_after: boolean
     /** The sessions the returned events belong to, in the order they first appear. */
     sessions: TransactionalEmailActivitySessionApi[]
+    /** The newest 200 clicks on the email's links, oldest first. */
+    clicks: TransactionalEmailClickApi[]
+    /** True when older clicks were left out. */
+    has_more_clicks: boolean
 }
 
 export interface TransactionalEmailConversionsApi {
@@ -1984,6 +2009,23 @@ export interface WorkflowEmailDetailApi {
     clicked: boolean
     /** The send, then deliveries, bounces, opens and clicks in the 7 days after it, oldest first. */
     timeline: TransactionalEmailLogEventApi[]
+}
+
+export interface TransactionalEmailActivityApi {
+    /** The distinct ID the send named. Empty when it named none, and then there are no events. */
+    distinct_id: string
+    /** When the email went to the provider, or when it was queued if it was never sent. */
+    sent_at: string
+    /** The person's events in the week before the send, oldest first. */
+    before: TransactionalEmailActivityEventApi[]
+    /** The person's events in the week after the send, oldest first. */
+    after: TransactionalEmailActivityEventApi[]
+    /** True when older events in the window were left out. */
+    has_more_before: boolean
+    /** True when later events in the window were left out. */
+    has_more_after: boolean
+    /** The sessions the returned events belong to, in the order they first appear. */
+    sessions: TransactionalEmailActivitySessionApi[]
 }
 
 export type MessagingEmailsStatusRetrieveParams = {

@@ -4803,6 +4803,8 @@ export interface PropertyDefinition {
     warehouse_origin?: WarehousePropertyOrigin | null
     /** Only set when the request asked for `include=query_usage` or sorted by query usage. */
     query_usage?: QueryUsageApi | null
+    /** Up to three recent values, only set on the list when the request asked for `include=example_values`. */
+    example_values?: string[] | null
 }
 
 export interface WarehousePropertyOrigin {
@@ -7355,6 +7357,8 @@ export type HogFunctionType = {
     /** Config staged for review by an agent, not live until published. Null when nothing is staged. */
     draft?: HogFunctionDraftType | null
     draft_updated_at?: string | null
+    /** Incremented every time the live config changes. */
+    version?: number
 }
 
 export type HogFunctionDraftType = Partial<

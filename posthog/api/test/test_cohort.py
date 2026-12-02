@@ -5446,18 +5446,10 @@ email@example.org,
                 team=self.team,
                 name="flag callers",
                 # A criterion stored without the validator has no negation key. It still needs the conditionHash
-                # that saved rows carry, because the behavioral leaf hash skips a leaf without one.
+                # and bytecode that saved rows carry. The behavioral leaf hash skips a leaf without a conditionHash,
+                # and the realtime catalog drops a leaf without bytecode.
                 filters={
-                    "properties": {
-                        "type": "OR",
-                        "values": [
-                            {
-                                **criterion,
-                                "conditionHash": generate_cohort_filter_bytecode(criterion, self.team).condition_hash,
-                            }
-                            for criterion in stored_criteria
-                        ],
-                    },
+                    **self._hashed_filters(stored_criteria),
                     "filterTestAccounts": stored_filter_test_accounts,
                 },
                 cohort_type=CohortType.REALTIME if stored_realtime else None,
@@ -5477,12 +5469,13 @@ email@example.org,
             self.assertEqual(cohort.filters, stored_filters)
 
     def _hashed_filters(self, criteria: list[dict[str, Any]], group_type: str = "OR") -> dict[str, Any]:
+        results = [generate_cohort_filter_bytecode(criterion, self.team) for criterion in criteria]
         return {
             "properties": {
                 "type": group_type,
                 "values": [
-                    {**criterion, "conditionHash": generate_cohort_filter_bytecode(criterion, self.team).condition_hash}
-                    for criterion in criteria
+                    {**criterion, "conditionHash": result.condition_hash, "bytecode": result.bytecode}
+                    for criterion, result in zip(criteria, results)
                 ],
             }
         }
@@ -5523,6 +5516,14 @@ email@example.org,
                 [_FLAG_CALLED_CRITERION, _PAGEVIEW_CRITERION],
                 "OR",
                 [_FLAG_CALLED_CRITERION, _PAGEVIEW_CRITERION],
+                "AND",
+            ),
+            # Only the person value moves, so only leaving the excluded negated root queues the behavioral run.
+            (
+                "leaves_a_negated_root_and_changes_the_person_value",
+                [{**_FLAG_CALLED_CRITERION, "negation": True}, {**_PERSON_EMAIL_CRITERION, "negation": True}],
+                "AND",
+                [_FLAG_CALLED_CRITERION, {**_PERSON_EMAIL_CRITERION, "value": "other@example.com"}],
                 "AND",
             ),
         ]
@@ -9485,6 +9486,12 @@ _REALTIME_PAGEVIEW_LEAF = {
     "conditionHash": "pageview00000000",
     "bytecode": _REALTIME_BYTECODE,
 }
+_HOURS_RANGE = {
+    "value": "performed_event_multiple",
+    "operator": "gte",
+    "operator_value": 2,
+    "explicit_datetime": "-24h",
+}
 _REALTIME_PERSON_LEAF = {
     "type": "person",
     "key": "email",
@@ -9987,6 +9994,12 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             ),
             # The editor resends unchanged criteria with every save, and a date is not judged again as it ages.
             param("rename_of_a_cohort_whose_start_date_aged_past_the_plan", start_days_ago=60),
+            # The editor drops `filterTestAccounts` when it loads a cohort, so its rename sends no key.
+            param(
+                "rename_from_the_editor_of_a_cohort_whose_start_date_aged_past_the_plan",
+                start_days_ago=60,
+                stored_filter_test_accounts=False,
+            ),
             param(
                 "includes_a_cohort_that_is_off_with_no_slot_left",
                 others_on=2,
@@ -10027,6 +10040,7 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         included_days: int = 7,
         included_access: str | None = None,
         limit_event: dict | None = None,
+        stored_filter_test_accounts: bool | None = None,
     ) -> None:
         leaf = {
             key: value for key, value in _REALTIME_PAGEVIEW_LEAF.items() if key not in ("bytecode", "conditionHash")
@@ -10034,6 +10048,13 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         if start_days_ago is not None:
             leaf["explicit_datetime"] = (timezone.now() - timedelta(days=start_days_ago)).date().isoformat()
         cohort = self._cohort(leaf, enabled=enabled)
+        if stored_filter_test_accounts is not None:
+            Cohort.objects.filter(pk=cohort.pk).update(
+                filters={
+                    "properties": {"type": "AND", "values": [leaf]},
+                    "filterTestAccounts": stored_filter_test_accounts,
+                }
+            )
         if not inside_gate:
             RealtimeCohortTeamAccess.objects.filter(team=self.team).update(level=RealtimeCohortLevel.PROCESSING)
         for _ in range(others_on):
@@ -10057,6 +10078,168 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         ), response.json()
         assert cohort.name == ("Realtime" if limit_event else "Renamed")
         assert self._limit_events(report_user_action) == ([limit_event] if limit_event else [])
+
+    @parameterized.expand(
+        [
+            param(
+                "test_account_filter",
+                edit="test_account_filter",
+                expected=(400, "realtime_criteria_unsupported", "test_account_filter"),
+                sentence='Realtime cohorts can\'t apply "Filter out internal and test users".',
+            ),
+            param(
+                "action_criterion",
+                edit="action",
+                expected=(400, "realtime_criteria_unsupported", "action_criteria"),
+                sentence="One of the criteria is an action, which realtime cohorts can't match on.",
+            ),
+            param(
+                "time_range_the_backfill_refuses",
+                edit="time_range",
+                expected=(400, "realtime_criteria_unsupported", "unsupported_time_range"),
+                sentence="Use a range of whole days back from today",
+            ),
+            param(
+                "negated_only_criterion_the_backfill_refuses",
+                edit="negation",
+                expected=(
+                    400,
+                    "realtime_criteria_unsupported",
+                    "has a shape the realtime catalog will not compose (excluded_top_level_negation)",
+                ),
+                sentence="Change that criterion, or turn realtime off first.",
+            ),
+            param("test_account_filter_outside_the_realtime_gate", edit="test_account_filter", inside_gate=False),
+            param("time_range_outside_the_realtime_gate", edit="time_range", inside_gate=False, saved_type="realtime"),
+            param(
+                "test_account_filter_of_a_cohort_an_active_workflow_relies_on",
+                edit="test_account_filter",
+                workflow=True,
+                expected=(400, "cohort_used_by_workflows", None),
+                sentence="stops the cohort updating in real time",
+            ),
+            param(
+                "time_range_of_a_cohort_an_active_workflow_relies_on",
+                edit="time_range",
+                workflow=True,
+                expected=(400, "cohort_used_by_workflows", None),
+                sentence="Changing its criteria would send",
+            ),
+            param(
+                "cohort_type_only",
+                edit="cohort_type",
+                expected=(400, "realtime_criteria_unsupported", None),
+                sentence="Undo the change",
+            ),
+            # A calculation past the member cap types a cohort that is on daily.
+            param("rename_of_a_cohort_that_is_on_and_daily", edit="rename", stored="daily"),
+            param(
+                "rename_of_a_cohort_whose_stored_time_range_the_backfill_refuses",
+                edit="rename",
+                stored="time_range",
+                saved_type="realtime",
+            ),
+            param(
+                "restore_that_changes_the_criteria",
+                edit="window",
+                stored="deleted",
+                deleted=False,
+                saved_type="realtime",
+            ),
+            param(
+                "delete_that_changes_the_criteria",
+                edit="test_account_filter",
+                deleted=True,
+                expected=(400, "realtime_criteria_unsupported", "test_account_filter"),
+                sentence='Realtime cohorts can\'t apply "Filter out internal and test users".',
+            ),
+        ]
+    )
+    @patch("posthog.api.cohort.report_user_action")
+    def test_an_edit_that_takes_a_cohort_that_is_on_out_of_realtime_is_refused(
+        self,
+        _name: str,
+        report_user_action: MagicMock,
+        *,
+        edit: Literal["test_account_filter", "action", "time_range", "negation", "window", "cohort_type", "rename"],
+        expected: tuple[int, str | None, str | None] = (200, None, None),
+        sentence: str | None = None,
+        inside_gate: bool = True,
+        workflow: bool = False,
+        stored: Literal["daily", "deleted", "time_range"] | None = None,
+        deleted: bool | None = None,
+        saved_type: str | None = None,
+    ) -> None:
+        cohort = self._cohort(_REALTIME_PAGEVIEW_LEAF, enabled=True)
+        if stored == "daily":
+            Cohort.objects.filter(pk=cohort.pk).update(cohort_type=None)
+        elif stored == "deleted":
+            Cohort.objects.filter(pk=cohort.pk).update(deleted=True)
+        elif stored == "time_range":
+            Cohort.objects.filter(pk=cohort.pk).update(
+                filters={"properties": {"type": "AND", "values": [{**_REALTIME_PAGEVIEW_LEAF, **_HOURS_RANGE}]}}
+            )
+        cohort.refresh_from_db()
+        stored_filters = cohort.filters
+        if not inside_gate:
+            RealtimeCohortTeamAccess.objects.filter(team=self.team).update(level=RealtimeCohortLevel.PROCESSING)
+        if workflow:
+            create_workflow_for_test(
+                team_id=self.team.id,
+                name="Workflow",
+                status="active",
+                actions=[
+                    {"id": "trigger_node", "type": "trigger", "config": {"type": "cohort", "cohort_id": cohort.id}}
+                ],
+            )
+        leaf = {
+            key: value for key, value in _REALTIME_PAGEVIEW_LEAF.items() if key not in ("bytecode", "conditionHash")
+        }
+        if edit == "action":
+            action = create_action(team=self.team, name="Signed up", steps_json=[{"event": "signed_up"}])
+            leaf = {**leaf, "key": action.id, "event_type": "actions"}
+        elif edit == "time_range":
+            leaf = {**leaf, **_HOURS_RANGE}
+        elif edit == "negation":
+            leaf = {**leaf, "negation": True}
+        elif edit == "window":
+            leaf = {**leaf, "time_value": 3}
+        body: dict[str, Any] = {
+            "filters": {
+                "properties": {"type": "AND", "values": [leaf]},
+                "filterTestAccounts": edit == "test_account_filter",
+            }
+        }
+        if edit == "rename":
+            body = {"name": "Renamed"}
+        elif edit == "cohort_type":
+            body = {"cohort_type": None}
+        if deleted is not None:
+            body["deleted"] = deleted
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/", body, format="json")
+
+        status_code, code, reason = expected
+        assert (response.status_code, response.json().get("code")) == (status_code, code), response.json()
+        assert response.json().get("attr") == (
+            "filters" if code == "realtime_criteria_unsupported" and edit != "cohort_type" else None
+        )
+        blocked = [
+            call.args[2] for call in report_user_action.call_args_list if call.args[1] == "cohort realtime edit blocked"
+        ]
+        assert [(event["reason"], event["cohort_type"], event["cohort_id"]) for event in blocked] == (
+            [(reason, CohortType.REALTIME if edit in ("time_range", "negation") else None, cohort.id)]
+            if code == "realtime_criteria_unsupported"
+            else []
+        )
+        assert all("filters" not in event for event in blocked)
+        cohort.refresh_from_db()
+        assert cohort.realtime_enabled
+        if status_code == 200:
+            assert cohort.cohort_type == saved_type
+            return
+        assert (cohort.filters, cohort.cohort_type) == (stored_filters, CohortType.REALTIME)
+        assert sentence is not None and sentence in response.json()["detail"]
 
     @parameterized.expand(
         [
