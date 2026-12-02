@@ -30,13 +30,18 @@ type SlackStep = {
 
 export function switchSlackStep<T extends SlackStep>(step: T, mode: SlackRecipientMode): T {
     const inputs = step.config.inputs
-    const kept = SHARED_INPUT_KEYS.filter((key) => inputs?.[key]).map((key) => [key, inputs![key]])
+    const kept = Object.fromEntries(
+        SHARED_INPUT_KEYS.filter((key) => ![undefined, null, ''].includes(inputs?.[key]?.value)).map((key) => [
+            key,
+            inputs![key],
+        ])
+    )
     return {
         ...step,
         config: {
             ...step.config,
             template_id: TEMPLATE_ID_BY_MODE[mode],
-            inputs: { ...Object.fromEntries(kept), ...(mode === 'channel' ? { blocks: { value: [] } } : {}) },
+            inputs: { ...kept, ...(mode === 'channel' && kept.text ? { blocks: { value: [] } } : {}) },
         },
     }
 }

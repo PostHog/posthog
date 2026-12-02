@@ -46,6 +46,18 @@ describe('switchSlackStep', () => {
         })
     })
 
+    it('a team member step with no message switched to a channel keeps the template default message', () => {
+        const teamMemberStep = {
+            id: 'slack_1',
+            config: {
+                template_id: 'template-posthog-slack-dm-team-member',
+                inputs: { slack_workspace: { value: 7 }, recipient: { value: 'ada@example.com' }, text: { value: '' } },
+            },
+        }
+
+        expect(switchSlackStep(teamMemberStep, 'channel').config.inputs).toEqual({ slack_workspace: { value: 7 } })
+    })
+
     it('a plain-text channel step switched to a team member and back still sends its message as plain text', () => {
         const roundTrip = switchSlackStep(switchSlackStep(channelStep, 'team_member'), 'channel')
 

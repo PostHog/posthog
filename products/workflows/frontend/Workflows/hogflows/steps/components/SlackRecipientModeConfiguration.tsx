@@ -8,7 +8,7 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { workflowLogic } from '../../../workflowLogic'
-import { SlackRecipientMode, TEMPLATE_ID_BY_MODE } from '../slackRecipientMode'
+import { SlackRecipientMode, TEMPLATE_ID_BY_MODE, savesOutput } from '../slackRecipientMode'
 
 export function SlackRecipientModeConfiguration({
     actionId,
@@ -18,7 +18,7 @@ export function SlackRecipientModeConfiguration({
     mode: SlackRecipientMode
 }): JSX.Element | null {
     const { featureFlags } = useValues(featureFlagLogic)
-    const { hogFunctionTemplatesById, hogFunctionTemplateLoading, hogFunctionTemplateListLoading } =
+    const { hogFunctionTemplatesById, hogFunctionTemplateLoading, hogFunctionTemplateListLoading, workflow } =
         useValues(workflowLogic)
     const { loadHogFunctionTemplateOnce, switchSlackRecipientMode } = useActions(workflowLogic)
 
@@ -42,6 +42,9 @@ export function SlackRecipientModeConfiguration({
           ? 'Loading…'
           : `${otherMode === 'channel' ? 'Channel' : 'Team member'} messages aren't available right now. Close and reopen this step to try again.`
 
+    const switchable =
+        !disabledReason && !savesOutput(workflow.actions.find((action) => action.id === actionId)?.output_variable)
+
     return (
         <LemonField.Pure
             label="Send to"
@@ -61,7 +64,7 @@ export function SlackRecipientModeConfiguration({
                     {
                         value: 'team_member',
                         label: 'Team member',
-                        'data-attr': disabledReason ? undefined : 'workflow-slack-recipient-mode-team-member',
+                        'data-attr': switchable ? 'workflow-slack-recipient-mode-team-member' : undefined,
                     },
                 ]}
                 data-attr="workflow-slack-recipient-mode"

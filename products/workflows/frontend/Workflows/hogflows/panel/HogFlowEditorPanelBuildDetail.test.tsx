@@ -178,11 +178,11 @@ const channelStep = (
         outputVariable
     )
 
-const savedTeamMemberStep = (id: string): HogFlow['actions'][number] =>
+const savedTeamMemberStep = (id: string, text = 'Ticket needs you'): HogFlow['actions'][number] =>
     slackStep(id, 'template-posthog-slack-dm-team-member', {
         slack_workspace: { value: 7 },
         recipient: { value: 'ada@example.com' },
-        text: { value: 'Ticket needs you' },
+        text: { value: text },
     })
 
 const slackStepWorkflow = (slackSteps: HogFlow['actions']): HogFlow => {
@@ -430,12 +430,14 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         await waitFor(() => expect(document.body).toHaveTextContent(reason), { timeout: 3000 })
     }
 
-    async function waitForSwitchEnabled(): Promise<void> {
+    async function waitForSwitchEnabled(
+        trackingAttribute: string | null = 'workflow-slack-recipient-mode-team-member'
+    ): Promise<void> {
         await waitFor(() => expect(sendToOption('Team member')).not.toHaveAttribute('aria-disabled', 'true'), {
             timeout: 5000,
         })
         expect(sendToOption('Channel')).not.toHaveAttribute('aria-disabled', 'true')
-        expect(sendToOption('Team member')).toHaveAttribute('data-attr', 'workflow-slack-recipient-mode-team-member')
+        expect(sendToOption('Team member').getAttribute('data-attr')).toBe(trackingAttribute)
     }
 
     async function renderChannelStep(): Promise<void> {
@@ -490,6 +492,32 @@ describe('HogFlowEditorPanelBuildDetail', () => {
             },
         })
         expect(saved.config.inputs).not.toHaveProperty('recipient')
+    }, 20000)
+
+    it('switches a team member step with no message to a channel that sends the default message', async () => {
+        useMocks(slackStepMocks({ slackSteps: [savedTeamMemberStep(SLACK_NODE_ID, '')] }))
+        renderSlackStep()
+        await screen.findByText(/Email address or PostHog user ID of the person to message/, {}, { timeout: 5000 })
+        await waitForSwitchEnabled()
+        jest.useFakeTimers()
+
+        fireEvent.click(sendToOption('Channel'))
+
+        expect(screen.getByText(/Channel to post to/)).toBeInTheDocument()
+        await jest.advanceTimersByTimeAsync(3500)
+        await waitFor(() => expect(savedWorkflows).toHaveLength(1))
+        expect(savedSlackSteps()).toMatchObject([
+            {
+                config: {
+                    template_id: 'template-slack',
+                    inputs: {
+                        slack_workspace: { value: 7 },
+                        blocks: { value: DEFAULT_SLACK_BLOCKS },
+                        text: { value: "*{person.name}* triggered event: '{event.event}'" },
+                    },
+                },
+            },
+        ])
     }, 20000)
 
     it('keeps the Send to switch disabled while the team member template loads, then switches on one click and saves once', async () => {
@@ -562,7 +590,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
     it('refuses at once to switch a Slack step that saves its result to a variable, and saves nothing', async () => {
         useMocks(slackStepMocks({ slackSteps: [channelStep({ key: 'slack_ts', result_path: 'ts' })] }))
         await renderChannelStep()
-        await waitForSwitchEnabled()
+        await waitForSwitchEnabled(null)
         jest.useFakeTimers()
 
         fireEvent.click(sendToOption('Team member'))
