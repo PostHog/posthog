@@ -1,12 +1,7 @@
 import json
 import uuid
 
-from products.session_replay.backend.facade.contracts import (
-    DeletionRequest,
-    DeletionRun,
-    RecordingDeletionCertificate,
-    RecordingFilters,
-)
+from products.session_replay.backend.facade.contracts import DeletionRequest, DeletionRun, RecordingFilters
 from products.session_replay.backend.temporal.delete_recordings.staff import (
     RECENT_RUNS,
     RecordingDeletions,
@@ -52,12 +47,10 @@ def recent_recording_deletions(team_id: int) -> list[DeletionRun] | None:
     return RecordingDeletions.recent(team_id)
 
 
-def recording_deletion_certificate(team_id: int, workflow_id: str) -> RecordingDeletionCertificate:
-    """The JSON keeps the run's own shape, so certificates from older runs still read."""
-    certificate, error = RecordingDeletions.certificate(team_id, workflow_id)
-    return RecordingDeletionCertificate(
-        certificate_json=json.dumps(certificate, default=str) if certificate is not None else None, error=error
-    )
+def recording_deletion_certificate(team_id: int, workflow_id: str) -> str | None:
+    """The certificate as downloadable JSON, in the run's own shape so certificates from older runs still read."""
+    certificate, _error = RecordingDeletions.certificate(team_id, workflow_id)
+    return json.dumps(certificate, indent=2, default=str) if certificate is not None else None
 
 
 def start_recording_deletion_for_person(request: DeletionRequest, distinct_ids: list[str]) -> None:

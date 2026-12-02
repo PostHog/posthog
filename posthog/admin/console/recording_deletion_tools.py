@@ -230,6 +230,7 @@ def _deletion_request(request: HttpRequest, team: Team, form: forms.Form, kind: 
         reason=form.cleaned_data["reason"],
         dry_run=dry_run,
         requested_by_id=cast(User, request.user).pk,
+        requested_by_email=cast(User, request.user).email,
     )
 
 
@@ -550,20 +551,19 @@ class RecordingDeletionsTool(ConsoleTool):
         workflow_id = request.GET.get("certificate", "")
         if key not in (CERTIFICATE_JSON, CERTIFICATE_HTML) or team is None or not workflow_id:
             return None
-        certificate_json = recording_deletion_certificate(team.pk, workflow_id).certificate_json
+        certificate_json = recording_deletion_certificate(team.pk, workflow_id)
         if certificate_json is None:
             return None
-        certificate = json.loads(certificate_json)
         if key == CERTIFICATE_HTML:
             return Download(
                 filename=f"deletion-certificate-{workflow_id}.html",
                 content_type="text/html",
-                content=_certificate_html(team, workflow_id, certificate),
+                content=_certificate_html(team, workflow_id, json.loads(certificate_json)),
             )
         return Download(
             filename=f"deletion-certificate-{workflow_id}.json",
             content_type="application/json",
-            content=json.dumps(certificate, indent=2),
+            content=certificate_json,
         )
 
 

@@ -246,7 +246,7 @@ class RecordingDeletions:
         return DeletionConfig(
             reason=request.reason,
             dry_run=request.dry_run,
-            deleted_by=User.objects.only("email").get(pk=request.requested_by_id).email,
+            deleted_by=request.requested_by_email,
         )
 
     @staticmethod
@@ -284,7 +284,7 @@ class RecordingDeletions:
             workflow_id=request.workflow_id,
             dry_run=request.dry_run,
             reason=request.reason,
-            triggered_by=requested_by.email,
+            triggered_by=request.requested_by_email,
             **log_fields,
         )
         log_activity(
