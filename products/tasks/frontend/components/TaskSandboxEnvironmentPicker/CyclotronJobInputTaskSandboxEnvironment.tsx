@@ -45,7 +45,10 @@ export default function CyclotronJobInputTaskSandboxEnvironment({
     const { environments, environmentsLoading, environmentsFailed } = useValues(cloudEnvironmentsLogic)
     const { startNewEnvironment, updateDraft } = useActions(cloudEnvironmentsLogic)
 
-    const shared = (environments ?? []).filter((environment) => !environment.private && !environment.internal)
+    // Mirrors validate_sandbox_environment: the step picks network access, never secrets.
+    const shared = (environments ?? []).filter(
+        (environment) => !environment.private && !environment.internal && !environment.has_environment_variables
+    )
     const selected = shared.find((environment) => environment.id === value)
     const missing = typeof value === 'string' && value !== '' && environments !== null && !selected
 
@@ -54,9 +57,13 @@ export default function CyclotronJobInputTaskSandboxEnvironment({
             <LemonSelect<string | null>
                 fullWidth
                 loading={environmentsLoading}
-                value={selected?.id ?? null}
+                // The saved id stays the control value even when it no longer resolves, so picking
+                // Trusted sources still registers as a change and clears it.
+                value={typeof value === 'string' && value !== '' ? value : null}
+                renderButtonContent={(leaf) =>
+                    leaf?.label ?? (environments === null ? 'Loading...' : 'Environment no longer available')
+                }
                 onChange={(newValue) => onChange(newValue)}
-                placeholder={missing ? 'Environment no longer available' : undefined}
                 options={[
                     {
                         options: [
@@ -86,8 +93,7 @@ export default function CyclotronJobInputTaskSandboxEnvironment({
                                 />
                             ),
                         })),
-                        footer:
-                            shared.length === 0 ? 'No cloud environments are shared with this project yet.' : undefined,
+                        footer: 'Lists environments shared with the project that hold no environment variables.',
                     },
                 ]}
             />

@@ -126,7 +126,7 @@ class WorkflowTaskCreateSerializer(serializers.Serializer):
         allow_null=True,
         help_text=(
             "Cloud environment whose network access the agent's sandbox gets. It must be shared with the "
-            "whole project. Omit to allow only PostHog and trusted package sources."
+            "whole project and hold no environment variables. Omit to allow only PostHog and trusted package sources."
         ),
     )
     skills = serializers.ListField(

@@ -361,6 +361,7 @@ class TestWorkflowTasksAPI(APIBaseTest):
             ("private", {"private": True}, False),
             ("internal", {"internal": True}, False),
             ("other_team", {"other_team": True}, False),
+            ("with_secrets", {"environment_variables": {"API_TOKEN": "secret"}}, False),
         ]
     )
     def test_runs_in_the_picked_cloud_environment_only_when_shared_with_the_project(
@@ -375,6 +376,7 @@ class TestWorkflowTasksAPI(APIBaseTest):
             allowed_domains=["api.example.com"],
             private=kind.get("private", False),
             internal=kind.get("internal", False),
+            environment_variables=kind.get("environment_variables", {}),
         )
 
         response = self._post({"sandbox_environment": str(environment.id)})

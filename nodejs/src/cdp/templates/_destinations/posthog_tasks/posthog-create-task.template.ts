@@ -139,7 +139,7 @@ return task
             required: false,
             templating: false,
             description:
-                'Websites the agent can reach. By default it reaches only PostHog and trusted sources such as GitHub, npm and PyPI. Pick a cloud environment shared with the project to allow more.',
+                'Websites the agent can reach. By default it reaches only PostHog and trusted sources such as GitHub, npm and PyPI. Pick a cloud environment shared with the project, with no environment variables, to allow more.',
         },
         {
             key: 'skills',
