@@ -807,7 +807,15 @@ class TestObservationThumbnailAccessControl(_AccessControlTestCase):
     def test_a_reader_of_the_recording_gets_the_frame(self) -> None:
         self.client.force_login(self.other_user)
 
-        self.assertEqual(self.client.get(self.url).status_code, 302)
+        # A presigned URL on localhost makes the export read the object, which this test never writes.
+        with patch(
+            "products.exports.backend.models.exported_asset.object_storage.get_presigned_url",
+            return_value="https://storage.example.com/presigned",
+        ):
+            response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "https://storage.example.com/presigned")
 
     def test_a_reader_denied_the_recording_does_not(self) -> None:
         # Object-level access keys on the row id, which is what `check_access_level_for_object` reads.

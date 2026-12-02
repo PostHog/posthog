@@ -25,7 +25,9 @@ function addable(
     kinds: FilterDefinition[]
 ): { items: (AddFilterOption & { type: string })[]; pickers: FilterDefinition[] } {
     return {
+        // A breakdown has its own button in the row.
         items: kinds
+            .filter((kind) => !kind.splits)
             .flatMap(({ type, addFilterOptions }) => addFilterOptions.map((item) => ({ type, ...item })))
             .filter(({ create }) => !hasFilterOn(filters, create(), kinds)),
         pickers: kinds.filter((type) => type.Picker && type.pickerLabel),
