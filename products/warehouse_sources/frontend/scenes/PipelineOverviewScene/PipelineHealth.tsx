@@ -93,8 +93,7 @@ export function PipelineHealth(): JSX.Element {
                 },
                 {
                     // The endpoint sends the last *successful* sync here, not the moment the
-                    // failure started, so "Never" is the honest reading of a null. A sync PostHog
-                    // halted is the exception: it sends the halt time, so label it as such.
+                    // failure started, so "Never" is the honest reading of a null.
                     title: 'Last synced',
                     key: 'failed_at',
                     width: 140,

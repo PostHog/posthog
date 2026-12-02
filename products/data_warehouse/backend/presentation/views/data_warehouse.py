@@ -45,6 +45,7 @@ from products.data_warehouse.backend.facade.api import (
     get_source_schema_statuses,
 )
 from products.data_warehouse.backend.facade.models import TeamDataWarehouseConfig
+from products.data_warehouse.backend.logic.external_data_source.notifications import SCHEMA_STOPPED_BY_USER
 from products.data_warehouse.backend.presentation.managed_warehouse_data_status import (
     ManagedWarehouseDataStatusResponseSerializer,
     ManagedWarehouseLandingHistoryQuerySerializer,
@@ -238,6 +239,14 @@ BILLING_LIMITED_SCHEMA_STATUSES = [
 ]
 
 FAILING_SCHEMA_STATUSES = [ExternalDataSchemaStatus.FAILED, *BILLING_LIMITED_SCHEMA_STATUSES]
+
+
+def _sync_health_status(schema: ExternalDataSchema) -> tuple[str, datetime | None]:
+    if schema.status in BILLING_LIMITED_SCHEMA_STATUSES:
+        return "billing_limit", schema.last_synced_at
+    if not schema.should_sync:
+        return "disabled", schema.auto_disabled_at
+    return "failed", schema.last_synced_at
 
 
 # Hoglake credentials: OAuth clients for the managed hoglake catalog (hogtower, /oauth/token).
@@ -1072,22 +1081,14 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             # Get failed syncs from ExternalDataSchema
             readable_sources = self._readable_sources()
             problem_syncs = list(
-                self._team_schemas()
-                .filter(Q(should_sync=True) | Q(auto_disabled_at__isnull=False))
-                .filter(status__in=FAILING_SCHEMA_STATUSES)
+                self._team_schemas().exclude(SCHEMA_STOPPED_BY_USER).filter(status__in=FAILING_SCHEMA_STATUSES)
             )
             visible_schema_ids = self._readable_schema_ids(problem_syncs)
 
             for schema in problem_syncs:
                 if schema.id not in visible_schema_ids:
                     continue
-                sync_status = "failed"
-                failed_at = schema.last_synced_at
-                if schema.status in BILLING_LIMITED_SCHEMA_STATUSES:
-                    sync_status = "billing_limit"
-                elif not schema.should_sync:
-                    sync_status = "disabled"
-                    failed_at = schema.auto_disabled_at
+                sync_status, failed_at = _sync_health_status(schema)
 
                 results.append(
                     {
