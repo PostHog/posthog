@@ -239,7 +239,12 @@ export class GuidanceEngine {
         assignable: boolean
     ): Promise<RuleResult> {
         const suppressing = rule.suppressIfCalled.some((pattern) => matchesToolPattern(pattern, call.toolName))
-        if (!suppressing && (!assignable || !triggerMatches(rule, call))) {
+        if (!suppressing && !triggerMatches(rule, call)) {
+            return RuleResult.None
+        }
+        if (!suppressing && !assignable) {
+            await this.runRuleScript(rule, scopes.primary, scopes.ttl, 'touch', false)
+            await this.mirrorRule(rule, scopes, 'touch', false)
             return RuleResult.None
         }
         const { condition } = rule

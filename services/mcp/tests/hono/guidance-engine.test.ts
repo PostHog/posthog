@@ -507,6 +507,22 @@ describe('GuidanceEngine', () => {
             })
         })
 
+        it('keeps the cap alive for a caller without a handle across a call whose flag was not evaluated', async () => {
+            const redis = makeGuidanceRedis()
+            const engine = new GuidanceEngine(redis, [experimentRule])
+            const noHandle = { requestContext: { ...makeState().requestContext, mcpSessionId: undefined } }
+
+            await expect(
+                engine.evaluate(experimentState('after_cohorts_create', noHandle), otherQuery)
+            ).resolves.toMatchObject({ outcome: 'shown' })
+            redis.advance(20 * 60)
+            await engine.evaluate(experimentState(undefined, noHandle), otherQuery)
+            redis.advance(20 * 60)
+            await expect(
+                engine.evaluate(experimentState('after_cohorts_create', noHandle), otherQuery)
+            ).resolves.toBeUndefined()
+        })
+
         it('writes the payload copy and a fresh attempt id into the treated notice and its analytics', async () => {
             const state = experimentState('after_cohorts_create', {
                 guidanceFlagPayloads: { [areaFlag('mcp')]: { label: 'Send these people an email' } },
