@@ -1214,7 +1214,7 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
                 if tile.insight is not None
             ]
             if is_export_render:
-                hidden_insight_ids = object_ids_creator_cannot_view(export_creator, resource.team, dashboard_insights)
+                hidden_insight_ids = object_ids_creator_cannot_view(export_creator, dashboard_insights)
                 for tile_data in dashboard_data.get("tiles") or []:
                     tile_insight = tile_data.get("insight")
                     if tile_insight and tile_insight.get("id") in hidden_insight_ids:
