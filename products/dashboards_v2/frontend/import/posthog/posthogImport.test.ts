@@ -1,0 +1,137 @@
+import { validateDashboard } from '../../dashboard/document/validateDashboard'
+import { TIME_FILTER_SPEC } from '../../filters/time/timeFilterSpec'
+import { variableFilterSpec } from '../../filters/variable/variableFilterSpec'
+import { DEFAULT_PANELS } from '../../panels/defaultPanels'
+import { importPostHog } from './posthogImport'
+
+const trends = (display?: string): Record<string, unknown> => ({
+    kind: 'InsightVizNode',
+    source: { kind: 'TrendsQuery', series: [], ...(display ? { trendsFilter: { display } } : {}) },
+})
+
+const insightTile = (name: string, query: unknown, sm?: object, extra: object = {}): object => ({
+    insight: { name, query },
+    layouts: sm ? { sm } : {},
+    ...extra,
+})
+
+const dashboard = {
+    name: 'Growth',
+    description: 'Weekly numbers',
+    tags: ['team-growth'],
+    filters: { date_from: '-1m', properties: [{ key: 'plan', value: 'pro' }] },
+    variables: { 'var-1': { variableId: 'var-1', code_name: 'region', value: 'eu' } },
+    tiles: [
+        insightTile('Signups', trends('BoldNumber'), { x: 0, y: 0, w: 6, h: 5 }),
+        insightTile(
+            'Funnel',
+            { kind: 'InsightVizNode', source: { kind: 'FunnelsQuery', series: [] } },
+            {
+                x: 6,
+                y: 0,
+                w: 6,
+                h: 5,
+            }
+        ),
+        { text: { body: '## Notes\nRead me' }, layouts: { sm: { x: 0, y: 5, w: 12, h: 2 } } },
+        insightTile('Countries', trends('WorldMap')),
+        insightTile('Broken', null),
+        { button_tile: { url: 'javascript:alert(1)', text: 'Click' }, layouts: {} },
+        { widget: { widget_type: 'experiment' }, layouts: {} },
+        insightTile('Retention', { kind: 'InsightVizNode', source: { kind: 'RetentionQuery' } }),
+    ],
+}
+
+describe('importPostHog', () => {
+    const { dashboard: board, report } = importPostHog(dashboard)
+    const tiles = board.tabs.flatMap((tab) => ('tiles' in tab ? tab.tiles : []))
+    const byTitle = Object.fromEntries(tiles.map((tile) => [(tile.panel as any).title, tile]))
+
+    it('makes a valid board that keeps the title, description, tags, date range and variables', () => {
+        expect(validateDashboard(board, DEFAULT_PANELS, [TIME_FILTER_SPEC, variableFilterSpec()])).toEqual([])
+        expect(board).toMatchObject({ title: 'Growth', description: 'Weekly numbers', tags: ['team-growth'] })
+        expect(board.filters).toEqual([
+            expect.objectContaining({ type: 'time', config: { default: { from: 'now-1M', to: 'now' } } }),
+            expect.objectContaining({ type: 'variable', config: expect.objectContaining({ name: 'region' }) }),
+        ])
+        expect(report.notes.join(' ')).toContain('property filters')
+    })
+
+    it('scales v1 layouts and stacks tiles without one below', () => {
+        expect(byTitle.Funnel.place).toEqual({ x: 12, y: 0, w: 12, h: 22 })
+        expect(byTitle.Notes.place.y).toBe(22)
+        expect(byTitle.Countries.place.y).toBeGreaterThanOrEqual(byTitle.Notes.place.y + byTitle.Notes.place.h)
+    })
+
+    it('picks the chart from the query and a title from a text heading', () => {
+        expect(byTitle.Signups.panel.config.viz).toEqual({ type: 'metric' })
+        expect(byTitle.Funnel.panel.config.viz).toEqual({ type: 'funnel' })
+        expect(byTitle.Notes.panel).toMatchObject({ type: 'markdown', config: { text: 'Read me' } })
+    })
+
+    it('reports what it could not convert instead of dropping it', () => {
+        expect(Object.fromEntries(report.tiles.map((tile) => [tile.title, tile.status]))).toEqual({
+            Signups: 'mapped',
+            Funnel: 'mapped',
+            Notes: 'mapped',
+            Countries: 'unsupported',
+            Broken: 'unsupported',
+            Click: 'unsupported',
+            experiment: 'unsupported',
+            Retention: 'partial',
+        })
+        expect(JSON.stringify(byTitle.Click.panel)).not.toContain('](')
+    })
+
+    const grouped = (display: string): any =>
+        importPostHog({
+            name: 'Grouped',
+            customization: { group_display: display, groups: { main: { title: 'Main' } } },
+            tiles: [
+                insightTile('Grouped tile', trends(), { x: 0, y: 4, w: 6, h: 5 }, { group_key: 'main' }),
+                insightTile('Loose tile', trends(), { x: 0, y: 0, w: 6, h: 4 }),
+            ],
+        }).dashboard
+
+    it('turns tile groups into tabs, each starting at the top', () => {
+        const board = grouped('tabs')
+        expect(board.tabs.map((tab: any) => tab.title)).toEqual(['Main', 'Other tiles'])
+        expect(board.tabs[0].tiles[0].place.y).toBe(0)
+    })
+
+    it('turns tile groups into sections where the group starts', () => {
+        const board = grouped('sections')
+        const section = board.tabs[0].tiles.find((tile: any) => tile.panel.type === 'section')
+        expect(board.tabs.map((tab: any) => tab.title)).toEqual(['Overview'])
+        expect(section).toMatchObject({ place: { y: 17 }, panel: { title: 'Main', tiles: [{ place: { y: 0 } }] } })
+    })
+
+    it.each([
+        ['https://example.com/a b', true],
+        ['/project/1/insights', true],
+        ['//example.com', false],
+        ['/\\example.com', false],
+        ['data:text/html,x', false],
+        ['java\tscript:alert(1)', false],
+    ])('keeps button %s as a link: %s', (url, isLink) => {
+        const { dashboard: board } = importPostHog({
+            tiles: [{ button_tile: { url, text: 'Go <x> [y]' }, layouts: {} }],
+        })
+        const text = JSON.stringify(board.tabs)
+        expect(text.includes('](<')).toBe(isLink)
+    })
+
+    it('leaves out deleted tiles', () => {
+        const { report } = importPostHog({
+            tiles: [insightTile('Kept', trends()), insightTile('Gone', trends(), undefined, { deleted: true })],
+        })
+        expect(report.tiles.map((tile) => tile.title)).toEqual(['Kept'])
+    })
+
+    it('keeps a heading-only text card as its text', () => {
+        const { dashboard: board } = importPostHog({ tiles: [{ text: { body: '## Section' }, layouts: {} }] })
+        const panel = (board.tabs[0] as any).tiles[0].panel
+        expect(panel.title).toBeUndefined()
+        expect(panel.config.text).toBe('## Section')
+    })
+})

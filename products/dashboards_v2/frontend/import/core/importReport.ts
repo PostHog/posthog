@@ -11,7 +11,7 @@ import type { ContentPanel, SavedPanel } from '../../panels/core/panelSchema'
 import { markdownSpec } from '../../panels/markdown/markdownSpec'
 import type { PanelQuery } from '../../query/querySchema'
 
-export type ImportSource = 'grafana' | 'grafana-v2' | 'newrelic'
+export type ImportSource = 'grafana' | 'grafana-v2' | 'newrelic' | 'posthog'
 
 /**
  * - `mapped`: the tile shows what it showed before.
@@ -242,5 +242,5 @@ export function int(value: unknown, fallback: number, { positive = false }: { po
 }
 
 /** The report line for a chart type boards can't draw yet, shown as the nearest one they can. */
-export const shownAs = (chart: string, as: 'bars' | 'lines' | 'a number'): string =>
+export const shownAs = (chart: string, as: 'bars' | 'lines' | 'a number' | 'a table'): string =>
     `There is no ${chart} yet, so it shows as ${as}.`

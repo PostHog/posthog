@@ -41,9 +41,11 @@ function saveProblem(result: ImportResult): string | null {
  */
 export function importDashboard(text: string): ImportResult | { error: string } {
     const result = convert(text)
-    if ('error' in result) {
-        return result
-    }
+    return 'error' in result ? result : checkedImport(result)
+}
+
+/** The converted board, or why it can't be opened or saved. */
+export function checkedImport(result: ImportResult): ImportResult | { error: string } {
     // A tile the query batch endpoint rejects fails every other tile's query in the same batch, so it can't open.
     const [problem] = validateDashboard(result.dashboard, DEFAULT_PANELS, [TIME_FILTER_SPEC, variableFilterSpec()])
     if (problem) {
