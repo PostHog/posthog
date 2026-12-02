@@ -25,7 +25,7 @@ from products.experiments.backend.metric_calculation.config import (
     calculation_metric_name,
 )
 from products.experiments.backend.metric_calculation.results import MetricResultStore
-from products.experiments.backend.metric_validation import event_first_seen, event_last_seen, metric_nodes
+from products.experiments.backend.metric_validation import event_seen, metric_nodes
 from products.experiments.backend.models.experiment import Experiment, ExperimentMetricResult
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
 from products.experiments.backend.recalculation.payloads import RUN_ENTRY_HIDDEN_MESSAGE, entries_of_current_configs
@@ -133,14 +133,16 @@ def _zero_metrics(
     if not zero:
         return ()
     events = {event for result in zero for event in result.events}
-    project_id = experiment.team.project_id
-    last_seen = event_last_seen(project_id, ingestion_proof_events(events)) if events else {}
+    seen = event_seen(experiment.team.project_id, ingestion_proof_events(events)) if events else {}
+    last_seen = {event: times.last_seen for event, times in seen.items()}
     # While ingestion skips the project, `last_seen_at` stays old for an event that still arrives.
     if not ingestion_records_project(last_seen):
         last_seen = {}
-    after_data: set[str] = set()
-    if events and data_until is not None:
-        after_data = {event for event, seen in event_first_seen(project_id, events).items() if seen > data_until}
+    after_data = {
+        event
+        for event, times in seen.items()
+        if event in events and times.first_seen is not None and data_until is not None and times.first_seen > data_until
+    }
     return tuple(_zero_metric(experiment, result, last_seen, after_data) for result in zero)
 
 

@@ -341,6 +341,10 @@ class TestMetricAllZero(TestCase):
         self.assertNotIn("metric_2", other.evidence)
         # After the end, no calculation counts an event that first arrived after it.
         self.assertIsInstance(_outcome(arrived_since, **ENDED), ExperimentHealthFinding)
+        # The next calculation doesn't report a secondary metric without a cause either.
+        secondary = _metric(metric_id="secondary", role="secondary", events_after_data=("purchase",))
+        self.assertIsNone(_outcome(secondary))
+        self.assertEqual(_outcome(_metric(exposures=10), secondary), not_applicable(WAITS_FOR_DATA))
 
     @parameterized.expand([("before_the_gate", 119, False), ("at_the_gate", 120, True)])
     def test_a_retention_metric_counts_its_hours_from_the_window_start(
