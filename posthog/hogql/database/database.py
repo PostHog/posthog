@@ -9,7 +9,7 @@ import contextlib
 import dataclasses
 import pickletools
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar, Token
 from datetime import UTC, datetime
 from functools import cache, lru_cache, partial
@@ -982,14 +982,7 @@ def materialized_view_read_scopes(
     copyable_system_reads = system_table_reads(
         {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in DATA_MODELING_ALLOWED_SYSTEM_TABLES}
     )
-    product_gated = frozenset(gated_tables.values()) | frozenset(PRODUCT_RESOURCE_TABLES)
-    gated = product_gated | copyable_system_reads
-
-    def fail_closed(texts: Iterable[object]) -> frozenset[str]:
-        # A copy holds system rows only when its definition names a system table, and holding every userless
-        # run to the system tables would deny it every such view, since none of them is readable without a user.
-        return gated if any(isinstance(text, str) and "system." in text.lower() for text in texts) else product_gated
-
+    gated = frozenset(gated_tables.values()) | frozenset(PRODUCT_RESOURCE_TABLES) | copyable_system_reads
     # A backing table read under its own name carries the view's id but not its definition.
     definition = table.saved_query_sql or _saved_query_definition(table.saved_query_id, team.pk)
     if definition is None:
@@ -997,8 +990,7 @@ def materialized_view_read_scopes(
     catalog = (lookups or warehouse_lookups(team.pk)).for_next_fingerprint()
     scopes = queried_access_controlled_resources(HogQLQuery(query=definition), team, _catalog=catalog)
     if scopes is None:
-        view_texts = (query.get("query") for query in catalog.view_queries.values() if isinstance(query, dict))
-        return fail_closed([definition, *view_texts])
+        return gated
     definitions = [definition]
     for name in catalog.walked_views:
         view_query = catalog.view_queries.get(name)
@@ -1009,7 +1001,7 @@ def materialized_view_read_scopes(
     if _reads_tables_the_walk_cannot_name(
         definitions, catalog.read_names, frozenset(gated_tables) | product_tables, team.pk
     ):
-        return fail_closed(definitions)
+        return gated
     if _definition_changed_since_materialized(table.saved_query_id, catalog.read_names, team.pk):
         return gated
     # The root `logs` tables carry no access scope of their own, so the walk can't map them to a resource.
@@ -1202,40 +1194,10 @@ def denied_read_scopes(
     query because the guard narrows its rows to the grant, but a stored result holds every row its submitter could
     read, so here the table needs resource-level access. Entitlement-gated tables are denied once it lapses.
     """
-    warmed, denied = _compute_system_table_access_decision(team, user, user_access_control)
+    warmed, denied = _compute_system_table_access_decision(team, user, user_access_control, for_stored_rows=True)
     scopes = _denied_product_scopes(team, warmed, denied)
-    system_names = (denied & set(_scoped_system_tables())) | _system_tables_without_resource_access(warmed)
-    scopes |= {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in system_names}
+    scopes |= {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in denied & set(_scoped_system_tables())}
     return scopes
-
-
-def _system_tables_without_resource_access(user_access_control: Optional[UserAccessControl]) -> set[str]:
-    """Scoped system tables whose stored rows may hold more than this principal reads live.
-
-    A live read narrows rows to the principal's object grants and drops its blocked objects; stored rows were
-    narrowed for whoever ran the query, so a table needs resource-level access and no blocked objects.
-    """
-    # A principal without a UserAccessControl was decided by its scopes, which grant whole resources.
-    if user_access_control is None:
-        return set()
-    # Lazy imports keep the Django ORM off this module's import path.
-    from posthog.models.organization import OrganizationMembership  # noqa: PLC0415
-
-    from products.access_control.backend.facade.user_access_control import NO_ACCESS_LEVEL  # noqa: PLC0415
-
-    membership = user_access_control._organization_membership
-    if membership and membership.effective_level >= OrganizationMembership.Level.ADMIN:
-        return set()
-    team = user_access_control.team
-    without_access: set[str] = set()
-    for name, table in _scoped_system_tables().items():
-        access = user_access_control.access_level_for_resource(cast(APIScopeObject, table.access_scope))
-        if not access or access.access_level == NO_ACCESS_LEVEL:
-            without_access.add(name)
-        elif isinstance(table, PostgresTable) and table.access_control_id is not None:
-            if table.blocked_object_ids(user_access_control, team.id if team is not None else None):
-                without_access.add(name)
-    return without_access
 
 
 def denied_table_name(scopes: Collection[str]) -> str:
@@ -1303,12 +1265,17 @@ def _compute_system_table_access_decision(
     user_access_control: Optional[UserAccessControl] = None,
     allowed_system_tables: Collection[str] | None = None,
     unentitled: Collection[str] | None = None,
+    *,
+    for_stored_rows: bool = False,
 ) -> tuple[Optional[UserAccessControl], set[str]]:
     """Decide which scoped system tables to hide, doing the access-control I/O here so the build phase
     can apply the result without querying. Returns the warmed UserAccessControl (preloaded, so later
     reads are query-free) and the system-node table names to remove.
 
-    Pass user_access_control when it's already preloaded to reuse the instance and avoid an extra query."""
+    Pass user_access_control when it's already preloaded to reuse the instance and avoid an extra query.
+
+    `for_stored_rows` decides for rows stored from someone else's read, which no guard narrowed to this user's
+    object grants or blocked objects: a table needs resource-level access and no blocked objects under it."""
     # Lazy imports keep the Django ORM off this module's import path.
     from posthog.models.organization import OrganizationMembership  # noqa: PLC0415
     from posthog.shared_link_user import SharedLinkUser  # noqa: PLC0415
@@ -1375,13 +1342,22 @@ def _compute_system_table_access_decision(
     ]
 
     denied: set[str] = unentitled | credential_denied
+    team_id = team.id
     for name, access_scope, narrowable_to_grants in gated_tables:
         access = user_access_control.access_level_for_resource(access_scope)
         if access and access.access_level != NO_ACCESS_LEVEL:
+            scoped_table = scoped_tables.get(name)
+            if (
+                for_stored_rows
+                and narrowable_to_grants
+                and isinstance(scoped_table, PostgresTable)
+                and scoped_table.blocked_object_ids(user_access_control, team_id)
+            ):
+                denied.add(name)
             continue  # User has access, keep it
         # Keep the table only when the guard can actually narrow its rows to the grant, so a table
         # whose ids don't key those grants (resource_level_access_only) still fails closed.
-        if access_scope in allowlisted_scopes and narrowable_to_grants:
+        if access_scope in allowlisted_scopes and narrowable_to_grants and not for_stored_rows:
             continue
         denied.add(name)
 
@@ -1499,6 +1475,7 @@ class Database(BaseModel):
         self._denied_warehouse_table_ids = set()
         self._denied_saved_query_ids = set()
         self._userless = False
+        self._stored_rows_denied_tables: Optional[set[str]] = None
         self._models_aliases = {}
         self._models_alias_nodes = {}
         self._connection_id = None
@@ -1566,10 +1543,15 @@ class Database(BaseModel):
         # A userless run reads a copy as it reads product tables, and what it stores is gated on these reads later.
         if self._userless:
             return set()
-        scoped = _scoped_system_tables()
         names = {name.removeprefix(SYSTEM_TABLE_READ_PREFIX) for name in self._denied_tables}
-        names = (names & set(scoped)) | _system_tables_without_resource_access(self.user_access_control)
-        return {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in names}
+        access_control = self.user_access_control
+        if access_control is not None and access_control.team is not None:
+            if self._stored_rows_denied_tables is None:
+                self._stored_rows_denied_tables = _compute_system_table_access_decision(
+                    access_control.team, access_control.user, access_control, for_stored_rows=True
+                )[1]
+            names |= self._stored_rows_denied_tables
+        return {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in names & set(_scoped_system_tables())}
 
     def is_table_access_denied(self, table_name: str | list[str]) -> bool:
         """True if access control denied this table when the HogQL database was built.

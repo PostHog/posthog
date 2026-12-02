@@ -1716,7 +1716,7 @@ class TestSQLV2RunResult(APIBaseTest):
             query={"query": "select key from system.feature_flags"},
             columns={"key": "String"},
         )
-        envelope = {"first_page": [["flag"]], "read_scopes": []}
+        envelope: dict[str, Any] = {"first_page": [["flag"]], "read_scopes": []}
         if system_reads_recorded:
             envelope["system_reads_recorded"] = True
         run = self._create_run(NotebookNodeRun.Status.DONE, envelope=envelope)

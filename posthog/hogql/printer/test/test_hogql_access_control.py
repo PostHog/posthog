@@ -749,6 +749,14 @@ class TestDeniedTableError(BaseTest):
                 edited_after_build=True,
                 denied=True,
             ),
+            # The walk can't follow a query tag, and the quoted namespace never reads as `system.`.
+            param(
+                "system_table_inside_a_query_tag",
+                "none",
+                "SELECT name FROM <HogQLQuery query='SELECT id AS name FROM `system`.support_tickets' />",
+                resource="ticket",
+                denied=True,
+            ),
             # The lazy field joins the tickets, though the definition names only the accounts.
             param(
                 "system_table_through_a_lazy_field",
