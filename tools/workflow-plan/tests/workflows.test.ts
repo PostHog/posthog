@@ -2314,19 +2314,19 @@ describe('run-ci label removal', () => {
                     answer: 'newer head',
                     ...applied,
                     liveHead: OTHER_HEAD_SHA,
-                    output: `A newer push is the head of this pull request, so its run removes ${label}.`,
+                    output: `A newer push is the head of this pull request, so ${label} stays for the runs of that push.`,
                     requests: ['GET pulls'],
                 },
                 {
                     answer: 'label added again after the event',
                     labeledAt: ['2026-12-01T11:00:00Z', '2026-11-30T08:00:00Z'],
-                    output: `${label} was added again after the event of this run, so it stays for the next push.`,
+                    output: `${label} was added no earlier than the event of this run, so it stays for the next push.`,
                     requests: ['GET pulls', 'GET events'],
                 },
                 {
                     answer: 'label added again in the second of the event',
                     labeledAt: ['2026-11-30T08:00:00Z', EVENT_UPDATED_AT],
-                    output: `${label} was added again after the event of this run, so it stays for the next push.`,
+                    output: `${label} was added no earlier than the event of this run, so it stays for the next push.`,
                     requests: ['GET pulls', 'GET events'],
                 },
                 {

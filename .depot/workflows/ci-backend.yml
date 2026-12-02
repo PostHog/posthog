@@ -767,7 +767,7 @@ jobs:
                       exit 0
                   fi
                   if [[ "$live_head" != "$EVENT_HEAD_SHA" ]]; then
-                      echo "A newer push is the head of this pull request, so its run removes run-ci-backend."
+                      echo "A newer push is the head of this pull request, so run-ci-backend stays for the runs of that push."
                       exit 0
                   fi
                   if ! labeled=$(gh api "repos/$REPO/issues/$PR_NUMBER/events" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "run-ci-backend") | .created_at' 2>&1); then
@@ -776,7 +776,7 @@ jobs:
                       exit 0
                   fi
                   if [[ ! "$(sort <<<"$labeled" | tail -n 1)" < "$EVENT_UPDATED_AT" ]]; then
-                      echo "run-ci-backend was added again after the event of this run, so it stays for the next push."
+                      echo "run-ci-backend was added no earlier than the event of this run, so it stays for the next push."
                       exit 0
                   fi
                   if err=$(gh api "repos/$REPO/issues/$PR_NUMBER/labels/run-ci-backend" --method DELETE --silent 2>&1); then
