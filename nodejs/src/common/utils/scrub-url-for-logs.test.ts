@@ -470,6 +470,11 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com/search?q=bearer+2026 done',
         ],
         [
+            'bearer_search_of_joined_words_kept',
+            'GET https://example.com/search?q=bearer+corporate-bond+fixed_rate done',
+            'GET https://example.com/search?q=bearer+corporate-bond+fixed_rate done',
+        ],
+        [
             'unicode_parameter_name_ending_in_a_credential_word_kept',
             'GET https://example.com/reports?エラーcode=404&x=1 done',
             'GET https://example.com/reports?エラーcode=404&x=1 done',

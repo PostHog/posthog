@@ -89,7 +89,7 @@ const hasMixedCase = (token: string): boolean => {
 const looksLikeToken = (token: string): boolean => token.length >= 16 && (hasDigit(token) || hasMixedCase(token))
 const looksLikeTokenPart = (part: string): boolean => {
     const decoded = decodeEscapes(part)
-    return part.length >= 16 || /[._~+/=-]/.test(decoded) || (/[0-9]/.test(decoded) && /[A-Za-z]/.test(decoded))
+    return part.length >= 16 || /[.~+/=]/.test(decoded) || (/[0-9]/.test(decoded) && /[A-Za-z]/.test(decoded))
 }
 const looksLikeTokenInUrl = (token: string): boolean => token.split('+').some(looksLikeTokenPart)
 
