@@ -184,8 +184,8 @@ def write_env(
         backed_up = path.exists() and not backup.exists()
         if backed_up:
             env_file.copy_private(path, backup)
-        if removed[name] and backup.exists():
-            env_file.write(backup, _without(env_file.read(backup), removed[name]))
+        for old_backup in sorted(root.glob(f"{name}.bak-tasks-setup-*")) if removed[name] else []:
+            env_file.write(old_backup, _without(env_file.read(old_backup), removed[name]))
         env_file.write(path, updated)
         writes.append(Write(name, backup.name if backed_up else None))
         on_write(writes[-1])
