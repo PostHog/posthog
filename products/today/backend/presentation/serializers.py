@@ -700,7 +700,7 @@ class PlaceItemSerializer(DataclassSerializer):
         choices=PlaceItemKind.choices,
         help_text="link: a row that opens a page. section: a heading that groups the links after it, up to the next section.",
     )
-    label = serializers.CharField(max_length=200, help_text="Name of the page or the section.")
+    label = serializers.CharField(max_length=200, help_text="Name of the page or the section.")  # type: ignore[assignment]
     href = serializers.CharField(required=False, allow_null=True, max_length=2000, help_text=PLACE_HREF_HELP)
     type = serializers.CharField(
         required=False,
@@ -732,7 +732,7 @@ class PlaceItemSerializer(DataclassSerializer):
 
 class PlaceLinkTargetSerializer(DataclassSerializer):
     href = serializers.CharField(max_length=2000, help_text=PLACE_HREF_HELP)
-    label = serializers.CharField(max_length=200, help_text="Name of the page.")
+    label = serializers.CharField(max_length=200, help_text="Name of the page.")  # type: ignore[assignment]
     type = serializers.CharField(required=False, allow_null=True, max_length=100, help_text="Record type, if any.")
     icon_type = serializers.CharField(
         required=False, allow_null=True, max_length=100, help_text="Product icon the tile shows. Set by the app."
@@ -812,7 +812,7 @@ class PlaceItemDraftSerializer(serializers.Serializer):
         choices=PlaceItemKind.choices,
         help_text="link: a row that opens a page. section: a heading that groups the links after it.",
     )
-    label = serializers.CharField(max_length=120, help_text="Name of the page or the section.")
+    label = serializers.CharField(max_length=120, help_text="Name of the page or the section.")  # type: ignore[assignment]
     href = serializers.CharField(
         required=False, allow_null=True, max_length=2000, help_text=f"Required for a link. {PLACE_HREF_HELP}"
     )
@@ -840,7 +840,7 @@ class CreatePlaceSerializer(serializers.Serializer):
         allow_null=True,
         help_text="Icon of the tile. Defaults to star, or to the page's icon for a link tile.",
     )
-    items = PlaceItemDraftSerializer(
+    items = PlaceItemDraftSerializer(  # type: ignore[call-arg]
         many=True,
         required=False,
         max_length=150,
@@ -878,7 +878,7 @@ class UpdatePlaceSerializer(serializers.Serializer):
 
 
 class AddPlaceItemsSerializer(serializers.Serializer):
-    items = PlaceItemDraftSerializer(
+    items = PlaceItemDraftSerializer(  # type: ignore[call-arg]
         many=True,
         min_length=1,
         max_length=150,
@@ -893,7 +893,7 @@ class AddPlaceItemsSerializer(serializers.Serializer):
 
 
 class UpdatePlaceItemSerializer(serializers.Serializer):
-    label = serializers.CharField(
+    label = serializers.CharField(  # type: ignore[assignment]
         required=False,
         max_length=120,
         help_text="New name. For a link, the name shown in this place; for a section, its heading.",
@@ -923,7 +923,7 @@ class MovePlaceItemSerializer(serializers.Serializer):
 
 class PlaceIconOptionSerializer(serializers.Serializer):
     key = serializers.CharField(help_text="Icon key to pass to the icon tool.")
-    label = serializers.CharField(help_text="What the icon shows, for example Rocket.")
+    label = serializers.CharField(help_text="What the icon shows, for example Rocket.")  # type: ignore[assignment]
 
 
 class PlaceIconsSerializer(serializers.Serializer):
