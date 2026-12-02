@@ -730,12 +730,17 @@ class TestPlatformAlertAPI(APIBaseTest):
         self._create_configuration(self.team, "Metrics", source_kind=PlatformAlertConfiguration.SourceKind.METRICS)
         self._create_configuration(self.team, "Traces", source_kind=PlatformAlertConfiguration.SourceKind.TRACES)
 
-    def test_list_filters_on_many_source_kinds(self) -> None:
+    @parameterized.expand(
+        [
+            ("repeated", "source_kind=metrics&source_kind=traces"),
+            ("comma_separated", "source_kind=metrics,traces"),
+            ("json_array", 'source_kind=["metrics","traces"]'),
+        ]
+    )
+    def test_list_filters_on_many_source_kinds(self, _name: str, query: str) -> None:
         self._seed_source_kinds()
 
-        response = self.client.get(
-            f"/api/projects/{self.team.id}/platform_alerts/?source_kind=metrics&source_kind=traces"
-        )
+        response = self.client.get(f"/api/projects/{self.team.id}/platform_alerts/?{query}")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert sorted(row["name"] for row in response.json()["results"]) == ["Metrics", "Traces"]
