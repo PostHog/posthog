@@ -75,9 +75,12 @@ export const AGENT_USE_CASE_SCOPES = [
     'external_data_source:write',
     'feature_flag:read',
     'feature_flag:write',
+    'feature_request:read',
+    'feature_request:write',
     'file_system:read',
     'file_system:write',
     'group:read',
+    'group:write',
     'health_issue:read',
     'heatmap:read',
     'heatmap:write',
@@ -162,4 +165,5 @@ export const AGENT_USE_CASE_SCOPES = [
     'warehouse_view:write',
     'web_analytics:read',
     'web_analytics:write',
+    'wizard_run:read',
 ] as const

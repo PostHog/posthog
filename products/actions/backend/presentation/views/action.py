@@ -44,6 +44,7 @@ from posthog.event_usage import report_user_action
 from posthog.models import User
 from posthog.models.event.event import MAX_SELECTOR_LENGTH, Selector, SelectorTooLongError
 from posthog.models.property.util import build_selector_regex
+from posthog.models.tag import tagify_filter
 from posthog.permissions import is_service_auth
 from posthog.resource_limits import LimitKey, check_count_limit
 from posthog.taxonomy.hidden_events import HIDDEN_EVENT_REASON, added_hidden_event
@@ -373,11 +374,13 @@ class ActionSerializer(UserAccessControlSerializerMixin, serializers.Serializer)
                 (step.get("event") for step in attrs["steps"]),
                 instance.get_step_events() if instance else [],
             )
-            if hidden_event and hides_flag_calls_from_query_builders(self.context["get_team"]().organization_id):
-                raise serializers.ValidationError(
-                    {"steps": f"You can't add a new step on {hidden_event}. {HIDDEN_EVENT_REASON}"},
-                    code="hidden_event",
-                )
+            if hidden_event:
+                team = self.context["get_team"]()
+                if hides_flag_calls_from_query_builders(team.organization_id, team_id=team.id):
+                    raise serializers.ValidationError(
+                        {"steps": f"You can't add a new step on {hidden_event}. {HIDDEN_EVENT_REASON}"},
+                        code="hidden_event",
+                    )
 
         return attrs
 
@@ -492,7 +495,7 @@ class ActionViewSet(
         return contracts.ActionListFilters(
             search=request.query_params.get("search") or None,
             created_by_ids=creator_ids,
-            tags=tuple(tags_list) if tags_list else (),
+            tags=tuple(tagify_filter(tags_list)) if tags_list else (),
             ordering=self._ordering_from_request(request),
         )
 

@@ -3,7 +3,6 @@
 from datetime import UTC, datetime
 
 import structlog
-from temporalio import activity
 
 from posthog.api.capture import capture_internal
 from posthog.models.group_type_mapping import get_group_types_for_project
@@ -14,7 +13,6 @@ from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger, ReplayObservation
 from products.replay_vision.backend.scope.load import experiment_id_of
-from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.errors import FailureKind, ScannerFailureError
 from products.replay_vision.backend.temporal.types import EmitObservationEventInputs, ScannerSnapshot
 
@@ -22,12 +20,6 @@ logger = structlog.get_logger(__name__)
 
 _EVENT_NAME = "$recording_observed"
 _EVENT_SOURCE = "replay_vision"
-
-
-@activity.defn
-@track_activity(side_effect="event")
-async def emit_observation_event_activity(inputs: EmitObservationEventInputs) -> None:
-    return await emit_observation_event(inputs)
 
 
 async def emit_observation_event(inputs: EmitObservationEventInputs) -> None:

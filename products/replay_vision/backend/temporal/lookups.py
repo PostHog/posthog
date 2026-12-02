@@ -11,9 +11,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from products.replay_vision.backend.core.scanners.prompt_env import render_prompt
 from products.replay_vision.backend.temporal.events_tool import EventsIndex, get_events_around
 from products.replay_vision.backend.temporal.network_tool import NetworkIndex, get_network_around
-from products.replay_vision.backend.temporal.scanners.prompt_env import render_prompt
 
 MAX_LOOKUPS = 8
 DEFAULT_LOOKUP_WINDOW_S = 30

@@ -1,0 +1,11 @@
+.BarListViz__label {
+    overflow: hidden;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+
+    &:hover {
+        text-decoration-line: underline;
+    }
+}

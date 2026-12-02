@@ -2504,6 +2504,8 @@ export interface TaskCommentEntryApi {
     content: string
     /** Whether this comment body has more content. */
     content_truncated: boolean
+    /** Byte offset where this body chunk starts. */
+    content_offset: number
     /**
      * Byte offset for the next body chunk, or null when complete.
      * @nullable
@@ -4217,6 +4219,27 @@ export interface TaskRunCommandResponseApi {
 }
 
 /**
+ * * `posthog_code` - PostHog Desktop credits
+ * * `ai_credits` - PostHog AI credits
+ */
+export type ComputeBillingMeterEnumApi = (typeof ComputeBillingMeterEnumApi)[keyof typeof ComputeBillingMeterEnumApi]
+
+export const ComputeBillingMeterEnumApi = {
+    PosthogCode: 'posthog_code',
+    AiCredits: 'ai_credits',
+} as const
+
+export interface TaskRunComputeUsageResponseApi {
+    /** Estimated sandbox compute cost of this run that billing_meter bills, in US dollars. Zero when billing_meter is null. */
+    compute_cost_usd: number
+    /** Credits meter that bills this run's compute: posthog_code is PostHog Desktop credits, ai_credits is PostHog AI credits. Null when no meter bills compute for the task's origin.
+     *
+     * * `posthog_code` - PostHog Desktop credits
+     * * `ai_credits` - PostHog AI credits */
+    billing_meter: ComputeBillingMeterEnumApi | null
+}
+
+/**
  * Response containing a JWT token for direct sandbox connection
  */
 export interface ConnectionTokenResponseApi {
@@ -4853,10 +4876,14 @@ export interface ModelChoiceApi {
      * @nullable
      */
     cost_multiplier?: string | null
+    /** Largest context window the model accepts, in tokens. */
+    context_window?: number
+    /** Whether the project's plan may run this model. A free plan may run only the free-tier models. */
+    allowed?: boolean
 }
 
 export interface ModelCatalogueResponseApi {
-    /** Every model a run may use, newest catalogue from the LLM gateway. Empty when the gateway is unreachable. */
+    /** Every model a PostHog Code run may use, read from the PostHog model catalog. */
     models: ModelChoiceApi[]
 }
 
@@ -4882,6 +4909,17 @@ export interface TaskPullRequestTitlesApi {
     /** Pull request titles keyed by normalized GitHub URL. A pull request is missing when GitHub could not return its title. */
     titles: TaskPullRequestTitlesApiTitles
 }
+
+/**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
 
 /**
  * * `engineering` - Engineering
@@ -4927,6 +4965,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */

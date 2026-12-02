@@ -3,6 +3,7 @@ import express from 'ultimate-express'
 import { z } from 'zod'
 
 import { ModifiedRequest } from '~/common/api/router'
+import { buildIntegerMatcher } from '~/common/config/matchers'
 import type { RedisV2 } from '~/common/redis/redis-v2'
 import { logger } from '~/common/utils/logger'
 import { UUID, UUIDT, delay } from '~/common/utils/utils'
@@ -13,7 +14,9 @@ import {
     executeLogTransformation,
     resolveLogTransformationInputs,
 } from '~/logs/transformations/hog-log-exec'
+import { matchLogTransformationFilter } from '~/logs/transformations/log-transformation-filter'
 import { PluginEvent } from '~/plugin-scaffold'
+import type { ValueMatcher } from '~/types'
 
 import {
     HealthCheckResult,
@@ -32,7 +35,7 @@ import {
     SourceWebhookError,
 } from './consumers/cdp-source-webhooks.consumer'
 import { HogTransformerService, createHogTransformerService } from './hog-transformations/hog-transformer.service'
-import { IntakeProducer, intakeClusterOf, intakeModeOf } from './intake/intake-producer'
+import { IntakeProducer, intakeClusterOf } from './intake/intake-producer'
 import { RunIntake } from './intake/run-intake'
 import { RerunJobManager } from './rerun/rerun-job.manager'
 import { RerunRequest } from './rerun/rerun-job.types'
@@ -161,6 +164,9 @@ import { PosthogJwtAudience } from './utils/jwt-utils'
 import { EMAIL_BODY_TAG_LIMIT, countLiquidTags } from './utils/liquid'
 import { ScopedServiceJwt } from './utils/scoped-service-jwt'
 import { parseWorkflowStepDispatchKey } from './utils/workflow-step-dispatch-key'
+
+// Code send fields that each team gets only once its email workers can send them.
+const CALLER_EMAIL_FIELDS = ['headers', 'tags'] as const
 
 // Allowlist of safe content types for webhook responses to prevent XSS
 const SAFE_CONTENT_TYPES = new Set([
@@ -310,7 +316,6 @@ type WorkerRenderContext = { person: CyclotronPerson | undefined; groups: Groups
 
 const TRANSACTIONAL_SEND_REFUSAL_STATUS: Record<TransactionalSendRefusal, number> = {
     idempotency_key_reused: 422,
-    idempotency_unavailable: 503,
     intake_unavailable: 503,
     invalid_request: 400,
     not_sendable: 400,
@@ -364,6 +369,11 @@ const invalidSendReplyOf = (error: z.ZodError, context: Record<string, unknown>)
     return { outcome: 'invalid_request', status: 400, body: { error: error.message } }
 }
 
+const invalidSlotReplyOf = (error: z.ZodError, context: Record<string, unknown>): SendReply => {
+    const reply = invalidSendReplyOf(error, context)
+    return reply.outcome === 'invalid_request' ? { ...reply, body: { error: 'invalid_recipient' } } : reply
+}
+
 const sendBodies = (invocation: CyclotronJobInvocationHogFlow): MessageBodies => {
     const sendFields = acceptedSendEmailFields(invocation.state.send)
     return {
@@ -414,6 +424,7 @@ export class CdpApi {
     private manageTransactionalEmailJwt: ScopedServiceJwt
     private transactionalEmailBatchCapacity: BatchCapacity
     private attachmentUploads: AttachmentUploads
+    private callerEmailFieldsTeams: ValueMatcher<number>
     private emailSuppressionService: EmailSuppressionService
     private emailValidationService: EmailValidationService
     private teamWorkflowsConfigService: TeamWorkflowsConfigService
@@ -519,6 +530,7 @@ export class CdpApi {
             teams: config.CDP_EMAIL_ATTACHMENTS_TEAMS,
             maxBytesPerTeamDay: config.CDP_EMAIL_ATTACHMENTS_UPLOAD_MAX_BYTES_PER_TEAM_DAY,
         })
+        this.callerEmailFieldsTeams = buildIntegerMatcher(config.CDP_EMAIL_CALLER_FIELDS_TEAMS, true)
         // The same workers that wake parked steps wake parked batch resolvers, so they share the
         // key. The audience keeps a step-resume token from waking a batch, and the reverse.
         this.resumeBatchJwt = new ScopedServiceJwt(
@@ -1006,6 +1018,32 @@ export class CdpApi {
                     event_name: typeof mock.event_name === 'string' ? mock.event_name : null,
                     attributes: toStringMap(mock.attributes),
                     bytes_uncompressed: null,
+                }
+
+                const filterResult = matchLogTransformationFilter(compoundConfiguration.filters, record)
+                if (filterResult === 'invalid') {
+                    return res.json({
+                        result: null,
+                        status: 'error',
+                        errors: ['The filters could not be evaluated against this record.'],
+                        logs: [],
+                        request_origins: [...requestOrigins].sort(),
+                    })
+                }
+                if (filterResult === 'skip') {
+                    return res.json({
+                        result: buildLogRecordGlobals(record, triggerGlobals.project, {}).record,
+                        status: 'skipped',
+                        errors: [],
+                        logs: [
+                            {
+                                level: 'info',
+                                timestamp: DateTime.now(),
+                                message: 'Record not matching filters was passed through unchanged.',
+                            },
+                        ],
+                        request_origins: [...requestOrigins].sort(),
+                    })
                 }
 
                 const hogGlobals = buildLogRecordGlobals(record, triggerGlobals.project, {})
@@ -1564,17 +1602,17 @@ export class CdpApi {
                 if (recalled) {
                     return answer(recalled)
                 }
-                if (
-                    intakeModeOf(this.config)(parseInt(req.params.team_id)) === 'async' &&
-                    !this.config.CDP_SEAL_TRANSACTIONAL_EMAIL_STATE
-                ) {
-                    return reply('not_sealing', 503, {
-                        error: 'Transactional email sealing not configured (CDP_SEAL_TRANSACTIONAL_EMAIL_STATE off)',
-                    })
+                if (send?.category?.archived) {
+                    return reply('category_not_found', 400, { error: 'category_not_found' })
                 }
                 const references = send?.attachments ?? []
                 if (references.length > 0 && !this.attachmentUploads.isAllowed(parseInt(req.params.team_id))) {
                     return reply('field_not_accepted', 400, { error: 'field_not_accepted' })
+                }
+                const callerField = CALLER_EMAIL_FIELDS.find((field) => send?.[field])
+                if (callerField && !this.callerEmailFieldsTeams(parseInt(req.params.team_id))) {
+                    const issue = { code: 'unrecognized_keys', path: ['send'], keys: [callerField] }
+                    return reply('field_not_accepted', 400, { error: JSON.stringify([issue]) })
                 }
 
                 stages.start('load')
@@ -1594,7 +1632,7 @@ export class CdpApi {
                     return reply('not_sendable', 400, { error: 'not_sendable' })
                 }
                 const sender = send ? senderOfCodeSend(team.id, send, await senderLookup) : undefined
-                const filesShape = references.length > 0 ? filesWorkflowShape(hogFlow) : null
+                const filesShape = references.length > 0 ? filesWorkflowShape(hogFlow, send) : null
 
                 return answer(
                     await sends.accept(
@@ -1650,16 +1688,7 @@ export class CdpApi {
                     transactionalEmailBatchRequestsTotal.inc({ outcome: 'unauthorized' })
                     return
                 }
-                // A batch answers on the broker's ack, so a team whose sends still insert on the request path gets none.
-                if (intakeModeOf(this.config)(parseInt(req.params.team_id)) !== 'async') {
-                    return refuse('batch_unavailable', 409, { error: 'batch_unavailable' })
-                }
-                if (!this.config.CDP_SEAL_TRANSACTIONAL_EMAIL_STATE) {
-                    return refuse('not_sealing', 503, {
-                        error: 'Transactional email sealing not configured (CDP_SEAL_TRANSACTIONAL_EMAIL_STATE off)',
-                    })
-                }
-                release = this.transactionalEmailBatchCapacity.admit()
+                release = this.transactionalEmailBatchCapacity.admit(parseInt(req.params.team_id))
                 if (!release) {
                     return refuse('over_capacity', 503, { error: 'over_capacity' })
                 }
@@ -1671,11 +1700,14 @@ export class CdpApi {
                         hog_flow_id: req.params.id,
                         issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), code: issue.code })),
                     })
-                    return refuse('invalid_request', 400, { error: parsed.error.message })
+                    return refuse('invalid_request', 400, { error: 'invalid_request' })
                 }
                 const batch = parsed.data
                 if (exceedsCopyLimits(batch)) {
                     return refuse('too_large', 413, { error: 'too_large' })
+                }
+                if (batch.send?.category?.archived) {
+                    return refuse('category_not_found', 400, { error: 'category_not_found' })
                 }
                 const teamId = parseInt(req.params.team_id)
 
@@ -1702,7 +1734,7 @@ export class CdpApi {
                     const request = BatchSlotRequestSchema.safeParse(slotRequestOf(batch, recipient))
                     return request.success
                         ? keyed.push(request.data) - 1
-                        : invalidSendReplyOf(request.error, { team_id: teamId, hog_flow_id: hogFlow.id })
+                        : invalidSlotReplyOf(request.error, { team_id: teamId, hog_flow_id: hogFlow.id })
                 })
                 const sender = batch.send
                     ? senderOfCodeSend(team.id, batch.send, integration)
@@ -1738,7 +1770,7 @@ export class CdpApi {
                 logger.error('Error running a transactional email batch', {
                     error: e instanceof Error ? e.message : String(e),
                 })
-                return refuse('error', 500, { error: e instanceof Error ? e.message : String(e) })
+                return refuse('error', 500, { error: 'internal_error' })
             } finally {
                 stages.finish()
                 release?.()
@@ -1880,19 +1912,13 @@ export class CdpApi {
             encryptedFields: this.fingerprintSigner,
             runIntake: new RunIntake({
                 hogflowQueue: this.hogflowQueue,
-                invocationResultsRowsService: this.invocationResultsService.invocationResultsRowsService,
-                intake: {
-                    modeOf: intakeModeOf(this.config),
-                    producer: new IntakeProducer(
-                        this.outputs,
-                        undefined,
-                        createInvocationSanitizer(this.config).seal,
-                        intakeClusterOf(this.config)
-                    ),
-                    sealsSecrets: this.config.CDP_SEAL_TRANSACTIONAL_EMAIL_STATE,
-                },
+                producer: new IntakeProducer(
+                    this.outputs,
+                    undefined,
+                    createInvocationSanitizer(this.config).seal,
+                    intakeClusterOf(this.config)
+                ),
             }),
-            invocationResultsRows: this.invocationResultsService.invocationResultsRowsService,
             emailStatus: this.emailStatusService,
             teamWorkflowsConfig: this.teamWorkflowsConfigService,
             emailSuppression: this.emailSuppressionService,

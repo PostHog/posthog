@@ -35,9 +35,22 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.web
     payload_hash,
 )
 
+# A staged file holds one flush of the webhook consumer, up to its `max_batch_messages` events, so large payloads
+# (such as email events that carry the message body) make a large file. The reader parses each slice of this size
+# to Python objects. The file's raw table stays in memory while the reader parses its slices.
+WEBHOOK_SLICE_BYTE_LIMIT = 16 * 1024 * 1024
+# The table transformer parses each batch to Python objects again. A source whose files can span batches can pass
+# this smaller cap to bound that work. A file that must stay in one batch makes a batch at least the file's size.
+WEBHOOK_BATCH_BYTE_LIMIT = 64 * 1024 * 1024
+
 # Informational key on a job's `schema_snapshot`. The job keeps `sync_type: webhook`, because the next
 # run compares it with the schema's sync type to decide whether it may continue this job's cursor.
 WEBHOOK_FALLBACK_SNAPSHOT_KEY = "webhook_fallback"
+# Key on the job that polls once more after the webhook starts to deliver (see `WebhookState.CATCH_UP`). Its value
+# is the `CatchUpReason`. The next run reads the key to stop catching up.
+WEBHOOK_CATCH_UP_SNAPSHOT_KEY = "webhook_catch_up"
+# Key on a catch-up job whose poll stopped before it read every row, so the next run catches up again.
+WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY = "webhook_catch_up_incomplete"
 
 
 class WebhookState(StrEnum):
@@ -45,8 +58,21 @@ class WebhookState(StrEnum):
     ACTIVE = "active"
     # The run polls the API by design: the table is not on webhook sync, or the run seeds or rebuilds it.
     POLL = "poll"
-    # The table is on webhook sync, but the source has no enabled webhook, so nothing delivers rows.
+    # The table is on webhook sync, but no webhook delivers its rows: the source has no enabled webhook,
+    # or the webhook drops every delivery because a required input such as the signing secret is missing.
     NO_WEBHOOK = "no_webhook"
+    # The webhook delivers now, but the last completed run polled: the table used another sync type, no
+    # webhook delivered, or a catch-up poll stopped early. Rows created before the first delivery reach no
+    # webhook, so this run polls once more.
+    CATCH_UP = "catch_up"
+
+
+class CatchUpReason(StrEnum):
+    """Why a run catches up. The catch-up job records it under `WEBHOOK_CATCH_UP_SNAPSHOT_KEY`."""
+
+    SYNC_TYPE_SWITCH = "sync_type_switch"
+    FALLBACK = "fallback"
+    CATCH_UP_INCOMPLETE = "catch_up_incomplete"
 
 
 class WebhookFallback(StrEnum):
@@ -56,7 +82,7 @@ class WebhookFallback(StrEnum):
     INCREMENTAL = "incremental"
 
 
-def _stamp_webhook_fallback(job_id: str, team_id: int, fallback: WebhookFallback) -> None:
+def _stamp_job_snapshot(job_id: str, team_id: int, key: str, value: Any) -> None:
     from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 
     with transaction.atomic():
@@ -68,8 +94,37 @@ def _stamp_webhook_fallback(job_id: str, team_id: int, fallback: WebhookFallback
         )
         if job is None:
             return
-        snapshot = {**dict(job.schema_snapshot or {}), WEBHOOK_FALLBACK_SNAPSHOT_KEY: fallback.value}
+        snapshot = {**dict(job.schema_snapshot or {}), key: value}
         ExternalDataJob.objects.filter(id=job.id, team_id=team_id).update(schema_snapshot=snapshot)
+
+
+def _catch_up_reason(job_id: str, team_id: int, schema_id: str) -> CatchUpReason | None:
+    """Why the last completed run left rows that no webhook delivers, or None when it left none."""
+    from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
+    from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+
+    snapshot = (
+        ExternalDataJob.objects.filter(team_id=team_id, schema_id=schema_id, status=ExternalDataJob.Status.COMPLETED)
+        .exclude(id=job_id)
+        .order_by("-created_at")
+        .values_list("schema_snapshot", flat=True)
+        .first()
+    )
+    if not isinstance(snapshot, dict):
+        return None
+    # Checked before the sync type, because a job created just before the switch can run the catch-up itself.
+    if WEBHOOK_CATCH_UP_SNAPSHOT_KEY in snapshot:
+        return (
+            CatchUpReason.CATCH_UP_INCOMPLETE
+            if snapshot.get(WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY) is True
+            else None
+        )
+    # The table switched to webhook sync after this job polled. The webhook only exists since the switch,
+    # so it never delivers the rows created between this poll and the switch.
+    sync_type = snapshot.get("sync_type")
+    if sync_type is not None and sync_type != ExternalDataSchema.SyncType.WEBHOOK:
+        return CatchUpReason.SYNC_TYPE_SWITCH
+    return CatchUpReason.FALLBACK if WEBHOOK_FALLBACK_SNAPSHOT_KEY in snapshot else None
 
 
 @frozen
@@ -83,6 +138,28 @@ def _arrival_prefix(key: str, last_modified: datetime.datetime | None) -> str:
     # A fixed-width UTC time sorts as text. `~` sorts after it, as the listing puts a file without a time last.
     modified = last_modified.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ") if last_modified else "~"
     return f"{modified}|{key.rsplit('/', 1)[-1]}"
+
+
+def _slice_by_bytes(table: pa.Table, byte_limit: int) -> list[tuple[int, pa.Table]]:
+    """Split a staged table into zero-copy slices of at most `byte_limit` payload bytes, with the offset of each.
+
+    A slice closes on the length of each payload, not on an average row size, because one file can mix small
+    events with large ones. A single payload larger than the limit gets a slice of its own.
+    """
+    if table.num_rows <= 1 or table.nbytes <= byte_limit:
+        return [(0, table)]
+    lengths = pc.fill_null(pc.binary_length(table.column("payload_json")), 0).to_pylist()
+    slices: list[tuple[int, pa.Table]] = []
+    start = 0
+    size = 0
+    for index, length in enumerate(lengths):
+        if size and size + length > byte_limit:
+            slices.append((start, table.slice(start, index - start)))
+            start = index
+            size = 0
+        size += length
+    slices.append((start, table.slice(start)))
+    return slices
 
 
 def _webhook_folder(team_id: int, schema_id: str) -> str:
@@ -158,7 +235,11 @@ class WebhookSourceManager:
 
     async def webhook_state(self, webhook_only: bool = False) -> WebhookState:
         from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
-        from products.warehouse_sources.backend.webhook_registration import source_has_enabled_webhook
+        from products.warehouse_sources.backend.webhook_registration import (
+            WEBHOOK_ISSUES_WITHOUT_DELIVERIES,
+            source_has_enabled_webhook,
+            webhook_issues,
+        )
 
         schema = await database_sync_to_async_pool(db_read_with_retry)(
             lambda: ExternalDataSchema.objects.get(id=self._inputs.schema_id, team_id=self._inputs.team_id)
@@ -180,34 +261,76 @@ class WebhookSourceManager:
             self._state = WebhookState.POLL
             return self._state
 
-        has_webhook_function = await database_sync_to_async_pool(db_read_with_retry)(
-            lambda: source_has_enabled_webhook(self._inputs.team_id, self._inputs.source_id)
-        )
+        if webhook_only:
+            # A poll can't replace the webhook here, so only a missing webhook changes the state.
+            has_webhook_function = await database_sync_to_async_pool(db_read_with_retry)(
+                lambda: source_has_enabled_webhook(self._inputs.team_id, self._inputs.source_id)
+            )
+            self._state = WebhookState.ACTIVE if has_webhook_function else WebhookState.NO_WEBHOOK
+            return self._state
 
-        self._state = WebhookState.ACTIVE if has_webhook_function else WebhookState.NO_WEBHOOK
+        # An enabled webhook is not enough: when automatic registration fails, the webhook stays
+        # enabled for manual setup, but without its signing secret it drops every delivery.
+        issue = await database_sync_to_async_pool(db_read_with_retry)(
+            lambda: webhook_issues(self._inputs.team_id, [schema])[schema.id]
+        )
+        if issue in WEBHOOK_ISSUES_WITHOUT_DELIVERIES:
+            await self._logger.adebug(f"webhook_enabled=False. webhook_issue={issue}")
+            self._state = WebhookState.NO_WEBHOOK
+            return self._state
+
+        catch_up_reason = await database_sync_to_async_pool(db_read_with_retry)(
+            lambda: _catch_up_reason(self._inputs.job_id, self._inputs.team_id, self._inputs.schema_id)
+        )
+        if catch_up_reason is not None:
+            await self._logger.ainfo(
+                "The webhook delivers now, but the last sync read the source API. "
+                "This sync polls once more to read the rows created before the first delivery.",
+                webhook_catch_up_reason=catch_up_reason.value,
+            )
+            await database_sync_to_async_pool(_stamp_job_snapshot)(
+                self._inputs.job_id, self._inputs.team_id, WEBHOOK_CATCH_UP_SNAPSHOT_KEY, catch_up_reason.value
+            )
+            self._state = WebhookState.CATCH_UP
+            return self._state
+
+        self._state = WebhookState.ACTIVE
         return self._state
 
     @property
     def webhook_missing(self) -> bool:
-        """Whether the last `webhook_state` check found a webhook-sync table with no enabled webhook."""
+        """Whether the last `webhook_state` check found a webhook-sync table that no webhook delivers to."""
         return self._state is WebhookState.NO_WEBHOOK
 
     async def record_webhook_fallback(self, fallback: WebhookFallback) -> None:
-        """Mark this run's job as one that polls the API because the table has no enabled webhook.
+        """Mark this run's job as one that polls the API because no webhook delivers the table's rows.
 
         Call it after `webhook_enabled` returns False and the source starts to poll. It does nothing
-        unless that check found a webhook-sync table with no enabled webhook, so an initial sync or a
-        reset, which poll by design, stay unmarked. Without the mark, the job still reads as a webhook
-        sync, so its rows count as webhook rows.
+        unless that check found a webhook-sync table that no webhook delivers to, so an initial sync,
+        a reset or a catch-up poll stay unmarked. Without the mark, the job still reads as a webhook
+        sync, so its rows count as webhook rows. A marked job also makes the first run after the
+        webhook starts to deliver poll once more (see `WebhookState.CATCH_UP`).
         """
         if not self.webhook_missing:
             return
         await self._logger.awarning(
-            "This table uses webhook sync, but the source has no active webhook, so this sync reads the "
-            "source API instead. Set up the webhook on the source's Webhook tab, or change the sync method.",
+            "This table uses webhook sync, but the source has no working webhook, so this sync reads the "
+            "source API instead. Finish the webhook setup on the source's Webhook tab, or change the sync method.",
             webhook_fallback=fallback.value,
         )
-        await database_sync_to_async_pool(_stamp_webhook_fallback)(self._inputs.job_id, self._inputs.team_id, fallback)
+        await database_sync_to_async_pool(_stamp_job_snapshot)(
+            self._inputs.job_id, self._inputs.team_id, WEBHOOK_FALLBACK_SNAPSHOT_KEY, fallback.value
+        )
+
+    def record_catch_up_incomplete(self) -> None:
+        """Mark this catch-up run as one whose poll stopped before it read every row, so the next run catches up again.
+
+        A poll can stop at its time budget and still complete. It does nothing outside a catch-up run, because a
+        fallback poll already makes the next run poll. The source calls it while it iterates, on a worker thread.
+        """
+        if self._state is not WebhookState.CATCH_UP:
+            return
+        _stamp_job_snapshot(self._inputs.job_id, self._inputs.team_id, WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY, True)
 
     async def schema_is_webhook(self) -> bool:
         from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
@@ -250,11 +373,16 @@ class WebhookSourceManager:
         batch_row_limit: int = DEFAULT_BATCH_ROW_LIMIT,
         batch_byte_limit: int = DEFAULT_BATCH_BYTE_LIMIT,
         events: Optional[WebhookEvents] = None,
+        row_wise_transformer: bool = False,
     ) -> AsyncGenerator[pa.Table]:
         """Yield the staged rows in batches, each through `table_transformer`.
 
         When the schema keeps webhook history and the source declares `events`, every event is
         yielded instead, with the event columns (see `webhook_events.event_rows`).
+
+        A transformer that keeps the newest row of each key compares the rows of one batch only, so
+        all of a file goes into one batch. Set `row_wise_transformer` when the transformer changes
+        each row on its own: a large file can then span batches, which keeps each batch near the limits.
         """
         files = await self._list_webhook_parquet_files()
         transformer = table_transformer
@@ -263,6 +391,8 @@ class WebhookSourceManager:
         if events is not None and self._inputs.webhook_history:
             transformer = every_event_transformer(events)
             stamps_arrival = True
+        # Every event is kept with history, so its rows need no batch in common.
+        splits_files = transformer is None or row_wise_transformer or stamps_arrival
 
         await self._logger.adebug(f"Webhook source reading {len(files)} files")
 
@@ -278,7 +408,11 @@ class WebhookSourceManager:
                 # one delivery and bare in another — string vs int64), which concat can't reconcile.
                 # Rebuild through the shared row-to-table path, which resolves a column's mixed types
                 # the same way a single multi-typed file already does.
-                rows = [row for table in tables for row in table.to_pylist()]
+                # Release each table once its rows are copied, so that the peak holds the rows and the rebuilt
+                # table, not every table of the batch as well. A batch can hold many slices of one file.
+                rows: list[dict[str, Any]] = []
+                while tables:
+                    rows.extend(tables.pop(0).to_pylist())
                 merged = table_from_py_list(rows)
             return transformer(merged) if transformer else merged
 
@@ -297,6 +431,7 @@ class WebhookSourceManager:
                     async with await s3.open_async(path, "rb") as f:
                         data = await f.read()
                         table = pq.read_table(pa.BufferReader(data))
+                        del data
                 except FileNotFoundError:
                     # A concurrent job that read this file can complete and delete it between our
                     # listing and this open, since this is a plain listing snapshot, not a lease on
@@ -310,9 +445,19 @@ class WebhookSourceManager:
                     await s3._rm(path)
                     continue
 
-                table = self._transform_webhook_table(table, file.arrival_prefix if stamps_arrival else None)
+                slices = _slice_by_bytes(table, WEBHOOK_SLICE_BYTE_LIMIT)
+                del table
+                while slices:
+                    offset, raw_slice = slices.pop(0)
+                    sliced = self._transform_webhook_table(
+                        raw_slice, file.arrival_prefix if stamps_arrival else None, start_index=offset
+                    )
+                    del raw_slice
+                    # The file joins the manifest with its last slice only. If the attempt fails before
+                    # that batch is queued, the file stays, and the next run reads all of it again.
+                    if not batch.add(sliced, None if slices else path) or (slices and not splits_files):
+                        continue
 
-                if batch.add(table, path):
                     merged = await asyncio.to_thread(finalize_batch, batch.tables)
                     await self._logger.adebug(
                         "webhook_batch_yield",
@@ -369,11 +514,13 @@ class WebhookSourceManager:
 
         return filtered
 
-    def _transform_webhook_table(self, table: pa.Table, arrival_prefix: str | None = None) -> pa.Table:
+    def _transform_webhook_table(
+        self, table: pa.Table, arrival_prefix: str | None = None, start_index: int = 0
+    ) -> pa.Table:
         rows = [orjson.loads(str(s)) for s in table.column("payload_json").to_pylist()]
         if arrival_prefix is not None:
             rows = [
                 {**row, ARRIVAL_COLUMN: f"{arrival_prefix}#{index:09d}", PAYLOAD_HASH_COLUMN: payload_hash(row)}
-                for index, row in enumerate(rows)
+                for index, row in enumerate(rows, start=start_index)
             ]
         return table_from_py_list(rows)

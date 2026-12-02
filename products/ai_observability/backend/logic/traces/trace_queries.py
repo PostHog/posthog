@@ -9,8 +9,6 @@ from uuid import UUID
 
 import structlog
 
-from posthog.schema import HogQLQueryModifiers, MaterializationMode
-
 from posthog.hogql import ast
 from posthog.hogql.constants import MAX_SELECT_RETURNED_ROWS, HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
@@ -104,6 +102,15 @@ class GitStampRow:
 
 
 @frozen
+class DistributedIdRow:
+    uuid: str
+    event: str
+    timestamp: datetime
+    otel_trace_id: str | None
+    otel_span_id: str | None
+
+
+@frozen
 class PersonRow:
     distinct_id: str
     display_name: str | None
@@ -179,8 +186,20 @@ _SELECTED: dict[str, ast.Expr] = {
     "has_state": ast.Placeholder(expr=ast.Field(chain=["has_state"])),
     "git_branch": ast.Field(chain=["properties", "$ai_git_branch"]),
     "git_repo": ast.Field(chain=["properties", "$ai_git_repo"]),
-    "tools_called": ast.Field(chain=["properties", "$ai_tools_called"]),
+    # Decoded as `tool_names` decodes it, so a name holding a quote or a backslash reads as it was sent.
+    "tools_called": ast.Call(
+        name="JSONExtractString", args=[ast.Field(chain=["properties"]), ast.Constant(value="$ai_tools_called")]
+    ),
     "is_support": ast.Field(chain=["properties", "ai_support_impersonated"]),
+}
+
+
+_DISTRIBUTED_ID_COLUMNS: dict[str, ast.Expr] = {
+    "uuid": ast.Field(chain=["uuid"]),
+    "event": ast.Field(chain=["event"]),
+    "timestamp": ast.Field(chain=["timestamp"]),
+    "otel_trace_id": ast.Field(chain=["properties", "$trace_id"]),
+    "otel_span_id": ast.Field(chain=["properties", "$span_id"]),
 }
 
 
@@ -213,9 +232,11 @@ def filter_conditions() -> ast.Placeholder:
     return ast.Placeholder(expr=ast.Field(chain=["filter_conditions"]))
 
 
-def _trace_rows_query(columns: Sequence[str] = tuple(_SELECTED)) -> ast.SelectQuery:
+def _trace_rows_query(
+    columns: Sequence[str] = tuple(_SELECTED), selected: dict[str, ast.Expr] = _SELECTED
+) -> ast.SelectQuery:
     return ast.SelectQuery(
-        select=_select({column: _SELECTED[column] for column in columns}),
+        select=_select({column: selected[column] for column in columns}),
         select_from=ai_events(),
         where=ast.And(exprs=[event_in(TRACE_EVENT_NAMES), filter_conditions()]),
         order_by=[
@@ -329,6 +350,12 @@ def _git_stamps_query() -> ast.SelectQuery:
     )
 
 
+def _distributed_ids_query() -> ast.SelectQuery:
+    # Reads the same first events load_trace reads, so a link is only offered for events the trace view shows. Events
+    # without an id are kept: an empty result would send the read to the shared events table.
+    return _trace_rows_query(tuple(_DISTRIBUTED_ID_COLUMNS), _DISTRIBUTED_ID_COLUMNS)
+
+
 def _node_query(selection: ast.Expr) -> ast.SelectQuery:
     return ast.SelectQuery(
         select=[ast.Field(chain=[column]) for column in NODE_COLUMNS],
@@ -351,8 +378,12 @@ def _trace_exists_query() -> ast.SelectQuery:
     )
 
 
-def _display_name(team: Team) -> ast.Expr:
-    property_keys = team.person_display_name_properties or PERSON_DEFAULT_DISPLAY_NAME_PROPERTIES
+def person_display_name_properties(team: Team) -> list[str]:
+    return team.person_display_name_properties or PERSON_DEFAULT_DISPLAY_NAME_PROPERTIES
+
+
+def person_display_name(team: Team) -> ast.Expr:
+    property_keys = person_display_name_properties(team)
     # An empty string becomes null, so the coalesce falls through to the next property as core's display name does.
     return ast.Call(
         name="coalesce",
@@ -443,7 +474,7 @@ def _has_state(lengths: Iterable[ast.Expr]) -> ast.Expr:
 # subcolumns, which load no state content.
 AI_EVENTS_HAS_STATE = _has_state((ast.Field(chain=["input_state_length"]), ast.Field(chain=["output_state_length"])))
 # The events fallback reads the state from the properties JSON, where a missing key is an empty string.
-_EVENTS_HAS_STATE = _has_state(
+EVENTS_HAS_STATE = _has_state(
     tuple(ast.Call(name="length", args=[ast.Field(chain=[column])]) for column in ("input_state", "output_state"))
 )
 
@@ -463,7 +494,7 @@ def events_placeholders(
         "filter_conditions": events_filter(
             trace_filter=trace_filter, event_filter=event_in(event_names), window=window
         ),
-        "has_state": _EVENTS_HAS_STATE,
+        "has_state": EVENTS_HAS_STATE,
         "read_start": ast.Constant(value=window.start if window is not None else None),
     }
 
@@ -584,7 +615,7 @@ def load_people(
     with tags_context(product=Product.LLM_ANALYTICS):
         tag_queries(name=name)
         response = execute_hogql_query(
-            query=_people_query(requested, _display_name(team)),
+            query=_people_query(requested, person_display_name(team)),
             team=team,
             user=user,
             query_type=name,
@@ -651,7 +682,6 @@ def read_ai_events_table(
             team=team,
             user=user,
             query_type=name,
-            modifiers=HogQLQueryModifiers(materializationMode=MaterializationMode.DISABLED),
             context=HogQLContext(
                 team_id=team.pk, team=team, user=user, database=Database.create_for_posthog_tables(team)
             ),
@@ -1174,4 +1204,28 @@ def load_trace_git_rows(
         for uuid, timestamp, branch, repo in read_trace(
             "ai_trace_git", _git_stamps_query, team, user, trace_id, timestamp_hint, widen_unhinted=False
         )
+    )
+
+
+def load_trace_distributed_id_rows(
+    team: Team, user: User | None, trace_id: str, timestamp_hint: datetime | None
+) -> tuple[DistributedIdRow, ...]:
+    return tuple(
+        DistributedIdRow(
+            uuid=str(uuid),
+            event=event,
+            timestamp=timestamp,
+            otel_trace_id=read_text(otel_trace_id),
+            otel_span_id=read_text(otel_span_id),
+        )
+        for uuid, event, timestamp, otel_trace_id, otel_span_id in read_trace(
+            "ai_trace_distributed_ids",
+            _distributed_ids_query,
+            team,
+            user,
+            trace_id,
+            timestamp_hint,
+            widen_unhinted=False,
+        )
+        if read_text(otel_trace_id)
     )

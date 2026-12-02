@@ -567,8 +567,8 @@ def _snapshot(raw: str) -> dict[str, Any]:
 
 # Every read of checks leaves out follow-ups and control-plane changes. It lists the kinds it keeps,
 # so a kind added later stays out of the checks until a reader opts in.
-_CHECK_KINDS: Final = tuple(kind.value for kind in AlertEventKind if kind is not AlertEventKind.VERDICT_CHANGED)
-CHECKS_ONLY: Final = f"kind IN ({', '.join(repr(kind) for kind in _CHECK_KINDS)})"
+CHECK_KINDS: Final = tuple(kind.value for kind in AlertEventKind if kind is not AlertEventKind.VERDICT_CHANGED)
+CHECKS_ONLY: Final = f"kind IN ({', '.join(repr(kind) for kind in CHECK_KINDS)})"
 
 
 # The inner read deduplicates on the key the module docstring names. Every configuration-wide row

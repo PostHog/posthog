@@ -108,6 +108,7 @@ export const POSTHOG_NOTIFICATIONS = {
   CREDENTIAL_RESPONSE: "_posthog/credential_response",
   PROCESS_KILLED: "_posthog/process_killed",
   EVENT_STREAM_LOSS: "_posthog/event_stream_loss",
+  SESSION_LOG_GAP: "_posthog/session_log_gap",
 } as const;
 
 export type ProcessKilledParams = {

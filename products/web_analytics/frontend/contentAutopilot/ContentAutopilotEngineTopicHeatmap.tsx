@@ -1,47 +1,29 @@
-import clsx from 'clsx'
+import { Button } from '@posthog/quill'
 
-import { LemonTable, LemonTableColumn, LemonTableColumns, Link, Tooltip } from '@posthog/lemon-ui'
-
-import { humanFriendlyNumber, percentage } from 'lib/utils/numbers'
+import type { LemonTableColumn, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
+import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { pluralize } from 'lib/utils/strings'
-import { PagePerformanceCard } from 'scenes/web-analytics/PagePerformanceCard'
-import { PagePerformanceCardHeader } from 'scenes/web-analytics/PagePerformanceCardHeader'
 
+import { AiVisibilityCard } from './AiVisibilityCard'
+import { AiVisibilityHeatCell } from './AiVisibilityHeatCell'
+import { AiVisibilityTable } from './AiVisibilityTable'
 import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
 import type { EngineTopicCell, EngineTopicGrid, EngineTopicRow } from './promptsOverview'
-
-// One fill per heat step, lowest rate first. Each is mixed from one token over the card, so the text on it keeps
-// the theme's text color in light and dark mode. The classes are spelled out because Tailwind only emits the
-// class names it finds in the source.
-const HEAT_FILLS = [
-    'bg-[color-mix(in_oklab,var(--success)_7%,transparent)]',
-    'bg-[color-mix(in_oklab,var(--success)_17%,transparent)]',
-    'bg-[color-mix(in_oklab,var(--success)_28%,transparent)]',
-    'bg-[color-mix(in_oklab,var(--success)_40%,transparent)]',
-    'bg-[color-mix(in_oklab,var(--success)_52%,transparent)]',
-]
+import { formatShare } from './shares'
+import { sameTopic } from './utils'
 
 const HeatCell = ({ cell }: { cell: EngineTopicCell }): JSX.Element =>
     cell.rate === null || cell.heat === null ? (
-        <Tooltip title="No answers">
-            <span className="block px-2 py-1 text-center text-muted" aria-label="No answers">
-                -
-            </span>
-        </Tooltip>
+        <AiVisibilityHeatCell heat={null} tooltip="No answers" aria-label="No answers">
+            -
+        </AiVisibilityHeatCell>
     ) : (
-        <Tooltip
-            title={`Your brand is named in ${humanFriendlyNumber(cell.mentioned)} of ${pluralize(cell.answers, 'answer')}`}
+        <AiVisibilityHeatCell
+            heat={cell.heat}
+            tooltip={`Visible in ${humanFriendlyNumber(cell.mentioned)} of ${pluralize(cell.answers, 'answer')}`}
         >
-            <span
-                className={clsx(
-                    'block rounded px-2 py-1 text-center whitespace-nowrap tabular-nums',
-                    HEAT_FILLS[cell.heat]
-                )}
-            >
-                <span className="font-semibold">{percentage(cell.rate, 0)}</span>{' '}
-                <span className="text-xs">of {humanFriendlyNumber(cell.answers)}</span>
-            </span>
-        </Tooltip>
+            <span className="font-semibold">{formatShare(cell.rate)}</span>
+        </AiVisibilityHeatCell>
     )
 
 /** Mention rate per topic and engine as a grid, so an engine that skips one topic stands out. Picking a row
@@ -60,18 +42,19 @@ export const ContentAutopilotEngineTopicHeatmap = ({
             title: 'Topic',
             key: 'topic',
             render: (_, row) => (
-                <Link
-                    subtle
+                <Button
+                    variant={row.topic ? 'link-foreground' : 'link-muted'}
+                    size="sm"
                     onClick={(event) => {
                         // The row handler below would otherwise select the topic a second time.
                         event.stopPropagation()
                         onSelectTopic(row.topic)
                     }}
-                    className={row.topic ? 'font-semibold' : 'font-semibold text-muted'}
+                    className="font-semibold"
                     data-attr="content-autopilot-prompts-overview-heatmap-topic"
                 >
                     {row.topic || 'No topic'}
-                </Link>
+                </Button>
             ),
         },
         ...grid.engines.map(
@@ -84,24 +67,20 @@ export const ContentAutopilotEngineTopicHeatmap = ({
         ),
     ]
     return (
-        <PagePerformanceCard className="min-w-0">
-            <PagePerformanceCardHeader
-                title="Mentions by engine and topic"
-                description="Share of each engine's answers that name your brand, for each topic, in this date range. A darker cell is a higher share. Failed checks are left out. Pick a topic to filter this page to it."
-            />
+        <AiVisibilityCard title="Visibility by engine and topic">
             <div className="overflow-x-auto" data-attr="content-autopilot-prompts-overview-heatmap">
-                <LemonTable
+                <AiVisibilityTable
                     size="small"
                     embedded
                     dataSource={grid.rows}
                     rowKey="topic"
                     columns={columns}
-                    rowStatus={(row) => (row.topic === selectedTopic ? 'highlighted' : null)}
+                    rowStatus={(row) => (sameTopic(row.topic, selectedTopic) ? 'highlighted' : null)}
                     rowClassName="cursor-pointer"
                     onRow={(row) => ({ onClick: () => onSelectTopic(row.topic) })}
                     emptyState="No topics yet"
                 />
             </div>
-        </PagePerformanceCard>
+        </AiVisibilityCard>
     )
 }

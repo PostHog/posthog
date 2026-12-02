@@ -546,9 +546,6 @@ export class RecordingService {
                  ), deleted_impressions AS (
                      DELETE FROM replay_vision_replayobservationfeedimpression
                      WHERE observation_id IN (SELECT id FROM observations)
-                 ), deleted_similarities AS (
-                     DELETE FROM replay_vision_replayobservationanchorsimilarity
-                     WHERE observation_id IN (SELECT id FROM observations)
                  ), deleted_ranks AS (
                      DELETE FROM replay_vision_replayobservationrank
                      WHERE observation_id IN (SELECT id FROM observations)

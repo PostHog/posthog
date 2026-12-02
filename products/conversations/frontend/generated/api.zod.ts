@@ -119,6 +119,10 @@ export const ConversationsPylonImportsCreateBody = /* @__PURE__ */ zod.object({
 /**
  * Handle ticket updates including assignee changes.
  */
+export const conversationsTicketsUpdateBodyTagsItemMax = 255
+
+export const conversationsTicketsUpdateBodyTagsModeDefault = `set`
+
 export const ConversationsTicketsUpdateBody = /* @__PURE__ */ zod
     .object({
         status: zod
@@ -167,13 +171,24 @@ export const ConversationsTicketsUpdateBody = /* @__PURE__ */ zod
             .nullish()
             .describe('Time to reopen the ticket. Pass null to reopen it now.'),
         tags: zod
-            .array(zod.string())
+            .array(zod.string().max(conversationsTicketsUpdateBodyTagsItemMax))
             .optional()
             .describe(
-                "Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags."
+                "Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags."
+            ),
+        tags_mode: zod
+            .enum(['add', 'remove', 'set'])
+            .describe('\* `add` - add\n\* `remove` - remove\n\* `set` - set')
+            .default(conversationsTicketsUpdateBodyTagsModeDefault)
+            .describe(
+                "How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.\n\n\* `add` - add\n\* `remove` - remove\n\* `set` - set"
             ),
     })
     .describe('Fields accepted when updating a ticket.')
+
+export const conversationsTicketsPartialUpdateBodyTagsItemMax = 255
+
+export const conversationsTicketsPartialUpdateBodyTagsModeDefault = `set`
 
 export const ConversationsTicketsPartialUpdateBody = /* @__PURE__ */ zod
     .object({
@@ -223,10 +238,17 @@ export const ConversationsTicketsPartialUpdateBody = /* @__PURE__ */ zod
             .nullish()
             .describe('Time to reopen the ticket. Pass null to reopen it now.'),
         tags: zod
-            .array(zod.string())
+            .array(zod.string().max(conversationsTicketsPartialUpdateBodyTagsItemMax))
             .optional()
             .describe(
-                "Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags."
+                "Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags."
+            ),
+        tags_mode: zod
+            .enum(['add', 'remove', 'set'])
+            .describe('\* `add` - add\n\* `remove` - remove\n\* `set` - set')
+            .default(conversationsTicketsPartialUpdateBodyTagsModeDefault)
+            .describe(
+                "How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.\n\n\* `add` - add\n\* `remove` - remove\n\* `set` - set"
             ),
     })
     .describe('Fields accepted when updating a ticket.')
@@ -237,6 +259,8 @@ export const ConversationsTicketsPartialUpdateBody = /* @__PURE__ */ zod
 export const conversationsTicketsAiFeedbackCreateBodyMessageIdMax = 200
 
 export const conversationsTicketsAiFeedbackCreateBodyFeedbackTextMax = 2000
+
+export const conversationsTicketsAiFeedbackCreateBodyReasonsMax = 5
 
 export const ConversationsTicketsAiFeedbackCreateBody = /* @__PURE__ */ zod
     .object({
@@ -253,6 +277,17 @@ export const ConversationsTicketsAiFeedbackCreateBody = /* @__PURE__ */ zod
             .max(conversationsTicketsAiFeedbackCreateBodyFeedbackTextMax)
             .optional()
             .describe('Optional text explaining a bad rating.'),
+        reasons: zod
+            .array(
+                zod
+                    .enum(['wrong_facts', 'missed_question', 'too_vague', 'wrong_tone', 'should_not_run'])
+                    .describe(
+                        "\* `wrong_facts` - Wrong or made-up facts\n\* `missed_question` - Missed the customer's question\n\* `too_vague` - Too vague to act on\n\* `wrong_tone` - Wrong tone or style\n\* `should_not_run` - Should not have run on this ticket"
+                    )
+            )
+            .max(conversationsTicketsAiFeedbackCreateBodyReasonsMax)
+            .optional()
+            .describe('Optional reasons for a bad rating. Ignored for a good rating.'),
     })
     .describe('Payload for recording reviewer feedback on an AI reply.')
 
@@ -487,6 +522,22 @@ export const ConversationsTicketsComposeCreateBody = /* @__PURE__ */ zod.object(
         .describe(
             'Tags to apply to the new ticket, e.g. to mark its source. Each is normalized (lowercased, trimmed). Up to 100.'
         ),
+})
+
+/**
+ * Create a test ticket from the requesting team member, so a new team can see a ticket before a customer writes in.
+ *
+ * The ticket arrives on the widget channel with the tag "test". A reply to it is stored and is not delivered anywhere.
+ */
+export const conversationsTicketsSendTestCreateBodyMessageDefault = `Hi! This is a test ticket. I sent it from the Support setup screen to see how tickets look.`
+export const conversationsTicketsSendTestCreateBodyMessageMax = 5000
+
+export const ConversationsTicketsSendTestCreateBody = /* @__PURE__ */ zod.object({
+    message: zod
+        .string()
+        .max(conversationsTicketsSendTestCreateBodyMessageMax)
+        .default(conversationsTicketsSendTestCreateBodyMessageDefault)
+        .describe('First customer message of the test ticket. Defaults to a short sample message.'),
 })
 
 export const conversationsViewsCreateBodyNameMax = 400

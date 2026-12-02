@@ -76,8 +76,7 @@ _WORKFLOW_NAME = OpenApiParameter(
     type=OpenApiTypes.STR,
     location=OpenApiParameter.QUERY,
     required=False,
-    description="Optional exact workflow name to scope results to, e.g. 'Backend CI'. Omit to rank every "
-    "workflow. Pass it when you want one workflow's figures over the whole window rather than the top slice.",
+    description="Optional exact workflow name to scope results to, e.g. 'Backend CI'. Omit to rank every workflow.",
 )
 
 _SOURCE_ID = OpenApiParameter(

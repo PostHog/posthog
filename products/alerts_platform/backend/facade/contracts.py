@@ -207,6 +207,8 @@ class InstanceCheckState:
     snooze_until: datetime | None = None
     firing_started_at: datetime | None = None
     last_seen_at: datetime | None = None
+    # A failing check status replaces the state, so this keeps whether the row still holds a firing.
+    failed_while_firing: bool = False
 
     def at_rest(self, now: datetime) -> bool:
         """Holds a slot and nothing else: not firing, failing or muted."""
@@ -242,6 +244,8 @@ class InstanceCheckState:
             snooze_until=max(snoozes, default=None),
             firing_started_at=firing_started_at,
             last_seen_at=last_seen_at,
+            failed_while_firing=check_status != PlatformAlertCheckStatus.OK
+            and state == PlatformAlertState.FIRING.value,
         )
 
 
@@ -1465,6 +1469,37 @@ class NativeAlertRemoveDestinations(Protocol):
 
 
 @frozen
+class PlatformAlertReader:
+    """A person, or a person's API key, that reads alerts through the platform API."""
+
+    user_id: int
+    # The API key's scopes, or None for a session, which carries no scopes.
+    key_scopes: frozenset[str] | None
+
+
+class ViewableSourceObjects(Protocol):
+    """Which of `object_ids` the reader may view. The ids are the values alerts of the kind store under
+    the `source_config` key that names what they watch. Ids the reader may not view are left out."""
+
+    def __call__(
+        self, *, team_id: int, object_ids: Collection[int | str], reader: PlatformAlertReader
+    ) -> Collection[int | str]: ...
+
+
+@frozen
+class SourceObjectAccess:
+    """For a kind whose alerts each show one object of the source product: access to the kind does not
+    give access to every object, so a read checks the object of each alert.
+
+    The hook replaces the kind's read gate. A read skips the resource access check and the
+    `<resource>:read` token scope, so `viewable` must apply the object's access level and any token
+    scope itself, as `viewable_alert_insights` does."""
+
+    source_config_key: str
+    viewable: ViewableSourceObjects
+
+
+@frozen
 class NativeAlertLifecycle:
     """How the platform creates and deletes alerts of a kind whose source keeps no row for them.
 
@@ -1479,8 +1514,8 @@ class NativeAlertLifecycle:
     # Each cadence a create may choose, with the calendar unit it repeats on, since a month is not a fixed
     # number of minutes. None for a kind with one fixed cadence.
     check_intervals: Mapping[int, str | None] | None = None
-    # The most alerts of the kind a team can have, or None for no cap.
-    max_per_team: int | None = None
+    # The most alerts of the kind a team can have, a callable from the team id to that number, or None for no cap.
+    max_per_team: int | Callable[[int], int] | None = None
     # Removes the HogFunction destinations of any deleted alert the platform owns. Required when
     # `platform_destinations` is False. A kind with rows needs none: its rows go with the configuration,
     # and the platform retires the HogFunctions they link to.
@@ -1554,6 +1589,13 @@ class SourceConfigSpec:
     kept_source_config_keys: frozenset[str] = frozenset()
     # What an alert watches, by team and `source_config`, for its activity log entries.
     activity_source: ActivitySourceLookup | None = None
+    # Decides alone which alerts a read through the platform API returns: the kind's read gate does not
+    # run, so the hook must check object access and token scopes itself. None when the kind's read gate
+    # is enough.
+    object_access: SourceObjectAccess | None = None
+    # The platform API only reads the kind: it refuses creates (400) and every write (409), and a read
+    # shows only the alerts the platform holds (a copy its source owns is a shadow).
+    read_only: bool = False
 
     @property
     def creatable(self) -> bool:

@@ -3,7 +3,23 @@
   extends: [
     'config:best-practices',
     ':dependencyDashboardApproval',
+    // Renovate titles an update of a production dependency `fix(deps)`. This repo titles every dependency PR `chore(deps)`
+    ':semanticCommitTypeAll(chore)',
   ],
+  // Wednesdays from 06:00 to 13:59 UTC, so that the week's PRs are complete before DevEx starts to review them.
+  // The window is twice the interval between two runs of the hosted Renovate app, so that a failed run gets a second attempt.
+  // Mend publishes the interval for each plan: https://docs.renovatebot.com/mend-hosted/overview/
+  schedule: ['* 6-13 * * 3'],
+  reviewers: ['team:team-devex'],
+  labels: ['dependencies'],
+  // An open PR changes only inside the window. To rebase a conflicted PR outside the window, tick the rebase box
+  // in the PR body. That rebuilds the PR from the versions available at that time
+  updateNotScheduled: false,
+  // The schedule bounds the volume, and the default of 2 PRs an hour cannot open every group inside the window
+  prHourlyLimit: 0,
+  // Renovate opens groups in a fixed order, so a limit below the number of groups holds back the same groups every week.
+  // A PR approved on the dashboard also counts toward the limit
+  prConcurrentLimit: 10,
   enabledManagers: [
     'pep621',
     'npm',
@@ -14,13 +30,23 @@
     'nodenv',
     'nvm',
   ],
-  dependencyDashboardTitle: 'Renovate: Dependency Status',
-  dependencyDashboardLabels: [
-    'dependencies',
-  ],
-  dependencyDashboardOSVVulnerabilitySummary: 'all',
-  dependencyDashboardReportAbandonment: false,
-  prConcurrentLimit: 5,
+  // Renovate reads `.github/workflows` by default. This adds the workflows that Depot CI runs
+  'github-actions': {
+    managerFilePatterns: ['/^\\.depot/workflows/.+\\.ya?ml$/'],
+  },
+  // Renovate regenerates `.github/workflows/actions.lock` with this release of `gh-actions-lock`.
+  // Keep in sync with the release that `.github/workflows/ci-lint-workflows.yml` verifies with
+  constraints: {
+    ghActionsLock: 'v0.4.0',
+  },
+  dependencyDashboard: {
+    title: 'Renovate: Dependency Status',
+    labels: [
+      'dependencies',
+    ],
+    osvVulnerabilitySummary: 'all',
+    reportAbandonment: false,
+  },
   gitIgnoredAuthors: [
     '206114724+posthog[bot]@users.noreply.github.com',
     '250237707+tests-posthog[bot]@users.noreply.github.com',
@@ -77,6 +103,14 @@
       depNameTemplate: 'corepack',
       datasourceTemplate: 'npm',
     },
+    {
+      customType: 'regex',
+      description: 'Update the Node and pnpm versions that the mobile eas.json repeats from .node-version and packageManager',
+      // Each match takes the dependency name of the pin it repeats, so that Renovate updates both files in one PR
+      managerFilePatterns: ['/^products/mobile/eas\\.json$/'],
+      matchStrings: ['"(?<depName>node|pnpm)": "(?<currentValue>\\d+\\.\\d+\\.\\d+)"'],
+      datasourceTemplate: "{{#if (equals depName 'node')}}node-version{{else}}npm{{/if}}",
+    },
   ],
   customDatasources: {
     'chrome-for-testing': {
@@ -86,33 +120,30 @@
       ],
     },
   },
-  // Use one branch per package across catalogs and overrides; preset family rules take precedence.
-  npm: {
-    minor: {
-      groupName: 'npm non-major {{packageName}}',
-    },
-    patch: {
-      groupName: 'npm non-major {{packageName}}',
-    },
-  },
-  pep621: {
-    minor: {
-      groupName: 'python non-major {{packageName}}',
-    },
-    patch: {
-      groupName: 'python non-major {{packageName}}',
-    },
-  },
   packageRules: [
-    // Matches the cooldowns in pnpm-workspace.yaml and pyproject.toml
+    // Only these updates open on the schedule. Every other update waits for approval on the dashboard,
+    // so a new manager or update type does not open PRs until a rule here allows it
     {
-      matchDatasources: ['npm', 'pypi', 'crate'],
+      matchManagers: ['npm', 'pep621', 'cargo', 'gomod'],
+      matchUpdateTypes: ['minor', 'patch'],
+      dependencyDashboardApproval: false,
+      prBodyNotes: [
+        'When a package breaks CI, merge a PR that holds it in `.github/renovate.json5`, then tick the rebase box below.',
+      ],
+    },
+    // Matches the cooldowns in pnpm-workspace.yaml and pyproject.toml.
+    // Go modules and GitHub releases have no package manager cooldown, so this is their only one
+    {
+      matchDatasources: ['npm', 'pypi', 'crate', 'go', 'github-tags', 'github-releases'],
       matchUpdateTypes: ['major', 'minor', 'patch'],
       minimumReleaseAge: '7 days',
     },
-    // Keep in sync with minimumReleaseAgeExclude in pnpm-workspace.yaml
+    // Keep in sync with the names without a version in minimumReleaseAgeExclude in the root pnpm-workspace.yaml.
+    // `matchFileNames` limits the rule to the root lock file, because each nested workspace has its own list,
+    // and pnpm fails the install of a release that Renovate exempts and its workspace does not
     {
       matchDatasources: ['npm'],
+      matchFileNames: ['pnpm-lock.yaml'],
       matchPackageNames: [
         'posthog-js',
         'posthog-js-lite',
@@ -122,7 +153,6 @@
         'typebox',
         '@oxfmt/*',
         '@shadcn/react',
-        'kea-typegen',
         'shiki',
         'shadcn',
         '@shikijs/*',
@@ -148,59 +178,431 @@
       ],
       minimumReleaseAge: null,
     },
+    // One PR per ecosystem each week, so that a person can review all of them and the number of PRs
+    // stays the same when the number of releases changes. These rules override the preset monorepo groups,
+    // which would otherwise open one PR per upstream repository
+    {
+      matchManagers: ['npm'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'npm non-major',
+    },
+    // The frontend and Node manifests share the root lock file, so an update of both cannot be split by merge queue lane.
+    // The lane check passes a PR that mixes lanes only with this label
+    {
+      matchManagers: ['npm'],
+      matchFileNames: ['pnpm-lock.yaml'],
+      addLabels: ['cross-lane-change'],
+    },
+    // A dependency update in the mobile app can change the native build, which needs a release request,
+    // so the mobile team opens the PR from the dashboard when it can ship a release
+    {
+      matchManagers: ['npm'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchFileNames: ['products/mobile/**'],
+      groupName: 'mobile non-major',
+      dependencyDashboardApproval: true,
+    },
+    {
+      matchFileNames: ['products/mobile/**'],
+      additionalReviewers: ['team:team-mobile-app'],
+    },
+    // The desktop app has its own release. It links the agent workspace by path,
+    // so the two update in one PR
+    {
+      matchManagers: ['npm'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchFileNames: ['products/desktop/**', 'packages/agent/**'],
+      groupName: 'desktop non-major',
+      dependencyDashboardApproval: true,
+    },
+    {
+      matchFileNames: ['products/desktop/**', 'packages/agent/**'],
+      additionalReviewers: ['team:team-surfaces', 'team:team-agent-infrastructure'],
+    },
+    {
+      matchManagers: ['pep621'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'python non-major',
+    },
     {
       matchManagers: ['cargo'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'cargo non-major',
     },
-    // Directories with their own lock file
+    // The CLI has its own release. The hog worker pins its crates to the versions in `cli/Cargo.lock`,
+    // so the two update in one PR
     {
-      matchManagers: ['cargo', 'gomod'],
+      matchManagers: ['cargo'],
       matchUpdateTypes: ['minor', 'patch'],
-      matchFileNames: ['**/go.mod', 'cli/**', 'funnel-udf/**', 'rust/common/hogvm/node/Cargo.toml'],
-      groupName: '{{manager}} non-major in {{packageFileDir}}',
+      matchFileNames: ['cli/**', 'hog/worker/**'],
+      groupName: 'cli non-major',
+      dependencyDashboardApproval: true,
     },
     {
-      matchManagers: ['npm', 'pep621', 'cargo', 'gomod'],
-      matchUpdateTypes: ['minor'],
-      matchCurrentVersion: '/^v?0\\./',
+      matchFileNames: ['cli/**', 'hog/worker/**'],
+      additionalReviewers: ['team:team-growth'],
+    },
+    {
+      matchManagers: ['gomod'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'go non-major',
+    },
+    // Each of these packages has a patch that pnpm applies to one exact version. A bump leaves the patch unused,
+    // and `pnpm install` then fails for every package in the same PR. A person ports the patch with the bump.
+    // Keep in sync with the versioned patchedDependencies in each pnpm-workspace.yaml.
+    // `orval` is here because it requires the exact `@orval/core` that the patch names
+    {
+      matchManagers: ['npm'],
+      matchPackageNames: [
+        '@orval/core',
+        'orval',
+        'fast-zlib',
+        'ultimate-express',
+        'avsc',
+        'react-draggable',
+        'react-grid-layout',
+        'v86',
+        'jest-junit',
+        '@connectrpc/connect-node',
+        'heatmap.js',
+        'dayjs',
+        'html-to-image',
+        'kea',
+        '@base-ui/react',
+        '@base-ui/utils',
+        'app-builder-lib',
+        '@posthog/react-native-plugin',
+        'victory-native',
+      ],
       groupName: null,
+      dependencyDashboardApproval: true,
     },
-    // Each package in these groups requires an exact version of another package in the group, so
-    // they must update together. The rules come after the 0.x rule because some Dagster libraries
-    // are 0.x and must stay in the group on a minor update
-    {
-      matchManagers: ['pep621'],
-      matchUpdateTypes: ['minor', 'patch'],
-      matchPackageNames: ['dagster*'],
-      groupName: 'python dagster non-major',
-    },
+    // Each package requires an exact version of the other, so they update together.
+    // The rule comes after the patch rule so that its groupName wins
     {
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
       matchPackageNames: ['@connectrpc/connect', '@connectrpc/connect-node'],
       groupName: 'npm connectrpc non-major',
     },
+    // Each of these packages has a later minor or patch release that breaks the build or changes behavior
+    // that no test covers. The comment above each name gives the reason.
+    // Major updates of a held package still wait for approval on the dashboard.
+    // A hold also stops a security fix that ships as a minor or patch release, because `vulnerabilityAlerts` is off
+    // and no other rule opens a PR for it. A person takes that fix by hand or lifts the hold.
+    // To lift a hold, delete the name. The package then joins the PR of its area in the next window
     {
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
-      matchPackageNames: ['@bufbuild/protobuf', '@bufbuild/protoc-gen-es'],
-      groupName: 'npm protobuf-es non-major',
+      matchPackageNames: [
+        // These need code changes in the agent
+        '@agentclientprotocol/sdk',
+        '@anthropic-ai/claude-agent-sdk',
+        'typebox',
+        // 0.115 makes `BetaUsage.fallback_credit` required, and 0.118 removes `mid_conv_system`
+        '@anthropic-ai/sdk',
+        // The pin in the `desktop-quality.yml` workflow and the schema version must move with it
+        '@biomejs/biome',
+        // The generated `_pb.ts` files must be regenerated with these
+        '@bufbuild/*',
+        '@connectrpc/*',
+        // 1.24 turns WARN logging on by default
+        '@clickhouse/client',
+        // 6.3.1 makes Tab end a keyboard drag in sortable tables
+        '@dnd-kit/core',
+        // 1.4 and 1.5 need code changes, and these packages move together
+        '@earendil-works/pi-*',
+        // 0.27.20 pulls `@floating-ui/dom` 1.8, which changes where popovers render
+        '@floating-ui/react',
+        // 4.1.3 changes TeX rendering in notebook LaTeX nodes
+        '@mathjax/src',
+        // 0.166 and later break subscription-mode resume
+        '@openai/codex',
+        // 0.220 changes the `BatchLogRecordProcessor` constructor.
+        // These packages release together, and `sdk-node` requires the exact version of each exporter
+        '@opentelemetry/api-logs',
+        '@opentelemetry/exporter-logs-otlp-http',
+        '@opentelemetry/exporter-metrics-otlp-http',
+        '@opentelemetry/exporter-trace-otlp-grpc',
+        '@opentelemetry/exporter-trace-otlp-http',
+        '@opentelemetry/sdk-logs',
+        '@opentelemetry/sdk-node',
+        // 1.6 needs code changes for its type arguments
+        '@pierre/diffs',
+        // The checked-in sprites must be refreshed with it
+        '@posthog/hedgehog-mode',
+        // First-party prereleases that move with code changes
+        '@posthog/quill*',
+        // These need code changes
+        '@segment/action-destinations',
+        '@segment/actions-core',
+        'ultimate-express',
+        // 10.6.2 and later have an `EADDRINUSE` regression (storybookjs/storybook#37197) and bind to 127.0.0.1 by default
+        '@storybook/*',
+        'storybook',
+        'storybook-addon-pseudo-states',
+        // 1.25 adds a TS18048 error in `activities.ts`
+        '@temporalio/*',
+        // 3.29.2 and later change the saved HTML of text cards, and 3.30 has a regression (ueberdosis/tiptap#8496)
+        '@tiptap/*',
+        // The types follow the bun version that flox ships
+        '@types/bun',
+        // Later releases add type errors
+        '@types/luxon',
+        '@types/pg',
+        // React 19.3 needs code changes and has a jsdom teardown regression (react/react#38161). These move together
+        'react',
+        'react-dom',
+        'react-test-renderer',
+        '@types/react',
+        '@types/react-dom',
+        // These move with `@xterm/xterm` 6, which needs code changes
+        '@xterm/addon-*',
+        // 12.12.1 drops the MiniMap `zoomStep` default from 10 to 1
+        '@xyflow/react',
+        // 2.1693 adds an install script that the pnpm build allowlist blocks
+        'aws-sdk',
+        // `prebuild-install` is removed, so the rebuild scripts and a CI step must change
+        'better-sqlite3',
+        // A release of these changes output that customers see, so the owning team decides
+        'cron-parser',
+        'free-email-domains',
+        'ipaddr.js',
+        'luxon',
+        're2js',
+        // 3.4.4 and later allow more attributes by default, which changes sanitized survey and notebook HTML
+        'dompurify',
+        // Only the nightly update E2E covers auto-update
+        'electron-builder',
+        'electron-updater',
+        // 0.11 and 0.12 throw in the layout of the workflows canvas
+        'elkjs',
+        // 10.5 moves to Unicode 17, which changes emoji matching in replay
+        'emoji-regex',
+        // These change CSS output: esbuild 0.28, esbuild-sass-plugin 3.7 and tailwindcss 4.3.3.
+        // Each `@tailwindcss` compiler package requires the exact `tailwindcss` of its own version
+        'esbuild',
+        'esbuild-sass-plugin',
+        'tailwindcss',
+        '@tailwindcss/oxide',
+        '@tailwindcss/postcss',
+        '@tailwindcss/vite',
+        // 12.43 changes `AnimatePresence` ordering
+        'framer-motion',
+        'motion',
+        // 0.4 does not fetch emoji data under jsdom, which fails the `EmojiPickerPanel` tests
+        'frimousse',
+        // 7.4 and 7.5 change match scores, which reorders settings search results
+        'fuse.js',
+        // `lowlight` pins ~11.11
+        'highlight.js',
+        // 1.6.18 and later have a discontinuity offset regression (video-dev/hls.js#8064)
+        'hls.js',
+        // New findings need `knip.json` edits
+        'knip',
+        // 15.5 no longer restores staged files when hooks undo every change
+        'lint-staged',
+        // 10.30 changes customer email and webhook output
+        'liquidjs',
+        // 1.66 changes snapshot baselines
+        'lucide-react',
+        // 0.24 runs out of memory on the repo config
+        'markdownlint-cli2',
+        // 18.1.3 has a tab expansion regression (markedjs/marked#4184)
+        'marked',
+        // 0.57 remaps `./*` in its exports map, which breaks the deep imports of editor workers
+        'monaco-editor',
+        // 2.15 needs a regenerated `mockServiceWorker.js`
+        'msw',
+        // 8.46 and 2.9 need code or config changes
+        'orval',
+        'ts-json-schema-generator',
+        // 1.79 and later turn on React compiler rules, which add warnings across the frontend.
+        // The plugin has the same version as `oxlint`
+        'oxlint',
+        'oxlint-plugin-eslint',
+        // 5.5.5 changes delimiter guessing for uploaded CSVs
+        'papaparse',
+        // 3.9 reformats the generated API client
+        'prettier',
+        // 1.12.0 changes deletes across two textblocks, which moves notebook editor behavior
+        'prosemirror-transform',
+        // 20.6.0 creates a new `styleSheets` array on every render, so the toolbar attaches its shadow root again
+        'react-shadow',
+        // 8.4.1 and later change the height of `LemonTextArea`
+        'react-textarea-autosize',
+        // 2.3.2 and later change `scrollToRow` and row sizing in the trace and logs lists
+        'react-window',
+        // 7.12 changes `linearRegression` slopes for large x values, which moves trend lines
+        'simple-statistics',
+        // 7.3 and later have a memory leak on glibc (Brooooooklyn/snappy#323)
+        'snappy',
+        // Every release updates the Public Suffix List, which changes cookieless visitor IDs for some hosts
+        'tldts',
+        // 0.0.10 changes the `TextMorph` enter animation
+        'torph',
+        // Later releases change which product tests CI selects
+        'turbo',
+        // Scroll behavior changes need a check in a browser
+        'virtua',
+        // 4.150 and later upload source maps on `wrangler deploy` by default
+        'wrangler',
+        // 4.5 rejects minute-precision `iso.datetime`
+        'zod',
+      ],
+      enabled: false,
     },
     {
-      matchManagers: ['npm'],
+      matchManagers: ['pep621'],
       matchUpdateTypes: ['minor', 'patch'],
-      matchPackageNames: ['@earendil-works/pi-*'],
-      groupName: 'npm pi non-major',
+      matchPackageNames: [
+        // 3.14 breaks `aioresponses`, which the HTTP batch export tests use (pnuckowski/aioresponses#289).
+        // `geoip2` 5.3 needs `aiohttp` 3.14
+        'aiohttp',
+        'geoip2',
+        // 12.28 and later need a newer Azurite than the test stack runs
+        'azure-storage-blob',
+        // Later releases add mypy errors
+        'beautifulsoup4',
+        'pyarrow-stubs',
+        'responses',
+        // 2.14.2 and later move to OpenSSL 3.5, which changes TLS to customer brokers
+        'confluent-kafka',
+        // 6.1 and later change DST and day-of-week results, which moves scheduled change and reminder times
+        'croniter',
+        'types-croniter',
+        // Dagster asks for the Dagster+ agent to move before the libraries
+        'dagster*',
+        // 1.6.6 ignores `without_files=True`
+        'deltalake',
+        // 3.3 and 3.4 need migrations
+        'django-oauth-toolkit',
+        // 2.9 needs `httpx2` for DNS-over-HTTPS, which breaks domain verification
+        'dnspython',
+        // 1.5.3 and later copy `HTTP_PROXY` into DuckDB, which ignores `NO_PROXY`
+        'duckdb',
+        // 2.35 and later import numpy at startup, and 2.39 and later change stream trimming
+        'fakeredis',
+        // Every release changes company domain parsing
+        'free-email-domains',
+        // 2026.2 and later require an `fsspec` that lists keys with a trailing slash, so folder placeholders appear as files in warehouse sources
+        's3fs',
+        // 3.42.2 and later stop retrying TLS errors (googleapis/google-cloud-python#18178)
+        'google-cloud-bigquery',
+        // 4.3 changes how saved conversations restore, and later `langgraph` releases require it
+        'langgraph',
+        'langgraph-checkpoint',
+        // 1.30 changes redirect handling for user MCP servers
+        'mcp',
+        // `prance` caps it at ~=0.7.1
+        'openapi-spec-validator',
+        // 1.38 adds a `UserWarning`, and 1.39 removes `sdk._logs.LogRecord`, which drops logs without an error
+        'opentelemetry-*',
+        // Later releases break `pipeline()` with ONNX models (huggingface/optimum#2324)
+        'optimum',
+        // 2.3.12 breaks non-ASCII text decoding
+        'pymssql',
+        // 1.1.2 drops strict certificate checks and changes a method that the connector overrides
+        'pymysql',
+        // 6.13 and later change extracted text for stored documents
+        'pypdf',
+        // 9.2.0 has regressions (pytest-dev/pytest#15287)
+        'pytest',
+        // 16.7 writes a retried failure to JUnit twice
+        'pytest-rerunfailures',
+        // 2.34 stops collapsing `//` in URL paths and tightens `no_proxy` matching
+        'requests',
+        // Conflicts with the `huggingface-hub` version of the sentiment group
+        'shrinkray',
+        // 4.8 turns OCSP revocation checks off by default
+        'snowflake-connector-python',
+        // 4.9.1 replaces the GitHub profile email with the primary email at sign-in
+        'social-auth-core',
+        // A new token limit raises `SQLParseError` on a ClickHouse path
+        'sqlparse',
+        // 1.35 stops sending a schedule catch-up window
+        'temporalio',
+        // Forces `urllib3` 2
+        'types-requests',
+        // 3.4 changes quantile and MAE leaf values, and the autoresearch sandbox image pins the same version
+        'xgboost',
+      ],
+      enabled: false,
     },
+    {
+      matchManagers: ['cargo'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchPackageNames: [
+        // 0.22 makes `with_codec` return `Result` and changes the encoded bytes
+        'apache-avro',
+        // New deprecations fail clippy with `-D warnings`
+        'criterion',
+        'httpmock',
+        // 0.30 needs a fork of `tui-textarea` that has a rendering bug. `crossterm` and `inquire` move with it
+        'ratatui',
+        'crossterm',
+        'inquire',
+        // Parses M-D-Y, which changes capture timestamps and flag date operators
+        'dateparser',
+        // The resolver default moves from v1 to v3
+        'determinator',
+        // Needs an edit to every config attribute
+        'envconfig',
+        // 0.21 compiles protos that import `google/protobuf/descriptor.proto`, which the `protoc` of the flags integration runner does not ship
+        'etcd-client',
+        // Flag regex semantics diverge from Python
+        'fancy-regex',
+        // Takes the clock by value and has stricter burst semantics
+        'governor',
+        // jemalloc 5.3.1 defaults to 64 KB pages on aarch64 Linux, which needs an arm64 canary.
+        // `jemalloc_pprof` shares `jemalloc-sys` with it
+        'tikv-jemallocator',
+        'jemalloc_pprof',
+        // Compile errors in k8s-awareness
+        'kube',
+        'k8s-openapi',
+        // 0.24 breaks the test recorder, and its push-gateway default pulls `aws-lc-rs`. These move together
+        'metrics',
+        'metrics-exporter-prometheus',
+        'metrics-util',
+        // `&String` and `&str` compile errors in pgcollector
+        'prometheus',
+        // Removes `Lifecycle::begin_request`
+        'quick_cache',
+        // Changes `OwnedDeliveryResult`, which several call sites use
+        'rdkafka',
+        // RocksDB 11 turns on `reduce_file_locking` with no override
+        'rocksdb',
+        // Changes duplicate-key behavior above 32 keys
+        'simd-json',
+        // Needs `gimli` 0.33 changes in the CLI
+        'symbolic',
+        // `testcontainers-modules` 0.15 needs `testcontainers` ^0.27, so the two move together
+        'testcontainers',
+        'testcontainers-modules',
+        // `decode` takes `&[Rank]`
+        'tiktoken-rs',
+        // Negotiates SCRAM-SHA-256-PLUS against the connection poolers, which no local test covers
+        'tokio-postgres-rustls',
+        // 0.6.8 turns off multi-member gzip decoding, so capture would keep only the first member of such a request
+        'tower-http',
+        // 0.14 has a lifetime error in `personhog-leader`
+        'zstd',
+      ],
+      enabled: false,
+    },
+    // A Python or package manager version changes the toolchain of every install, so it waits for approval.
+    // Node updates also wait, by default. Dockerfiles repeat the version in `.nvmrc`, and Renovate does not update them
     {
       matchDepTypes: ['requires-python', 'packageManager'],
       groupName: null,
+      dependencyDashboardApproval: true,
     },
     {
       matchDepNames: ['chrome-headless-shell'],
       matchUpdateTypes: ['minor', 'patch'],
-      schedule: ['every 2 weeks on Monday'],
+      // The first and third Monday of each month
+      schedule: ['* * 1-7,15-21 * 1'],
       commitMessageExtra: '(chrome-headless-shell)',
       labels: ['dependencies', 'recording-rasterizer'],
     },
@@ -210,27 +612,46 @@
       matchManagers: ['github-actions'],
       groupName: 'github-actions',
     },
-    // Renovate cannot regenerate `.github/workflows/actions.lock`, so an action bump in a locked workflow fails Lint workflows.
-    // Action bumps are manual. Image digests in `container:` and `services:` still update
+    // Actions and tool versions in workflow files open on the schedule, in one PR.
+    // A digest update moves a pin to the commit that its tag points to now. The release age rule does not cover it,
+    // so it waits for approval
     {
       matchManagers: ['github-actions'],
-      matchDepTypes: ['action'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'ci non-major',
+      dependencyDashboardApproval: false,
+    },
+    // Each of these workflow pins is held. The comment above each name gives the reason.
+    // To lift a hold, delete the name
+    {
+      matchManagers: ['github-actions'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchDepNames: [
+        // Must match `@biomejs/biome` in the desktop and agent `package.json` files
+        '@biomejs/biome',
+        // A new release can change a mobile release build
+        'eas-cli',
+        // Must match `requires-python` in `pyproject.toml`
+        'python',
+        // Must match `rust-version` in the crates and `hog/worker/rust-toolchain.toml`
+        'rust',
+      ],
       enabled: false,
     },
+    // A Go minor release is a new language version. Raise this limit to take one
+    {
+      matchManagers: ['github-actions'],
+      matchDepNames: ['go'],
+      allowedVersions: '<1.27',
+    },
     // The sandbox images and the Modal slim image rebuild only when this pin changes,
-    // so skip the dashboard approval and open the PR as soon as nodesource ships a release
+    // so skip the dashboard approval and the weekly schedule, and open the PR as soon as nodesource ships a release
     {
       matchDatasources: ['deb'],
       matchDepNames: ['nodejs'],
       dependencyDashboardApproval: false,
+      schedule: ['at any time'],
       groupName: 'sandbox nodejs',
-    },
-    // A stale Node pin keeps known vulnerabilities in CI, so skip the dashboard approval
-    // for `.node-version` and `.nvmrc` updates. A major bump still waits for approval
-    {
-      matchManagers: ['nodenv', 'nvm'],
-      matchUpdateTypes: ['minor', 'patch'],
-      dependencyDashboardApproval: false,
     },
     // When `[tool.uv.sources]` routes a package to a PyTorch wheel index, Renovate looks it up there.
     // That index lists local versions like `+cpu`, and Renovate cannot write those into a `~=` specifier.

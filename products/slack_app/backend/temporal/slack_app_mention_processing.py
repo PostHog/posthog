@@ -20,7 +20,6 @@ from products.slack_app.backend.temporal import (
     SlackAppProjectRoute,
     SlackAppProjectRouteInput,
     cascade_posthog_code_repository_activity,
-    classify_posthog_code_task_needs_repo_activity,
     classify_slack_app_model_override_activity,
     classify_slack_app_model_router_activity,
     classify_slack_app_project_route_activity,
@@ -52,7 +51,10 @@ POSTHOG_CODE_SLACK_PICKER_TIMEOUT_MINUTES = 15
 # A person who ignores the connect offer still gets the answer, without the tool.
 SLACK_APP_CONNECT_TOOL_WAIT = timedelta(minutes=10)
 CONNECT_TOOL_FROM_CHAT_PATCH = "slack-app-connect-tool-from-chat-2026-11"
-# The cascade can now judge whether the ask needs code before it returns `agent_needed`.
+# Executions from before this marker hold the task until the person connects the tool or the wait ends.
+# Executions with it start the task at once, so an offer the person does not see costs no time.
+CONNECT_TOOL_NO_WAIT_PATCH = "slack-app-connect-tool-no-wait-2026-12"
+# Executions from before this marker scheduled the needs-repo classifier activity, which no longer exists.
 CASCADE_CLASSIFIES_NEEDS_REPO_PATCH = "slack-app-cascade-classifies-needs-repo-2026-11"
 
 
@@ -175,66 +177,54 @@ class SlackAppMentionProcessingWorkflow(PostHogWorkflow):
                 # walled a plain analytics question behind a Connect button.
                 repository = None
             else:
-                # Multiple candidates and no explicit mention. Cheap Haiku
-                # check first to skip the agent entirely for analytics/config
-                # questions; otherwise hand off to the discovery agent.
-                if workflow.patched(CASCADE_CLASSIFIES_NEEDS_REPO_PATCH) and cascade.needs_repo_classified:
-                    needs_repo = True
-                else:
-                    needs_repo = await _execute_posthog_code_activity(
-                        classify_posthog_code_task_needs_repo_activity,
-                        event.get("text", ""),
-                        thread_messages,
-                        inputs,
-                    )
-                if not needs_repo:
+                # Multiple candidates, no explicit mention, and the cascade judged that the ask
+                # needs code, so the discovery agent picks the repository.
+                workflow.deprecate_patch(CASCADE_CLASSIFIES_NEEDS_REPO_PATCH)
+                outcome = await _execute_posthog_code_agent_activity(
+                    discover_posthog_code_repository_via_agent_activity,
+                    inputs,
+                    channel,
+                    event,
+                    thread_messages,
+                    user_id,
+                )
+                repo_research_task_id = outcome.repo_research_task_id
+                repo_research_run_id = outcome.repo_research_run_id
+
+                if outcome.status == "found":
+                    repository = outcome.repository
+                elif outcome.status == "no_match":
                     repository = None
                 else:
-                    outcome = await _execute_posthog_code_agent_activity(
-                        discover_posthog_code_repository_via_agent_activity,
+                    if outcome.usage_limited:
+                        # The activity told the thread the team is out of credits. A picked repo would fail the same way.
+                        return
+                    # Agent crashed/timed out/hallucinated — italicize its reason
+                    # above the picker guidance so the user sees why.
+                    picker_guidance = f"_{outcome.reason}_\n\n{POSTHOG_CODE_SLACK_MENTION_PICKER_GUIDANCE}"
+                    await _execute_posthog_code_activity(
+                        post_posthog_code_repo_picker_activity,
                         inputs,
                         channel,
+                        thread_ts,
+                        slack_user_id,
                         event,
-                        thread_messages,
+                        workflow.info().workflow_id,
+                        picker_guidance,
+                        True,
                         user_id,
                     )
-                    repo_research_task_id = outcome.repo_research_task_id
-                    repo_research_run_id = outcome.repo_research_run_id
-
-                    if outcome.status == "found":
-                        repository = outcome.repository
-                    elif outcome.status == "no_match":
-                        repository = None
-                    else:
-                        if outcome.usage_limited:
-                            # The activity told the thread the team is out of credits. A picked repo would fail the same way.
-                            return
-                        # Agent crashed/timed out/hallucinated — italicize its reason
-                        # above the picker guidance so the user sees why.
-                        picker_guidance = f"_{outcome.reason}_\n\n{POSTHOG_CODE_SLACK_MENTION_PICKER_GUIDANCE}"
-                        await _execute_posthog_code_activity(
-                            post_posthog_code_repo_picker_activity,
-                            inputs,
-                            channel,
-                            thread_ts,
-                            slack_user_id,
-                            event,
-                            workflow.info().workflow_id,
-                            picker_guidance,
-                            True,
-                            user_id,
+                    try:
+                        await workflow.wait_condition(
+                            lambda: self._repo_selection_resolved,
+                            timeout=timedelta(minutes=POSTHOG_CODE_SLACK_PICKER_TIMEOUT_MINUTES),
                         )
-                        try:
-                            await workflow.wait_condition(
-                                lambda: self._repo_selection_resolved,
-                                timeout=timedelta(minutes=POSTHOG_CODE_SLACK_PICKER_TIMEOUT_MINUTES),
-                            )
-                        except TimeoutError:
-                            await _execute_posthog_code_activity(
-                                post_posthog_code_picker_timeout_activity, inputs, channel, thread_ts
-                            )
-                            return
-                        repository = self._selected_repo
+                    except TimeoutError:
+                        await _execute_posthog_code_activity(
+                            post_posthog_code_picker_timeout_activity, inputs, channel, thread_ts
+                        )
+                        return
+                    repository = self._selected_repo
 
             # After repo selection, so the repository can inform the pick.
             model_override = await _execute_posthog_code_activity(
@@ -261,7 +251,7 @@ class SlackAppMentionProcessingWorkflow(PostHogWorkflow):
                     user_id,
                     workflow.info().workflow_id,
                 )
-                if offered:
+                if offered and not workflow.patched(CONNECT_TOOL_NO_WAIT_PATCH):
                     try:
                         await workflow.wait_condition(
                             lambda: self._tool_connection_resolved, timeout=SLACK_APP_CONNECT_TOOL_WAIT
@@ -375,16 +365,11 @@ async def _awaiting_followup_confirmation(
 async def _collect_thread_messages(
     inputs: PostHogCodeSlackMentionWorkflowInputs, channel: str, thread_ts: str
 ) -> "list[SlackThreadMessage]":
-    # A forked run is the one case where the thread we read and the thread we
-    # answer in are different. `channel`/`thread_ts` stay the DM throughout —
-    # they own the task, the mapping, the reaction and every follow-up — while
-    # the context block is built from the channel thread the user forked.
-    # Unset for every other run, so both pairs coincide.
     return await _execute_posthog_code_activity(
         collect_posthog_code_thread_messages_activity,
         inputs,
-        inputs.fork_source_channel or channel,
-        inputs.fork_source_thread_ts or thread_ts,
+        channel,
+        thread_ts,
     )
 
 
