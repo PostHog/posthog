@@ -561,7 +561,6 @@ export interface workflowLogicValues {
     hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>
     hogFunctionTemplatesByIdLoading: boolean
     hogFunctionTemplatesByIdSource: Record<string, HogFunctionTemplateType>
-    slackSwitchIdByActionId: Record<string, string>
     isAutoSave: boolean
     isAutoSavePending: boolean
     isRowScopedTrigger: boolean
@@ -599,6 +598,7 @@ export interface workflowLogicValues {
     selectedScheduleId: string | null
     showDraftActions: boolean
     showWorkflowErrors: boolean
+    slackSwitchIdByActionId: Record<string, string>
     statusToggleDisabledReason: string | undefined
     triggerAction: TriggerAction | null
     workflow: HogFlow
@@ -668,18 +668,11 @@ export interface workflowLogicActions {
     enableBlocked: () => {
         value: true
     }
-    hogFunctionTemplateLookupFailed: (templateIds: string[]) => {
-        templateIds: string[]
-    }
     hogFunctionTemplateFetched: (template: HogFunctionTemplateType) => {
         template: HogFunctionTemplateType
     }
-    slackSwitchFinished: (
-        actionId: string,
-        switchId: string
-    ) => {
-        actionId: string
-        switchId: string
+    hogFunctionTemplateLookupFailed: (templateIds: string[]) => {
+        templateIds: string[]
     }
     keepMyWorkflowVersion: () => {
         value: true
@@ -704,14 +697,6 @@ export interface workflowLogicActions {
     }
     loadHogFunctionTemplateOnce: (templateId: string) => {
         templateId: string
-    }
-    switchSlackRecipientMode: (
-        actionId: string,
-        mode: SlackRecipientMode
-    ) => {
-        actionId: string
-        mode: SlackRecipientMode
-        switchId: string
     }
     loadHogFunctionTemplatesById: () => any
     loadHogFunctionTemplatesByIdFailure: (
@@ -3513,6 +3498,13 @@ export interface workflowLogicActions {
     setWorkflowValues: (values: DeepPartial<HogFlow>) => {
         values: DeepPartial<HogFlow>
     }
+    slackSwitchFinished: (
+        actionId: string,
+        switchId: string
+    ) => {
+        actionId: string
+        switchId: string
+    }
     submitWorkflow: () => {
         value: boolean
     }
@@ -3528,6 +3520,14 @@ export interface workflowLogicActions {
     }
     submitWorkflowSuccess: (workflow: HogFlow) => {
         workflow: HogFlow
+    }
+    switchSlackRecipientMode: (
+        actionId: string,
+        mode: SlackRecipientMode
+    ) => {
+        actionId: string
+        mode: SlackRecipientMode
+        switchId: string
     }
     touchWorkflowField: (key: string) => {
         key: string
