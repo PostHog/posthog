@@ -340,6 +340,8 @@ class KnowledgeSourceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             )
         except Exception:
             logger.exception("business_knowledge.ingest.workflow_start_failed", source_id=str(source.id))
+            if self._release_notion_claim(source):
+                return
             logic.ingest_source(source_id=source.id, team_id=self.team_id)
 
     def _create_file_source(self, request: Request) -> Response:
@@ -658,7 +660,21 @@ class KnowledgeSourceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             )
         except Exception:
             logger.exception("business_knowledge.refresh.workflow_start_failed", source_id=str(source.id))
+            if self._release_notion_claim(source):
+                return
             logic.execute_refresh_source(source_id=source.id, team_id=self.team_id)
+
+    def _release_notion_claim(self, source: KnowledgeSource) -> bool:
+        """
+        A Notion sync waits on Notion's rate limit for minutes, so it never runs inside a request.
+        Without a worker to hand it to, the claim is released and the user retries with a refresh.
+        """
+        if source.crawl_mode != CrawlMode.NOTION:
+            return False
+        logic.release_failed_source(
+            source_id=source.id, team_id=self.team_id, claim_id=source.processing_claim_id, discard_documents=False
+        )
+        return True
 
     @extend_schema(responses={204: None})
     def destroy(self, request: Request, pk: str, **kwargs) -> Response:

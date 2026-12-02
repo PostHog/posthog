@@ -63,6 +63,9 @@ CRAWL_HARD_MAX_DEPTH = 5
 # A Notion sync fetches pages one at a time under Notion's rate limit, so its page cap is lower
 # than the crawl cap to keep one sync inside the crawl activity timeout.
 NOTION_MAX_PAGES = 1000
+# Pages one sync lists to learn which pages are still shared. A stored page that is absent from a
+# complete listing is removed. Past this many, the listing is not complete and removes nothing.
+NOTION_MAX_LISTED_PAGES = 10_000
 # Raw Notion JSON one page may use. It is several times the size of the text it renders to,
 # which MAX_TEXT_SIZE_BYTES then bounds.
 NOTION_MAX_PAGE_RESPONSE_BYTES = 16 * 1024 * 1024

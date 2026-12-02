@@ -294,7 +294,7 @@ class TestNotionSourceSync(APIBaseTest):
         documents = self._live_documents(source)
         assert documents["p1"].title == "Refund policy"
         assert documents["p1"].url == "https://www.notion.so/Refund-policy-p1"
-        assert documents["p2"].content == "Status: Resolved\n\nClear the SSO cookie."
+        assert documents["p2"].content == "Login loop\n\nStatus: Resolved\n\nClear the SSO cookie."
         assert KnowledgeChunk.objects.unscoped().filter(source=source).count() == 2
 
     def test_refresh_fetches_only_changed_pages_and_tombstones_removed_ones(self) -> None:
@@ -332,7 +332,7 @@ class TestNotionSourceSync(APIBaseTest):
         documents = self._live_documents(source)
         assert sorted(documents) == ["added", "edited", "kept", "renamed"]
         assert documents["edited"].id == edited_document_id
-        assert documents["edited"].content == "New text."
+        assert documents["edited"].content == "Edited\n\nNew text."
         assert documents["renamed"].title == "New name"
         assert documents["renamed"].url == "https://www.notion.so/New-name-renamed"
         for page_id in ("removed", "cleared"):
@@ -351,7 +351,7 @@ class TestNotionSourceSync(APIBaseTest):
         logic.refresh_source(source_id=source.id, team_id=self.team.id)
 
         assert self.fake.fetched == ["p1"]
-        assert self._live_documents(source)["p1"].content == "First words. More words in the same minute."
+        assert self._live_documents(source)["p1"].content == "Draft\n\nFirst words. More words in the same minute."
 
     @parameterized.expand(
         [
@@ -386,6 +386,20 @@ class TestNotionSourceSync(APIBaseTest):
         assert refreshed.status == SourceStatus.ERROR
         assert self._live_documents(source) == {}
         assert not KnowledgeChunk.objects.unscoped().filter(source=source).exists()
+
+    def test_shared_page_that_falls_past_the_page_cap_keeps_its_document(self) -> None:
+        self.fake.pages = [_page("a", "A"), _page("b", "B")]
+        self.fake.bodies = {"a": "Text A.", "b": "Text B."}
+        source = self._synced_source()
+        KnowledgeSource.objects.unscoped().filter(id=source.id).update(crawl_config={"max_pages": 2})
+
+        self.fake.fetched.clear()
+        self.fake.pages = [_page("c", "C", edited=_NEW_EDIT), _page("a", "A"), _page("b", "B")]
+        self.fake.bodies = {"c": "Text C."}
+        logic.refresh_source(source_id=source.id, team_id=self.team.id)
+
+        assert self.fake.fetched == ["c"]
+        assert sorted(self._live_documents(source)) == ["a", "b", "c"]
 
     def test_first_sync_with_nothing_shared_ends_in_error(self) -> None:
         source = self._synced_source()
@@ -459,3 +473,23 @@ class TestNotionSourceAPI(APIBaseTest):
 
         assert response.status_code == 400, response.content
         assert KnowledgeSource.objects.unscoped().get(id=source_id).crawl_mode == "notion"
+
+
+@patch("posthoganalytics.feature_enabled", return_value=True)
+@patch("products.business_knowledge.backend.api.views.sync_connect", side_effect=Exception("temporal unavailable"))
+class TestNotionSourceWithoutWorker(APIBaseTest):
+    def test_create_does_not_sync_inside_the_request(self, _sync_connect: Any, _ff: Any) -> None:
+        fake = _FakeNotionClient()
+        fake.pages = [_page("p1", "Refund policy")]
+        fake.bodies = {"p1": "Refunds take five days."}
+
+        with patch.object(logic.notion, "NotionClient", fake):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/business_knowledge/sources/",
+                {"source_type": "url", "crawl_mode": "notion", "name": "Wiki", "notion_token": _TOKEN},
+                format="json",
+            )
+
+        assert response.status_code == 201, response.content
+        assert response.json()["status"] == SourceStatus.ERROR
+        assert fake.fetched == []

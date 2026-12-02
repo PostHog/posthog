@@ -94,6 +94,7 @@ from .constants import (
     MAX_SOURCES_PER_TEAM,
     MAX_TEXT_SIZE_BYTES,
     MAX_URLS_PER_SOURCE,
+    NOTION_MAX_LISTED_PAGES,
     NOTION_MAX_PAGE_RESPONSE_BYTES,
     NOTION_MAX_PAGES,
     NOTION_SOURCE_URL,
@@ -2606,8 +2607,10 @@ def _fetch_notion_pages(
                 error=str(exc),
                 is_access_refused=isinstance(exc, notion.NotionAuthError),
             )
-        text = "\n\n".join(part for part in (page.properties_text, body) if part).strip()
-        if not text:
+        content = "\n\n".join(part for part in (page.properties_text, body) if part).strip()
+        # The title goes to the agent with the chunks, so the safety classifier must read it too.
+        text = "\n\n".join(part for part in (page.title, content) if part)
+        if not content:
             cleared_page_ids.append(page.id)
         elif len(text.encode("utf-8")) > MAX_TEXT_SIZE_BYTES:
             logger.info("business_knowledge.notion.page_too_large", source_id=str(source.id), page_id=page.id)
@@ -2690,7 +2693,7 @@ def _sync_notion_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSo
     )
     max_pages = min(_resolve_crawl_config(source.crawl_config).max_pages, NOTION_MAX_PAGES)
     try:
-        pages = list(client.iter_pages(limit=max_pages))
+        listed_pages = list(client.iter_pages(limit=NOTION_MAX_LISTED_PAGES + 1))
     except notion.NotionError as exc:
         return _finish_notion_sync(
             source=source,
@@ -2704,10 +2707,15 @@ def _sync_notion_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSo
     existing_by_page_id: dict[str, KnowledgeDocument] = {
         d.stable_id: d for d in KnowledgeDocument.objects.filter(team_id=team_id, source_id=source.id).defer("content")
     }
-    # A successful listing is the allowlist, also when it is empty: a page that is not on it is no longer shared.
-    listed_page_ids = {page.id for page in pages}
+    # A complete listing is the allowlist, also when it is empty: a page that is not on it is no longer shared.
+    # The page cap limits what one sync reads. A shared page past the cap keeps its stored document.
+    is_listing_complete = len(listed_pages) <= NOTION_MAX_LISTED_PAGES
+    listed_page_ids = {page.id for page in listed_pages}
+    pages = listed_pages[:max_pages]
     vanished_ids = [
-        d.id for page_id, d in existing_by_page_id.items() if page_id not in listed_page_ids and d.tombstoned_at is None
+        d.id
+        for page_id, d in existing_by_page_id.items()
+        if is_listing_complete and page_id not in listed_page_ids and d.tombstoned_at is None
     ]
     any_changes = bool(vanished_ids)
     if vanished_ids:
