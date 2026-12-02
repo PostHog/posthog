@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 
 import { IconBell, IconPlay, IconPlus } from '@posthog/icons'
-import { LemonButton, LemonDialog, LemonTable, LemonTag } from '@posthog/lemon-ui'
+import { LemonButton, LemonDialog, LemonTable, LemonTag, Link } from '@posthog/lemon-ui'
 
 import { dayjs } from 'lib/dayjs'
 import { More } from 'lib/lemon-ui/LemonButton/More'
@@ -22,9 +22,12 @@ export function BillingAlertsList(): JSX.Element {
             title: 'Alert',
             render: (_, alert) => (
                 <LemonTableLink
-                    title={alert.name}
+                    title={
+                        <Link subtle onClick={() => editAlert(alert)} data-attr="billing-alert-row-open">
+                            {alert.name}
+                        </Link>
+                    }
                     description={`${metricLabel(alert.metric)} · ${thresholdDescription(alert)}`}
-                    onClick={() => editAlert(alert)}
                 />
             ),
         },
