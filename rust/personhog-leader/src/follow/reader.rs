@@ -86,6 +86,30 @@ impl Route {
         self.confirmed_age_ms.set(0.0);
     }
 
+    /// Whether this call stopped the route. Its last lag readings would go on looking
+    /// healthy, so they go back to zero as on a release.
+    fn mark_stopped(&self) -> bool {
+        let _reporting = lock(&self.released);
+        if self.stopped.swap(true, Ordering::Relaxed) {
+            return false;
+        }
+        self.reset_lag();
+        true
+    }
+
+    fn report_lag(&self, behind: Option<i64>, confirmed_age: Option<Duration>) {
+        let released = lock(&self.released);
+        if *released || self.stopped() {
+            return;
+        }
+        if let Some(behind) = behind {
+            self.offsets_behind.set(behind as f64);
+        }
+        if let Some(age) = confirmed_age {
+            self.confirmed_age_ms.set(age.as_secs_f64() * 1000.0);
+        }
+    }
+
     fn take(
         &self,
         cache: &PartitionedCache,
@@ -272,7 +296,7 @@ impl Shared {
     }
 
     fn stop(&self, route: &Arc<Route>, why: &str) {
-        if route.stopped.swap(true, Ordering::Relaxed) {
+        if !route.mark_stopped() {
             return;
         }
         route.stops.increment(1);
@@ -450,15 +474,7 @@ async fn confirm(shared: Arc<Shared>) {
             if behind.is_none() {
                 route.end_checks_failed.increment(1);
             }
-            let released = lock(&route.released);
-            if !*released {
-                if let Some(behind) = behind {
-                    route.offsets_behind.set(behind as f64);
-                }
-                if let Some(age) = confirmed_age {
-                    route.confirmed_age_ms.set(age.as_secs_f64() * 1000.0);
-                }
-            }
+            route.report_lag(behind, confirmed_age);
         }
     }
 }
