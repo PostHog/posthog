@@ -308,6 +308,28 @@ class TestVariableAnalysis(APIBaseTest):
                 "must be compared directly to a column",
             ),
             (
+                "expression_in_union",
+                "SELECT event, count() AS c FROM events WHERE NOT (event = {variables.x}) GROUP BY event "
+                "UNION ALL SELECT event, count() AS c FROM events WHERE NOT (event = {variables.x}) GROUP BY event",
+                "not used in WHERE",
+            ),
+            (
+                "expression_with_limit_by",
+                "SELECT event, count() AS c FROM events WHERE NOT (distinct_id = {variables.x}) GROUP BY event LIMIT 1 BY event",
+                "LIMIT BY, QUALIFY and window functions",
+            ),
+            (
+                "expression_with_window_function",
+                "SELECT event, count() AS c, row_number() OVER (ORDER BY count()) AS r FROM events "
+                "WHERE NOT (distinct_id = {variables.x}) GROUP BY event",
+                "LIMIT BY, QUALIFY and window functions",
+            ),
+            (
+                "expression_with_min_if",
+                "SELECT minIf(toFloat(properties.price), event = 'a') AS m FROM events WHERE NOT (distinct_id = {variables.x})",
+                "Use min or max without a combinator",
+            ),
+            (
                 "expression_with_limit",
                 "SELECT event, count() AS c FROM events WHERE NOT (event = {variables.x}) GROUP BY event ORDER BY c DESC LIMIT 5",
                 "LIMIT with a variable used inside an expression",

@@ -589,6 +589,30 @@ def _template_shape_rejection(
         return None
     if ast_node.limit is not None:
         return "LIMIT with a variable used inside an expression is not supported for materialization."
+    select = ast_node.select or []
+    if (
+        ast_node.limit_by is not None
+        or ast_node.qualify is not None
+        or ast_node.window_exprs
+        or any(_contains_window_function(expr) for expr in select)
+    ):
+        return (
+            "LIMIT BY, QUALIFY and window functions with a variable used inside an expression are not "
+            "supported for materialization."
+        )
+    # A stored group where the If condition never held keeps the type's default (0), and min or max
+    # over the stored groups then returns that default instead of the inline result.
+    for expr in select:
+        agg_name = _extract_aggregate_name(expr)
+        if (
+            agg_name
+            and agg_name not in REAGGREGATABLE_BASE_FUNCTIONS
+            and _strip_combinators(agg_name) in ("min", "max")
+        ):
+            return (
+                f"Aggregate function '{agg_name}' can't be materialized with a variable used inside an expression. "
+                "Use min or max without a combinator."
+            )
     # The transform groups by each variable's column once per column, so a template's raw column and a
     # range variable's bucketed column on the same source column can't both be stored.
     bucketed_columns = {tuple(v.column_chain) for v in result_vars if v.bucket_fn is not None}
@@ -601,7 +625,6 @@ def _template_shape_rejection(
         )
     if ast_node.having is not None:
         return "HAVING with a variable used inside an expression is not supported for materialization."
-    select = ast_node.select or []
     if any(_extract_aggregate_name(expr) is None and _contains_aggregate(expr) for expr in select):
         return (
             "An aggregate inside another expression in SELECT, like round(count() / 2), can't be re-aggregated, "
@@ -611,6 +634,21 @@ def _template_shape_rejection(
     if not _group_by_keys_selected(ast_node):
         return "Every GROUP BY column must also be in SELECT to materialize a variable used inside an expression."
     return None
+
+
+class _WindowFunctionFinder(TraversingVisitor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.found = False
+
+    def visit_window_function(self, node: ast.WindowFunction) -> None:
+        self.found = True
+
+
+def _contains_window_function(expr: ast.Expr) -> bool:
+    finder = _WindowFunctionFinder()
+    finder.visit(expr)
+    return finder.found
 
 
 def _contains_aggregate(expr: ast.Expr) -> bool:
