@@ -20,14 +20,16 @@ from products.tasks.backend.facade.api import (
     read_task_run_conversation_logs,
     read_task_run_turn,
 )
-from products.tasks.backend.logic.run_log_view import view_of
-from products.tasks.backend.logic.services.custom_prompt_internals import AgentTurnFailed, TurnLogState
+from products.tasks.backend.facade.profiles import GithubAccess, TaskRunOptions
+from products.tasks.backend.logic.run_log_view import END_TURN, view_of
+from products.tasks.backend.logic.services.custom_prompt_internals import AgentTurnFailed
 from products.tasks.backend.models import TaskRun
 
 POLL_SECONDS = 3.0
 TITLE_LIMIT = 80
 WAIT_ITEM_KINDS = frozenset({"progress", "error", "warning"})
 READ_ERRORS = (DatabaseError, ObjectStorageError)
+USER_PROMPT_MARKER = "user_message"
 
 Emit = Callable[[dict[str, Any]], None]
 
@@ -60,12 +62,13 @@ def run_dev_task(
     repo: str | None,
     user_email: str | None,
     team_id: int | None,
+    github: bool,
     wait: bool,
     timeout_seconds: int,
     emit: Emit,
 ) -> bool:
     try:
-        return _run_task(prompt, repo, user_email, team_id, wait, timeout_seconds, emit)
+        return _run_task(prompt, repo, user_email, team_id, github, wait, timeout_seconds, emit)
     except RunError as error:
         emit({"event": "error", "message": str(error)})
         return False
@@ -84,6 +87,7 @@ def _run_task(
     repo: str | None,
     user_email: str | None,
     team_id: int | None,
+    github: bool,
     wait: bool,
     timeout_seconds: int,
     emit: Emit,
@@ -98,6 +102,7 @@ def _run_task(
             profile=task_profiles.USER,
             repository=repo,
             create_pr=False,
+            options=None if github else TaskRunOptions(github_access=GithubAccess.NONE),
         )
     except Exception as error:
         raise RunError(f"creating the task failed: {type(error).__name__}: {error}") from error
@@ -145,11 +150,6 @@ def resolve_owner(user_email: str | None, team_id: int | None) -> tuple[User, Te
 
 def snapshot(run_id: str, *, final: bool = False) -> Snapshot:
     run = TaskRun.objects.get(id=run_id)
-    state: TurnLogState | AgentTurnFailed
-    try:
-        state = read_task_run_turn(run_id)
-    except AgentTurnFailed as failure:
-        state = failure
     content = read_task_run_conversation_logs(run.id, run.task_id, run.team_id) or ""
     items = view_of(parse_task_run_log_entries(content), final=final or run.is_terminal)
     return Snapshot(
@@ -158,23 +158,44 @@ def snapshot(run_id: str, *, final: bool = False) -> Snapshot:
         error=run.error_message,
         created_at=run.created_at,
         terminal=run.is_terminal,
-        turn=turn_of(state, content, items),
+        turn=turn_of(content, items),
         items=items,
     )
 
 
-def turn_of(state: TurnLogState | AgentTurnFailed, content: str, items: list[dict[str, Any]]) -> Turn:
-    if isinstance(state, AgentTurnFailed):
-        return Turn(finished=True, reply=None, error=str(state))
+def turn_of(content: str, items: list[dict[str, Any]]) -> Turn:
     if _awaits_reply(items):
         return Turn(finished=False, reply=None, error=None)
-    agent_error = find_task_run_agent_error(content)
+    start = _latest_turn_start(content)
+    try:
+        state = read_task_run_turn(content, start)
+    except AgentTurnFailed as failure:
+        return Turn(finished=True, reply=None, error=str(failure))
+    agent_error = find_task_run_agent_error(content, start)
     error = agent_error.describe() if agent_error is not None else None
     if state.refused:
         return Turn(finished=True, reply=None, error=error or "the model refused this turn")
     if state.empty_end_turn:
         return Turn(finished=True, reply=None, error=error or "the agent ended its turn without a reply")
+    stop_reason = _stop_reason(items)
+    if stop_reason is not None and stop_reason != END_TURN:
+        return Turn(finished=True, reply=None, error=error or f"the turn stopped: {stop_reason}")
     return Turn(finished=state.agent_finished, reply=state.last_message, error=error)
+
+
+def _latest_turn_start(content: str) -> int:
+    start = 0
+    for index, line in enumerate(content.strip().split("\n")):
+        if _is_user_prompt(line):
+            start = index
+    return start
+
+
+def _is_user_prompt(line: str) -> bool:
+    if USER_PROMPT_MARKER not in line:
+        return False
+    entries = list(parse_task_run_log_entries(line))
+    return any(item["kind"] == "user" for item in view_of(entries, final=False))
 
 
 def _awaits_reply(items: list[dict[str, Any]]) -> bool:
@@ -184,6 +205,10 @@ def _awaits_reply(items: list[dict[str, Any]]) -> bool:
         if "stop_reason" in item:
             return False
     return False
+
+
+def _stop_reason(items: list[dict[str, Any]]) -> str | None:
+    return next((item["stop_reason"] for item in reversed(items) if "stop_reason" in item), None)
 
 
 def watch(

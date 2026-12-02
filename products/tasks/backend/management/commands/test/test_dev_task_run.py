@@ -18,6 +18,7 @@ from parameterized import parameterized
 from posthog.models import Organization, Team, User
 from posthog.storage.object_storage import ObjectStorageError
 
+from products.tasks.backend.facade.profiles import GithubAccess, TaskRunOptions
 from products.tasks.backend.logic.run_log_view import view_of
 from products.tasks.backend.logic.services.dev_task_run import Snapshot, Turn, watch
 from products.tasks.backend.models import Task, TaskRun
@@ -355,19 +356,34 @@ class TestDevTaskRunCommand(TestCase):
 
         self.assertEqual((events[0]["event"], code, create.called), ("error", 2, False))
 
+    @parameterized.expand(
+        [
+            ("with_github", [], None),
+            ("without_github", ["--no-github"], TaskRunOptions(github_access=GithubAccess.NONE)),
+        ]
+    )
     @override_settings(DEBUG=True)
-    def test_run_creates_a_task_for_the_first_user_and_team(self) -> None:
+    def test_run_creates_a_task_for_the_first_user_and_team(
+        self, _name: str, extra_args: list[str], options: TaskRunOptions | None
+    ) -> None:
         task_id, run_id = uuid4(), uuid4()
         created = SimpleNamespace(task_id=task_id, team_id=self.team.id, latest_run=SimpleNamespace(id=run_id))
         with patch(f"{SERVICE}.create_and_run_task", return_value=created) as create:
-            events, code = self._call("run", "Say hi\nthen stop", "--repo", "posthog/posthog")
+            events, code = self._call("run", "Say hi\nthen stop", "--repo", "posthog/posthog", *extra_args)
 
         expected = {"task_id": str(task_id), "run_id": str(run_id), "team_id": self.team.id}
         self.assertEqual((events, code), ([{"event": "created", **expected, "user_email": "dev@example.com"}], 0))
         kwargs = create.call_args.kwargs
         self.assertEqual(
-            (kwargs["team"], kwargs["user_id"], kwargs["title"], kwargs["repository"], kwargs["create_pr"]),
-            (self.team, self.user.id, "Say hi", "posthog/posthog", False),
+            (
+                kwargs["team"],
+                kwargs["user_id"],
+                kwargs["title"],
+                kwargs["repository"],
+                kwargs["create_pr"],
+                kwargs["options"],
+            ),
+            (self.team, self.user.id, "Say hi", "posthog/posthog", False, options),
         )
 
     @parameterized.expand(
@@ -405,6 +421,33 @@ class TestDevTaskRunCommand(TestCase):
                 "the model refused this turn",
             ),
             ("turn_still_open", TaskRun.Status.IN_PROGRESS, PONG_LOG[:4], None, False, None, None),
+            (
+                "refused_follow_up",
+                TaskRun.Status.IN_PROGRESS,
+                [*PONG_LOG, _prompt("again"), _stop("refusal")],
+                "turn_completed",
+                False,
+                None,
+                "the model refused this turn",
+            ),
+            (
+                "stopped_turn",
+                TaskRun.Status.IN_PROGRESS,
+                [_prompt(PROMPT), _agent("partial"), _stop("max_tokens")],
+                "turn_completed",
+                False,
+                None,
+                "the turn stopped: max_tokens",
+            ),
+            (
+                "error_in_an_earlier_turn",
+                TaskRun.Status.IN_PROGRESS,
+                [_prompt(PROMPT), _notification("_posthog/error", {"message": "boom"}), _stop("end_turn"), *PONG_LOG],
+                "turn_completed",
+                True,
+                "PONG Hedgebox",
+                None,
+            ),
             ("follow_up_turn_open", TaskRun.Status.IN_PROGRESS, [*PONG_LOG, _prompt("again")], None, False, None, None),
         ]
     )

@@ -99,7 +99,7 @@ def test_smoke_json(
     report = json.loads(result.stdout)
     assert (result.exit_code, report["ok"], report["smoke"]["passed"]) == (exit_code, exit_code == 0, smoke_passed)
     assert report["run_id"] == _RUN_ID
-    assert invoke.commands[0][-5:] == ["run", run.SMOKE_PROMPT, "--timeout", "600", "--wait"]
+    assert invoke.commands[0][-6:] == ["run", run.SMOKE_PROMPT, "--timeout", "600", "--wait", "--no-github"]
 
 
 @pytest.mark.parametrize(
@@ -164,6 +164,29 @@ def test_run_failure_without_a_run(invoke: Invoker, events: list[Any], expected:
     assert (result.exit_code, expected in result.stdout) == (1, True)
 
 
+def test_json_keeps_the_output_of_a_crash(
+    invoke: Invoker,
+) -> None:
+    crash = ["Traceback (most recent call last):", "django.db.utils.OperationalError: no db"]
+
+    result = invoke(run.tasks_run, ["hello", "--json"], crash)
+
+    assert json.loads(result.stdout)["output"] == crash
+
+
+@pytest.mark.parametrize(
+    "args,events",
+    [
+        pytest.param([], [_CREATED], id="no_wait"),
+        pytest.param(["--wait"], [_CREATED, _result("timeout", ok=False)], id="timeout"),
+    ],
+)
+def test_follow_hint_keeps_the_devbox(invoke: Invoker, args: list[str], events: list[dict[str, Any]]) -> None:
+    result = invoke(run.tasks_run, ["hello", "--devbox", "logs-e2e", *args], events)
+
+    assert f"hogli tasks:logs {_RUN_ID} --follow --devbox logs-e2e" in result.stdout
+
+
 def test_prompt_and_smoke_are_exclusive(
     invoke: Invoker,
 ) -> None:
@@ -212,6 +235,20 @@ def test_logs_renders_items(
         "    Retry later.",
     ]
     assert "Run completed (1m15s)" in result.stdout
+
+
+def test_logs_strip_terminal_control_characters(
+    invoke: Invoker,
+) -> None:
+    payload = "\x1b]52;c;aGk=\x07\x1b[1A\u202eok"
+
+    result = invoke(run.tasks_logs, [_RUN_ID], [_item("agent", payload), payload])
+
+    assert result.stdout.splitlines() == [
+        "  ◆ ]52;c;aGk=[1Aok",
+        "No result. Last output:",
+        "    ]52;c;aGk=[1Aok",
+    ]
 
 
 @pytest.mark.parametrize(
