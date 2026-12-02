@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use common_log_redaction::scrub_log_text;
 
 fn assert_scrubs_within(input: &str, expected: &str, limit: Duration) {
+    scrub_log_text("https://u:p@example.com password=x Bearer x ghp_x");
     let started = Instant::now();
     let scrubbed = scrub_log_text(input);
     let elapsed = started.elapsed();
@@ -44,6 +45,7 @@ fn scrubs_chains_of_rejected_candidates_in_linear_time() {
 }
 
 fn fastest_of_three(input: &str) -> Duration {
+    scrub_log_text("https://u:p@example.com password=x Bearer x ghp_x");
     (0..3)
         .map(|_| {
             let started = Instant::now();
@@ -56,7 +58,14 @@ fn fastest_of_three(input: &str) -> Duration {
 
 #[test]
 fn scrubbing_time_grows_linearly_with_chain_length() {
-    for unit in ["a=", "a=a?", "bearer+", "password=", "Bearer aB1"] {
+    for unit in [
+        "a=",
+        "a=a?",
+        "bearer+",
+        "password=",
+        "Bearer aB1",
+        "authorization=a  ",
+    ] {
         let short = fastest_of_three(&unit.repeat(2_000));
         let long = fastest_of_three(&unit.repeat(8_000));
         assert!(

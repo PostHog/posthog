@@ -158,9 +158,12 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
         Some(scheme) if !ambiguous => (scheme.end(), scheme.start()),
         _ => (separator.end(), separator.end()),
     };
-    let end = value_end(text, value_start);
+    let mut end = value_end(text, value_start);
     if end == value_start {
         return Err(name.end());
+    }
+    if decoded == "authorization" && found.name("scheme").is_none() {
+        end = second_word_end(text, end);
     }
     let kept = &text[name.start()..kept_end];
     Ok((end, format!("{lead}{kept}{REDACTED}")))
@@ -183,6 +186,15 @@ fn value_end(text: &str, start: usize) -> usize {
     text[start..]
         .find(|c: char| c.is_whitespace() || VALUE_END.contains(&c))
         .map_or(text.len(), |offset| start + offset)
+}
+
+fn second_word_end(text: &str, start: usize) -> usize {
+    let rest = &text[start..];
+    let word_start = start + rest.len() - rest.trim_start_matches([' ', '\t']).len();
+    match value_end(text, word_start) {
+        end if word_start > start && end > word_start => end,
+        _ => start,
+    }
 }
 
 fn token_end(text: &str, start: usize) -> usize {

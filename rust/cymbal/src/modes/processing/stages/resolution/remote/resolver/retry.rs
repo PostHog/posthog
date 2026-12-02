@@ -272,7 +272,7 @@ fn single_outcome(
     for outcome in outcomes {
         if outcome.id != token {
             warn!(
-                token,
+                work_item_id = token,
                 outcome_id = outcome.id,
                 "remote resolution outcome id did not match submitted item; ignoring outcome"
             );
