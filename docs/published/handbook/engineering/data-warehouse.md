@@ -85,6 +85,8 @@ Only runs started by a cadence schedule skip.
 A run that a person or a product starts always builds.
 A model builds at least once every seven days, even when nothing it reads has changed.
 That limit also bounds the one known gap: ClickHouse fills in the year of a date string that has none from the current date, so a model that parses such strings can change with no source change.
+Such a model can still skip, and its eligibility carries a warning.
+A run also builds when the model's table or its published files are no longer in object storage.
 
 ## Model materialization usage
 

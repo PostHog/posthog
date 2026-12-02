@@ -1,7 +1,9 @@
 import json
+import asyncio
 import datetime as dt
 import dataclasses
 
+from django.conf import settings
 from django.db import transaction
 
 from structlog import get_logger
@@ -29,10 +31,13 @@ from products.data_modeling.backend.logic.unchanged_inputs import (
     decide,
     last_clickhouse_run,
 )
+from products.data_warehouse.backend.facade.api import aget_s3_client
 from products.warehouse_sources.backend.facade.hooks import saved_query_binding
 from products.warehouse_sources.backend.facade.pipelines import CDPProducer
 from products.warehouse_sources.backend.facade.temporal import AccountPropertyRowSink, PersonPropertyRowSink
 
+from .incremental_write import table_exists
+from .materialize_view import get_aws_storage_options
 from .utils import bind_data_modeling_log_context, update_node_system_properties
 
 LOGGER = get_logger(__name__)
@@ -63,11 +68,14 @@ class _CheckedInputs:
     verdict: Verdict
     current: InputSnapshot | None
     last_run: LastRun | None
+    # Where the model's Delta table and the files that queries read are in object storage.
+    table_uri: str
+    published_folder_uri: str | None
 
 
 @database_sync_to_async_pool
 def _check_inputs(inputs: SkipUnchangedBuildInputs) -> _CheckedInputs:
-    node = Node.objects.select_related("saved_query__team").get(
+    node = Node.objects.select_related("saved_query__team", "saved_query__table").get(
         id=inputs.node_id, team_id=inputs.team_id, dag_id=inputs.dag_id
     )
     saved_query = node.saved_query
@@ -75,11 +83,15 @@ def _check_inputs(inputs: SkipUnchangedBuildInputs) -> _CheckedInputs:
         raise ValueError(f"Node {inputs.node_id} has no saved query to check")
     current = capture_inputs(saved_query.team, saved_query, now=dt.datetime.now(dt.UTC))
     last_run = last_clickhouse_run(inputs.team_id, saved_query.id)
+    model_folder = f"{settings.BUCKET_URL}/{saved_query.folder_path}"
+    table = saved_query.table
     return _CheckedInputs(
         saved_query_id=str(saved_query.id),
         verdict=decide(current=current, last_run=last_run),
         current=None if isinstance(current, Ineligible) else current,
         last_run=last_run,
+        table_uri=f"{model_folder}/{saved_query.storage_name}",
+        published_folder_uri=f"{model_folder}/{table.queryable_folder}" if table and table.queryable_folder else None,
     )
 
 
@@ -158,6 +170,27 @@ async def _feeds_a_row_consumer(team_id: int, saved_query_id: str, logger: Filte
     return False
 
 
+async def _output_is_in_storage(checked: _CheckedInputs) -> bool:
+    """Whether the model's table and the files that queries read are still in object storage.
+
+    A build writes both again, so a scheduled build repairs a table whose files were lost. A
+    skipped run must not take that repair away while it reports the table as current.
+    """
+    if checked.published_folder_uri is None:
+        return False
+    async with aget_s3_client() as s3:
+        s3.invalidate_cache()
+        try:
+            listed = await s3._ls(checked.published_folder_uri, detail=False)
+        except FileNotFoundError:
+            return False
+    # Some object stores keep an entry for a folder after its last file is deleted.
+    folder = checked.published_folder_uri.split("://", 1)[-1].rstrip("/")
+    if not any(entry.rstrip("/") != folder for entry in listed):
+        return False
+    return await asyncio.to_thread(table_exists, checked.table_uri, get_aws_storage_options())
+
+
 def _check_overran(info: activity.Info, now: dt.datetime) -> bool:
     """Whether the workflow has stopped waiting for this check and gone on to build.
 
@@ -179,19 +212,19 @@ async def skip_unchanged_build_activity(inputs: SkipUnchangedBuildInputs) -> Ski
 
     try:
         checked = await _check_inputs(inputs)
-        feeds_a_row_consumer = checked.verdict.skip and await _feeds_a_row_consumer(
-            inputs.team_id, checked.saved_query_id, logger
-        )
+        reason = checked.verdict.build_reason
+        # Each of these costs a query or a storage call, so they run only for a run that would skip.
+        if reason is None and await _feeds_a_row_consumer(inputs.team_id, checked.saved_query_id, logger):
+            reason = BuildReason.FEEDS_A_ROW_CONSUMER
+        if reason is None and not await _output_is_in_storage(checked):
+            reason = BuildReason.OUTPUT_MISSING
     except Exception as error:
         # The check is an optimization, so a fault in it must cost a build and not fail the run.
         capture_exception(error)
         return SkipUnchangedBuildResult(build_reason=BuildReason.CHECK_FAILED.value)
     bind_data_modeling_log_context(inputs.team_id, checked.saved_query_id)
 
-    reason = checked.verdict.build_reason
-    if feeds_a_row_consumer:
-        reason = BuildReason.FEEDS_A_ROW_CONSUMER
-    elif reason is None and _check_overran(info, dt.datetime.now(dt.UTC)):
+    if reason is None and _check_overran(info, dt.datetime.now(dt.UTC)):
         reason = BuildReason.CHECK_OVERRAN
 
     last_run = checked.last_run

@@ -14,6 +14,7 @@ from products.data_modeling.backend.logic.incremental import (
     set_incremental_state,
 )
 from products.data_modeling.backend.logic.unchanged_inputs import (
+    DATE_PARSING_WARNING,
     MAX_SNAPSHOT_AGE,
     BuildReason,
     Ineligible,
@@ -296,6 +297,22 @@ class TestCaptureInputs(BaseTest):
 
         assert isinstance(built_with, InputSnapshot), built_with
         assert list(built_with.sources) == [f"import:{self.orders.id}"]
+
+    @parameterized.expand(
+        [
+            ("text_column", "SELECT id, toDateTime(distinct_id) AS seen_at FROM orders_raw", True),
+            ("constant_with_no_year", "SELECT id FROM orders_raw WHERE toDateTime('12-25') IS NOT NULL", True),
+            ("constant_with_a_year", "SELECT id FROM orders_raw WHERE toDateTime('25 Dec 2026') IS NOT NULL", False),
+            ("no_date_parsing", "SELECT id FROM orders_raw", False),
+        ]
+    )
+    def test_a_model_that_parses_dates_from_text_can_skip_and_carries_a_warning(
+        self, _name: str, query: str, warns: bool
+    ) -> None:
+        captured = self._capture(self._model("report", query))
+
+        assert isinstance(captured, InputSnapshot), captured
+        assert captured.warnings == ((DATE_PARSING_WARNING,) if warns else ())
 
     def test_pointing_a_source_table_at_other_files_builds_the_model_again(self) -> None:
         model = self._model("report", "SELECT id FROM orders_raw")

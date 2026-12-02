@@ -1,9 +1,15 @@
+import asyncio
 import datetime as dt
 import dataclasses
 
 import pytest
 from unittest.mock import AsyncMock, patch
 
+from django.conf import settings
+from django.test import override_settings
+
+import pyarrow as pa
+import deltalake
 import pytest_asyncio
 from temporalio.testing import ActivityEnvironment
 
@@ -24,6 +30,7 @@ from products.data_modeling.backend.temporal.activities import (
     skip_unchanged_build_activity,
     succeed_materialization_activity,
 )
+from products.data_modeling.backend.temporal.activities.materialize_view import get_aws_storage_options
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseCredential,
     DataWarehouseTable,
@@ -42,6 +49,8 @@ SYNCED_AT = dt.datetime(2026, 8, 1, 12, tzinfo=dt.UTC)
 STARTS_IN_TIME = dt.datetime(2999, 1, 1, tzinfo=dt.UTC)
 STARTED_LONG_AGO = dt.datetime(2000, 1, 1, tzinfo=dt.UTC)
 COLUMNS = {"id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "schema_valid": True}}
+PUBLISHED_FOLDER = "orders_report__query_1"
+DELTA_TABLE_FOLDER = "orders_report"
 
 
 def _model_over_an_import(team) -> tuple[Node, ExternalDataSchema]:
@@ -80,7 +89,7 @@ def _model_over_an_import(team) -> tuple[Node, ExternalDataSchema]:
         name="orders_report",
         query={"kind": "HogQLQuery", "query": "SELECT id FROM orders_raw"},
         columns={"id": "Int64"},
-        table=table("orders_report"),
+        table=table("orders_report", queryable_folder=PUBLISHED_FOLDER),
         is_materialized=True,
     )
     dag = DAG.objects.create(team=team, name="skip-unchanged-dag")
@@ -88,12 +97,41 @@ def _model_over_an_import(team) -> tuple[Node, ExternalDataSchema]:
     return node, schema
 
 
+def _model_folder(node: Node) -> str:
+    assert node.saved_query_id is not None
+    return f"team_{node.team_id}_model_{node.saved_query_id.hex}/modeling"
+
+
+async def _delete_folder(minio_client, bucket_name: str, prefix: str) -> None:
+    listed = await minio_client.list_objects_v2(Bucket=bucket_name, Prefix=prefix)
+    await minio_client.delete_objects(
+        Bucket=bucket_name, Delete={"Objects": [{"Key": item["Key"]} for item in listed["Contents"]]}
+    )
+
+
 @pytest_asyncio.fixture
-async def model_over_an_import(ateam):
-    node, schema = await database_sync_to_async(_model_over_an_import)(ateam)
-    yield node, schema
-    # The node protects its saved query, which would block the team's teardown.
-    await database_sync_to_async(DAG.objects.filter(id=node.dag_id).delete)()
+async def model_over_an_import(ateam, minio_client, bucket_name):
+    storage = override_settings(
+        BUCKET_URL=f"s3://{bucket_name}",
+        DATAWAREHOUSE_LOCAL_ACCESS_KEY=settings.OBJECT_STORAGE_ACCESS_KEY_ID,
+        DATAWAREHOUSE_LOCAL_ACCESS_SECRET=settings.OBJECT_STORAGE_SECRET_ACCESS_KEY,
+        DATAWAREHOUSE_LOCAL_BUCKET_REGION="us-east-1",
+    )
+    with storage:
+        node, schema = await database_sync_to_async(_model_over_an_import)(ateam)
+        model_folder = _model_folder(node)
+        await minio_client.put_object(
+            Bucket=bucket_name, Key=f"{model_folder}/{PUBLISHED_FOLDER}/part-0.parquet", Body=b"published"
+        )
+        await asyncio.to_thread(
+            deltalake.write_deltalake,
+            f"s3://{bucket_name}/{model_folder}/{DELTA_TABLE_FOLDER}",
+            pa.table({"id": [1]}),
+            storage_options=get_aws_storage_options(),
+        )
+        yield node, schema
+        # The node protects its saved query, which would block the team's teardown.
+        await database_sync_to_async(DAG.objects.filter(id=node.dag_id).delete)()
 
 
 async def _scheduled_run(
@@ -204,3 +242,18 @@ async def test_a_run_that_started_during_the_check_is_not_hidden_by_an_unchanged
 
     assert (second.unchanged_job_id, second.build_reason) == (None, "another_run_started")
     assert [status for status, *_ in await _runs(node)] == ["Completed", "Running"]
+
+
+@pytest.mark.parametrize("lost_folder", [PUBLISHED_FOLDER, DELTA_TABLE_FOLDER])
+async def test_a_model_whose_files_are_gone_from_storage_builds(
+    model_over_an_import, minio_client, bucket_name, lost_folder: str
+):
+    node, _ = model_over_an_import
+    first = await _scheduled_run(node, "run-1")
+    await _build(node, first.input_snapshot)
+    await _delete_folder(minio_client, bucket_name, f"{_model_folder(node)}/{lost_folder}/")
+
+    second = await _scheduled_run(node, "run-2")
+
+    assert (second.unchanged_job_id, second.build_reason) == (None, "output_missing")
+    assert second.input_snapshot is not None
