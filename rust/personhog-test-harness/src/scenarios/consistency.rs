@@ -241,13 +241,16 @@ pub enum FollowedReads {
     },
 }
 
+/// The age arrives in whole milliseconds, so it may be this much less than the true age.
+const FOLLOWER_AGE_RESOLUTION: Duration = Duration::from_millis(1);
+
 /// Whether a follower's answer must hold a write acked at `acked_at`. The follower was last
 /// confirmed current `follower_age` before it answered a read sent at `asked_at`, so it was
 /// confirmed no earlier than `asked_at - follower_age`. A write is acked after its changelog
 /// transaction commits, so a confirmation later than the ack covers it.
 fn confirmed_since_ack(acked_at: Instant, asked_at: Instant, follower_age: Duration) -> bool {
     asked_at
-        .checked_sub(follower_age)
+        .checked_sub(follower_age + FOLLOWER_AGE_RESOLUTION)
         .is_some_and(|confirmed_no_earlier_than| confirmed_no_earlier_than > acked_at)
 }
 
@@ -498,7 +501,12 @@ mod tests {
         let ms = Duration::from_millis;
         let cases = [
             ("confirmed just before it answered", ms(100), true),
-            ("confirmed just after the ack", ms(1_999), true),
+            ("confirmed after the ack", ms(1_998), true),
+            (
+                "confirmed within the age's resolution of the ack",
+                ms(1_999),
+                false,
+            ),
             ("confirmed at the ack", ms(2_000), false),
             ("confirmed before the ack", ms(3_000), false),
         ];

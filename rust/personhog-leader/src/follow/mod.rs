@@ -199,15 +199,31 @@ impl Follower {
         key: &PersonCacheKey,
         epoch: u64,
     ) -> Result<CachedPerson, Unanswered> {
-        let built_under = self.followed.get(&partition).map(|followed| followed.epoch);
-        if built_under != Some(epoch) {
-            return Err(Unanswered::NotFollowed);
-        }
-        if !self.is_current(partition) {
-            return Err(Unanswered::NotCurrent);
-        }
+        self.read_with_age(partition, key, epoch)
+            .map(|(person, _)| person)
+    }
+
+    /// `read`, with how long ago the partition last held every committed changelog record.
+    /// The age is taken before the person is read, so the person is never older than the
+    /// age says.
+    pub fn read_with_age(
+        &self,
+        partition: u32,
+        key: &PersonCacheKey,
+        epoch: u64,
+    ) -> Result<(CachedPerson, Duration), Unanswered> {
+        let confirmed_age = {
+            let followed = self
+                .followed
+                .get(&partition)
+                .filter(|followed| followed.epoch == epoch)
+                .ok_or(Unanswered::NotFollowed)?;
+            let age = lock(&followed.route.freshness).confirmed_age(Instant::now());
+            age.filter(|age| *age <= self.cfg.staleness_threshold)
+                .ok_or(Unanswered::NotCurrent)?
+        };
         match self.cache.get(partition, key) {
-            CacheLookup::Found(person) => Ok(person),
+            CacheLookup::Found(person) => Ok((person, confirmed_age)),
             CacheLookup::PersonNotFound => Err(Unanswered::NotCached),
             CacheLookup::PartitionNotOwned => Err(Unanswered::NotFollowed),
         }

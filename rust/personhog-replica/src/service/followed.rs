@@ -48,6 +48,18 @@ impl PersonHogReplicaService {
         team_id: i64,
         person_id: i64,
     ) -> Option<CachedPerson> {
+        self.followed_person_with_age(metadata, team_id, person_id)
+            .map(|(person, _)| person)
+    }
+
+    /// `followed_person`, with how long before the read the follower last held every
+    /// committed write of the person's partition.
+    pub(super) fn followed_person_with_age(
+        &self,
+        metadata: &MetadataMap,
+        team_id: i64,
+        person_id: i64,
+    ) -> Option<(CachedPerson, Duration)> {
         counted(self.follower_read(metadata, team_id, person_id))
     }
 
@@ -67,23 +79,13 @@ impl PersonHogReplicaService {
             Some(person_id) => self.follower_read(metadata, team_id, person_id),
             None => Err(Some("unreadable_headers")),
         };
-        counted(read.and_then(|person| {
+        counted(read.and_then(|(person, _)| {
             if person.uuid == uuid {
                 Ok(person)
             } else {
                 Err(Some("other_person"))
             }
         }))
-    }
-
-    /// How long ago this replica's follower last held every committed write of the
-    /// person's partition.
-    pub(super) fn follower_age(&self, team_id: i64, person_id: i64) -> Option<Duration> {
-        let reads = self.follower.as_ref()?.attached()?;
-        let (partitions, _) = reads.changelog.layout();
-        reads
-            .follower
-            .confirmed_age(partition_for_person(team_id, person_id, partitions))
     }
 
     /// The follower's answer, or why it has none. `Err(None)` is a request the router did
@@ -93,7 +95,7 @@ impl PersonHogReplicaService {
         metadata: &MetadataMap,
         team_id: i64,
         person_id: i64,
-    ) -> Result<CachedPerson, Option<&'static str>> {
+    ) -> Result<(CachedPerson, Duration), Option<&'static str>> {
         if !metadata.contains_key(PARTITION_HEADER) {
             return Err(None);
         }
@@ -115,7 +117,7 @@ impl PersonHogReplicaService {
         let key = PersonCacheKey { team_id, person_id };
         reads
             .follower
-            .read(partition, &key, epoch)
+            .read_with_age(partition, &key, epoch)
             .map_err(|why| Some(why.label()))
     }
 }
@@ -151,7 +153,7 @@ pub(super) fn person_source(followed: Option<&CachedPerson>) -> PersonSource {
 }
 
 /// Count a routed read once, by how it was answered.
-fn counted(read: Result<CachedPerson, Option<&'static str>>) -> Option<CachedPerson> {
+fn counted<T>(read: Result<T, Option<&'static str>>) -> Option<T> {
     let answer = match &read {
         Ok(_) => "followed",
         Err(Some(why)) => why,
