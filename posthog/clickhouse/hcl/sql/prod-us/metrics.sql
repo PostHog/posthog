@@ -108,7 +108,6 @@ CREATE TABLE posthog.metrics_precomputed_buckets (
   team_id Int32,
   precomputed_metric_id UUID,
   bucket_start DateTime,
-  final Bool,
   written_at DateTime64(6),
   entry_labels Array(Array(String)),
   entry_metric_types Array(LowCardinality(String)),

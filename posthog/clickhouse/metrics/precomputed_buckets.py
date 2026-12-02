@@ -22,7 +22,6 @@ CREATE TABLE IF NOT EXISTS {_db()}.{METRICS_PRECOMPUTED_BUCKETS_TABLE_NAME}
     `team_id` Int32,
     `precomputed_metric_id` UUID,
     `bucket_start` DateTime,
-    `final` Bool,
     `written_at` DateTime64(6),
     `entry_labels` Array(Array(String)),
     `entry_metric_types` Array(LowCardinality(String)),

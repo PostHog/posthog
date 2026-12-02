@@ -2827,9 +2827,6 @@ SQL
     column "bucket_start" {
       type = "DateTime"
     }
-    column "final" {
-      type = "Bool"
-    }
     column "written_at" {
       type = "DateTime64(6)"
     }
