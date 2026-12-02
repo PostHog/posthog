@@ -84,6 +84,7 @@ class TestQueriedAccessControlledResources(BaseTest):
             ("in_cohort", "select id from persons where id in cohort 1", {"cohort"}),
             ("cohort_function", "select id from persons where id in cohort(1)", {"cohort"}),
             ("cohort_membership_table", "select person_id from static_cohort_people", {"cohort"}),
+            ("escaped_string", "select 1 from events where event = 'a\\\\b'", {"cohort"}),
             (
                 "account_email_threads_lazy_join",
                 "select accounts.email_threads.count from system.accounts as accounts",
@@ -244,6 +245,7 @@ class TestQueriedAccessControlledResources(BaseTest):
     def test_structured_query_with_data_warehouse_series(self):
         query = TrendsQuery(series=[EventsNode(event="$pageview"), self._dw_node()])
         assert queried_access_controlled_resources(query, self.team) == {
+            "cohort",
             "external_data_source",
             "warehouse_table",
             "warehouse_view",
@@ -254,6 +256,7 @@ class TestQueriedAccessControlledResources(BaseTest):
         # series-only check would miss it; the recursive walk must catch it (else the cache leaks).
         query = InsightActorsQuery(source=TrendsQuery(series=[self._dw_node()]))
         assert queried_access_controlled_resources(query, self.team) == {
+            "cohort",
             "external_data_source",
             "warehouse_table",
             "warehouse_view",
@@ -265,6 +268,7 @@ class TestQueriedAccessControlledResources(BaseTest):
         # it here would serve an allowed user's cached warehouse rows to a denied user on a cache hit.
         query = RetentionQuery(retentionFilter=RetentionFilter(**{entity_field: self._dw_retention_entity()}))
         assert queried_access_controlled_resources(query, self.team) == {
+            "cohort",
             "warehouse_table",
             "warehouse_view",
             "external_data_source",
