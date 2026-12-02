@@ -77,7 +77,7 @@ function reclassifyByRequestType(event: PluginEvent): void {
         return
     }
     const requestType = event.properties!['llm.request.type']
-    if (typeof requestType === 'string' && requestType in REQUEST_TYPE_TO_EVENT) {
+    if (typeof requestType === 'string' && Object.hasOwn(REQUEST_TYPE_TO_EVENT, requestType)) {
         event.event = REQUEST_TYPE_TO_EVENT[requestType]
     }
 }

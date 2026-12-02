@@ -26,7 +26,8 @@ export function escapeQuotes(input: string): string {
 export function sanitizeEventName(eventName: any): string {
     if (typeof eventName !== 'string') {
         try {
-            eventName = JSON.stringify(eventName)
+            // JSON.stringify returns undefined for functions, symbols and undefined
+            eventName = JSON.stringify(eventName) ?? String(eventName)
         } catch {
             eventName = String(eventName)
         }
