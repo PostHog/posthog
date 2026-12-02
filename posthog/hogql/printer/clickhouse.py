@@ -45,6 +45,7 @@ from posthog.hogql.helpers.timestamp_visitor import parse_zoned_datetime_string
 from posthog.hogql.printer.base import BasePrinter, get_channel_definition_dict, resolve_field_type
 from posthog.hogql.printer.events_json_document import event_document_sql, json_document_sql, person_document_sql
 from posthog.hogql.printer.hogql import HogQLPrinter
+from posthog.hogql.resolver_utils import extract_select_queries
 from posthog.hogql.restricted_properties import (
     RESTRICTABLE_JSON_BLOB_COLUMNS,
     key_read_overlaps_restriction,
@@ -1277,9 +1278,7 @@ class ClickHousePrinter(BasePrinter):
                 alias = name
             elif isinstance(expr.type, ast.FieldAliasType):
                 alias = expr.type.alias
-            elif isinstance(expr.type, ast.FieldType):
-                alias = expr.type.name
-            elif isinstance(expr.type, ast.ExpressionFieldType):
+            elif isinstance(expr.type, ast.FieldType | ast.ExpressionFieldType):
                 alias = expr.type.name
             elif isinstance(expr, ast.Alias):
                 alias = expr.alias
@@ -1289,21 +1288,10 @@ class ClickHousePrinter(BasePrinter):
             if alias != name:
                 continue
             is_hidden = isinstance(expr, ast.Alias) and expr.hidden
-            if is_hidden:
-                if match is None or not match_visible:
-                    match = (index, expr)
-                    match_visible = False
-            else:
+            if not is_hidden or not match_visible:
                 match = (index, expr)
-                match_visible = True
+                match_visible = not is_hidden
         return match
-
-    def _iter_leaf_select_queries(self, query_node: ast.SelectSetQuery) -> Iterable[ast.SelectQuery]:
-        for branch in query_node.select_queries():
-            if isinstance(branch, ast.SelectSetQuery):
-                yield from self._iter_leaf_select_queries(branch)
-            else:
-                yield branch
 
     def _subquery_column_is_enum_array(
         self,
@@ -1339,16 +1327,14 @@ class ClickHousePrinter(BasePrinter):
         seen: frozenset[tuple[int, str]],
     ) -> bool:
         if query_node is not None:
-            first_query = query_node.initial_select_query
-            while isinstance(first_query, ast.SelectSetQuery):
-                first_query = first_query.initial_select_query
+            first_query = next(extract_select_queries(query_node))
             if isinstance(first_query.type, ast.SelectQueryType):
                 match = self._find_select_expr_and_index(first_query, first_query.type, name)
                 if match is not None:
                     position = match[0]
                     return any(
                         position < len(branch.select) and self._is_enum_array_expr(branch.select[position], seen)
-                        for branch in self._iter_leaf_select_queries(query_node)
+                        for branch in extract_select_queries(query_node)
                     )
 
         # UNION takes names from the first branch and matches subsequent columns by position.
