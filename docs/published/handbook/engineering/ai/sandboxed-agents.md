@@ -150,7 +150,7 @@ task = Task.create_and_run(
     team=team,
     title="Generate weekly signal report",
     description="Analyze error trends and generate a summary report with recommendations.",
-    profile=get_task_profile("error_tracking"),  # or your product's profile
+    profile=get_task_profile("your_product.report"),  # your product's registered profile key
     user_id=user.id,
     posthog_mcp_scopes="read_only",  # or "full" if the agent needs write access
 )
