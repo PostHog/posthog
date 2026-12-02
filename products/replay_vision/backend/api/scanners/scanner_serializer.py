@@ -5,9 +5,8 @@ from typing import Any, NoReturn, cast
 from uuid import UUID
 
 from django.db import IntegrityError, models, transaction
-from django.db.models import Case, Exists, IntegerField, OuterRef, Value, When
-from django.db.models.fields.json import KeyTextTransform, KeyTransform
-from django.db.models.functions import Cast, Coalesce
+from django.db.models import Exists, OuterRef
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 import structlog
@@ -34,7 +33,7 @@ from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.consent import require_ai_consent
 from products.replay_vision.backend.core.scanners.stored_config import parse_experiment_config
 from products.replay_vision.backend.facade.enums import ScannerProvider
-from products.replay_vision.backend.models.replay_observation import ReplayObservation, jsonb_typeof
+from products.replay_vision.backend.models.replay_observation import ReplayObservation, snapshot_version
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
     ScannerDisabledReason,
@@ -622,8 +621,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             sweep_state = scanner.sweep_state
             # Project-wide checks are skipped for a scanner that can't scan anyway, so an off page reads nothing.
             can_scan = scanner.enabled and scanner.sampling_rate > 0
-            can_read_recordings = self._can_read_recordings()
-            presence = self._page_observation_presence(scanner).get(scanner.id) if can_read_recordings else None
+            can_read_recordings = can_scan and self._can_read_recordings()
             # Both describe the project's recordings, so a viewer who can't read recordings learns neither.
             replay_off = can_read_recordings and self.context["get_team"]().session_recording_opt_in is False
             statuses[scanner.id] = scanner_status(
@@ -632,9 +630,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                     disabled_reason=scanner.disabled_reason,
                     sampling_rate=scanner.sampling_rate,
                     limit_reached=budget.blocked,
-                    # Free credits stop a free-only scanner with no limit of its own, or one whose limit they undercut.
-                    stopped_by_free_credits=scanner.free_only
-                    and (scanner.credit_limit is None or budget.free_credits_bound),
+                    stopped_by_free_credits=budget.free_credits_bound,
                     has_filter_error=bool(sweep_state.filter_error),
                     sweep_interval=self._sweep_interval(scanner),
                     sweep_pause_reason=sweep_state.sweep_pause_reason,
@@ -644,11 +640,12 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                     updated_at=scanner.updated_at,
                     replay_off=replay_off,
                     has_recent_recordings=self._team_has_recent_recordings()
-                    if can_scan and can_read_recordings and not replay_off
+                    if can_read_recordings and not replay_off
                     else None,
                     quota_exhausted=self._org_quota_state().exhausted if can_scan else False,
-                    observed_current_version=presence.since_current_version if presence else None,
-                    ever_observed=presence.ever if presence else None,
+                    observation_presence=self._page_observation_presence(scanner).get(scanner.id)
+                    if can_read_recordings
+                    else None,
                 ),
                 datetime.now(UTC),
             )
@@ -709,23 +706,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                     .annotate(
                         # The snapshot version is checked too, because a backfill started before an edit keeps creating observations from the old version.
                         current=Exists(
-                            observations.annotate(
-                                snapshot_version_type=jsonb_typeof(KeyTransform("scanner_version", "scanner_snapshot")),
-                            )
-                            .annotate(
-                                # A non-integer version would make the cast raise and fail the whole list.
-                                snapshot_version=Case(
-                                    When(
-                                        snapshot_version_type="number",
-                                        then=Cast(
-                                            KeyTextTransform("scanner_version", "scanner_snapshot"), IntegerField()
-                                        ),
-                                    ),
-                                    default=Value(None),
-                                    output_field=IntegerField(),
-                                ),
-                            )
-                            .filter(
+                            observations.annotate(snapshot_version=snapshot_version()).filter(
                                 # Versions only increase, so this bound limits the rows read and the version check alone decides the answer.
                                 created_at__gte=Coalesce(OuterRef("version_changed_at"), OuterRef("created_at")),
                                 snapshot_version=OuterRef("scanner_version"),
