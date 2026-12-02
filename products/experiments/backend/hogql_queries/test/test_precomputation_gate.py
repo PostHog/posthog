@@ -20,8 +20,10 @@ from products.experiments.backend.facade.enums import PrecomputeSkipReason
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
 from products.experiments.backend.hogql_queries.exposures_precompute import ExposuresPrecompute
 from products.experiments.backend.hogql_queries.precompute_policy import (
+    DEFAULT_EXPOSURE_TTL_SECONDS,
     MIN_PRECOMPUTATION_DURATION_SECONDS,
     experiment_has_min_runtime_for_precomputation,
+    experiment_precompute_ttl_schedule,
     has_uncalculated_cohorts,
     precompute_person_resolution_enabled,
 )
@@ -54,6 +56,15 @@ class TestPrecomputationDurationGate:
 
         with time_machine.travel(now, tick=False):
             assert experiment_has_min_runtime_for_precomputation(start_date, end_date) is expected
+
+
+class TestPrecomputeTtlSchedule:
+    @time_machine.travel(datetime(2026, 11, 27, 22, 53, tzinfo=UTC), tick=False)
+    def test_bands_follow_utc_days(self):
+        schedule = experiment_precompute_ttl_schedule()
+        today = datetime(2026, 11, 27, tzinfo=UTC)
+        assert schedule.get_ttl(today) == DEFAULT_EXPOSURE_TTL_SECONDS["0d"]
+        assert schedule.get_ttl(today - timedelta(days=1)) == DEFAULT_EXPOSURE_TTL_SECONDS["1d"]
 
 
 class TestPersonResolutionGate:

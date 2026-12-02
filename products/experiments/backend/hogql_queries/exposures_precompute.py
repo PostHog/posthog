@@ -62,7 +62,7 @@ class ExposuresPrecompute:
             insert_query=query_string,
             time_range_start=self.window_start,
             time_range_end=self.window_end,
-            ttl_seconds=experiment_precompute_ttl_schedule(self.team.timezone),
+            ttl_seconds=experiment_precompute_ttl_schedule(),
             table=LazyComputationTable.EXPERIMENT_EXPOSURES_PREAGGREGATED,
             placeholders=placeholders,
             sentinel_placeholders={"experiment_date_to"},
