@@ -671,6 +671,8 @@ class TestHogFunctionDrafts(DraftTestCase):
     @parameterized.expand(
         [
             ("enters_the_held_entries", {"Authorization": "new", "X-Api-Key": "new"}, status.HTTP_200_OK),
+            ("enters_an_empty_entry", {"Authorization": "new", "X-Api-Key": ""}, status.HTTP_200_OK),
+            ("enters_only_empty_entries", {"Authorization": "", "X-Api-Key": ""}, status.HTTP_200_OK),
             (
                 "adds_an_entry",
                 {"Authorization": "new", "X-Api-Key": "new", "X-Extra": "new"},
