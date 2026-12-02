@@ -20,6 +20,7 @@ import { DeepPartialMap, ValidationErrorType, forms } from 'kea-forms'
 import type { DeepPartial, FieldName } from 'kea-forms'
 import { loaders } from 'kea-loaders'
 import { beforeUnload, combineUrl, router, urlToAction } from 'kea-router'
+import type { LocationChangedPayload } from 'kea-router/lib/types'
 import { CombinedLocation } from 'kea-router/lib/utils'
 import posthog from 'posthog-js'
 
@@ -2785,6 +2786,32 @@ export interface featureFlagLogicMeta {
             id: string
             name: string
         }>
+    }
+    __keaTypeGenInternalReducerActions: {
+        'location changed (kea.router)': ({
+            method,
+            pathname,
+            search,
+            searchParams,
+            hash,
+            hashParams,
+            initial,
+            url,
+            routerState,
+        }: LocationChangedPayload) => {
+            payload: {
+                hash: string
+                hashParams: Record<string, any>
+                initial: boolean
+                method: 'POP' | 'PUSH' | 'REPLACE'
+                pathname: string
+                routerState: Record<string, any>
+                search: string
+                searchParams: Record<string, any>
+                url: string
+            }
+            type: 'location changed (kea.router)'
+        }
     }
 }
 
