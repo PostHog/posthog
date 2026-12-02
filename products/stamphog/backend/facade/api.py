@@ -33,6 +33,7 @@ import structlog
 
 from posthog.models.scoping.manager import resolve_effective_team_id
 
+from ..logic.broadcast_settings import project_settings, save_project_settings
 from ..logic.change_summary import ReviewedSummary, split_clauses
 from ..logic.installations import reset_unverified_review_policy
 from ..logic.merge_approval import approved_at_head, retained_at_head
@@ -52,6 +53,7 @@ from ..models import (
     RoutingRun,
     RoutingRunOwner,
     StamphogInstallation,
+    StamphogProjectSettings,
     StamphogRepoConfig,
 )
 from . import contracts
@@ -760,6 +762,38 @@ def update_repo_config(team_id: int, config_id: str, **fields: object) -> contra
         if was_enabled and not obj.enabled:
             _supersede_active_runs(team_id, obj)
     return _repo_config_to_dto(obj)
+
+
+def _project_settings_to_dto(obj: StamphogProjectSettings) -> contracts.ProjectSettingsDTO:
+    return contracts.ProjectSettingsDTO(
+        team_id=obj.team_id,
+        broadcast_enabled=obj.broadcast_enabled,
+        broadcast_slack_channel_id=obj.broadcast_slack_channel_id,
+        broadcast_slack_channel_name=obj.broadcast_slack_channel_name,
+        updated_at=obj.updated_at,
+    )
+
+
+def get_project_settings(team_id: int) -> contracts.ProjectSettingsDTO:
+    return _project_settings_to_dto(project_settings(team_id))
+
+
+def update_project_settings(
+    team_id: int,
+    *,
+    broadcast_enabled: bool | None = None,
+    broadcast_slack_channel_id: str | None = None,
+    broadcast_slack_channel_name: str | None = None,
+) -> contracts.ProjectSettingsDTO:
+    """Change the given project settings. A field left as None keeps its value."""
+    return _project_settings_to_dto(
+        save_project_settings(
+            team_id,
+            broadcast_enabled=broadcast_enabled,
+            broadcast_slack_channel_id=broadcast_slack_channel_id,
+            broadcast_slack_channel_name=broadcast_slack_channel_name,
+        )
+    )
 
 
 def disable_repo_config(team_id: int, config_id: str) -> None:

@@ -17,6 +17,10 @@ const chartOf = (title: string, query: PanelQuery, viz: ChartConfig['viz']): Con
 })
 const chart = (title: string, sql: string, viz: ChartConfig['viz']): ContentPanel<ChartConfig> =>
     chartOf(title, { language: 'hogql', query: sql }, viz)
+const clicks = (panel: ContentPanel<ChartConfig>, clickProperty: string, click: string): ContentPanel<ChartConfig> => ({
+    ...panel,
+    config: { ...panel.config, click, clickProperty },
+})
 const metrics = (title: string, promql: string, viz: ChartConfig['viz']): ContentPanel<ChartConfig> =>
     chartOf(title, { language: 'query', query: { kind: NodeKind.MetricsQuery, clauses: [], language: 'promql', promql } }, viz)
 const traces = (title: string, service: string, viz: ChartConfig['viz']): ContentPanel<ChartConfig> =>
@@ -30,12 +34,17 @@ const traces = (title: string, service: string, viz: ChartConfig['viz']): Conten
     )
 const metric = (title: string, sql: string, format?: MetricOptions['format']): ContentPanel<ChartConfig> =>
     chart(title, sql, format ? { type: 'metric', options: { format } } : { type: 'metric' })
+// The sessions table has no event properties, so an event property filter would fail its query.
+const eventFiltersOff = (panel: ContentPanel<ChartConfig>): ContentPanel<ChartConfig> => ({
+    ...panel,
+    config: { ...panel.config, ignoredFilterTypes: ['property'] },
+})
 const line = (title: string, sql: string): ContentPanel<ChartConfig> => chart(title, sql, { type: 'line' })
 const bar = (title: string, sql: string): ContentPanel<ChartConfig> => chart(title, sql, { type: 'bar' })
 const text = (markdown: string): SavedPanel => ({
     type: 'markdown',
     config: { text: markdown },
-    appearance: { backgroundColor: 'transparent' },
+    appearance: { backgroundColor: 'transparent', border: false },
 })
 
 const tile = (id: string, x: number, y: number, w: number, h: number, panel: Tile['panel']): Tile => ({
@@ -202,9 +211,14 @@ export const kitchenSinkDashboard: Dashboard = {
     version: 2,
     title: 'Dashboards v2',
     description: 'Every panel, section and chart option on one dashboard.',
-    time: { from: 'now-14d', to: 'now' },
-    allowFilters: true,
-    filters: [{ id: 'browser', type: 'property', label: 'Browser', config: { key: '$browser', source: 'event' } }],
+    showFilterBar: true,
+    filters: [
+        { id: 'time', type: 'time', label: 'Time range', config: {} },
+        { id: 'browser', type: 'property', label: 'Browser', config: { key: '$browser', source: 'event' } },
+        { id: 'path', type: 'property', label: 'Path', config: { key: '$pathname', source: 'event' } },
+        { id: 'source', type: 'property', label: 'Referring domain', config: { key: '$referring_domain', source: 'event' } },
+        { id: 'device', type: 'property', label: 'Device type', config: { key: '$device_type', source: 'event' } },
+    ],
     tabs: [
         {
             id: 'kitchen-sink',
@@ -252,7 +266,7 @@ export const kitchenSinkDashboard: Dashboard = {
                                 query: { kind: NodeKind.TrendsQuery, series: [{ kind: NodeKind.EventsNode, event: '$pageview' }] },
                             },
                             viz: { type: 'line' },
-                            time: { from: 'now-24h', to: 'now' },
+                            timeOverride: { from: 'now-24h', to: 'now' },
                         },
                     }),
                     tile('ks-q-multi', 0, 30, 24, 16, {
@@ -296,7 +310,7 @@ export const kitchenSinkDashboard: Dashboard = {
                                 },
                             ],
                             viz: { type: 'line' },
-                            time: { from: 'now-6h', to: 'now' },
+                            timeOverride: { from: 'now-6h', to: 'now' },
                         },
                     }),
                 ]),
@@ -311,7 +325,7 @@ export const kitchenSinkDashboard: Dashboard = {
                     0,
                     0,
                     24,
-                    4,
+                    5,
                     text(
                         "**Custom panels** draw a product's own components in a tile. They have no menu or customizations unless the product opts in, and the browser list, period switcher and active hours change this dashboard's filters."
                     )
@@ -338,7 +352,7 @@ export const kitchenSinkDashboard: Dashboard = {
                     0,
                     0,
                     24,
-                    4,
+                    5,
                     text(
                         '**Sample data.** A project that has not sent any events sees made-up charts instead of empty ones. ' +
                             '[Show this tab with sample data](/dashboard-v2?tab=tile-states&sample_data=true) or [with real data](/dashboard-v2?tab=tile-states).'
@@ -432,13 +446,13 @@ export const kitchenSinkDashboard: Dashboard = {
                     metric('Visitors', SQL.visitors),
                     metric('Page views', SQL.pageviews),
                     metric('Sessions', SQL.sessions),
-                    metric('Session duration', SQL.sessionDuration),
-                    metric('Bounce rate', SQL.bounceRate, 'percentage'),
+                    eventFiltersOff(metric('Session duration', SQL.sessionDuration)),
+                    eventFiltersOff(metric('Bounce rate', SQL.bounceRate, 'percentage')),
                 ]),
                 tile('wa-trend', 0, 8, 24, 16, chart('Visitors and page views', SQL.eventsByType, { type: 'area' })),
-                tile('wa-paths', 0, 24, 12, 10, chart('Top paths', SQL.paths, { type: 'bar-list' })),
-                tile('wa-sources', 12, 24, 12, 10, chart('Top sources', SQL.sources, { type: 'bar-list' })),
-                tile('wa-devices', 0, 34, 8, 14, chart('Device types', SQL.devices, { type: 'pie' })),
+                tile('wa-paths', 0, 24, 12, 10, clicks(chart('Top paths', SQL.paths, { type: 'bar-list' }), '$pathname', 'menu')),
+                tile('wa-sources', 12, 24, 12, 10, clicks(chart('Top sources', SQL.sources, { type: 'bar-list' }), '$referring_domain', 'filter-to')),
+                tile('wa-devices', 0, 34, 8, 14, clicks(chart('Device types', SQL.devices, { type: 'pie' }), '$device_type', 'menu')),
                 tile('wa-geo', 8, 34, 8, 14, chart('Countries', SQL.countries, { type: 'bar-list' })),
                 tile('wa-hours', 16, 34, 8, 14, chart('Active days', SQL.devices, { type: 'heatmap' })),
                 section('wa-goals', 0, 48, 24, 'Goals', [
@@ -517,13 +531,13 @@ export const kitchenSinkDashboard: Dashboard = {
                 ]),
                 tile('mk-trend', 0, 8, 16, 16, chart('Ad clicks and signups', SQL.clicksAndSignups, { type: 'combo' })),
                 tile('mk-funnel', 16, 8, 8, 16, chart('Click to signup', SQL.clicksAndSignups, { type: 'funnel' })),
-                tile('mk-share', 0, 24, 24, 6, chart('Clicks by network', SQL.clicksAndSignups, { type: 'proportion' })),
-                section('mk-google', 0, 30, 12, 'Google Ads', [
+                tile('mk-share', 0, 24, 24, 8, chart('Clicks by network', SQL.clicksAndSignups, { type: 'proportion' })),
+                section('mk-google', 0, 32, 12, 'Google Ads', [
                     ...metricRow('mk-g', 0, 12, [metric('Clicks', SQL.googleClicks), metric('Visitors', SQL.googleVisitors)]),
                     tile('mk-g-bar', 0, 8, 12, 8, chart('Campaigns', SQL.googleCampaigns, { type: 'bar-list' })),
                     tile('mk-g-slope', 0, 16, 12, 12, chart('Campaign change', SQL.googleCampaigns, { type: 'slope' })),
                 ]),
-                section('mk-meta', 12, 30, 12, 'Meta Ads', [
+                section('mk-meta', 12, 32, 12, 'Meta Ads', [
                     ...metricRow('mk-m', 0, 12, [metric('Clicks', SQL.metaClicks), metric('Visitors', SQL.metaVisitors)]),
                     tile('mk-m-bar', 0, 8, 12, 8, chart('Campaigns', SQL.metaCampaigns, { type: 'bar-list' })),
                     tile('mk-m-slope', 0, 16, 12, 12, chart('Campaign change', SQL.metaCampaigns, { type: 'slope' })),
@@ -534,7 +548,7 @@ export const kitchenSinkDashboard: Dashboard = {
             id: 'chart-kinds',
             title: 'Chart kinds',
             tiles: [
-                tile('kind-intro', 0, 0, 24, 4, text('Every kind of chart quill draws, each from the query a team would give it. Change a tile\'s kind from its menu to compare kinds on the same data.')),
+                tile('kind-intro', 0, 0, 24, 5, text('Every kind of chart quill draws, each from the query a team would give it. Change a tile\'s kind from its menu to compare kinds on the same data.')),
                 section('kind-time', 0, 4, 24, 'Over time', [
                     tile('kind-line', 0, 0, 12, 14, line('Line', SQL.paths)),
                     tile('kind-bar', 12, 0, 12, 14, chart('Stacked bar', SQL.paths, { type: 'bar', options: { stack: true } })),
@@ -550,7 +564,7 @@ export const kitchenSinkDashboard: Dashboard = {
                     tile('kind-pie', 0, 0, 8, 14, chart('Pie', SQL.devices, { type: 'pie' })),
                     tile('kind-bar-list', 8, 0, 8, 14, chart('Bar list', SQL.sources, { type: 'bar-list' })),
                     tile('kind-funnel', 16, 0, 8, 14, chart('Funnel', SQL.paths, { type: 'funnel' })),
-                    tile('kind-proportion', 0, 14, 24, 6, chart('Proportion bar', SQL.devices, { type: 'proportion' })),
+                    tile('kind-proportion', 0, 14, 24, 8, chart('Proportion bar', SQL.devices, { type: 'proportion' })),
                 ]),
                 section('kind-distribution', 0, 66, 24, 'Distribution and change', [
                     tile('kind-heatmap', 0, 0, 12, 14, chart('Heatmap', SQL.countries, { type: 'heatmap' })),

@@ -6,7 +6,7 @@ from unittest import mock
 
 import requests
 
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
 from products.warehouse_sources.sources.wix._config import WixSourceConfig
 from products.warehouse_sources.sources.wix.source import WixSource
 from products.warehouse_sources.sources.wix.wix import (
@@ -471,15 +471,25 @@ class TestWixCredentials:
             assert message is not None and message.startswith(expected_message_start)
             assert str(status_code) not in message
 
-    def test_permission_probe_names_the_missing_wix_permission(self) -> None:
-        session = mock.MagicMock()
-        session.post.side_effect = [_response(status_code=403), _response(status_code=200)]
+    @pytest.mark.parametrize(
+        "status_code,expected_reason",
+        [
+            (200, None),
+            (403, "This API key is missing the 'Read eCommerce Orders' permission in Wix."),
+            (404, "This app is not installed on the site."),
+            (428, "This app is not installed on the site."),
+            (401, "Wix refused this API key for this table. Check that the app is installed on the site."),
+            (500, None),
+        ],
+    )
+    def test_permission_probe_flags_tables_the_key_cannot_read(
+        self, status_code: int, expected_reason: str | None
+    ) -> None:
+        with scripted_network(always(ScriptedResponse(status=status_code, json={}))) as network:
+            results = check_endpoint_permissions("key", "site", ["orders"])
 
-        with mock.patch(f"{_MODULE}._get_session", return_value=session):
-            results = check_endpoint_permissions("key", "site", ["orders", "contacts"])
-
-        assert results["orders"] == "This API key is missing the 'Read eCommerce Orders' permission in Wix."
-        assert results["contacts"] is None
+        assert results == {"orders": expected_reason}
+        assert network.requests_log[0].path == "/ecom/v1/orders/search"
 
     def test_permission_probe_keeps_a_table_selectable_when_the_request_fails(self) -> None:
         session = mock.MagicMock()

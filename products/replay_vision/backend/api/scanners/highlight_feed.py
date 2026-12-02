@@ -9,7 +9,7 @@ from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers, status
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -21,7 +21,7 @@ from posthog.rate_limit import (
     ReplayVisionHighlightFeedSustainedRateThrottle,
 )
 
-from products.authorization.backend.facade.enums import Action, ResourceType
+from products.replay_vision.backend.api.access import require_recording_access
 from products.replay_vision.backend.api.filters import split_csv, validate_csv_choices
 from products.replay_vision.backend.api.observations import ReplayObservationSerializer
 from products.replay_vision.backend.highlight_feed_impressions import record_feed_impressions
@@ -32,10 +32,10 @@ from products.replay_vision.backend.highlight_feed_page import (
     build_highlight_feed_page,
     resolve_feed_bounds,
 )
+from products.replay_vision.backend.highlight_rank import ISSUE_CATEGORIES
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.scanner_access import accessible_observations, readable_observation_scanner_ids
-from products.replay_vision.backend.watch_rank import ISSUE_CATEGORIES
 
 from . import viewset_base
 
@@ -258,9 +258,7 @@ class HighlightFeedMixin(viewset_base.ScannerViewSetBase):
         query = HighlightFeedQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         params = query.validated_data
-        # Observations expose recording-derived output, so reading them requires session_recording read.
-        if not viewset_base.can_access_resource(self, ResourceType.SESSION_RECORDING, Action.VIEW):
-            raise PermissionDenied("Reading replay observations requires session_recording read access.")
+        require_recording_access(self, "Reading replay observations")
         as_of = params.get("as_of") or timezone.now()
         try:
             bounds = resolve_feed_bounds(
@@ -312,8 +310,7 @@ class HighlightFeedMixin(viewset_base.ScannerViewSetBase):
         """Record that the calling user saw these cards in the Highlights feed, so the feed ranks them lower next time."""
         body = HighlightFeedImpressionsSerializer(data=request.data)
         body.is_valid(raise_exception=True)
-        if not viewset_base.can_access_resource(self, ResourceType.SESSION_RECORDING, Action.VIEW):
-            raise PermissionDenied("Reading replay observations requires session_recording read access.")
+        require_recording_access(self, "Reading replay observations")
         readable = accessible_observations(
             self.user_access_control,
             self.team_id,

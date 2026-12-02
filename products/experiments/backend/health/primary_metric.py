@@ -3,6 +3,7 @@ from posthog.schema import ExperimentQueryResponse
 from posthog.exceptions_capture import capture_exception
 
 from products.experiments.backend.health.context import PrimaryMetric
+from products.experiments.backend.health.metric_windows import window_seconds_of
 from products.experiments.backend.logic.result_stats import MetricResultStats
 from products.experiments.backend.metric_calculation.config import (
     build_primary_calculation_configs,
@@ -44,6 +45,8 @@ def _load_primary_metric(experiment: Experiment, team_config: TeamExperimentsCon
         result=MetricResultStats.from_response(response, is_quantile=metric_type == "quantile")
         if response is not None
         else None,
+        # A definition that doesn't parse has no stored result, so its window decides nothing.
+        window_seconds=window_seconds_of(calculation_config.definition) or 0,
         exposures=_exposures(response),
         significance=store.significance_history(calculation_config) if response is not None else None,
     )

@@ -32,8 +32,10 @@ use personhog_proto::personhog::types::v1::{
     GetGroupTypeMappingsByTeamIdsRequest, GetGroupsBatchRequest, GetGroupsRequest,
     GetHashKeyOverrideContextRequest, GetPersonByDistinctIdRequest, GetPersonByUuidRequest,
     GetPersonRequest, GetPersonsByDistinctIdsInTeamRequest, GetPersonsByDistinctIdsRequest,
-    GetPersonsByUuidsRequest, GetPersonsRequest, ListCohortMemberIdsRequest, TeamDistinctId,
+    GetPersonsByUuidsRequest, GetPersonsRequest, ListCohortMemberIdsRequest,
+    ResolvePersonIdsRequest, TeamDistinctId,
 };
+use rstest::rstest;
 use tonic::Request;
 
 use super::mocks::{ConsistencyTrackingStorage, SuccessStorage};
@@ -933,6 +935,46 @@ async fn test_get_group_type_mappings_by_project_ids_routes_strong_to_primary() 
 // ============================================================
 // Feature flag domain routing tests
 // ============================================================
+
+#[rstest]
+#[case::strong(strong_consistency(), storage::postgres::ConsistencyLevel::Strong)]
+#[case::eventual(eventual_consistency(), storage::postgres::ConsistencyLevel::Eventual)]
+#[case::unspecified(None, storage::postgres::ConsistencyLevel::Eventual)]
+#[tokio::test]
+async fn resolve_person_ids_reads_the_primary_only_for_a_strong_read(
+    #[case] read_options: Option<personhog_proto::personhog::types::v1::ReadOptions>,
+    #[case] expected: storage::postgres::ConsistencyLevel,
+) {
+    let tracking_storage = Arc::new(ConsistencyTrackingStorage::new());
+    let service = PersonHogReplicaService::new(tracking_storage.clone());
+
+    service
+        .resolve_person_ids(Request::new(ResolvePersonIdsRequest {
+            team_id: 1,
+            distinct_ids: vec!["user1".to_string()],
+            read_options,
+        }))
+        .await
+        .expect("RPC should succeed");
+
+    assert_eq!(tracking_storage.last_consistency(), Some(expected));
+}
+
+#[tokio::test]
+async fn resolve_person_ids_refuses_more_distinct_ids_than_one_batch() {
+    let service = PersonHogReplicaService::new(Arc::new(ConsistencyTrackingStorage::new()));
+
+    let status = service
+        .resolve_person_ids(Request::new(ResolvePersonIdsRequest {
+            team_id: 1,
+            distinct_ids: (0..251).map(|i| format!("user{i}")).collect(),
+            read_options: None,
+        }))
+        .await
+        .expect_err("an oversized batch is refused");
+
+    assert_eq!(status.code(), tonic::Code::InvalidArgument);
+}
 
 #[tokio::test]
 async fn test_get_hash_key_override_context_routes_strong_to_primary() {

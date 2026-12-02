@@ -350,6 +350,12 @@ class AutoresearchTrainingRun(PipelineScopedModel):
         RESCUE = "rescue", "Rescue"
         MANUAL = "manual", "Manual"
 
+    class Verdict(models.TextChoices):
+        CONTINUE = "continue", "Continue"
+        REFRESH_ONLY = "refresh_only", "Refresh only"
+        WAIT_FOR_OUTCOMES = "wait_for_outcomes", "Wait for outcomes"
+        NEEDS_ATTENTION = "needs_attention", "Needs attention"
+
     pipeline = models.ForeignKey(AutoresearchPipeline, on_delete=models.CASCADE, related_name="training_runs")
 
     # Link to the Task/TaskRun sandbox (nullable for stubs).
@@ -378,6 +384,13 @@ class AutoresearchTrainingRun(PipelineScopedModel):
     reader_summary = models.TextField(null=True, blank=True)
     headline = models.TextField(null=True, blank=True)
     next_steps = models.JSONField(null=True, blank=True)
+    # The agent's advice on what the pipeline's research should do next. Evidence, not a decision:
+    # nothing schedules from it. Null when the agent gave none or the run completed without the agent.
+    verdict = models.CharField(max_length=20, choices=Verdict.choices, null=True, blank=True)
+    verdict_reason = models.TextField(null=True, blank=True)
+    verdict_next_run_in_days = models.PositiveSmallIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1)]
+    )
 
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)

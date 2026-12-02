@@ -224,6 +224,7 @@ export interface integrationsLogicActions {
             | 'firebase'
             | 'github'
             | 'gitlab'
+            | 'google-admob'
             | 'google-ads'
             | 'google-analytics'
             | 'google-calendar'
@@ -398,6 +399,7 @@ export interface integrationsLogicActions {
             | 'firebase'
             | 'github'
             | 'gitlab'
+            | 'google-admob'
             | 'google-ads'
             | 'google-analytics'
             | 'google-calendar'
@@ -467,6 +469,7 @@ export interface integrationsLogicActions {
             | 'firebase'
             | 'github'
             | 'gitlab'
+            | 'google-admob'
             | 'google-ads'
             | 'google-analytics'
             | 'google-calendar'
@@ -521,6 +524,7 @@ export interface integrationsLogicActions {
             | 'firebase'
             | 'github'
             | 'gitlab'
+            | 'google-admob'
             | 'google-ads'
             | 'google-analytics'
             | 'google-calendar'
@@ -848,6 +852,7 @@ export const integrationsLogic = kea<integrationsLogicType>([
                                 config: integration.config ?? {},
                                 created_by: integration.created_by
                                     ? {
+                                          type: integration.created_by.type,
                                           id: integration.created_by.id,
                                           uuid: integration.created_by.uuid,
                                           distinct_id: integration.created_by.distinct_id ?? '',
