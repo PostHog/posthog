@@ -43,7 +43,6 @@ from temporalio.common import WorkflowIDConflictPolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from posthog.admin import register_all_admin
-from posthog.admin.authorization import DELETION_AUTHORIZED_GROUP
 from posthog.admin.console.api_key_search_tool import ApiKeySearchForm
 from posthog.admin.console.moved import MovedAction, MovedPage
 from posthog.admin.console.organization_panels import BillingPanel, QuotaLimits
@@ -1531,7 +1530,7 @@ class TestAdminConsoleViews(BaseTest):
         [
             ("starts_the_workflow", True, False, None, None, False, 302, True),
             ("staff_outside_the_deletion_group", False, False, None, None, False, 403, False),
-            ("clickhouse_staff", False, False, None, None, False, 403, False),
+            ("clickhouse_staff", True, False, None, None, False, 302, True),
             ("bulk_deletes_paused", True, True, None, None, False, 503, False),
             ("workflow_start_fails", True, False, RuntimeError("temporal down"), None, False, 500, False),
             (
@@ -1564,9 +1563,8 @@ class TestAdminConsoleViews(BaseTest):
         report_deleted: MagicMock,
     ) -> None:
         if in_group:
-            Group.objects.get_or_create(name=DELETION_AUTHORIZED_GROUP)[0].user_set.add(self.user)
-        elif _name == "clickhouse_staff":
-            Group.objects.get_or_create(name="ClickHouse Team")[0].user_set.add(self.user)
+            group_name = "ClickHouse Team" if _name == "clickhouse_staff" else "Platform Features Team"
+            Group.objects.get_or_create(name=group_name)[0].user_set.add(self.user)
         start.side_effect = start_error
         report_deleted.side_effect = report_error
         url = f"/admin/console/organizations/{self.organization.pk}/deletion/delete/"
@@ -2095,7 +2093,7 @@ class TestAdminConsoleProjectDeletion(BaseTest):
         super().setUp()
         self.user.is_staff = True
         self.user.save()
-        self.user.groups.add(Group.objects.get_or_create(name=DELETION_AUTHORIZED_GROUP)[0])
+        self.user.groups.add(Group.objects.get_or_create(name="Platform Features Team")[0])
         self.client.force_login(self.user)
         start_patcher = patch("posthog.temporal.delete_teams.dispatch.start_delete_project_data_workflow")
         self.start = start_patcher.start()
@@ -2112,10 +2110,17 @@ class TestAdminConsoleProjectDeletion(BaseTest):
             f"/admin/console/projects/{self.project.pk}/deletion/{operation_key}/", {"reason": "Customer asked"}
         )
 
-    @parameterized.expand([("with_ingested_data", True, timedelta(hours=48)), ("without_ingested_data", False, None)])
+    @parameterized.expand(
+        [
+            ("with_ingested_data", "Platform Features Team", True, timedelta(hours=48)),
+            ("without_ingested_data", "Platform Features Team", False, None),
+            ("clickhouse_staff", "ClickHouse Team", True, timedelta(hours=48)),
+        ]
+    )
     def test_deleting_a_project_starts_the_workflow_and_marks_it_pending(
-        self, _name: str, has_ingested_data: bool, expected_delay: timedelta | None
+        self, _name: str, group_name: str, has_ingested_data: bool, expected_delay: timedelta | None
     ) -> None:
+        self.user.groups.set([Group.objects.get_or_create(name=group_name)[0]])
         self.team.ingested_event = has_ingested_data
         self.team.save(update_fields=["ingested_event"])
 
@@ -2140,7 +2145,6 @@ class TestAdminConsoleProjectDeletion(BaseTest):
         [
             ("form_page_only", "get", None, 200, False, False),
             ("staff_outside_the_deletion_group", "other_staff", None, 403, False, False),
-            ("clickhouse_staff", "clickhouse_staff", None, 403, False, False),
             ("bulk_deletes_disabled", "bulk_deletes_disabled", None, 503, False, False),
             ("already_pending", "already_pending", None, 404, False, True),
             ("workflow_already_running", None, WorkflowAlreadyStartedError("id", "type"), 302, True, True),
@@ -2158,8 +2162,6 @@ class TestAdminConsoleProjectDeletion(BaseTest):
     ) -> None:
         if state == "other_staff":
             self.user.groups.clear()
-        elif state == "clickhouse_staff":
-            self.user.groups.set([Group.objects.get_or_create(name="ClickHouse Team")[0]])
         elif state == "already_pending":
             self._mark_pending(hours=48)
 
@@ -2186,7 +2188,9 @@ class TestAdminConsoleProjectDeletion(BaseTest):
 
         assert f"{self.team.name} ({self.team.pk})" in content
 
-    def test_delete_now_cancels_the_wait_and_starts_the_workflow(self) -> None:
+    @parameterized.expand([("platform_features", "Platform Features Team"), ("clickhouse", "ClickHouse Team")])
+    def test_delete_now_cancels_the_wait_and_starts_the_workflow(self, _name: str, group_name: str) -> None:
+        self.user.groups.set([Group.objects.get_or_create(name=group_name)[0]])
         self._mark_pending(hours=48)
 
         response = self._post("delete-now")
@@ -2202,7 +2206,6 @@ class TestAdminConsoleProjectDeletion(BaseTest):
         [
             ("deletion_already_started", -1, None, None, 404),
             ("staff_outside_the_deletion_group", 48, "other_staff", None, 403),
-            ("clickhouse_staff", 48, "clickhouse_staff", None, 403),
             ("bulk_deletes_disabled", 48, "bulk_deletes_disabled", None, 503),
             ("workflow_fails_to_start", 48, None, RuntimeError("temporal unavailable"), 500),
         ]
@@ -2218,8 +2221,6 @@ class TestAdminConsoleProjectDeletion(BaseTest):
         scheduled_at = self._mark_pending(hours=hours_until_deletion)
         if state == "other_staff":
             self.user.groups.clear()
-        elif state == "clickhouse_staff":
-            self.user.groups.set([Group.objects.get_or_create(name="ClickHouse Team")[0]])
 
         with override_settings(DISABLE_BULK_DELETES=state == "bulk_deletes_disabled"):
             response = self._post("delete-now", start_side_effect)
