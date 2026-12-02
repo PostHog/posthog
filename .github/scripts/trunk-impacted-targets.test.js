@@ -81,7 +81,7 @@ const EVERYTHING = allKnownTargets(CONTEXT)
 // A graph the Hoglint map walked all three products into, so their importer sets
 // are known. The base CONTEXT deliberately holds none, which covers the case
 // where a product sits outside the map and has to keep widening. Keys and
-// values are product directory names, the shape productGraphFromImportMap emits.
+// values are product directory names, the shape of the graph in `hoglint watched`.
 const MAPPED_CONTEXT = {
     ...CONTEXT,
     importGraph: {
@@ -1852,7 +1852,7 @@ test('an isolated product change stays narrow and names its import dependents', 
     assert.deepEqual(computeTargets(['products/beta/backend/api.py'], CONTEXT), ['py:product:beta'])
 })
 
-// The shape hoglint-evidence's parseWatchedAnswer returns: every product here passes
+// The watched sets hoglint-evidence's parseWatchedAnswer returns: every product here passes
 // the Isolated level, with these watched files.
 const watchedSets = (watchedByProduct) => ({
     status: 'ok',

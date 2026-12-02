@@ -2494,7 +2494,7 @@ function loadImportMap(repoRoot) {
     return graph === null ? null : { graph, importDependents }
 }
 
-// The same `hoglint watched --map` run as the import map: hoglint-evidence keeps one per process.
+// The same `hoglint watched` run as the import graph: hoglint-evidence keeps one per process.
 function loadWatched(repoRoot) {
     const { loadWatchedSets } = require('./hoglint-evidence')
     return loadWatchedSets(repoRoot)

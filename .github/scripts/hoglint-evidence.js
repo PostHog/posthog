@@ -16,20 +16,22 @@ const EXEC_OPTS = { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffe
 // --- hoglint: the watched sets and the dependent cascade ---
 // When a product's contract changes, Turbo's graph has no edges to the
 // products that depend on it (no workspace deps, no `dependsOn`), so those
-// dependents never get retested — see #70556. `hoglint map` is the graph we
-// actually have: it walks the real imports of every Python file under
+// dependents never get retested — see #70556. Hoglint's import map is the graph
+// we actually have: it walks the real imports of every Python file under
 // hoglint.toml's source roots, the same import graph `hoglint compare` checks
 // in CI, so it can't drift from what's importable. It reads the files, so an
 // import no config names (a module path in a string, a test that imports
-// another product's facade) still cascades. Reuse it to compute who
-// transitively depends on a changed product's contract.
+// another product's facade) still cascades. `hoglint watched` collapses it into
+// the product graph, which this module walks to compute who transitively
+// depends on a changed product's contract.
 //
 // A product's contract is its watched set: the files `hoglint watched` names
 // because code outside the product runs or reaches them, every file of its
 // facade, presentation and migrations, and the package __init__.py files
-// above them. Hoglint derives the set from the tree; nobody keeps a list.
+// above them, with their closure: every product file those run in turn.
+// Hoglint derives the set from the tree; nobody keeps a list.
 //
-// One `hoglint watched --map` run writes both answers. hoglint_run.py pins Hoglint
+// One `hoglint watched` run writes both answers. hoglint_run.py pins Hoglint
 // and Django in its PEP 723 block and runs under `uv run --no-project`, so the
 // callers need uv and nothing from the Python project.
 const HOGLINT_RUN_SCRIPT = path.join(__dirname, 'hoglint_run.py')
@@ -50,44 +52,6 @@ function productOfFile(file) {
     }
     const [product, rest] = file.slice(PRODUCTS_DIR.length).split('/', 2)
     return rest === undefined ? null : product
-}
-
-// Collapse Hoglint's file map ({ file: [files that import it] }) into
-// product -> [products it imports]. Keys and values are product directory
-// names (underscores); callers normalize to/from Turbo's dashed names. Every
-// product that owns a file in the map is a key, with or without cross-product
-// imports, so a reader can tell "no importers" from "not walked".
-//
-// Files outside products/ (posthog, ee, common) are dropped on both sides
-// deliberately. See importDependents for why routing through them would be
-// wrong, not just inconvenient. Test files stay in: a test that imports
-// another product's facade depends on that product as much as production
-// code does.
-function productGraphFromImportMap(fileMap) {
-    const graph = new Map()
-    const node = (product) => {
-        if (!graph.has(product)) {
-            graph.set(product, new Set())
-        }
-        return graph.get(product)
-    }
-    for (const [imported, importers] of Object.entries(fileMap)) {
-        const importedProduct = productOfFile(imported)
-        if (importedProduct !== null) {
-            node(importedProduct)
-        }
-        for (const importer of importers) {
-            const importerProduct = productOfFile(importer)
-            if (importerProduct === null) {
-                continue
-            }
-            const deps = node(importerProduct)
-            if (importedProduct !== null && importedProduct !== importerProduct) {
-                deps.add(importedProduct)
-            }
-        }
-    }
-    return new Map([...graph].map(([product, deps]) => [product, [...deps].sort()]))
 }
 
 // Reverse transitive closure over the product graph: who (transitively)
@@ -137,8 +101,9 @@ function importDependents(changedProducts, moduleGraph, { direct = false } = {})
     return [...visited].map(moduleToProduct)
 }
 
-// The JSON format of `hoglint watched` this script reads.
-const WATCHED_FORMAT = 1
+// The JSON format of `hoglint watched` this script reads. Format 2 carries each product's closure
+// and the product graph, so this script computes neither from the import map.
+const WATCHED_FORMAT = 2
 // A cold run takes about a minute. Past this the run counts as failed.
 const HOGLINT_TIMEOUT_MS = 6 * 60 * 1000
 
@@ -148,28 +113,29 @@ function unreadWatchedSets(status, digest = null) {
 }
 
 const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
+const isListOfStrings = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string')
 
-// Reads the JSON of `hoglint watched` into { status, digest, isolated, watched }:
+// Reads the product graph of the answer: product directory -> sorted product directories its
+// files import, test files included. Files outside products/ (posthog, ee, common) are no node and
+// route no edge; see importDependents for why. Every product with a file that imports or is
+// imported is a key, so a reader can tell "no importers" from "not walked". Null when the graph
+// cannot be read: callers widen on it.
+function readProductGraph(graph) {
+    if (!isPlainObject(graph) || !Object.values(graph).every(isListOfStrings)) {
+        console.error(`::warning::hoglint's watched answer has no readable product graph — the dependent cascade widens to every product`)
+        return null
+    }
+    return new Map(Object.entries(graph))
+}
+
+// Reads the groups of the answer into { status, digest, isolated, watched }:
 //   status    'ok'; 'incomplete' when Hoglint says an unknown can make a set too small;
-//             'unavailable' when the text is no answer in the format this script reads
-//   digest    the start of the answer's sha256: the same tree, policy and engine give the
-//             same bytes, so the digest names the sets a selection read
+//             'unavailable' when a group has no readable closure
 //   isolated  the product directories that pass the Isolated level
-//   watched   product directory -> Set of the repo-relative paths it watches
+//   watched   product directory -> Set of the repo-relative paths whose change can break code
+//             outside the product: Hoglint's closure of its watched files, symlink hops included
 // A product that fails the level, or that is missing, is not isolated.
-function parseWatchedAnswer(text) {
-    let answer
-    try {
-        answer = JSON.parse(text)
-    } catch (e) {
-        console.error(`::warning::Could not parse hoglint's watched answer (${e.message}) — no product counts as isolated`)
-        return unreadWatchedSets('unavailable')
-    }
-    if (answer?.format !== WATCHED_FORMAT || typeof answer.groups !== 'object' || answer.groups === null) {
-        console.error(`::warning::hoglint's watched answer is not format ${WATCHED_FORMAT} — no product counts as isolated`)
-        return unreadWatchedSets('unavailable')
-    }
-    const digest = crypto.createHash('sha256').update(text).digest('hex').slice(0, 16)
+function readWatchedSets(answer, digest) {
     if (answer.complete !== true) {
         console.error(
             `::warning::hoglint's watched answer is incomplete (${JSON.stringify(answer.problems ?? [])}) — no product counts as isolated`
@@ -180,11 +146,11 @@ function parseWatchedAnswer(text) {
     const watched = new Map()
     for (const [product, group] of Object.entries(answer.groups)) {
         // An empty set would read as "no watched file changed" and skip Django.
-        if (!isPlainObject(group?.watched)) {
-            console.error(`::warning::hoglint's watched answer has no readable watched files for ${product} — no product counts as isolated`)
+        if (!isListOfStrings(group?.closure)) {
+            console.error(`::warning::hoglint's watched answer has no readable closure for ${product} — no product counts as isolated`)
             return unreadWatchedSets('unavailable', digest)
         }
-        watched.set(product, new Set(Object.keys(group.watched)))
+        watched.set(product, new Set(group.closure))
         if (group.passes === true) {
             isolated.add(product)
         }
@@ -192,19 +158,30 @@ function parseWatchedAnswer(text) {
     return { status: 'ok', digest, isolated, watched }
 }
 
-// Hoglint map exits 0 and reads no import from a file it cannot parse, so a
-// syntax error hides that file's imports. That cannot under-test here: a file broken on master
-// fails ruff and every import of it, and a file the PR broke sits in a product
-// Turbo already selects.
-function readImportMap(file) {
+// Reads the JSON of `hoglint watched` into { graph, watched }: the product graph or null
+// (readProductGraph), and the watched sets (readWatchedSets). The digest is the start of the
+// answer's sha256: the same tree, policy and engine give the same bytes, so the digest names the
+// sets a selection read. Hoglint reads no import from a file it cannot parse, so a syntax error
+// hides that file's imports. That cannot under-test here: a file broken on master fails ruff and
+// every import of it, and a file the PR broke sits in a product Turbo already selects.
+function parseWatchedAnswer(text) {
+    let answer
     try {
-        return JSON.parse(fs.readFileSync(file, 'utf-8'))
+        answer = JSON.parse(text)
     } catch (e) {
         console.error(
-            `::warning::Could not parse the hoglint map (${e.message}) — the dependent cascade widens to every product and no product counts as isolated`
+            `::warning::Could not parse hoglint's watched answer (${e.message}) — no product counts as isolated and the dependent cascade widens to every product`
         )
-        return null
+        return { graph: null, watched: unreadWatchedSets('unavailable') }
     }
+    if (answer?.format !== WATCHED_FORMAT || !isPlainObject(answer.groups)) {
+        console.error(
+            `::warning::hoglint's watched answer is not format ${WATCHED_FORMAT} — no product counts as isolated and the dependent cascade widens to every product`
+        )
+        return { graph: null, watched: unreadWatchedSets('unavailable') }
+    }
+    const digest = crypto.createHash('sha256').update(text).digest('hex').slice(0, 16)
+    return { graph: readProductGraph(answer.graph), watched: readWatchedSets(answer, digest) }
 }
 
 // The other repo paths a file runs through: each hop of a symlink chain, the real location of the
@@ -255,100 +232,21 @@ function touchesPath(changed, runPath) {
     return changed === runPath || changed.startsWith(`${runPath}/`) || runPath.startsWith(`${changed}/`)
 }
 
-// Python runs the __init__.py of every package above a module before the module itself. These
-// are the ones inside the product, from the file's own package up to products/<product>/.
-function packageInitsAbove(file, product, repoRoot) {
-    const productDir = `${PRODUCTS_DIR}${product}`
-    const found = []
-    let dir = path.posix.dirname(file)
-    while (dir === productDir || dir.startsWith(`${productDir}/`)) {
-        const init = `${dir}/__init__.py`
-        if (init !== file && fs.existsSync(path.join(repoRoot, init))) {
-            found.push(init)
-        }
-        dir = path.posix.dirname(dir)
-    }
-    return found
-}
-
-// Code outside a product runs more of the product than the files it imports: each of those
-// files runs what it imports in turn, and the package __init__.py files above it. So a
-// product's watched set grows by every file of the product that is reachable inside it from a
-// file code outside imports or from a watched file. The map holds every import, a
-// function-local one too, so the closure follows those as well. Without a map no product
-// counts as isolated.
-function closeWatchedSets(watched, fileMap, repoRoot = process.cwd()) {
-    if (watched.status !== 'ok') {
-        return watched
-    }
-    if (fileMap === null) {
-        return unreadWatchedSets('unavailable', watched.digest)
-    }
-    const importsInside = new Map()
-    const importedFromOutside = new Map()
-    const add = (map, key, value) => {
-        if (!map.has(key)) {
-            map.set(key, new Set())
-        }
-        map.get(key).add(value)
-    }
-    for (const [imported, importers] of Object.entries(fileMap)) {
-        const product = productOfFile(imported)
-        if (product === null) {
-            continue
-        }
-        for (const importer of importers) {
-            if (productOfFile(importer) === product) {
-                add(importsInside, importer, imported)
-            } else {
-                add(importedFromOutside, product, imported)
-            }
-        }
-    }
-    const closed = new Map()
-    for (const [product, files] of watched.watched) {
-        const reached = new Set()
-        const queue = [...files, ...(importedFromOutside.get(product) ?? [])]
-        while (queue.length > 0) {
-            const file = queue.pop()
-            if (reached.has(file)) {
-                continue
-            }
-            reached.add(file)
-            queue.push(...(importsInside.get(file) ?? []), ...packageInitsAbove(file, product, repoRoot))
-        }
-        closed.set(product, reached)
-    }
-    // A watched file runs every path it resolves through, so those are watched too.
-    for (const files of closed.values()) {
-        for (const file of [...files]) {
-            for (const linked of linkedPaths(file, repoRoot)) {
-                files.add(linked)
-            }
-        }
-    }
-    return { ...watched, watched: closed }
-}
-
-// Runs `hoglint watched --map` in repoRoot and returns { graph, watched }: the product graph or
-// null, and parseWatchedAnswer's result. When uv is missing, the run fails or it times out, the
-// graph is null and no product is isolated. Callers must treat
-// a null graph as "unknown dependents" and widen the matrix — never as "no dependents", which
-// would silently under-test exactly the contract changes this cascade guards.
+// Runs `hoglint watched` in repoRoot and returns parseWatchedAnswer's { graph, watched }. When uv
+// is missing, the run fails or it times out, the graph is null and no product is isolated. Callers
+// must treat a null graph as "unknown dependents" and widen the matrix — never as "no dependents",
+// which would silently under-test exactly the contract changes this cascade guards.
 function runHoglint(repoRoot) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hoglint-'))
     const watchedFile = path.join(dir, 'watched.json')
-    const mapFile = path.join(dir, 'map.json')
     try {
         execFileSync(
             'uv',
             // No level has `claimed_by`, so Hoglint needs the level named.
-            ['run', '--no-project', HOGLINT_RUN_SCRIPT, 'watched', '--level', 'isolated', '--out', watchedFile, '--map', mapFile],
+            ['run', '--no-project', HOGLINT_RUN_SCRIPT, 'watched', '--level', 'isolated', '--out', watchedFile],
             { ...EXEC_OPTS, cwd: repoRoot, timeout: HOGLINT_TIMEOUT_MS }
         )
-        const fileMap = readImportMap(mapFile)
-        const watched = closeWatchedSets(parseWatchedAnswer(fs.readFileSync(watchedFile, 'utf-8')), fileMap, repoRoot)
-        return { graph: fileMap === null ? null : productGraphFromImportMap(fileMap), watched }
+        return parseWatchedAnswer(fs.readFileSync(watchedFile, 'utf-8'))
     } catch (e) {
         console.error(
             `::warning::hoglint watched failed (${e.message}) — no product counts as isolated and the dependent cascade widens to every product`
@@ -391,14 +289,12 @@ function watchedTelemetry(repoRoot = process.cwd()) {
 module.exports = {
     HOGLINT_RUN_SCRIPT,
     PRODUCTS_DIR,
-    closeWatchedSets,
     importDependents,
     linkedPaths,
     loadImportGraph,
     loadWatchedSets,
     moduleToProduct,
     parseWatchedAnswer,
-    productGraphFromImportMap,
     productOfFile,
     productToModule,
     touchesPath,

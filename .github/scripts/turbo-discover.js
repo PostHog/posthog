@@ -59,14 +59,12 @@ const path = require('path')
 const { analyzeSchemaImpact, readBaseSchema } = require('./schema-impact')
 const {
     PRODUCTS_DIR,
-    closeWatchedSets,
     importDependents,
     linkedPaths,
     loadImportGraph,
     loadWatchedSets,
     moduleToProduct,
     parseWatchedAnswer,
-    productGraphFromImportMap,
     productOfFile,
     productToModule,
     touchesPath,
@@ -458,7 +456,7 @@ function listChangedFiles(base, head) {
 // The map is read from the head tree, so a deleted file is not a key in it and
 // an importer of that file has no edge left; the importer's suite would be the
 // one that fails on the missing module. Any such file makes the cascade
-// unknown, so callers widen on it as they do on an unreadable map.
+// unknown, so callers widen on it as they do on an unreadable graph.
 function deletedProductPythonFiles() {
     const base = process.env.TURBO_SCM_BASE
     if (!base) {
@@ -490,8 +488,8 @@ function contractCascadeIsDirect({ applies, disabled }) {
     return applies && !disabled
 }
 
-// Products that depend on `products` per the Hoglint map, transitively unless
-// `direct`, or null when the map cannot be read. Callers treat null as
+// Products that depend on `products` per Hoglint's product graph, transitively
+// unless `direct`, or null when the graph cannot be read. Callers treat null as
 // "unknown dependents" and widen.
 function importDependentProducts(products, allProductSet, { direct = false } = {}) {
     const deleted = deletedProductPythonFiles()
@@ -1862,7 +1860,6 @@ module.exports = {
     narrowedJsonTargetsShards,
     DJANGO_SEGMENTS,
     parseWatchedAnswer,
-    closeWatchedSets,
     productsReachedByFiles,
     loadWatchedSets,
     watchedPolicyChanges,
@@ -1877,7 +1874,6 @@ module.exports = {
     productEffectiveCost,
     STALENESS_COVERAGE_THRESHOLD,
     STALENESS_FALLBACK_SECONDS_PER_FILE,
-    productGraphFromImportMap,
     loadImportGraph,
     importDependents,
     contractCascadeIsDirect,
