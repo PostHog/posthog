@@ -601,8 +601,7 @@ class TestAssistantQueryExecutor(NonAtomicBaseTest):
             model_dump=lambda mode: {
                 "id": "test-query-id",
                 "complete": True,
-                # Only scoped `system.*` tables carry this resource.
-                "labels": ["read-scopes-recorded", "read-scope:notebook"],
+                "labels": ["read-scopes-recorded", "read-scope:system.notebooks"],
                 "results": {"results": [{"data": [1], "label": "test", "days": ["2025-01-01"]}]},
             }
         )

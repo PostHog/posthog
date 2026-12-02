@@ -544,13 +544,17 @@ def legacy_result_read_scopes(query: BaseModel, team: "Team") -> list[str]:
     those resources pays for this, with a recompute.
     """
     # Deferred to break the query_runner -> this module -> hogql import cycle.
-    from posthog.hogql.database.database import access_controlled_posthog_tables  # noqa: PLC0415
+    from posthog.hogql.database.database import (  # noqa: PLC0415
+        access_controlled_posthog_tables,
+        system_table_reads_under,
+    )
 
     gated = set(access_controlled_posthog_tables().values())
     queried = queried_access_controlled_resources(query, team)
     if queried is None or "warehouse_view" in queried:
         return sorted(gated)
-    return sorted(queried & gated)
+    # The walk names a system table's resource, not the table, so hold the result to every system table under it.
+    return sorted((queried & gated) | system_table_reads_under(queried))
 
 
 def _with_fallback_parents(scopes: set[str], bypassed_scopes: frozenset[str]) -> set[str]:

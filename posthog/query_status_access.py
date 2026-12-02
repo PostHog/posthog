@@ -8,9 +8,9 @@ from posthog.schema import QueryStatus
 
 from posthog.hogql.database.database import (
     READ_SCOPE_QUERY_STATUS_LABEL_PREFIX,
+    SYSTEM_TABLE_READ_PREFIX,
     access_controlled_posthog_tables,
     denied_read_scopes,
-    system_table_only_scopes,
 )
 
 from posthog.exceptions import InsufficientScope
@@ -53,7 +53,8 @@ def assert_read_scopes_readable(
     """
     if not read_scopes:
         return
-    token_gated = sorted(set(read_scopes) - system_table_only_scopes())
+    # A token's scopes gate `posthog.*` tables in a live query, not system tables.
+    token_gated = sorted(scope for scope in read_scopes if not scope.startswith(SYSTEM_TABLE_READ_PREFIX))
     missing = scopes_caller_lacks(request, [f"{scope}:read" for scope in token_gated])
     if missing:
         raise InsufficientScope(missing, detail=f"This result also needs: {', '.join(missing)}.")

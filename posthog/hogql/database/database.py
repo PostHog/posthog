@@ -898,7 +898,33 @@ def record_posthog_table_read(table: Table) -> None:
     if scope := _access_controlled_posthog_table_types().get(type(table)):
         record_read_scopes([scope])
     elif isinstance(table, PostgresTable | ScopedLazyTable) and table.access_scope is not None:
-        record_read_scopes([table.access_scope])
+        record_read_scopes(system_table_read_names(table))
+
+
+# A `system.*` table is recorded by its own name, not its resource. One resource gates both product and
+# system tables, and an object grant keeps some of a resource's system tables queryable but not others.
+SYSTEM_TABLE_READ_PREFIX = "system."
+
+
+def system_table_read_names(table: PostgresTable | ScopedLazyTable) -> list[str]:
+    """What a read of this scoped system table records: its name, or every table under its resource if unknown."""
+    tables = _scoped_system_tables()
+    names = [name for name, candidate in tables.items() if candidate is table] or [
+        name for name, candidate in tables.items() if candidate == table
+    ]
+    if names:
+        return [f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in names]
+    # Fails closed: a reader denied any table under the resource is denied the stored result.
+    return sorted(system_table_reads_under({cast(str, table.access_scope)}))
+
+
+def system_table_reads_under(scopes: Collection[str]) -> set[str]:
+    """What reads of every scoped system table under these resources record."""
+    return {
+        f"{SYSTEM_TABLE_READ_PREFIX}{name}"
+        for name, table in _scoped_system_tables().items()
+        if table.access_scope in scopes
+    }
 
 
 def record_read_scopes(scopes: Collection[str]) -> None:
@@ -1133,30 +1159,38 @@ def denied_read_scopes(
     user: Optional[User | SyntheticUser | SharedLinkUser],
     user_access_control: Optional[UserAccessControl] = None,
 ) -> set[str]:
-    """`denied_posthog_table_scopes`, plus each scoped `system.*` resource whose tables this principal can query none of.
+    """`denied_posthog_table_scopes`, plus `system.<name>` for each scoped system table whose stored rows this
+    principal may not see.
 
-    For checking a stored result against the resources it was read from. An object grant keeps a scope, as it keeps
-    its table for a live query.
+    For checking a stored result against what it was read from. An object grant keeps a system table for a live
+    query because the guard narrows its rows to the grant, but a stored result holds every row its submitter could
+    read, so here the table needs resource-level access. Entitlement-gated tables are denied once it lapses.
     """
-    warmed, denied = _compute_system_table_access_decision(team, user, user_access_control, unentitled=())
+    warmed, denied = _compute_system_table_access_decision(team, user, user_access_control)
     scopes = _denied_product_scopes(team, warmed, denied)
-    scopes |= {scope for scope, names in _scoped_system_table_names_by_scope().items() if names <= denied}
+    system_names = (denied & set(_scoped_system_tables())) | _system_tables_without_resource_access(warmed)
+    scopes |= {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in system_names}
     return scopes
 
 
-@cache
-def system_table_only_scopes() -> frozenset[str]:
-    """Resources only scoped `system.*` tables carry. A token's scopes do not gate those tables in a live query."""
-    product_scopes = set(access_controlled_posthog_tables().values()) | set(PRODUCT_RESOURCE_TABLES)
-    return frozenset(_scoped_system_table_names_by_scope()) - product_scopes
+def _system_tables_without_resource_access(user_access_control: Optional[UserAccessControl]) -> set[str]:
+    # A principal without a UserAccessControl was decided by its scopes, which grant whole resources.
+    if user_access_control is None:
+        return set()
+    # Lazy imports keep the Django ORM off this module's import path.
+    from posthog.models.organization import OrganizationMembership  # noqa: PLC0415
 
+    from products.access_control.backend.facade.user_access_control import NO_ACCESS_LEVEL  # noqa: PLC0415
 
-@cache
-def _scoped_system_table_names_by_scope() -> Mapping[str, frozenset[str]]:
-    names_by_scope: dict[str, set[str]] = {}
+    membership = user_access_control._organization_membership
+    if membership and membership.effective_level >= OrganizationMembership.Level.ADMIN:
+        return set()
+    without_access: set[str] = set()
     for name, table in _scoped_system_tables().items():
-        names_by_scope.setdefault(cast(str, table.access_scope), set()).add(name)
-    return MappingProxyType({scope: frozenset(names) for scope, names in names_by_scope.items()})
+        access = user_access_control.access_level_for_resource(cast(APIScopeObject, table.access_scope))
+        if not access or access.access_level == NO_ACCESS_LEVEL:
+            without_access.add(name)
+    return without_access
 
 
 def denied_table_name(scopes: Collection[str]) -> str:
@@ -1168,12 +1202,7 @@ def denied_table_name(scopes: Collection[str]) -> str:
     for resource, table_names in sorted(PRODUCT_RESOURCE_TABLES.items()):
         if resource in scopes:
             return table_names[0]
-    system_names = sorted(
-        f"system.{name}"
-        for scope, names in _scoped_system_table_names_by_scope().items()
-        if scope in scopes
-        for name in names
-    )
+    system_names = sorted(scope for scope in scopes if scope.startswith(SYSTEM_TABLE_READ_PREFIX))
     if system_names:
         return system_names[0]
     return min(scopes)
