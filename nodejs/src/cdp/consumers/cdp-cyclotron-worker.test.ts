@@ -9,6 +9,7 @@ import { KAFKA_HOG_INVOCATION_RESULTS } from '~/common/config/kafka-topics'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
 import { configureEventLoopYield, getEventLoopYieldThresholdMs } from '~/common/utils/event-loop-yield'
+import { TeamManager } from '~/common/utils/team-manager'
 import { UUIDT } from '~/common/utils/utils'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
@@ -644,10 +645,12 @@ describe('CdpCyclotronWorker', () => {
                 jobQueue
             )
 
-        const deactivatedWorkCount = async (): Promise<number> => {
-            const values = (await register.getSingleMetric('cdp_deactivated_organization_work_total')?.get())?.values
+        const dispatchCount = async (metric: string): Promise<number> => {
+            const values = (await register.getSingleMetric(metric)?.get())?.values
             return values?.find((v) => v.labels.stage === 'hog_function_dispatch')?.value ?? 0
         }
+        const deactivatedWorkCount = (): Promise<number> => dispatchCount('cdp_deactivated_organization_work_total')
+        const skippedCount = (): Promise<number> => dispatchCount('cdp_deactivated_organization_count_skipped_total')
 
         beforeEach(() => {
             jobQueue = createMockJobQueue()
@@ -682,28 +685,59 @@ describe('CdpCyclotronWorker', () => {
             expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
         })
 
-        it('runs it in shadow mode while the team lookup for the count hangs', async () => {
+        it('keeps delivering in shadow mode while the team query of the count stalls in Postgres', async () => {
             await setOrganizationActive(false)
-            const deps = createCdpConsumerDeps(hub)
-            const lookup = jest.spyOn(deps.teamManager, 'getTeams').mockReturnValue(new Promise(() => {}))
+            const skippedBefore = await skippedCount()
+            const query = hub.postgres.query.bind(hub.postgres)
+            const stalledTeamQueries: string[] = []
+            const stall = jest.spyOn(hub.postgres, 'query').mockImplementation(((
+                use: any,
+                text: any,
+                values: any,
+                tag: string,
+                ...rest: any[]
+            ) => {
+                if (tag === 'fetch-teams-with-features') {
+                    stalledTeamQueries.push(tag)
+                    return new Promise(() => {})
+                }
+                return query(use, text, values, tag, ...rest)
+            }) as typeof hub.postgres.query)
             const worker = new CdpCyclotronWorker(
                 { ...hub, HOG_INVOCATION_RESULTS_ENABLED: true, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
-                deps,
+                { ...createCdpConsumerDeps(hub), teamManager: new TeamManager(hub.postgres) },
                 jobQueue
             )
-            const { hogFunction: _unloaded, ...rest } = createExampleInvocation(fn, globals)
-
-            let lookups = 0
-            const results = await worker
-                .processInvocations([{ ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction])
-                .finally(() => {
-                    lookups = lookup.mock.calls.length
-                    lookup.mockRestore()
+            const uncached = await insertHogFunction(
+                hub.postgres,
+                team.id,
+                createHogFunction({
+                    ...HOG_EXAMPLES.simple_fetch,
+                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                    ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
                 })
+            )
+            const queuedFor = (hogFunction: HogFunctionType): CyclotronJobInvocationHogFunction => {
+                const { hogFunction: _unloaded, ...rest } = createExampleInvocation(hogFunction, globals)
+                return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
+            }
 
-            expect(lookups).toBeGreaterThan(0)
-            expect(results).toMatchObject([{ finished: true }])
-            expect(mockFetch).toHaveBeenCalledWith('https://posthog.com', expect.anything())
+            const results = []
+            try {
+                for (const hogFunction of [fn, fn, uncached]) {
+                    results.push(...(await worker.processInvocations([queuedFor(hogFunction)])))
+                }
+            } finally {
+                stall.mockRestore()
+            }
+
+            expect(results.map((x) => [x.invocation.functionId, x.finished, x.error])).toEqual([
+                [fn.id, true, undefined],
+                [fn.id, true, undefined],
+                [uncached.id, true, undefined],
+            ])
+            expect(stalledTeamQueries).toHaveLength(1)
+            expect((await skippedCount()) - skippedBefore).toEqual(2)
         })
 
         it.each<[string, { id?: string; enabled?: boolean }, string]>([

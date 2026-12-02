@@ -105,7 +105,8 @@ export class HogFunctionInvocationPipeline {
         release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
     }> {
         this.deps.organizationAdmission.count(
-            invocationGlobals.map((x) => x.project.id),
+            invocationGlobals,
+            (globals) => globals.project.id,
             'hog_function_trigger'
         )
         const teamsToLoad = [...new Set(invocationGlobals.map((x) => x.project.id))]

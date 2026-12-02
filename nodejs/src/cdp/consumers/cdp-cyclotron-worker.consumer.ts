@@ -178,10 +178,7 @@ export class CdpCyclotronWorker<
             })
         )
 
-        this.organizationAdmission.count(
-            loadedInvocations.map((x) => x.teamId),
-            'hog_function_dispatch'
-        )
+        this.organizationAdmission.count(loadedInvocations, (x) => x.teamId, 'hog_function_dispatch')
 
         if (failedInvocations.length) {
             // Record the terminal lifecycle row BEFORE dequeuing (same ordering as the

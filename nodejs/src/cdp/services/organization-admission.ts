@@ -14,6 +14,12 @@ const deactivatedOrganizationWork = new Counter({
     labelNames: ['stage'],
 })
 
+const deactivatedOrganizationCountSkipped = new Counter({
+    name: 'cdp_deactivated_organization_count_skipped_total',
+    help: 'Events and invocations left uncounted in shadow mode because the team lookup of an earlier batch of the same stage was still running.',
+    labelNames: ['stage'],
+})
+
 export function parseDeactivatedOrganizationsMode(value: string): DeactivatedOrganizationsMode {
     const mode = value.trim().toLowerCase()
     if (mode !== 'off' && mode !== 'shadow') {
@@ -23,7 +29,7 @@ export function parseDeactivatedOrganizationsMode(value: string): DeactivatedOrg
 }
 
 export class OrganizationAdmission {
-    private pending = new Set<Promise<void>>()
+    private inFlight = new Map<AdmissionStage, Promise<void>>()
 
     constructor(
         public readonly mode: DeactivatedOrganizationsMode,
@@ -36,16 +42,20 @@ export class OrganizationAdmission {
         }
     }
 
-    public count(teamIds: number[], stage: AdmissionStage): void {
-        if (this.mode === 'off' || !teamIds.length) {
+    public count<T>(items: T[], teamIdOf: (item: T) => number, stage: AdmissionStage): void {
+        if (this.mode === 'off' || !items.length) {
             return
         }
-        const counting = this.countLoaded(teamIds, stage).finally(() => this.pending.delete(counting))
-        this.pending.add(counting)
+        if (this.inFlight.has(stage)) {
+            deactivatedOrganizationCountSkipped.labels({ stage }).inc(items.length)
+            return
+        }
+        const counting = this.countLoaded(items.map(teamIdOf), stage).finally(() => this.inFlight.delete(stage))
+        this.inFlight.set(stage, counting)
     }
 
     public async settled(): Promise<void> {
-        await Promise.all(this.pending)
+        await Promise.all(this.inFlight.values())
     }
 
     private async countLoaded(teamIds: number[], stage: AdmissionStage): Promise<void> {
