@@ -1149,7 +1149,8 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
             )
         else:
             sandbox_environment_name = sandbox_environment.name
-            if profile is not None and profile.network.picked_environment_network_only:
+            network_only = profile is not None and profile.network.picked_environment_network_only
+            if network_only:
                 # Imported here: workflow_tasks reaches this module back through the serializers.
                 from products.tasks.backend.logic.services.workflow_tasks import (
                     WorkflowTaskSandboxEnvironmentInvalid,
@@ -1165,7 +1166,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
                         {"sandbox_environment_id": sandbox_environment_id, "team_id": task.team_id},
                         cause=error,
                     )
-            custom_image = sandbox_environment.custom_image
+            custom_image = None if network_only else sandbox_environment.custom_image
             if custom_image is not None:
                 has_explicit_custom_image = True
                 if not custom_image.is_accessible_to_user(task.created_by_id):
