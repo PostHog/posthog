@@ -26,6 +26,13 @@ ESM_IMPORT_SOURCE_PATTERN = re.compile(r"""\sfrom\s+["'][^"']+["'];?$""")
 HEADING_PATTERN = re.compile(r"#{1,6}\s")
 HEADING_CLAIM_PATTERN = re.compile(r"\]\(|\]\[|<a\s|<code>|`|\d")
 SELF_CLOSING_COMPONENT_PATTERN = re.compile(r"<[A-Z][\w.]*\s*/>")
+MAX_BLOCK_WORDS = 80
+MAX_BLOCK_VERSIONS = 2
+VERSION_PATTERN = re.compile(r"\bv?\d+\.\d+\.\d+\b")
+LIST_ITEM_PATTERN = re.compile(r"\s*(?:\d+[.)]|[-*+])\s")
+NON_PROSE_LINE_PREFIXES = ("|", "<", "{", "export ")
+BLOCKQUOTE_MARKER_PATTERN = re.compile(r"^\s*(?:>\s?)+")
+LINK_TARGET_PATTERN = re.compile(r"\]\([^)]*\)|https?://\S+")
 SOURCE_DIFF_ATTACHMENT_NAME = "knowledge-writer-source.diff"
 HARNESS_FOLDER = ".posthog"
 WRITER_QUOTES_PATH = ".git/writer-quotes.json"
@@ -945,6 +952,139 @@ def is_page_structure(line: str) -> bool:
     )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProseBlock:
+    first_line: int
+    text: str
+    word_count: int
+    version_count: int
+
+
+def dense_block_problems(
+    changed_files: list[dict], base_texts: Mapping[str, str | None], head_texts: Mapping[str, str | None]
+) -> list[str]:
+    docs_pages = [
+        changed_file
+        for changed_file in changed_files
+        if changed_file["filename"].endswith(DOCS_SOURCE_EXTENSIONS) and not is_rules_file(changed_file["filename"])
+    ]
+    removed_page_blocks = [
+        block
+        for changed_file in docs_pages
+        if changed_file["status"] == "removed"
+        for block in prose_blocks(base_texts.get(changed_file["filename"]) or "")
+    ]
+    return [
+        problem
+        for changed_file in docs_pages
+        if changed_file["status"] != "removed"
+        for problem in file_dense_block_problems(
+            changed_file["filename"],
+            [*prose_blocks(base_texts.get(changed_file["filename"]) or ""), *removed_page_blocks],
+            head_texts.get(changed_file["filename"]) or "",
+        )
+    ]
+
+
+def file_dense_block_problems(path: str, base_blocks: list[ProseBlock], head_text: str) -> list[str]:
+    unchanged_texts = {block.text for block in base_blocks}
+    changed_blocks = [block for block in prose_blocks(head_text) if block.text not in unchanged_texts]
+    base_word_counters = [Counter(block.text.split()) for block in base_blocks]
+    source_index_by_changed_block = [
+        source_base_index(Counter(changed_block.text.split()), base_word_counters) for changed_block in changed_blocks
+    ]
+    claim_count_by_base_index = Counter(index for index in source_index_by_changed_block if index is not None)
+    problems = []
+    for changed_block, source_index in zip(changed_blocks, source_index_by_changed_block):
+        edited_base_block = (
+            base_blocks[source_index]
+            if source_index is not None and claim_count_by_base_index[source_index] == 1
+            else None
+        )
+        problem = dense_block_problem(path, changed_block, edited_base_block)
+        if problem is not None:
+            problems.append(problem)
+    return problems
+
+
+def source_base_index(head_word_counter: Counter[str], base_word_counters: list[Counter[str]]) -> int | None:
+    shared_word_count_by_index = {
+        index: shared_word_count
+        for index, base_word_counter in enumerate(base_word_counters)
+        if (shared_word_count := sum((head_word_counter & base_word_counter).values())) * 2
+        > sum(base_word_counter.values())
+    }
+    return max(shared_word_count_by_index, key=shared_word_count_by_index.__getitem__, default=None)
+
+
+def dense_block_problem(path: str, block: ProseBlock, edited_base_block: ProseBlock | None) -> str | None:
+    base_version_count = edited_base_block.version_count if edited_base_block else 0
+    base_word_count = edited_base_block.word_count if edited_base_block else 0
+    if block.version_count > max(MAX_BLOCK_VERSIONS, base_version_count):
+        return (
+            f"{path} line {block.first_line + 1}: this block names {block.version_count} version numbers, "
+            f"over the limit of {MAX_BLOCK_VERSIONS}. Put the items and their versions in a table, "
+            "keep every fact, and run the check again."
+        )
+    if block.word_count > max(MAX_BLOCK_WORDS, base_word_count):
+        return (
+            f"{path} line {block.first_line + 1}: this block is {block.word_count} words, "
+            f"over the limit of {MAX_BLOCK_WORDS}. Split it: steps into a numbered list, separate cases into "
+            "bullets, items that share the same details into a table, or shorter paragraphs. "
+            "Keep every fact and run the check again."
+        )
+    return None
+
+
+def prose_blocks(text: str) -> list[ProseBlock]:
+    lines = [BLOCKQUOTE_MARKER_PATTERN.sub("", line, count=1) for line in text.split("\n")]
+    blocks: list[ProseBlock] = []
+    block_start: int | None = None
+    is_in_code_block = False
+    for line_index in range(body_start_line(lines), len(lines)):
+        line = lines[line_index]
+        is_fence = line.strip().startswith(CODE_FENCE)
+        is_in_code_block = is_in_code_block != is_fence
+        is_block_line = not (is_fence or is_in_code_block) and is_prose_line(line)
+        starts_list_item = LIST_ITEM_PATTERN.match(line) is not None
+        if block_start is not None and (not is_block_line or starts_list_item):
+            blocks.append(prose_block(lines, block_start, line_index))
+            block_start = None
+        if block_start is None and is_block_line:
+            block_start = line_index
+    if block_start is not None:
+        blocks.append(prose_block(lines, block_start, len(lines)))
+    return blocks
+
+
+def body_start_line(lines: list[str]) -> int:
+    if not lines or lines[0].strip() != FRONTMATTER_FENCE:
+        return 0
+    closing_fence = next((index for index in range(1, len(lines)) if lines[index].strip() == FRONTMATTER_FENCE), None)
+    return 0 if closing_fence is None else closing_fence + 1
+
+
+def is_prose_line(line: str) -> bool:
+    stripped = line.strip()
+    return (
+        bool(stripped)
+        and not stripped.startswith(NON_PROSE_LINE_PREFIXES)
+        and HEADING_PATTERN.match(stripped) is None
+        and not is_page_structure(stripped)
+    )
+
+
+def prose_block(lines: list[str], first_line: int, end_line: int) -> ProseBlock:
+    words = LINK_TARGET_PATTERN.sub(" ", " ".join(lines[first_line:end_line])).split()
+    text = " ".join(words)
+    return ProseBlock(
+        first_line=first_line,
+        text=text,
+        word_count=len(words),
+        version_count=len(VERSION_PATTERN.findall(text)),
+    )
+
+
 def ancestor_directories(path: str) -> list[str]:
     segments = path.split("/")[:-1]
     return ["/".join(segments[:depth]) for depth in range(len(segments) + 1)]
@@ -1029,6 +1169,7 @@ def sandbox_change_check(settings: SandboxChangeSettings) -> int:
         show_agent(f"warning: no quote from the source change backs this added line: {line}")
     for page_path in extra_pages(change.changed_files, settings.docs_folders, settings.routed_page_keys):
         show_agent(f"warning: {page_path}: edits an existing page outside the pages likely affected")
+    change.problems.extend(dense_block_problems(change.changed_files, change.base_texts, change.head_texts))
     spread_problem = change_spread_problem([*change.written, *change.deleted], settings)
     if spread_problem is not None:
         change.problems.append(spread_problem)

@@ -44,6 +44,7 @@ from products.knowledge_writer.backend.logic.docs_pages import (
     PRE_COMMIT_CONFIG_PATH,
     SOURCE_DIFF_ATTACHMENT_NAME,
     WRITER_QUOTES_PATH,
+    dense_block_problems,
 )
 from products.knowledge_writer.backend.logic.grounding import GroundingReply, LineSupport, ground_draft
 from products.knowledge_writer.backend.logic.launch import (
@@ -1684,6 +1685,70 @@ exit 1
 )
 def test_a_missing_tool_in_enforcer_output_counts_as_not_run(enforcer_output: str) -> None:
     assert MISSING_TOOL_PATTERN.search(enforcer_output) is not None
+
+
+DENSE_LIST_ITEM = "2. Works in v1.0.0 of the Node SDK, v2.0.0 of the Go SDK and v3.0.0 of the Ruby SDK."
+DENSE_PAGE = (
+    f"Flags that:\n\n1. Use cohorts.\n{DENSE_LIST_ITEM}\n3. Use groups.\n\n"
+    "Browsers need v1.0.0, v1.1.0 or v1.2.0 of the client library when you evaluate flags locally.\n\n"
+    "Servers need v2.0.0, v2.1.0 or v2.2.0 of the client library when you evaluate flags locally.\n"
+)
+DENSE_PAGE_MODIFIED = [{"filename": "page.mdx", "status": "modified"}]
+DENSE_PAGE_RENAMED = [{"filename": "page.mdx", "status": "removed"}, {"filename": "renamed.mdx", "status": "added"}]
+FIFTY_WORDS = " ".join(["word"] * 50)
+
+
+@pytest.mark.parametrize(
+    "changed_files, head_text, expected_problem_lines",
+    [
+        (
+            DENSE_PAGE_MODIFIED,
+            DENSE_PAGE.replace(" and v3.0.0 of the Ruby SDK", ", v3.0.0 of the Ruby SDK and v4.0.0 of the PHP SDK"),
+            ["page.mdx line 4"],
+        ),
+        (DENSE_PAGE_MODIFIED, DENSE_PAGE.replace("Works in", "Runs in"), []),
+        (
+            DENSE_PAGE_MODIFIED,
+            DENSE_PAGE.replace("Works in", "Runs in").replace("3. Use groups.", "3. Use groups and cohorts."),
+            [],
+        ),
+        (
+            DENSE_PAGE_MODIFIED,
+            DENSE_PAGE.replace(
+                DENSE_LIST_ITEM,
+                "2. Work in these SDK versions:\n\n   | SDK | Version |\n   | --- | --- |\n   | Node | 1.0.0 |\n"
+                "   | Go | 2.0.0 |\n   | Ruby | 3.0.0 |\n   | PHP | 4.0.0 |",
+            ),
+            [],
+        ),
+        (
+            DENSE_PAGE_MODIFIED,
+            DENSE_PAGE.replace(
+                DENSE_LIST_ITEM,
+                "2. Works in v1.0.0 of the Node SDK and v2.0.0 of the Go SDK.\n\n"
+                "   Also v3.0.0 of the Ruby SDK, v4.0.0 of the PHP SDK and v5.0.0 of the Rust SDK.",
+            ),
+            ["page.mdx line 6"],
+        ),
+        (DENSE_PAGE_MODIFIED, DENSE_PAGE.replace(" need ", " require "), []),
+        (DENSE_PAGE_MODIFIED, DENSE_PAGE.replace("locally.\n\nServers", "locally.\nServers"), ["page.mdx line 7"]),
+        (DENSE_PAGE_MODIFIED, f"{DENSE_PAGE}\n{' '.join(['word'] * 81)}\n", ["page.mdx line 11"]),
+        (DENSE_PAGE_MODIFIED, f"{DENSE_PAGE}\n{DENSE_LIST_ITEM}\n", []),
+        (DENSE_PAGE_MODIFIED, f"{DENSE_PAGE}\n> {FIFTY_WORDS}\n>\n> {FIFTY_WORDS}\n", []),
+        (
+            DENSE_PAGE_MODIFIED,
+            f"{DENSE_PAGE}\nNeeds [1.2.3](https://example.com/tag/r%401.2.3) or [1.3.0](https://example.com/tag/r%401.3.0).\n",
+            [],
+        ),
+        (DENSE_PAGE_RENAMED, DENSE_PAGE, []),
+    ],
+)
+def test_the_sandbox_check_flags_only_blocks_the_change_makes_dense(
+    changed_files: list[dict], head_text: str, expected_problem_lines: list[str]
+) -> None:
+    problems = dense_block_problems(changed_files, {"page.mdx": DENSE_PAGE}, {changed_files[-1]["filename"]: head_text})
+
+    assert [problem.partition(":")[0] for problem in problems] == expected_problem_lines
 
 
 def _fake_uvx_folder(tmp_path_factory: pytest.TempPathFactory) -> Path:
