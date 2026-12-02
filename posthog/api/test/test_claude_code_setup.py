@@ -53,15 +53,15 @@ class TestClaudeCodeSetupViews(APIBaseTest):
         assert links["use-web"] == "/setup/claude-code/web/"
         assert "evil.example.com" not in content
 
-    def test_web_link_redirects_to_claude_chat_with_a_fixed_request_whatever_the_query(self) -> None:
+    def test_web_link_opens_claude_code_on_the_web_with_this_clouds_prompt_whatever_the_query(self) -> None:
         self.client.logout()
 
         response = self.client.get(f"/setup/claude-code/web/{UNTRUSTED_QUERY}")
 
         assert response.status_code == 302
         location = urlsplit(response["Location"])
-        assert (location.scheme, location.netloc, location.path) == ("https", "claude.ai", "/new")
-        assert parse_qs(location.query) == {"q": ["Set up PostHog on my site"]}
+        assert (location.scheme, location.netloc, location.path) == ("https", "claude.ai", "/code")
+        assert parse_qs(location.query) == {"prompt": [hog_setup_prompt("EU")]}
 
     @parameterized.expand(
         product(

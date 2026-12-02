@@ -36,8 +36,8 @@ def claude_code_link(prompt: str) -> str:
     return f"claude://code/new?q={quote(prompt, safe='')}"
 
 
-# Claude chat can't run commands, so it gets a request it can act on instead of the hog setup steps.
-CLAUDE_CHAT_LINK = f"https://claude.ai/new?q={quote('Set up PostHog on my site', safe='')}"
+def claude_code_web_link(prompt: str) -> str:
+    return f"https://claude.ai/code?prompt={quote(prompt, safe='')}"
 
 
 def _report_setup_event(request: HttpRequest, event: str) -> None:
@@ -66,4 +66,4 @@ def claude_code_setup(request: HttpRequest) -> HttpResponse:
 @require_GET
 def claude_code_setup_web(request: HttpRequest) -> HttpResponse:
     _report_setup_event(request, "claude code setup fallback used")
-    return HttpResponseRedirect(CLAUDE_CHAT_LINK)
+    return HttpResponseRedirect(claude_code_web_link(hog_setup_prompt(get_instance_region())))
