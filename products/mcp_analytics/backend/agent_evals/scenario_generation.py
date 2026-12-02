@@ -2,11 +2,6 @@
 
 Sample recorded calls with the query API, have a model rewrite each into a self-contained
 task, and write the kept drafts as YAML that ``load_scenarios`` reads back.
-
-The recorded intents and arguments are sent to the model provider. Run this only on a project
-whose data may go there.
-
-A generated file is derived from real usage. Never commit it to this public repository.
 """
 
 import re
@@ -14,14 +9,13 @@ import json
 import asyncio
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from pathlib import Path
 from typing import Literal
 
 import yaml
 import httpx
 import anthropic
 from anthropic.types import JSONOutputFormatParam
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from posthog.schema import DateRange, EventPropertyFilter, HogQLFilters, HogQLQuery, PropertyOperator
 
@@ -31,9 +25,8 @@ from products.mcp_analytics.backend.agent_evals.scenarios import Scenario, Scena
 
 DEFAULT_DRAFT_MODEL = "claude-sonnet-5-5"
 MAX_ID_LENGTH = 64
+MAX_ERROR_DETAIL_LENGTH = 200
 
-# The caller's tool, outcome, limit, date range and property filters arrive only through `values` and
-# `filters`, never in this text.
 FETCH_QUERY = """
 SELECT
     coalesce(nullIf(toString(properties.$mcp_exec_tool_call_name), ''), toString(properties.$mcp_tool_name)) AS tool,
@@ -101,22 +94,27 @@ class CallSample:
     outcome: Outcome
     days: int
     limit: int
-    properties: dict[str, str]  # event property equality filters
+    property_filters: dict[str, str]
 
 
 @frozen
 class RecordedCall:
     tool: str
     intent: str
-    parameters: str  # the JSON arguments exactly as recorded
-    error_code: str  # empty when the call succeeded or the server set no code
+    parameters: str
+    error_code: str | None
 
 
-@frozen
-class TaskDraft:
+class TaskDraft(BaseModel):
+    model_config = ConfigDict(frozen=True, strict=True, str_strip_whitespace=True)
+
     usable: bool
     intent: str
     success_criteria: str
+
+
+class _QueryResult(BaseModel):
+    results: tuple[tuple[str, str, str, str | None], ...]
 
 
 type Drafter = Callable[[RecordedCall], Awaitable[TaskDraft]]
@@ -129,7 +127,7 @@ class GenerationResult:
 
 
 class QueryFailed(Exception):
-    """The query API did not return the sampled calls."""
+    pass
 
 
 def fetch_calls(client: httpx.Client, project_id: int, sample: CallSample) -> tuple[RecordedCall, ...]:
@@ -141,7 +139,7 @@ def fetch_calls(client: httpx.Client, project_id: int, sample: CallSample) -> tu
             dateRange=DateRange(date_from=f"-{sample.days}d"),
             properties=[
                 EventPropertyFilter(type="event", key=key, operator=PropertyOperator.EXACT, value=value)
-                for key, value in sample.properties.items()
+                for key, value in sample.property_filters.items()
             ],
         ),
     )
@@ -154,20 +152,27 @@ def fetch_calls(client: httpx.Client, project_id: int, sample: CallSample) -> tu
     if not response.is_success:
         raise QueryFailed(f"the query API answered HTTP {response.status_code}{_detail(response)}")
     try:
-        rows = response.json()["results"]
-        return tuple(
-            RecordedCall(tool=tool, intent=intent, parameters=parameters, error_code=error_code or "")
-            for tool, intent, parameters, error_code in rows
-        )
-    except (ValueError, KeyError, TypeError):
+        rows = _QueryResult.model_validate_json(response.content).results
+    except ValidationError:
         raise QueryFailed("the query API response is not a query result") from None
+    return tuple(
+        RecordedCall(tool=tool, intent=intent, parameters=parameters, error_code=error_code or None)
+        for tool, intent, parameters, error_code in rows
+    )
 
 
 def _detail(response: httpx.Response) -> str:
     try:
-        return f": {response.json()['detail']}"
+        detail = response.json()["detail"]
     except (ValueError, KeyError, TypeError):
         return ""
+    if not isinstance(detail, str):
+        return ""
+    # The server chooses this text, and it ends up in a terminal: it can echo the key or carry escape codes.
+    printable = "".join(character for character in detail if character.isprintable())
+    key = response.request.headers.get("Authorization", "").removeprefix("Bearer ")
+    redacted = printable.replace(key, "[redacted]") if key else printable
+    return f": {redacted[:MAX_ERROR_DETAIL_LENGTH]}"
 
 
 def make_drafter(client: anthropic.AsyncAnthropic, model: str) -> Drafter:
@@ -183,7 +188,7 @@ def make_drafter(client: anthropic.AsyncAnthropic, model: str) -> Drafter:
         if response.stop_reason != "end_turn":
             raise ValueError(f"drafter stopped with {response.stop_reason}")
         text = next(block.text for block in response.content if block.type == "text")
-        return TaskDraft(**json.loads(text))
+        return TaskDraft.model_validate_json(text)
 
     return drafter
 
@@ -191,6 +196,8 @@ def make_drafter(client: anthropic.AsyncAnthropic, model: str) -> Drafter:
 async def draft_scenario(call: RecordedCall, number: int, drafter: Drafter) -> Scenario | SkipReason:
     try:
         draft = await drafter(call)
+    except ValidationError:
+        return "invalid"
     except Exception:
         # One failed model call must not discard the drafts already paid for in the rest of the run.
         return "model_error"
@@ -207,7 +214,7 @@ async def draft_scenario(call: RecordedCall, number: int, drafter: Drafter) -> S
         return "invalid"
 
 
-def scenario_id(tool: str, error_code: str, number: int) -> str:
+def scenario_id(tool: str, error_code: str | None, number: int) -> str:
     suffix = f"-{number}"
     stem = re.sub(r"[^a-z0-9]+", "-", f"{tool}-{error_code or 'ok'}".lower()).strip("-") or "scenario"
     # Truncate the stem, never the counter, which keeps ids unique.
@@ -233,8 +240,6 @@ def scenarios_yaml(scenarios: tuple[Scenario, ...]) -> str:
     return yaml.safe_dump(scenario_file.model_dump(mode="json"), sort_keys=False, allow_unicode=True)
 
 
-def format_generation_summary(result: GenerationResult, out: Path) -> str:
-    skipped = ", ".join(f"{reason} {count}" for reason, count in sorted(result.skipped.items()))
-    return f"wrote {len(result.scenarios)} scenarios to {out}\nskipped {sum(result.skipped.values())} calls" + (
-        f" ({skipped})" if skipped else ""
-    )
+def format_skipped(skipped: dict[SkipReason, int]) -> str:
+    reasons = ", ".join(f"{reason} {count}" for reason, count in sorted(skipped.items()))
+    return f"skipped {sum(skipped.values())} calls" + (f" ({reasons})" if reasons else "")

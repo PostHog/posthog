@@ -32,4 +32,4 @@ class ScenarioFile(BaseModel):
 
 
 def load_scenarios(path: Path) -> ScenarioFile:
-    return ScenarioFile.model_validate(yaml.safe_load(path.read_text()))
+    return ScenarioFile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))

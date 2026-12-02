@@ -2,6 +2,7 @@ import json
 import asyncio
 import tempfile
 from collections.abc import Callable
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -34,10 +35,11 @@ from products.mcp_analytics.backend.agent_evals.scenario_generation import (
     scenarios_yaml,
 )
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario, load_scenarios
+from products.mcp_analytics.backend.management.commands import generate_mcp_eval_scenarios
 
 API_KEY = "phx_example_key_do_not_echo"
 SAMPLE = CallSample(
-    tool="example-widget-list", outcome="failed", days=7, limit=5, properties={"$mcp_project_id": "123"}
+    tool="example-widget-list", outcome="failed", days=7, limit=5, property_filters={"$mcp_project_id": "123"}
 )
 CALL = RecordedCall(
     tool="example-widget-list",
@@ -83,7 +85,7 @@ class TestFetchCalls(SimpleTestCase):
     )
     def test_caller_values_stay_out_of_the_query_text(self, _name: str, tool: str, property_value: str) -> None:
         sample = CallSample(
-            tool=tool, outcome="succeeded", days=3, limit=9, properties={"$mcp_project_id": property_value}
+            tool=tool, outcome="succeeded", days=3, limit=9, property_filters={"$mcp_project_id": property_value}
         )
 
         [request], _ = _fetch(sample, [])
@@ -103,14 +105,14 @@ class TestFetchCalls(SimpleTestCase):
         assert (request.method, request.url.path) == ("POST", "/api/projects/42/query/")
         assert request.headers["Authorization"] == f"Bearer {API_KEY}"
 
-    def test_rows_become_recorded_calls_and_a_null_error_code_becomes_empty(self) -> None:
+    def test_rows_become_recorded_calls_and_an_empty_error_code_becomes_none(self) -> None:
         _, calls = _fetch(
             SAMPLE, [["tool-a", "intent a", '{"a": 1}', "rate_limited"], ["tool-a", "intent b", "{}", None]]
         )
 
         assert calls == (
             RecordedCall(tool="tool-a", intent="intent a", parameters='{"a": 1}', error_code="rate_limited"),
-            RecordedCall(tool="tool-a", intent="intent b", parameters="{}", error_code=""),
+            RecordedCall(tool="tool-a", intent="intent b", parameters="{}", error_code=None),
         )
 
     @parameterized.expand(
@@ -119,8 +121,15 @@ class TestFetchCalls(SimpleTestCase):
             ("not_json", httpx.Response(502, text="<html>bad gateway</html>"), "HTTP 502"),
             ("not_a_query_result", httpx.Response(200, json={"unexpected": True}), "not a query result"),
             ("unreachable", httpx.ConnectError("connection refused"), "ConnectError"),
+            ("a_detail_that_echoes_the_key", httpx.Response(401, json={"detail": f"Bad token {API_KEY}"}), "HTTP 401: Bad token [redacted]"),
+            ("a_detail_that_is_not_text", httpx.Response(400, json={"detail": {"token": API_KEY}}), "HTTP 400"),
+            ("a_long_detail_with_control_characters", httpx.Response(400, json={"detail": "\x1b[31m" + "x" * 5000}), "HTTP 400: [31mxxx"),
+            ("rows_that_are_objects", httpx.Response(200, json={"results": [{"a": 1, "b": 2, "c": 3, "d": 4}]}), "not a query result"),
+            ("rows_that_are_text", httpx.Response(200, json={"results": ["abcd"]}), "not a query result"),
+            ("cells_that_are_not_text", httpx.Response(200, json={"results": [[1, 2, 3, 4]]}), "not a query result"),
+            ("a_missing_intent", httpx.Response(200, json={"results": [["t", None, "{}", None]]}), "not a query result"),
         ]
-    )
+    )  # fmt: skip
     def test_a_failed_request_is_a_clear_error_without_the_key(
         self, _name: str, outcome: httpx.Response | Exception, message: str
     ) -> None:
@@ -134,6 +143,7 @@ class TestFetchCalls(SimpleTestCase):
 
         assert message in str(raised.exception)
         assert API_KEY not in str(raised.exception)
+        assert len(str(raised.exception)) < 300 and str(raised.exception).isprintable()
 
 
 class _FakeMessages:
@@ -200,6 +210,8 @@ class TestDraftScenario(SimpleTestCase):
             ("unusable", _fixed(TaskDraft(usable=False, intent="", success_criteria="")), "unusable"),
             ("fails_scenario_validation", _fixed(TaskDraft(usable=True, intent="Too short", success_criteria="ok")), "invalid"),
             ("model_call_raised", _crashing, "model_error"),
+            ("a_reply_with_a_wrong_type_is_not_trusted", _drafter(_FakeMessages(_reply(json.dumps({"usable": "false", "intent": DRAFT.intent, "success_criteria": DRAFT.success_criteria})))), "invalid"),
+            ("surrounding_whitespace_is_trimmed", _fixed(TaskDraft(usable=True, intent=DRAFT.intent + " \x85", success_criteria="\n" + DRAFT.success_criteria)), Scenario(id="example-widget-list-validation-error-7", intent=DRAFT.intent, success_criteria=DRAFT.success_criteria, expected_tools=("example-widget-list",))),
         ]
     )  # fmt: skip
     def test_outcome(self, _name: str, drafter: Drafter, expected: Scenario | str) -> None:
@@ -208,7 +220,7 @@ class TestDraftScenario(SimpleTestCase):
 
 class TestGenerateScenarios(SimpleTestCase):
     def test_one_bad_call_is_counted_and_the_rest_survive(self) -> None:
-        calls = tuple(RecordedCall(tool="t", intent=f"note {n}", parameters="{}", error_code="") for n in range(1, 6))
+        calls = tuple(RecordedCall(tool="t", intent=f"note {n}", parameters="{}", error_code=None) for n in range(1, 6))
         drafts = {
             "note 1": DRAFT,
             "note 2": TaskDraft(usable=False, intent="", success_criteria=""),
@@ -263,18 +275,28 @@ class TestScenariosYaml(SimpleTestCase):
 
 
 class TestGenerateCommand(SimpleTestCase):
-    def _run(self, **options: object) -> None:
-        defaults: dict[str, object] = {"project_id": 42, "tool": "t", "out": Path("/nonexistent/out.yaml")}
-        call_command("generate_mcp_eval_scenarios", **{**defaults, **options})
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    def _run(self, **options: object) -> str:
+        defaults: dict[str, object] = {"project_id": 42, "tool": "t", "out": self.directory / "out.yaml"}
+        stdout = StringIO()
+        call_command("generate_mcp_eval_scenarios", stdout=stdout, **{**defaults, **options})
+        return stdout.getvalue()
 
     @parameterized.expand(
         [
             ("missing_posthog_key", {"POSTHOG_PERSONAL_API_KEY": ""}, {}, "POSTHOG_PERSONAL_API_KEY"),
             ("property_without_equals", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"property": ["nokey"]}, "--property"),
+            ("property_given_twice", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"property": ["a=1", "a=2"]}, "--property a is given more than once"),
             ("bad_host", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"host": "ftp://example.com"}, "--host"),
+            ("malformed_host", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"host": "https://[::1"}, "--host"),
             ("non_positive_limit", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"limit": 0}, "--limit"),
+            ("out_is_a_directory", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"out": Path(tempfile.gettempdir())}, "--out"),
         ]
-    )
+    )  # fmt: skip
     @override_settings(ANTHROPIC_API_KEY="sk-example")
     def test_bad_input_fails_before_any_request(
         self, _name: str, env: dict[str, str], options: dict[str, object], message: str
@@ -284,3 +306,31 @@ class TestGenerateCommand(SimpleTestCase):
 
         assert message in str(raised.exception)
         assert API_KEY not in str(raised.exception)
+
+    def _run_with(self, draft: TaskDraft) -> str:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"results": [["t", "Check it again", "{}", None]]})
+
+        client = _client(handler)
+        with (
+            mock.patch.dict("os.environ", {"POSTHOG_PERSONAL_API_KEY": API_KEY}),
+            mock.patch.object(generate_mcp_eval_scenarios.httpx, "Client", lambda **kwargs: client),
+            mock.patch.object(generate_mcp_eval_scenarios, "make_drafter", lambda client, model: _fixed(draft)),
+        ):
+            return self._run()
+
+    @override_settings(ANTHROPIC_API_KEY="sk-example")
+    def test_a_run_writes_scenarios_the_runner_can_load(self) -> None:
+        printed = self._run_with(DRAFT)
+
+        [scenario] = load_scenarios(self.directory / "out.yaml").scenarios
+        assert (scenario.id, scenario.intent, scenario.expected_tools) == ("t-ok-1", DRAFT.intent, ("t",))
+        assert printed.splitlines() == [f"wrote 1 scenarios to {self.directory / 'out.yaml'}", "skipped 0 calls"]
+
+    @override_settings(ANTHROPIC_API_KEY="sk-example")
+    def test_a_run_that_keeps_nothing_writes_nothing_and_says_why(self) -> None:
+        with self.assertRaises(CommandError) as raised:
+            self._run_with(TaskDraft(usable=False, intent="", success_criteria=""))
+
+        assert str(raised.exception) == "no scenarios kept: skipped 1 calls (unusable 1)"
+        assert not (self.directory / "out.yaml").exists()

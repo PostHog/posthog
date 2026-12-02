@@ -26,7 +26,7 @@ from products.mcp_analytics.backend.agent_evals.scenario_generation import (
     Outcome,
     QueryFailed,
     fetch_calls,
-    format_generation_summary,
+    format_skipped,
     generate_scenarios,
     make_drafter,
     scenarios_yaml,
@@ -74,17 +74,17 @@ class Command(BaseCommand):
             outcome=cast(Outcome, options["outcome"]),
             days=cast(int, options["days"]),
             limit=cast(int, options["limit"]),
-            properties=_properties(cast(list[str], options["property"])),
+            property_filters=_properties(cast(list[str], options["property"])),
         )
-        client = httpx.Client(
-            base_url=_host(cast(str, options["host"])),
-            headers={"Authorization": f"Bearer {key}"},
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
-        try:
-            calls = fetch_calls(client, cast(int, options["project_id"]), sample)
-        except QueryFailed as failure:
-            raise CommandError(str(failure)) from None
+        host = _host(cast(str, options["host"]))
+        out = _writable(cast(Path, options["out"]))
+        with httpx.Client(
+            base_url=host, headers={"Authorization": f"Bearer {key}"}, timeout=REQUEST_TIMEOUT_SECONDS
+        ) as client:
+            try:
+                calls = fetch_calls(client, cast(int, options["project_id"]), sample)
+            except QueryFailed as failure:
+                raise CommandError(str(failure)) from None
         if not calls:
             raise CommandError("no recorded calls matched; widen --days or relax --property")
 
@@ -92,17 +92,31 @@ class Command(BaseCommand):
             anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY), cast(str, options["model"])
         )
         result = asyncio.run(generate_scenarios(calls, drafter, cast(int, options["concurrency"])))
-        out = cast(Path, options["out"])
         if not result.scenarios:
-            raise CommandError(f"no scenarios kept. {format_generation_summary(result, out)}")
+            raise CommandError(f"no scenarios kept: {format_skipped(result.skipped)}")
 
+        out.write_text(scenarios_yaml(result.scenarios), encoding="utf-8")
+        self.stdout.write(f"wrote {len(result.scenarios)} scenarios to {out}\n{format_skipped(result.skipped)}")
+
+
+def _writable(out: Path) -> Path:
+    """Checked before any request, because a failed write would lose drafts that were already paid for."""
+    try:
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(scenarios_yaml(result.scenarios))
-        self.stdout.write(format_generation_summary(result, out))
+    except OSError as error:
+        raise CommandError(f"--out cannot be written: {error.strerror}") from None
+    if out.is_dir():
+        raise CommandError("--out cannot be written: it is a directory")
+    if not os.access(out if out.exists() else out.parent, os.W_OK):
+        raise CommandError("--out cannot be written: permission denied")
+    return out
 
 
 def _host(raw: str) -> str:
-    parts = urlsplit(raw)
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        raise CommandError(f"--host is not a URL: {raw}") from None
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise CommandError("--host must be an http or https URL")
     if parts.username or parts.password or parts.query or parts.fragment:
@@ -116,5 +130,7 @@ def _properties(raw_properties: list[str]) -> dict[str, str]:
         name, separator, value = raw.partition("=")
         if not separator or not name:
             raise CommandError("--property must look like 'key=value'")
+        if name in properties:
+            raise CommandError(f"--property {name} is given more than once")
         properties[name] = value
     return properties
