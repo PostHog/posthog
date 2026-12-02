@@ -375,9 +375,9 @@ export interface stepDelayLogicActions {
                                           | 'signals_scout'
                                           | 'string'
                                           | 'task_mcp_installations'
-                                          | 'task_sandbox_environment'
                                           | 'task_model'
                                           | 'task_repository'
+                                          | 'task_sandbox_environment'
                                           | 'task_skills'
                                   }[]
                                 | undefined
@@ -744,9 +744,9 @@ export interface stepDelayLogicActions {
                                           | 'signals_scout'
                                           | 'string'
                                           | 'task_mcp_installations'
-                                          | 'task_sandbox_environment'
                                           | 'task_model'
                                           | 'task_repository'
+                                          | 'task_sandbox_environment'
                                           | 'task_skills'
                                   }[]
                                 | undefined
