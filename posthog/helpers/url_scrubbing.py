@@ -52,6 +52,7 @@ _ASSIGNMENT = re.compile(
 )
 _CREDENTIAL_VALUE = re.compile(rf"(?P<scheme>(?i:bearer|basic|token|digest)\s++)?+{_VALUE}")
 _SECOND_WORD = re.compile(rf"[ \t]++({_VALUE})")
+_SCHEME_WORD = re.compile(r"(?i:bearer|basic|token|digest)\Z")
 _AMBIGUOUS_PARAM = re.compile(rf"{_PARAM_START}((?i:code|key|sig|auth|appid)(?:=|%3[Dd])){_VALUE}")
 _BEARER = re.compile(rf"({_WORD_START}(?i:bearer)(?:\s++|%20|\+))([A-Za-z0-9._~+/=%-]{{16,}}+)")
 _SECRET_SHAPES = re.compile(
@@ -106,7 +107,7 @@ def _redact_assignments(text: str) -> str:
 
 def _second_word_end(text: str, start: int) -> int:
     word = _SECOND_WORD.match(text, start)
-    if word is None:
+    if word is None or _SCHEME_WORD.match(word[1]) is not None:
         return start
     assignment = _ASSIGNMENT.match(text, word.start(1))
     return start if assignment is not None and is_credential_name(unquote(assignment["name"])) else word.end()
