@@ -45,6 +45,7 @@ async function loadSkills(): Promise<InstallableSkills> {
 export async function listSkills(source?: InstallableSkills): Promise<SkillListItem[]> {
     const { entries } = source ?? (await loadSkills())
     return entries
+        .filter((entry) => entry.aliasOf === undefined)
         .map((entry) => ({
             id: entry.id,
             name: entry.name,
@@ -80,9 +81,11 @@ export async function installSkill(
     opts: InstallOptions & { source?: InstallableSkills } = {}
 ): Promise<SkillInstallResult> {
     const source = opts.source ?? (await loadSkills())
+    const named = source.entries.find((candidate) => candidate.id === skillId)
     const entry =
-        source.entries.find((candidate) => candidate.id === skillId) ??
-        source.entries.find((candidate) => Array.isArray(candidate.aliases) && candidate.aliases.includes(skillId))
+        named?.aliasOf === undefined
+            ? named
+            : (source.entries.find((candidate) => candidate.id === named.aliasOf) ?? named)
 
     if (!entry) {
         throw new SkillInstallError(

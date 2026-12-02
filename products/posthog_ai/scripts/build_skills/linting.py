@@ -102,14 +102,14 @@ class SkillLinter:
 
             try:
                 aliases = frontmatter.parse_aliases(
-                    skill_audience._skill_metadata(skill).get("aliases"), unrendered_name
+                    skill_audience.skill_metadata(skill).get("aliases"), unrendered_name
                 )
             except ValueError as e:
                 self.errors.append(f"{self._label(skill.source_file)}: {e}")
                 aliases = []
             aliased.append((unrendered_name, aliases, self._label(skill.source_file)))
 
-        self.errors.extend(skill_manifest.alias_collisions(aliased, reserved=reserved_names.OMNIBUS_SKILL_NAMES))
+        self.errors.extend(skill_manifest.alias_collisions(aliased))
         self.skill_names = set(seen)
 
     def _collect_project_skills(self) -> None:

@@ -449,6 +449,26 @@ describe('ResourceCatalog', () => {
             expect(content.uri).toBe('posthog://doc')
         })
 
+        it("reads a skill's former URI, and lists only the skill's own", async () => {
+            vi.mocked(fetchAndExtractEntries).mockResolvedValue({
+                entries: [
+                    makeEntry('skills/new/all'),
+                    { ...makeEntry('skills/old/all'), aliasOf: 'id-skills/new/all' },
+                ],
+                omnibusSkillsArchive: null,
+            })
+            vi.mocked(getPromptsFromManifest).mockResolvedValue([])
+            const catalog = new ResourceCatalog(mockEnv, redis)
+            await catalog.warmup()
+
+            const listed = catalog.getResourcesList().resources.map((resource) => resource.uri)
+            const read = await catalog.readResource({ uri: 'posthog://skills/old/all' })
+
+            expect(listed).toContain('posthog://skills/new/all')
+            expect(listed).not.toContain('posthog://skills/old/all')
+            expect(read.contents).toEqual([expect.objectContaining({ text: 'content of skills/old/all' })])
+        })
+
         it('returns empty contents for unknown URI', async () => {
             vi.mocked(fetchAndExtractEntries).mockResolvedValue({ entries: [], omnibusSkillsArchive: null })
             vi.mocked(getPromptsFromManifest).mockResolvedValue([])

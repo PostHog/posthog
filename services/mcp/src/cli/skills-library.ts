@@ -15,6 +15,7 @@ import {
     makeSkillFile,
     MAX_SKILL_ARCHIVE_BYTES,
     PRODUCT_SKILL_ARCHIVE_URL,
+    SKILL_NAME,
     SkillCatalog,
     type SkillDefinition,
     unzipUntrusted,
@@ -47,7 +48,6 @@ const INSTRUMENT_SKILL_PREFIX = 'instrument-'
 // serves it once, as `<name>`, from the omnibus archive.
 const OMNIBUS_RESOURCE_PREFIX = 'omnibus-'
 const SKILL_NAMESPACE = 'posthog:'
-const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const MAX_SEARCH_LENGTH = 200
 const LINE_RANGE = /^([1-9]\d*):([1-9]\d*)$/
 
@@ -142,7 +142,10 @@ function parseContextMill(bytes: Uint8Array): ContextMillRelease {
     const entries = contextMillEntries(bytes)
     const readFile = (name: string): Uint8Array | undefined =>
         unzipUntrusted(bytes, 'The context-mill release', (file) => file.name === name)[name]
-    const resources = entries.filter((entry) => entry.file && !entry.id.startsWith(OMNIBUS_RESOURCE_PREFIX))
+    const resources = entries.filter(
+        (entry) => entry.file && !entry.id.startsWith(OMNIBUS_RESOURCE_PREFIX) && entry.aliasOf === undefined
+    )
+    const aliases = resourceAliases(entries)
 
     return {
         entries,
@@ -158,7 +161,7 @@ function parseContextMill(bytes: Uint8Array): ContextMillRelease {
                 return {
                     name: entry.id,
                     description,
-                    aliases: resourceAliases(entry),
+                    aliases: aliases.get(entry.id) ?? [],
                     files: [makeSkillFile('SKILL.md', `# ${entry.name}\n\n${description}\n`)],
                 }
             }),
@@ -170,10 +173,16 @@ function parseContextMill(bytes: Uint8Array): ContextMillRelease {
     }
 }
 
-// The manifest is downloaded, so a value that isn't a list of skill names reads as none.
-function resourceAliases(entry: ContextMillResource): string[] {
-    const aliases = z.array(z.string().regex(SKILL_NAME)).safeParse(entry.aliases)
-    return aliases.success ? aliases.data : []
+// Each skill's former ids, from the resources whose `aliasOf` names it. The manifest is downloaded, so an
+// alias that isn't a skill name is left out.
+function resourceAliases(entries: readonly ContextMillResource[]): Map<string, string[]> {
+    const aliases = new Map<string, string[]>()
+    for (const { id, aliasOf } of entries) {
+        if (aliasOf !== undefined && SKILL_NAME.test(id)) {
+            aliases.set(aliasOf, [...(aliases.get(aliasOf) ?? []), id])
+        }
+    }
+    return aliases
 }
 
 // `learn` serves text only, so a binary file in a resource skill is left out of what it reads.
@@ -544,14 +553,17 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
     })
 
     // Each asset keeps its own network copy, so an outage of one doesn't download the other again.
-    const loadCatalog = memoizeWhileFresh(async (): Promise<LoadedCatalog> => {
+    const loadNames = memoizeWhileFresh(async (): Promise<LoadedCatalog> => {
         const [product, contextMill] = await Promise.all([loadProductSkills(), loadContextMill()])
-        const combined = combineSkills(product.catalog, contextMill.release)
-
         return {
-            loaded: combined && { ...combined, catalog: combined.catalog.mapText(rewrite) },
+            loaded: combineSkills(product.catalog, contextMill.release),
             assets: [...product.assets, ...contextMill.assets],
         }
+    })
+
+    const loadCatalog = memoizeWhileFresh(async (): Promise<LoadedCatalog> => {
+        const { loaded, assets } = await loadNames()
+        return { loaded: loaded && { ...loaded, catalog: loaded.catalog.mapText(rewrite) }, assets }
     })
 
     // A resource skill is listed by name and description only. A read of one gets a catalog with its files
@@ -669,22 +681,16 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
         },
 
         async instrumentSkills(): Promise<SkillsResult<{ skills: string[]; assets: SkillAssetStatus[] }>> {
-            const { loaded, assets } = await loadCatalog()
+            const { loaded, assets } = await loadNames()
             if (!loaded) {
                 return { ok: false, error: offline(assets) }
             }
 
-            const names = loaded.catalog
-                .listHeaders()
-                .flatMap(({ name, aliases }) => [
-                    name,
-                    ...(aliases ?? []).filter((alias) => loaded.catalog.resolve(alias) === name),
-                ])
-
             return {
                 ok: true,
                 value: {
-                    skills: names
+                    skills: loaded.catalog
+                        .resolvableNames()
                         .filter((name) => name.startsWith(INSTRUMENT_SKILL_PREFIX))
                         .sort((left, right) => left.localeCompare(right))
                         .map((name) => `${SKILL_NAMESPACE}${name}`),
@@ -699,14 +705,14 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
                 return { ok: false, error: offline(assets) }
             }
 
-            const id = loaded.catalog.resolve(bareName(name))
+            const skill = loaded.catalog.get(bareName(name))
             const options = { cwd, force, skillsDir }
 
             try {
-                const skill = id === undefined ? undefined : loaded.catalog.get(id)
-                if (id === undefined || !skill) {
+                if (!skill) {
                     return { ok: false, error: { code: 'unknown_skill', message: `Unknown skill "${name}".` } }
                 }
+                const id = skill.name
 
                 // A resource skill is written from its own archive. Every other skill is written from
                 // the files `learn` serves, so the installed copy names commands the way `learn` does.

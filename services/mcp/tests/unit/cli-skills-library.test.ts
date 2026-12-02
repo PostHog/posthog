@@ -472,7 +472,10 @@ describe('CLI skills library', () => {
             skillFile('funnels', 'Analyze conversion funnels.', '# Funnels', 'customer')
         )
         const manifest = JSON.parse(new TextDecoder().decode(unzipSync(contextMill())['manifest.json']!))
-        manifest.resources[0].aliases = ['instrument-audit', 'instrument-integration']
+        const audit = manifest.resources[0]
+        manifest.resources.push(
+            ...['instrument-audit', 'instrument-integration'].map((id) => ({ ...audit, id, aliasOf: audit.id }))
+        )
         const library = createSkillsLibrary({
             fetch: fakeFetch({
                 [PRODUCT_SKILL_ARCHIVE_URL]: zipSync({

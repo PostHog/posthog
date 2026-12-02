@@ -190,6 +190,9 @@ export class ResourceCatalog {
         const nextResources: Resource[] = []
         for (const entry of slim.entries) {
             nextEntriesByUri.set(entry.uri, entry)
+            if (entry.alias) {
+                continue
+            }
             nextResources.push({
                 name: entry.name,
                 uri: entry.uri,
