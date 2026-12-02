@@ -5,6 +5,8 @@ pypdf can spend unbounded CPU time and memory on some PDFs, and the web
 process cannot stop a pypdf call that it started in its own thread.
 file_parse runs this file as a script with a wall-clock timeout, and the
 script limits its own CPU time and address space before it reads the PDF.
+The web process buffers everything the script writes, so the script also
+caps the size of its output and writes nothing to stderr.
 
 This module must not import Django or other parts of PostHog, because the
 child starts with ``python -I`` and only needs pypdf.
@@ -15,7 +17,9 @@ from __future__ import annotations
 import io
 import sys
 import json
+import logging
 import resource
+import contextlib
 from typing import TypedDict
 
 from pypdf import PdfReader
@@ -24,11 +28,13 @@ from pypdf.errors import LimitReachedError
 MAX_PDF_PAGES = 2_000
 CPU_LIMIT_SECONDS = 30
 MEMORY_LIMIT_BYTES = 1024 * 1024 * 1024
+MAX_JSON_OVERHEAD = 2
 
 ERROR_ENCRYPTED = "encrypted"
 ERROR_TOO_MANY_PAGES = "too_many_pages"
 ERROR_UNREADABLE = "unreadable"
 ERROR_LIMIT_REACHED = "limit_reached"
+ERROR_TEXT_TOO_LARGE = "text_too_large"
 
 
 class PdfExtractResult(TypedDict, total=False):
@@ -39,7 +45,7 @@ class PdfExtractResult(TypedDict, total=False):
     skipped_pages: list[int]
 
 
-def extract_pdf_pages(data: bytes) -> PdfExtractResult:
+def extract_pdf_pages(data: bytes, max_text_bytes: int) -> PdfExtractResult:
     try:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted:
@@ -55,36 +61,41 @@ def extract_pdf_pages(data: bytes) -> PdfExtractResult:
 
     pages: list[str] = []
     skipped_pages: list[int] = []
+    text_bytes = 0
     for i, page in enumerate(reader.pages):
         try:
-            pages.append(page.extract_text() or "")
-        except LimitReachedError:
-            # pypdf raises this only when a stream inflates past its size cap. Pages can share
-            # one stream, so skipping the page would inflate the same stream again for every
-            # other page that uses it.
+            text = page.extract_text() or ""
+        except (LimitReachedError, MemoryError):
+            # Pages can share one stream, so a skipped page would cost the same work again on the next page.
             return {"error": ERROR_LIMIT_REACHED}
         except Exception:
-            pages.append("")
+            text = ""
             skipped_pages.append(i)
+        text_bytes += len(text.encode("utf-8", "surrogatepass"))
+        if text_bytes > max_text_bytes:
+            return {"error": ERROR_TEXT_TOO_LARGE}
+        pages.append(text)
     return {"page_count": page_count, "pages": pages, "skipped_pages": skipped_pages}
 
 
 def _limit_own_resources() -> None:
-    # The kernel stops the process with SIGXCPU at the CPU limit, and that signal writes a core dump
-    # of up to MEMORY_LIMIT_BYTES unless the core size limit is zero.
+    # SIGXCPU at the CPU limit writes a core dump unless the core size limit is zero.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT_SECONDS, CPU_LIMIT_SECONDS))
-    try:
+    # macOS refuses RLIMIT_AS.
+    with contextlib.suppress(ValueError, OSError):
         resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
-    except (ValueError, OSError):
-        # macOS refuses RLIMIT_AS. Production runs on Linux, where the call succeeds.
-        pass
 
 
 def main() -> None:
     _limit_own_resources()
-    data = sys.stdin.buffer.read()
-    json.dump(extract_pdf_pages(data), sys.stdout)
+    logging.disable(logging.CRITICAL)
+    max_text_bytes = int(sys.argv[1])
+    result = extract_pdf_pages(sys.stdin.buffer.read(), max_text_bytes)
+    payload = json.dumps(result, ensure_ascii=False).encode("utf-8", "surrogatepass")
+    if len(payload) > max_text_bytes * MAX_JSON_OVERHEAD:
+        payload = json.dumps({"error": ERROR_TEXT_TOO_LARGE}).encode()
+    sys.stdout.buffer.write(payload)
 
 
 if __name__ == "__main__":

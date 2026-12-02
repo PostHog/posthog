@@ -297,9 +297,15 @@ class TestParseFileSecurity:
             with pytest.raises(FileTooLargeError, match="too complex"):
                 parse_file(_make_minimal_pdf(), "slow.pdf")
 
-    def test_pdf_page_over_decompression_limit_stops_extraction(self) -> None:
-        with patch.object(PageObject, "extract_text", side_effect=LimitReachedError("limit")):
-            assert extract_pdf_pages(_make_minimal_pdf()) == {"error": ERROR_LIMIT_REACHED}
+    @parameterized.expand([("decompression_cap", LimitReachedError("limit")), ("memory", MemoryError())])
+    def test_pdf_page_over_resource_limit_rejects_file(self, _name: str, error: Exception) -> None:
+        with patch.object(PageObject, "extract_text", side_effect=error):
+            assert extract_pdf_pages(_make_minimal_pdf(), max_text_bytes=1024) == {"error": ERROR_LIMIT_REACHED}
+
+    def test_pdf_text_over_cap_rejected(self) -> None:
+        with patch.object(file_parse, "MAX_PARSED_FILE_TEXT_BYTES", 5):
+            with pytest.raises(FileTooLargeError, match="text is over"):
+                parse_file(_make_minimal_pdf(), "long.pdf")
 
     def test_zip_bomb_docx_rejected(self) -> None:
         content_types_xml = (

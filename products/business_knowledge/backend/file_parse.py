@@ -34,7 +34,7 @@ from docx.opc.exceptions import PackageNotFoundError
 from docx.table import Table as DocxTable
 
 from . import pdf_extract
-from .constants import MAX_FILE_DECOMPRESSED_BYTES, MAX_FILE_SIZE_BYTES
+from .constants import MAX_FILE_DECOMPRESSED_BYTES, MAX_FILE_SIZE_BYTES, MAX_PARSED_FILE_TEXT_BYTES
 
 logger = structlog.get_logger(__name__)
 
@@ -182,21 +182,18 @@ def _title_from_filename(filename: str) -> str:
 _PDF_TOO_COMPLEX_MESSAGE = (
     "This PDF is too complex to process. Split it into smaller files or export it again, then re-upload."
 )
-# The child caps its own CPU time and memory. This wall-clock cap also covers time the child spends
-# blocked, so an upload request never holds a web worker for longer than this.
 PDF_EXTRACT_TIMEOUT_SECONDS = 30.0
 
 
 def _run_pdf_extract(data: bytes) -> pdf_extract.PdfExtractResult:
     try:
         process = subprocess.run(
-            [sys.executable, "-I", pdf_extract.__file__],
+            [sys.executable, "-I", pdf_extract.__file__, str(MAX_PARSED_FILE_TEXT_BYTES)],
             input=data,
-            # An empty environment keeps the web process secrets away from the PDF parser. It also drops
-            # an allocator preload (LD_PRELOAD, MALLOC_CONF) whose address-space reservations can hit the
-            # child's RLIMIT_AS before it reads the PDF.
+            # Keeps secrets from the parser, and drops an allocator preload that can exhaust its RLIMIT_AS.
             env={},
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             timeout=PDF_EXTRACT_TIMEOUT_SECONDS,
             check=False,
         )
@@ -205,14 +202,10 @@ def _run_pdf_extract(data: bytes) -> pdf_extract.PdfExtractResult:
         raise FileTooLargeError(_PDF_TOO_COMPLEX_MESSAGE)
 
     if process.returncode != 0:
-        logger.warning(
-            "pdf_extract_failed",
-            returncode=process.returncode,
-            stderr=process.stderr[-2000:].decode("utf-8", errors="replace"),
-        )
+        logger.warning("pdf_extract_failed", returncode=process.returncode)
         raise FileTooLargeError(_PDF_TOO_COMPLEX_MESSAGE)
 
-    return cast(pdf_extract.PdfExtractResult, json.loads(process.stdout))
+    return cast(pdf_extract.PdfExtractResult, json.loads(process.stdout.decode("utf-8", "surrogatepass")))
 
 
 def _parse_pdf(data: bytes, filename: str) -> ParsedFile:
@@ -227,6 +220,10 @@ def _parse_pdf(data: bytes, filename: str) -> ParsedFile:
         )
     if error == pdf_extract.ERROR_LIMIT_REACHED:
         raise FileTooLargeError(_PDF_TOO_COMPLEX_MESSAGE)
+    if error == pdf_extract.ERROR_TEXT_TOO_LARGE:
+        raise FileTooLargeError(
+            f"This PDF's text is over the {MAX_PARSED_FILE_TEXT_BYTES // (1024 * 1024)} MB cap. Split it into smaller files."
+        )
     if error is not None:
         logger.info("pdf_extract_unreadable", detail=result.get("detail", ""))
         raise FileParseError(f"Could not read PDF: {result.get('detail', '')}")
