@@ -26,7 +26,7 @@ DREAM = TaskProfile(
     runtimes=("acp",),
     sandbox_templates=("default_base",),
     # The dream reads activity anyone can write into, so it reaches only its own API, MCP, gateway and event
-    # stream hosts, none of which take another tenant's credential. The wiki bundle is written into the sandbox.
+    # stream hosts. The API host still accepts any personal key, which a hostname allowlist cannot stop.
     network=NetworkPolicy(levels=(NetworkAccess.CUSTOM,), shared_infrastructure=False),
     inherit_user_defaults=False,
     personal_mcp=False,
