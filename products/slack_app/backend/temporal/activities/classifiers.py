@@ -11,11 +11,7 @@ from pydantic import BaseModel, ValidationError
 from temporalio import activity
 
 from posthog.dataclasses import frozen
-from posthog.llm.gateway_client import (
-    build_ai_gateway_anthropic_client,
-    build_ai_gateway_openai_client,
-    trace_id_from_seed,
-)
+from posthog.llm.gateway_client import build_ai_gateway_openai_client, trace_id_from_seed
 from posthog.llm.managed_decision_model import DEFAULT_DECISION_MODEL
 from posthog.llm.prompt_templates import PromptTemplates
 from posthog.llm.semantic_enrichment import extract_json_object
@@ -39,7 +35,6 @@ from products.slack_app.backend.services.workspace_integrations import (
     require_workspace_integration,
     workspace_integrations,
 )
-from products.slack_app.backend.temporal.activities.repo_selection import capture_repository_resolved
 from products.slack_app.backend.temporal.types import (
     PostHogCodeSlackMentionWorkflowInputs,
     SlackAppModelOverride,
@@ -54,7 +49,6 @@ logger = structlog.get_logger(__name__)
 prompts = PromptTemplates(Path(__file__).parent / "prompts")
 
 CLASSIFIER_THREAD_HISTORY_MESSAGES = 10
-CLASSIFIER_MODEL = "claude-haiku-4-5-20251001"
 
 # The classifiers bill the customer's PostHog AI credits, the same as the Slack agent's runs,
 # so they share its product.
@@ -127,143 +121,13 @@ def team_routing_rule_lines(team_id: int, candidate_repos: set[str] | None = Non
 
     ``candidate_repos`` is the lowercased set of repositories selection can still pick.
     When given, rules pointing outside it are dropped: a stale rule (repo disconnected or
-    archived) would disable the product-term short-circuit and spend an agent run on a
-    pick that selection later rejects anyway.
+    archived) would steer the classifier toward a pick that selection later rejects anyway.
     """
     rules = RepoRoutingRule.objects.filter(team_id=team_id).order_by("priority", "id")
     matched = [rule for rule in rules if candidate_repos is None or rule.repository.lower() in candidate_repos]
     return [
         f"- {rule.prompt_text} → {rule.repository.lower()}" for rule in matched[: RepoRoutingRule.MAX_RULES_PER_TEAM]
     ]
-
-
-def classify_task_needs_repo(
-    event_text: str,
-    thread_messages: list[SlackThreadMessage],
-    routing_rules: list[str] | None = None,
-    trace_id: str | None = None,
-    team_id: int | None = None,
-) -> bool:
-    """Classify whether a Slack conversation requires code repository access.
-
-    Returns True if the task likely needs a repo (writing code, fixing bugs, PRs),
-    False if it does not (analytics, data queries, PostHog config).
-
-    Biased toward False: a false negative answers an analytics ask with no repo
-    (recoverable — the user re-asks with code intent), while a false positive
-    spends a discovery-agent sandbox run on "what's my DAU". Defaults to False
-    on error for the same reason.
-
-    ``routing_rules`` is the team's configured repo routing rules (see
-    ``team_routing_rule_lines``). A rule claims a kind of request for a repository the
-    team owns, and only the LLM can tell whether this request matches one, so any
-    configured rule disables the product-term short-circuit below and rides along in
-    the prompt. Without this, a rule mentioning a product term ("our dashboards live
-    in org/dashboards") could never fire: the heuristic answered no-repo before the
-    rules were ever read.
-    """
-    conversation = "\n".join(f"{msg.user}: {msg.text}" for msg in thread_messages)
-    normalized = f"{conversation}\nLatest message: {event_text}".lower()
-
-    # Substring match: keep the shortest form that uniquely identifies the
-    # concept without colliding with code-review vocabulary. Plurals are used
-    # only when the singular substring-matches a common non-analytics word
-    # (e.g. `event` → `eventually`, `person` → `personal`).
-    product_debug_terms = (
-        # Product/config debugging
-        "automation",
-        "destination",
-        "posthog ai feedback",
-        "feature flag",
-        "experiment",
-        "survey",
-        "dashboard",
-        "insight",
-        "recording",
-        "mcp",
-        "webhook",
-        # Analytics primitives and data asks
-        "events",
-        "persons",
-        "cohort",
-        "trend",
-        "funnel",
-        "retention",
-        "hogql",
-        "replay",
-        "breakdown",
-        "dau",
-        "mau",
-        "error tracking",
-        "llm analytics",
-        "revenue",
-        "marketing analytics",
-    )
-    explicit_code_patterns = (
-        r"\brepository\b",
-        r"\brepo\b",
-        r"\bpull request\b",
-        r"\bopen a pr\b",
-        r"\bcreate a pr\b",
-        r"\bcommit\b",
-        r"\bbranch\b",
-        r"\bmodify code\b",
-        r"\bchange code\b",
-        r"\bwrite code\b",
-        r"\bimplement\b",
-        r"\.py\b",
-        r"\.ts\b",
-        r"\.tsx\b",
-        r"\.js\b",
-        r"\bserializer\b",
-        r"\bviewset\b",
-        r"\bmigration\b",
-        # A failing test is code work, but it is named after the feature it covers, so the
-        # product terms above would answer no-repo first. Keep these narrow: they match the
-        # whole thread, and a bare "ci" would also catch confidence intervals.
-        r"\bflak(?:y|e|es|iness)\b",
-        r"\bmerge queue\b",
-    )
-
-    if (
-        not routing_rules
-        and any(term in normalized for term in product_debug_terms)
-        and not any(re.search(pattern, normalized) for pattern in explicit_code_patterns)
-    ):
-        logger.info("slack_app_classify_task_needs_repo_heuristic_non_repo", event_text=event_text)
-        return False
-
-    prompt = prompts.render(
-        "task_needs_repo",
-        routing_rules=routing_rules,
-        conversation=conversation,
-        event_text=event_text,
-    )
-    try:
-        # The Go gateway refuses a Claude model on chat completions.
-        client = build_ai_gateway_anthropic_client(
-            ai_product=CLASSIFIER_AI_PRODUCT,
-            trace_id=trace_id,
-            properties=_classifier_properties("task_needs_repo", team_id),
-        )
-        response = client.messages.create(
-            model=CLASSIFIER_MODEL,
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=64,
-            temperature=0,
-        )
-        reply = "".join(block.text for block in response.content if block.type == "text")
-        parsed = extract_json_object(reply) or {}
-        # Haiku occasionally stringifies the bool ({"needs_repo": "false"}).
-        # bool("false") is True, which would flip the defensive bias — handle
-        # strings explicitly and treat any other unexpected shape as False.
-        value = parsed.get("needs_repo", False)
-        if isinstance(value, str):
-            return value.strip().lower() == "true"
-        return value is True
-    except Exception:
-        logger.exception("slack_app_classify_task_needs_repo_failed")
-        return False
 
 
 NEEDS_REPO_DECISION_MODEL = DEFAULT_DECISION_MODEL
@@ -280,7 +144,9 @@ NEEDS_REPO_INSTRUCTIONS = (
     "It can also open one of the team's code repositories, which costs time. `routing_rules` lists kinds of "
     "requests the team sends to a repository. Does answering `message` need the team's source code? A "
     "question about how the team's own product, app, job or service behaves is answered from its code, even "
-    "when it does not say the word code."
+    "when it does not say the word code. When `message` is a short instruction or reply that does not say what "
+    'to do on its own, such as "fix it", "investigate" or "yes, do it", judge the request in `thread` it '
+    "refers to."
 )
 NEEDS_REPO_TRUE = (
     "Reading, changing, reviewing or debugging the team's code: fix a bug, implement or change a feature, "
@@ -290,7 +156,10 @@ NEEDS_REPO_TRUE = (
     "when a retry gives up. It also includes a request to start, change or stop tracking something, such as "
     '"can we track when someone does X?": a new event or property is sent from the team\'s app, so it is a '
     "code change. Investigating a bug or wrong behavior in the team's own app, such as a broken page element "
-    "or a feature that does the wrong thing, is code work too, even when it is asked as a question."
+    "or a feature that does the wrong thing, is code work too, even when it is asked as a question. So is "
+    "editing the text or content the team publishes on its website, documentation or handbook, because that "
+    "content lives in a repository. A question about which team or person owns a service, part of the code or "
+    "part of the product is code work too, because the repository records who owns what."
 )
 NEEDS_REPO_FALSE = (
     "A question about the team's product data or setup that PostHog holds: metrics, trends, funnels, "
@@ -302,7 +171,9 @@ NEEDS_REPO_FALSE = (
     "or pull request itself, such as who opened it, its status, or when it merged, is answered from GitHub "
     "without the code. So is listing or finding pull requests or issues, such as open pull requests by status "
     "or the ones a person merged this week. Reviewing the changes in a pull request is code. How often errors "
-    "happen, or how many users they reach, is a data question."
+    "happen, or how many users they reach, is a data question, also when the errors are on a page of the "
+    "team's own product, unless the person asks for a fix. A short reply in a thread about a data "
+    "question or a PostHog setting is that same kind of request."
 )
 
 
@@ -357,58 +228,6 @@ def classify_needs_repo_with_jev(
     if not isinstance(answer, NoulAnswer):
         raise SystemOneRequestFailed("Jev refused the needs-repo question")
     return NeedsRepoVerdict(probability=answer.probability)
-
-
-@activity.defn
-@close_db_connections
-def classify_posthog_code_task_needs_repo_activity(
-    event_text: str,
-    thread_messages: list[SlackThreadMessage],
-    inputs: PostHogCodeSlackMentionWorkflowInputs | None = None,
-) -> bool:
-    """Classify with the team's routing rules loaded from ``inputs``.
-
-    ``inputs`` sits last and optional for payload compatibility: activity tasks queued
-    by pre-deploy workflow code carry only the first two payloads, and a required
-    leading parameter would make them unbindable on a new worker. Such tasks classify
-    without routing rules, which is the pre-deploy behavior.
-
-    Do not add a fourth parameter. Temporal drops the argument type hints when the
-    declared parameter count differs from the queued payload count, so a task queued
-    before the deploy decodes ``inputs`` as a plain dict and fails on attribute access.
-    Read whatever else this activity needs out of ``inputs``, as the trace id does.
-    """
-    # Circular import: products.slack_app.backend.api imports this package at module scope.
-    from products.slack_app.backend.api import _get_full_repo_names  # noqa: PLC0415
-
-    if inputs is None:
-        return classify_task_needs_repo(event_text, thread_messages)
-
-    integration = require_workspace_integration(inputs.integration_id, inputs.slack_team_id)
-    # Filter rules to repos the mentioner can reach, matching what selection accepts for
-    # this mention. An empty list means the lookup resolved nothing (the cascade would
-    # have stopped such a mention already), so treat it as unknown rather than dropping
-    # every rule.
-    connected = {repo.lower() for repo in _get_full_repo_names(integration, user_id=inputs.user_id)}
-    routing_rules = team_routing_rule_lines(integration.team_id, candidate_repos=connected or None)
-    thread_ts = inputs.event.get("thread_ts") or inputs.event.get("ts")
-    needs_repo = classify_task_needs_repo(
-        event_text,
-        thread_messages,
-        routing_rules=routing_rules,
-        trace_id=_thread_trace_id(inputs.slack_team_id, thread_ts),
-        team_id=integration.team_id,
-    )
-    # A positive answer hands off to the discovery agent, which records the final outcome.
-    capture_repository_resolved(
-        integration,
-        inputs,
-        "classifier_needs_repo" if needs_repo else "classifier_no_repo",
-        has_repository=False,
-        is_final=not needs_repo,
-        connected_repo_count=len(connected),
-    )
-    return needs_repo
 
 
 def _agent_directed_response_format() -> ResponseFormatJSONSchema:

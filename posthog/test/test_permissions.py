@@ -36,6 +36,7 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
+from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.permissions import (
     FEATURE_FLAG_REQUIRED_ERROR_CODE,
@@ -417,6 +418,39 @@ class TestUserScopeTenantPermissions(SimpleTestCase):
             ("project_denied", {"team_id": 1}, None, [2], [], True, False),
             ("organization_denied", {"team_id": 1}, None, [], ["other"], True, False),
             ("policy_denied", {"team_id": 1}, None, [], [], False, False),
+            (
+                "service_account",
+                {"team_id": 1},
+                None,
+                [],
+                [],
+                False,
+                True,
+                OrganizationMembership.Level.MEMBER,
+                UserType.SERVICE_ACCOUNT,
+            ),
+            (
+                "service_account_project_denied",
+                {"team_id": 1},
+                None,
+                [2],
+                [],
+                False,
+                False,
+                OrganizationMembership.Level.MEMBER,
+                UserType.SERVICE_ACCOUNT,
+            ),
+            (
+                "service_account_organization_denied",
+                {"team_id": 1},
+                None,
+                [],
+                ["other"],
+                False,
+                False,
+                OrganizationMembership.Level.MEMBER,
+                UserType.SERVICE_ACCOUNT,
+            ),
             ("effective_admin", {"team_id": 1}, None, [], [], False, True, OrganizationMembership.Level.ADMIN),
             ("allowed", {"team_id": 1}, None, [1], None, True, True),
             ("current_team_denied", {}, "team_id", [2], [], True, False),
@@ -432,6 +466,7 @@ class TestUserScopeTenantPermissions(SimpleTestCase):
         keys_allowed: bool,
         expected: bool,
         effective_level: OrganizationMembership.Level = OrganizationMembership.Level.MEMBER,
+        user_type: UserType = UserType.HUMAN,
     ) -> None:
         organization = Organization(
             id=uuid4(),
@@ -444,7 +479,7 @@ class TestUserScopeTenantPermissions(SimpleTestCase):
             scoped_teams=scoped_teams,
             scoped_organizations=scoped_organizations if scoped_organizations is not None else [str(organization.id)],
         )
-        request = SimpleNamespace(successful_authenticator=authenticator, method="GET", user=User(id=1))
+        request = SimpleNamespace(successful_authenticator=authenticator, method="GET", user=User(id=1, type=user_type))
         view = SimpleNamespace(
             scope_object="user",
             action="list",
@@ -1598,9 +1633,11 @@ class TestActiveOrganizationPermission(SimpleTestCase):
             ("project_secret_api_key", "_project_secret_key_auth"),
             ("id_jag", "_id_jag_auth"),
             ("export_renderer", "_export_renderer_auth"),
+            ("session", "_session_auth"),
+            ("jwt", "_jwt_auth"),
         ]
     )
-    def test_every_token_credential_is_blocked_for_a_deactivated_organization(self, _name, auth_factory):
+    def test_every_credential_is_blocked_for_a_deactivated_organization(self, _name, auth_factory):
         self._deactivate()
         request = self._request(getattr(self, auth_factory)())
 
@@ -1609,28 +1646,16 @@ class TestActiveOrganizationPermission(SimpleTestCase):
 
         self.assertEqual(self._denial_code(denial.exception), "organization_deactivated")
 
-    @parameterized.expand(
-        [
-            ("session", SessionAuthentication),
-            ("jwt", JwtAuthentication),
-            ("none", None),
-        ]
-    )
-    def test_non_token_credentials_still_reach_a_deactivated_organization(self, _name, authenticator_class):
-        self._deactivate()
-        authenticator = authenticator_class() if authenticator_class else None
+    def _session_auth(self):
+        return SessionAuthentication()
 
-        self.assertTrue(self.permission.has_permission(self._request(authenticator), self._view()))
+    def _jwt_auth(self):
+        return JwtAuthentication()
 
-    def test_null_is_active_is_treated_as_deactivated(self):
-        self.organization.is_active = None
+    @parameterized.expand([(True,), (None,)])
+    def test_organization_without_explicit_deactivation_admits_a_token(self, is_active):
+        self.organization.is_active = is_active
 
-        with self.assertRaises(PermissionDenied) as denial:
-            self.permission.has_permission(self._request(self._personal_api_key_auth()), self._view())
-
-        self.assertEqual(self._denial_code(denial.exception), "organization_deactivated")
-
-    def test_active_organization_admits_a_token(self):
         self.assertTrue(self.permission.has_permission(self._request(self._personal_api_key_auth()), self._view()))
 
     def test_pending_deletion_is_blocked_even_while_active(self):
@@ -1641,11 +1666,12 @@ class TestActiveOrganizationPermission(SimpleTestCase):
 
         self.assertEqual(self._denial_code(denial.exception), "organization_pending_deletion")
 
-    def test_billing_stays_reachable_so_a_customer_can_pay(self):
+    @parameterized.expand([("_personal_api_key_auth",), ("_session_auth",)])
+    def test_billing_stays_reachable_so_a_customer_can_pay(self, auth_factory):
         self._deactivate(reason="Access revoked due to unpaid balance.")
         view = self._view(scope_object="billing")
 
-        self.assertTrue(self.permission.has_permission(self._request(self._personal_api_key_auth()), view))
+        self.assertTrue(self.permission.has_permission(self._request(getattr(self, auth_factory)()), view))
 
     def test_deactivation_reason_is_surfaced_to_the_caller(self):
         self._deactivate(reason="Access revoked due to unpaid balance.")
@@ -1663,11 +1689,12 @@ class TestActiveOrganizationPermission(SimpleTestCase):
 
         self.assertTrue(self.permission.has_permission(self._request(self._personal_api_key_auth()), view))
 
-    def test_object_level_check_covers_root_viewsets(self):
+    @parameterized.expand([("_personal_api_key_auth",), ("_session_auth",)])
+    def test_object_level_check_covers_root_viewsets(self, auth_factory):
         self._deactivate()
         view = self._view()
         view.parent_query_kwargs = []
-        request = self._request(self._personal_api_key_auth())
+        request = self._request(getattr(self, auth_factory)())
 
         self.assertTrue(self.permission.has_permission(request, view))
         with self.assertRaises(PermissionDenied):

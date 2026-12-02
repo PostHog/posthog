@@ -1,5 +1,6 @@
 from datetime import timedelta
 from email import message_from_bytes
+from email.utils import parseaddr
 from io import BytesIO
 
 from posthog.test.base import BaseTest
@@ -7,7 +8,7 @@ from unittest.mock import MagicMock, call, patch
 
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import Client, SimpleTestCase
+from django.test import Client, SimpleTestCase, override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -19,6 +20,7 @@ from posthog.models.team import Team
 from posthog.models.uploaded_media import UploadedMedia
 from posthog.models.user import User
 
+from products.conversations.backend.api.email_settings import EmailSetSenderNameTemplateSerializer
 from products.conversations.backend.api.tests.mailgun_signing import MailgunWebhookTestMixin, post_mailgun
 from products.conversations.backend.mailgun import (
     MailgunDomainConflict,
@@ -37,6 +39,9 @@ from products.conversations.backend.models import (
     EmailOutboxMessage,
 )
 from products.conversations.backend.models.ticket import Ticket
+from products.conversations.backend.services.email_thread_ingestion import EmailAddress
+from products.conversations.backend.services.mailgun_events import _forwarded_message, _ForwardedMessage
+from products.conversations.backend.temporal.ai_reply.activities.build_context import _build_context_sync
 
 
 def _make_png_bytes() -> bytes:
@@ -60,11 +65,8 @@ class TestEmailConnectDomainCaseInsensitivity(BaseTest):
         self.client.force_login(self.user)
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_connect_lowercases_domain(self, _mock_setting: MagicMock, _mock_mailgun: MagicMock):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_connect_lowercases_domain(self, _mock_mailgun: MagicMock):
         response = self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "Support@Example.COM", "from_name": "Support"},
@@ -77,13 +79,8 @@ class TestEmailConnectDomainCaseInsensitivity(BaseTest):
         assert config.domain == "example.com"
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_connect_rejects_duplicate_domain_different_casing_cross_org(
-        self, _mock_setting: MagicMock, _mock_mailgun: MagicMock
-    ):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_connect_rejects_duplicate_domain_different_casing_cross_org(self, _mock_mailgun: MagicMock):
         self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "support@example.com", "from_name": "Support"},
@@ -136,6 +133,18 @@ class TestEmailChannelPermissions(BaseTest):
                 {"config_id": "00000000-0000-0000-0000-000000000999"},
             ),
             (
+                "set-display-name",
+                "post",
+                "/api/conversations/v1/email/set_display_name",
+                {"config_id": "00000000-0000-0000-0000-000000000999", "from_name": "Support"},
+            ),
+            (
+                "set-sender-name-template",
+                "post",
+                "/api/conversations/v1/email/set_sender_name_template",
+                {"config_id": "00000000-0000-0000-0000-000000000999", "sender_name_template": "{author_first_name}"},
+            ),
+            (
                 "set-trusted-relay",
                 "post",
                 "/api/conversations/v1/email/set-trusted-relay",
@@ -151,11 +160,8 @@ class TestEmailChannelPermissions(BaseTest):
         assert response.status_code == 403
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_admin_can_connect_email(self, _mock_setting: MagicMock, _mock_mailgun: MagicMock):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_admin_can_connect_email(self, _mock_mailgun: MagicMock):
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
@@ -202,12 +208,9 @@ class TestEmailChannelPermissions(BaseTest):
         assert [config["owner_id"] for config in response.json()["configs"]] == [self.user.id]
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain")
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_member_can_connect_and_disconnect_own_customer_channel_without_mailgun(
-        self, _mock_setting: MagicMock, mock_mailgun_add_domain: MagicMock
+        self, mock_mailgun_add_domain: MagicMock
     ) -> None:
         connect_response = self.client.post(
             "/api/conversations/v1/email/connect",
@@ -544,16 +547,12 @@ class TestEmailChannelPermissions(BaseTest):
             ("confirmation_expired", EmailChannelConnectionStatus.CONFIRMATION_EXPIRED, False),
         ]
     )
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_connect_releases_expired_customer_email_reservation(
         self,
         _name: str,
         connection_status: str,
         create_setup: bool,
-        _mock_setting: MagicMock,
     ) -> None:
         other_organization = Organization.objects.create(name="Other organization")
         other_team = Team.objects.create(organization=other_organization)
@@ -602,11 +601,8 @@ class TestEmailChannelPermissions(BaseTest):
         "products.conversations.backend.api.email_settings.MAX_PENDING_CUSTOMER_COMMUNICATION_CHANNELS_PER_OWNER",
         1,
     )
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_member_cannot_exhaust_team_quota_with_pending_channels(self, _mock_setting: MagicMock) -> None:
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_member_cannot_exhaust_team_quota_with_pending_channels(self) -> None:
         EmailChannel.objects.create(
             team=self.team,
             kind=EmailChannelKind.CUSTOMER_COMMUNICATION,
@@ -634,11 +630,8 @@ class TestEmailChannelPermissions(BaseTest):
         assert EmailChannel.objects.filter(team=self.team).count() == 1
 
     @patch("products.conversations.backend.api.email_settings.MAX_CUSTOMER_COMMUNICATION_CHANNELS_PER_TEAM", 1)
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_expired_customer_channels_do_not_count_toward_team_limit(self, _mock_setting: MagicMock) -> None:
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_expired_customer_channels_do_not_count_toward_team_limit(self) -> None:
         EmailChannel.objects.create(
             team=self.team,
             kind=EmailChannelKind.CUSTOMER_COMMUNICATION,
@@ -665,13 +658,8 @@ class TestEmailChannelPermissions(BaseTest):
         assert EmailChannel.objects.filter(team=self.team).count() == 2
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain")
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_member_cannot_connect_customer_channel_for_another_owner(
-        self, _mock_setting: MagicMock, mock_mailgun_add_domain: MagicMock
-    ) -> None:
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_member_cannot_connect_customer_channel_for_another_owner(self, mock_mailgun_add_domain: MagicMock) -> None:
         other_owner = User.objects.create(email="other-owner@example.com")
         OrganizationMembership.objects.create(
             organization=self.organization,
@@ -717,7 +705,7 @@ class TestEmailChannelPermissions(BaseTest):
             content_type="application/json",
         )
 
-        assert response.status_code == 404
+        assert response.status_code == 403
         assert EmailChannel.objects.filter(id=channel.id).exists()
 
     @patch("products.conversations.backend.api.email_settings.send_mime")
@@ -757,11 +745,8 @@ class TestEmailMultiConfig(BaseTest):
         self.client.force_login(self.user)
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_connect_multiple_emails(self, _mock_setting: MagicMock, mock_mailgun: MagicMock):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_connect_multiple_emails(self, mock_mailgun: MagicMock):
         r1 = self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "support@example.com", "from_name": "Support"},
@@ -780,11 +765,8 @@ class TestEmailMultiConfig(BaseTest):
         assert configs.count() == 2
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_support_channel_rejects_shared_provider_domain(self, _mock_setting: MagicMock, mock_mailgun: MagicMock):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_support_channel_rejects_shared_provider_domain(self, mock_mailgun: MagicMock):
         response = self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "support@gmail.com", "from_name": "Support"},
@@ -804,16 +786,12 @@ class TestEmailMultiConfig(BaseTest):
     )
     @patch("products.conversations.backend.api.email_settings.mailgun_get_domain")
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain")
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_same_domain_reuses_registration_unless_mailgun_dropped_it(
         self,
         _name: str,
         mailgun_domain: dict | None,
         should_register_again: bool,
-        _mock_setting: MagicMock,
         mock_add_domain: MagicMock,
         mock_get_domain: MagicMock,
     ):
@@ -845,12 +823,9 @@ class TestEmailMultiConfig(BaseTest):
 
     @patch("products.conversations.backend.api.email_settings.mailgun_get_domain", return_value=None)
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain")
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_same_domain_fails_when_registering_the_dropped_domain_again_fails(
-        self, _mock_setting: MagicMock, mock_add_domain: MagicMock, _mock_get_domain: MagicMock
+        self, mock_add_domain: MagicMock, _mock_get_domain: MagicMock
     ):
         mock_add_domain.return_value = {"sending_dns_records": [{"record_type": "TXT", "value": "old"}]}
         self.client.post(
@@ -872,11 +847,8 @@ class TestEmailMultiConfig(BaseTest):
         ]
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_reject_duplicate_from_email(self, _mock_setting: MagicMock, _mock_mailgun: MagicMock):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_reject_duplicate_from_email(self, _mock_mailgun: MagicMock):
         self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "support@example.com", "from_name": "Support"},
@@ -890,11 +862,8 @@ class TestEmailMultiConfig(BaseTest):
         assert r2.status_code == 409
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_same_org_different_team_domain_allowed(self, _mock_setting: MagicMock, mock_mailgun: MagicMock):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_same_org_different_team_domain_allowed(self, mock_mailgun: MagicMock):
         self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "support@example.com", "from_name": "Support"},
@@ -916,11 +885,8 @@ class TestEmailMultiConfig(BaseTest):
         mock_mailgun.assert_not_called()
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_cross_org_domain_rejected(self, _mock_setting: MagicMock, _mock_mailgun: MagicMock):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_cross_org_domain_rejected(self, _mock_mailgun: MagicMock):
         self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "support@example.com", "from_name": "Support"},
@@ -945,13 +911,8 @@ class TestEmailMultiConfig(BaseTest):
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
     @patch("products.conversations.backend.api.email_settings.mailgun_delete_domain")
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_disconnect_one_keeps_email_enabled(
-        self, _mock_setting: MagicMock, _mock_delete: MagicMock, _mock_add: MagicMock
-    ):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_disconnect_one_keeps_email_enabled(self, _mock_delete: MagicMock, _mock_add: MagicMock):
         r1 = self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "support@example.com", "from_name": "Support"},
@@ -979,13 +940,8 @@ class TestEmailMultiConfig(BaseTest):
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
     @patch("products.conversations.backend.api.email_settings.mailgun_delete_domain")
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_disconnect_last_disables_email(
-        self, _mock_setting: MagicMock, _mock_delete: MagicMock, _mock_add: MagicMock
-    ):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_disconnect_last_disables_email(self, _mock_delete: MagicMock, _mock_add: MagicMock):
         r1 = self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "support@example.com", "from_name": "Support"},
@@ -1005,13 +961,8 @@ class TestEmailMultiConfig(BaseTest):
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
     @patch("products.conversations.backend.api.email_settings.mailgun_delete_domain")
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_disconnect_keeps_domain_if_sibling_exists(
-        self, _mock_setting: MagicMock, mock_delete: MagicMock, _mock_add: MagicMock
-    ):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_disconnect_keeps_domain_if_sibling_exists(self, mock_delete: MagicMock, _mock_add: MagicMock):
         r1 = self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "support@example.com", "from_name": "Support"},
@@ -1044,13 +995,9 @@ class TestEmailMultiConfig(BaseTest):
         ),
     )
     @patch("products.conversations.backend.api.email_settings.mailgun_delete_domain")
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_connect_rejects_domain_claimed_by_another_mailgun_account(
         self,
-        _mock_setting: MagicMock,
         mock_mailgun_delete: MagicMock,
         _mock_mailgun_add: MagicMock,
         _mock_get_domain: MagicMock,
@@ -1095,17 +1042,13 @@ class TestEmailMultiConfig(BaseTest):
     @patch("products.conversations.backend.api.email_settings.mailgun_delete_domain")
     @patch("products.conversations.backend.api.email_settings.mailgun_get_domain")
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain")
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_connect_reclaims_stranded_mailgun_domain(
         self,
         _name,
         mailgun_state,
         reverified_state,
         expected_status,
-        _mock_setting: MagicMock,
         mock_add: MagicMock,
         mock_get_domain: MagicMock,
         mock_delete: MagicMock,
@@ -1140,13 +1083,9 @@ class TestEmailMultiConfig(BaseTest):
         "products.conversations.backend.api.email_settings.mailgun_add_domain",
         side_effect=MailgunDomainConflict("Domain example.com already exists"),
     )
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_connect_conflict_stands_when_reclaim_lookup_fails(
         self,
-        _mock_setting: MagicMock,
         _mock_mailgun_add: MagicMock,
         _mock_get_domain: MagicMock,
     ):
@@ -1161,11 +1100,8 @@ class TestEmailMultiConfig(BaseTest):
         assert EmailChannel.objects.filter(team=self.team).count() == 0
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_status_returns_all_configs(self, _mock_setting: MagicMock, _mock_mailgun: MagicMock):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_status_returns_all_configs(self, _mock_mailgun: MagicMock):
         self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "support@example.com", "from_name": "Support"},
@@ -1185,11 +1121,8 @@ class TestEmailMultiConfig(BaseTest):
         assert emails == {"support@example.com", "billing@example.com"}
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_connect_customer_communication_channel(self, _mock_setting: MagicMock, _mock_mailgun: MagicMock) -> None:
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_connect_customer_communication_channel(self, _mock_mailgun: MagicMock) -> None:
         response = self.client.post(
             "/api/conversations/v1/email/connect",
             {
@@ -1212,13 +1145,8 @@ class TestEmailMultiConfig(BaseTest):
         assert (self.team.conversations_settings or {}).get("email_enabled") is not True
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain")
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_customer_channel_allows_shared_email_domain_across_organizations(
-        self, _mock_setting: MagicMock, mock_mailgun: MagicMock
-    ) -> None:
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_customer_channel_allows_shared_email_domain_across_organizations(self, mock_mailgun: MagicMock) -> None:
         other_org = Organization.objects.create(name="Other Org")
         other_team = Team.objects.create(organization=other_org)
         other_owner = User.objects.create(email="other@gmail.com")
@@ -1253,13 +1181,8 @@ class TestEmailMultiConfig(BaseTest):
         mock_mailgun.assert_not_called()
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain")
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_customer_channel_rejects_owner_outside_organization(
-        self, _mock_setting: MagicMock, mock_mailgun: MagicMock
-    ) -> None:
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_customer_channel_rejects_owner_outside_organization(self, mock_mailgun: MagicMock) -> None:
         response = self.client.post(
             "/api/conversations/v1/email/connect",
             {
@@ -1277,13 +1200,8 @@ class TestEmailMultiConfig(BaseTest):
         mock_mailgun.assert_not_called()
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain")
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_customer_channel_does_not_use_support_sending_domain(
-        self, _mock_setting: MagicMock, mock_mailgun: MagicMock
-    ) -> None:
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_customer_channel_does_not_use_support_sending_domain(self, mock_mailgun: MagicMock) -> None:
         EmailChannel.objects.create(
             team=self.team,
             inbound_token="support-token",
@@ -1312,11 +1230,8 @@ class TestEmailMultiConfig(BaseTest):
         assert customer_channel.dns_records == {}
         mock_mailgun.assert_not_called()
 
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_status_filters_channels_by_kind(self, _mock_setting: MagicMock) -> None:
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_status_filters_channels_by_kind(self) -> None:
         EmailChannel.objects.create(
             team=self.team,
             inbound_token="support-token",
@@ -1344,13 +1259,8 @@ class TestEmailMultiConfig(BaseTest):
         assert customer_response.json()["configs"][0]["owner_id"] == self.user.id
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain")
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_support_channel_limit_does_not_block_customer_channels(
-        self, _mock_setting: MagicMock, mock_mailgun: MagicMock
-    ) -> None:
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_support_channel_limit_does_not_block_customer_channels(self, mock_mailgun: MagicMock) -> None:
         from products.conversations.backend.models.team_conversations_email_config import MAX_EMAIL_CONFIGS_PER_TEAM
 
         for index in range(MAX_EMAIL_CONFIGS_PER_TEAM):
@@ -1379,11 +1289,8 @@ class TestEmailMultiConfig(BaseTest):
 
     @patch("products.conversations.backend.api.email_settings.mailgun_delete_domain")
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_config_limit_enforced(self, _mock_setting: MagicMock, _mock_mailgun: MagicMock, mock_delete: MagicMock):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_config_limit_enforced(self, _mock_mailgun: MagicMock, mock_delete: MagicMock):
         from products.conversations.backend.models.team_conversations_email_config import MAX_EMAIL_CONFIGS_PER_TEAM
 
         for i in range(MAX_EMAIL_CONFIGS_PER_TEAM):
@@ -1409,13 +1316,9 @@ class TestEmailMultiConfig(BaseTest):
     @patch("products.conversations.backend.api.email_settings.mailgun_delete_domain")
     @patch("products.conversations.backend.api.email_settings.mailgun_get_domain")
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain")
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_config_limit_releases_reclaimed_domain(
         self,
-        _mock_setting: MagicMock,
         mock_add: MagicMock,
         mock_get_domain: MagicMock,
         mock_delete: MagicMock,
@@ -1453,11 +1356,8 @@ class TestEmailMultiConfig(BaseTest):
         assert mock_delete.call_args_list == [call("overflow.com"), call("overflow.com")]
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_idor_disconnect_other_teams_config(self, _mock_setting: MagicMock, _mock_mailgun: MagicMock):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_idor_disconnect_other_teams_config(self, _mock_mailgun: MagicMock):
         r1 = self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "support@team1.com", "from_name": "Team1"},
@@ -1481,13 +1381,8 @@ class TestEmailMultiConfig(BaseTest):
         "products.conversations.backend.api.email_settings.mailgun_verify_domain",
         return_value={"state": "active", "sending_dns_records": []},
     )
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_verify_domain_updates_all_siblings(
-        self, _mock_setting: MagicMock, _mock_verify: MagicMock, _mock_add: MagicMock
-    ):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_verify_domain_updates_all_siblings(self, _mock_verify: MagicMock, _mock_add: MagicMock):
         self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "support@example.com", "from_name": "Support"},
@@ -1532,13 +1427,8 @@ class TestEmailMultiConfig(BaseTest):
         "products.conversations.backend.api.email_settings.mailgun_verify_domain",
         return_value={"state": "active", "sending_dns_records": []},
     )
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_idor_verify_other_teams_config(
-        self, _mock_setting: MagicMock, _mock_verify: MagicMock, _mock_add: MagicMock
-    ):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_idor_verify_other_teams_config(self, _mock_verify: MagicMock, _mock_add: MagicMock):
         r1 = self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "support@team1.com", "from_name": "Team1"},
@@ -1640,6 +1530,222 @@ class TestEmailTrustedRelaySettings(BaseTest):
         assert response.status_code == 400
         assert response.json()["attr"] == "trusted_relay_sender"
         assert response.json()["detail"] == "Enter a valid email address."
+
+
+class TestEmailDisplayNameSettings(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.user)
+        self.other_member = User.objects.create(email="other-member@example.com")
+        OrganizationMembership.objects.create(
+            organization=self.organization, user=self.other_member, level=OrganizationMembership.Level.MEMBER
+        )
+
+    def _set_display_name(self, config: EmailChannel, from_name: str):
+        return self.client.post(
+            "/api/conversations/v1/email/set_display_name",
+            {"config_id": str(config.id), "from_name": from_name},
+            content_type="application/json",
+        )
+
+    @parameterized.expand(
+        [
+            ("admin_renames_support", OrganizationMembership.Level.ADMIN, EmailChannelKind.SUPPORT, None, 200),
+            ("member_cannot_rename_support", OrganizationMembership.Level.MEMBER, EmailChannelKind.SUPPORT, None, 403),
+            (
+                "owner_renames_own_channel",
+                OrganizationMembership.Level.MEMBER,
+                EmailChannelKind.CUSTOMER_COMMUNICATION,
+                "self",
+                200,
+            ),
+            (
+                "member_cannot_rename_others_channel",
+                OrganizationMembership.Level.MEMBER,
+                EmailChannelKind.CUSTOMER_COMMUNICATION,
+                "other",
+                403,
+            ),
+            (
+                "admin_renames_others_channel",
+                OrganizationMembership.Level.ADMIN,
+                EmailChannelKind.CUSTOMER_COMMUNICATION,
+                "other",
+                200,
+            ),
+        ]
+    )
+    def test_rename_permissions(self, _name, level, kind, owner, expected_status):
+        self.organization_membership.level = level
+        self.organization_membership.save()
+        config = EmailChannel.objects.create(
+            team=self.team,
+            kind=kind,
+            owner={"self": self.user, "other": self.other_member, None: None}[owner],
+            inbound_token="display-name",
+            from_email="support@example.com",
+            from_name="Old name",
+            domain="example.com",
+        )
+
+        response = self._set_display_name(config, "  Acme Support  ")
+
+        assert response.status_code == expected_status
+        config.refresh_from_db()
+        assert config.from_name == ("Acme Support" if expected_status == 200 else "Old name")
+
+    def test_rename_is_scoped_to_the_current_team_and_rejects_invalid_names(self):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        other_team = Team.objects.create(organization=self.organization)
+        other_config = EmailChannel.objects.create(
+            team=other_team,
+            inbound_token="other-display-name",
+            from_email="other@example.com",
+            from_name="Other",
+            domain="example.com",
+        )
+        config = EmailChannel.objects.create(
+            team=self.team,
+            inbound_token="display-name",
+            from_email="support@example.com",
+            from_name="Support",
+            domain="example.com",
+        )
+
+        assert self._set_display_name(other_config, "Renamed").status_code == 404
+        assert self._set_display_name(config, "   ").status_code == 400
+        assert self._set_display_name(config, "Acme\r\nSupport").status_code == 400
+        assert self._set_display_name(config, "Acme\u2028Support").status_code == 400
+        other_config.refresh_from_db()
+        config.refresh_from_db()
+        assert (other_config.from_name, config.from_name) == ("Other", "Support")
+
+
+class TestEmailSenderNameTemplate(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("no_template_uses_the_display_name", "", "Sam", "", "Acme Support"),
+            ("template_names_the_agent", "{author_first_name} at Acme", " Sam ", "", "Sam at Acme"),
+            ("template_without_an_author_uses_the_display_name", "{author_first_name} at Acme", "", "", "Acme Support"),
+            (
+                "full_name_without_a_last_name_keeps_the_first_word",
+                "{author_first_name} at Acme",
+                "Sam Taylor",
+                "",
+                "Sam at Acme",
+            ),
+            (
+                "given_name_with_a_space_is_kept_when_a_last_name_exists",
+                "{author_first_name} at Acme",
+                "Jean  Pierre",
+                "Martin",
+                "Jean Pierre at Acme",
+            ),
+            (
+                "line_break_in_first_name_is_cut",
+                "{author_first_name} at Acme",
+                "Sam\r\nBcc: a@example.com",
+                "",
+                "Sam at Acme",
+            ),
+            (
+                "line_break_is_removed_when_a_last_name_exists",
+                "{author_first_name} at Acme",
+                "Jean\r\nPierre",
+                "Martin",
+                "Jean Pierre at Acme",
+            ),
+            ("control_character_falls_back", "{author_first_name} at Acme", "S\x00am", "", "Acme Support"),
+            ("direction_override_falls_back", "{author_first_name} at Acme", "Sam\u202eTaylor", "", "Acme Support"),
+        ]
+    )
+    def test_sender_name_for(self, _name, template, first_name, last_name, expected):
+        config = EmailChannel(from_name="Acme Support", sender_name_template=template)
+
+        assert config.sender_name_for(first_name, last_name) == expected
+
+    @parameterized.expand(
+        [
+            ("blank_clears_the_template", "  ", None),
+            ("valid_template_is_trimmed", " {author_first_name} at Acme ", None),
+            ("missing_placeholder", "Acme Support", "Include {author_first_name} in the sender name."),
+            (
+                "unknown_placeholder",
+                "{author_first_name} {last_name}",
+                "{author_first_name} is the only supported placeholder.",
+            ),
+            (
+                "line_break",
+                "{author_first_name}\nBcc: a@example.com",
+                "Sender name cannot contain line breaks or control characters.",
+            ),
+        ]
+    )
+    def test_template_validation(self, _name, template, expected_error):
+        serializer = EmailSetSenderNameTemplateSerializer(
+            data={"config_id": "00000000-0000-0000-0000-000000000999", "sender_name_template": template}
+        )
+
+        assert serializer.is_valid() == (expected_error is None)
+        if expected_error is None:
+            assert serializer.validated_data["sender_name_template"] == template.strip()
+        else:
+            assert serializer.errors["sender_name_template"] == [expected_error]
+
+
+class TestEmailSenderNameTemplateSettings(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        self.client.force_login(self.user)
+
+    def _set_template(self, config: EmailChannel, template: str):
+        return self.client.post(
+            "/api/conversations/v1/email/set_sender_name_template",
+            {"config_id": str(config.id), "sender_name_template": template},
+            content_type="application/json",
+        )
+
+    def test_admin_sets_the_template_on_a_support_channel_of_the_current_team_only(self):
+        config = EmailChannel.objects.create(
+            team=self.team,
+            inbound_token="sender-template",
+            from_email="support@example.com",
+            from_name="Support",
+            domain="example.com",
+        )
+        other_config = EmailChannel.objects.create(
+            team=Team.objects.create(organization=self.organization),
+            inbound_token="other-sender-template",
+            from_email="other@example.com",
+            from_name="Other",
+            domain="example.com",
+        )
+        personal_config = EmailChannel.objects.create(
+            team=self.team,
+            kind=EmailChannelKind.CUSTOMER_COMMUNICATION,
+            owner=self.user,
+            inbound_token="personal-sender-template",
+            from_email="me@example.com",
+            from_name="Me",
+            domain="example.com",
+        )
+        template = "{author_first_name} at Acme"
+
+        assert self._set_template(config, template).status_code == 200
+        assert self._set_template(config, "Acme").status_code == 400
+        assert self._set_template(other_config, template).status_code == 404
+        assert self._set_template(personal_config, template).status_code == 400
+
+        templates = {
+            channel.from_email: channel.sender_name_template
+            for channel in EmailChannel.objects.filter(id__in=[config.id, other_config.id, personal_config.id])
+        }
+        assert templates == {"support@example.com": template, "other@example.com": "", "me@example.com": ""}
+        status_response = self.client.get("/api/conversations/v1/email/status")
+        assert status_response.json()["configs"][0]["sender_name_template"] == template
 
 
 class TestEmailInboundRegionRouting(MailgunWebhookTestMixin, BaseTest):
@@ -2063,6 +2169,19 @@ class TestSendEmailReplyMultiConfig(BaseTest):
         assert outbox.status == EmailOutboxMessage.Status.SENT
         assert outbox.sent_at is not None
 
+    @patch("products.conversations.backend.tasks.email.send_mime")
+    def test_send_email_reply_names_the_agent_when_the_channel_asks_for_it(self, mock_send_mime: MagicMock):
+        config = self._create_config("support@example.com", "agentname")
+        config.sender_name_template = "{author_first_name} at Acme"
+        config.save(update_fields=["sender_name_template"])
+        self.user.first_name = "Sam"
+        self.user.save(update_fields=["first_name"])
+
+        self._run_reply(self._create_ticket(config))
+
+        message = message_from_bytes(mock_send_mime.call_args.args[1])
+        assert parseaddr(message["From"]) == ("Sam at Acme", "support@example.com")
+
     @parameterized.expand(
         [
             ("email_disabled", "email disabled for team"),
@@ -2321,6 +2440,27 @@ class TestSendEmailReplyMultiConfig(BaseTest):
         outbox.refresh_from_db()
         assert mock_send_mime.called is expect_send
         assert outbox.status == expected_status
+
+    @patch("products.conversations.backend.tasks.email.send_mime")
+    def test_flush_keeps_going_after_a_row_that_cannot_be_built(self, mock_send_mime: MagicMock):
+        from products.conversations.backend.tasks.email import flush_pending_email_replies
+
+        broken_config = self._create_config("broken@example.com", "aaa111")
+        EmailChannel.objects.filter(id=broken_config.id).update(from_name="Acme\nSupport")
+        broken_config.refresh_from_db()
+        _, broken_outbox = self._create_outbox(self._create_ticket(broken_config))
+        _, good_outbox = self._create_outbox(self._create_ticket(self._create_config("support@example.com", "bbb222")))
+        EmailOutboxMessage.objects.filter(id=broken_outbox.id).update(
+            next_attempt_at=timezone.now() - timedelta(minutes=1)
+        )
+
+        flush_pending_email_replies()
+
+        broken_outbox.refresh_from_db()
+        good_outbox.refresh_from_db()
+        assert broken_outbox.status == EmailOutboxMessage.Status.PENDING
+        assert good_outbox.status == EmailOutboxMessage.Status.SENT
+        assert mock_send_mime.call_count == 1
 
 
 class TestEmailInboundDmarcRewrite(MailgunWebhookTestMixin, BaseTest):
@@ -2626,6 +2766,269 @@ class TestEmailInboundTrustedRelay(MailgunWebhookTestMixin, BaseTest):
         assert comment.item_context is not None
         assert comment.item_context["author_type"] == "customer"
         assert comment.created_by is None
+
+
+JANE = EmailAddress(name="Jane Doe", email="jane@example.net")
+
+
+def _gmail_forward(from_header: str) -> str:
+    return (
+        "---------- Forwarded message ---------\r\n"
+        f"From: {from_header}\r\n"
+        "Date: Mon, 2 Nov 2026 at 10:00\r\n"
+        "Subject: Export is broken\r\n"
+        "To: <billing@example.com>\r\n\r\n"
+        "My export is broken."
+    )
+
+
+def _jane(subject: str) -> _ForwardedMessage:
+    return _ForwardedMessage(sender=JANE, subject=subject)
+
+
+class TestForwardedMessage(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "wrapped_headers",
+                "---------- Forwarded message ---------\r\nFrom: Jane Doe <\r\njane@example.net>\r\nSubject: Export is\r\nbroken\r\n",
+                _jane("Export is broken"),
+            ),
+            (
+                "superhuman_spacing",
+                "---------- Forwarded message ----------\r\n\r\nFrom: Jane Doe < jane@example.net >\r\n\r\nSubject: Help\r\n",
+                _jane("Help"),
+            ),
+            (
+                "apple_mail_quoted_headers",
+                "Begin forwarded message:\n\n> From: Jane Doe <jane@example.net>\n> Subject: Help\n",
+                _jane("Help"),
+            ),
+            (
+                "apple_mail_quoted_marker",
+                "FYI\n\n> Begin forwarded message:\n> \n> From: Jane Doe <jane@example.net>\n> Subject: Help\n",
+                _jane("Help"),
+            ),
+            (
+                "thunderbird_subject_first",
+                "-------- Forwarded Message --------\r\nSubject: Help\r\nDate: Mon\r\nFrom: Jane Doe <jane@example.net>\r\n",
+                _jane("Help"),
+            ),
+            ("bold_name", _gmail_forward("*Jane Doe* <jane@example.net>"), _jane("Export is broken")),
+            (
+                "bare_address_then_text",
+                "---------- Forwarded message ---------\nFrom: jane@example.net\nImportant\n",
+                _ForwardedMessage(sender=EmailAddress(name="jane", email="jane@example.net"), subject=""),
+            ),
+            ("group_rewrite", _gmail_forward("'Jane' via Billing <billing@example.org>"), None),
+            ("overlong_from", _gmail_forward("J" * 600 + " <jane@example.net>"), None),
+            ("quoted_gmail_marker", "FYI\n\n> " + _gmail_forward("Bob <bob@example.net>"), None),
+            (
+                "forward_below_reply_header",
+                "Thanks!\n\nOn Mon, 2 Nov 2026, Jane Doe <jane@example.net> wrote:\n"
+                + _gmail_forward("Bob <bob@example.net>"),
+                None,
+            ),
+            (
+                "forward_below_german_reply_header",
+                "Danke!\n\nAm Mo., 2. Nov. 2026 um 10:00 schrieb Jane Doe <jane@example.net>:\n"
+                + _gmail_forward("Bob <bob@example.net>"),
+                None,
+            ),
+            (
+                "forward_below_bare_address_reply_header",
+                "Danke!\n\nAm 02.11.2026 um 10:00 schrieb jane@example.net:\n"
+                + _gmail_forward("Bob <bob@example.net>"),
+                None,
+            ),
+            (
+                "forward_below_french_reply_header",
+                "Merci !\n\nLe lun. 2 nov. 2026 à 10:00, Jane Doe <jane@example.net> a écrit :\n"
+                + _gmail_forward("Bob <bob@example.net>"),
+                None,
+            ),
+            (
+                "forward_inside_reply_header",
+                "On it.\r\n\r\nFrom: Jane Doe <jane@example.net>\r\nSent: Monday\r\n\r\n"
+                + _gmail_forward("Bob <bob@example.net>"),
+                None,
+            ),
+            (
+                "forward_inside_outlook_forward",
+                "See below\r\n\r\n________________________________\r\nFrom: Jane Doe <jane@example.net>\r\nSent: Monday\r\n\r\n"
+                + _gmail_forward("Bob <bob@example.net>"),
+                None,
+            ),
+        ]
+    )
+    def test_reads_the_forwarded_message(self, _name: str, body: str, expected: _ForwardedMessage | None) -> None:
+        assert _forwarded_message(body) == expected
+
+
+class TestEmailInboundForwardedByTeamMember(MailgunWebhookTestMixin, BaseTest):
+    def setUp(self):
+        super().setUp()
+        self.client = Client()
+        self.team.conversations_settings = {"email_enabled": True}
+        self.team.save()
+        EmailChannel.objects.create(
+            team=self.team,
+            inbound_token="fa11fb22fc33",
+            from_email="support@example.com",
+            from_name="Support",
+            domain="example.com",
+            domain_verified=True,
+        )
+        self._create_user("sam@example.org")
+        self._create_user("ana.forwarding-test@gmail.com")
+        self._create_user("ana.forwarding-test@proton.me")
+        flag = patch(
+            "products.conversations.backend.services.mailgun_events.posthoganalytics.feature_enabled", return_value=True
+        )
+        self.feature_enabled = flag.start()
+        self.addCleanup(flag.stop)
+
+    def _forward(self, message_id: str, extra: dict[str, str]) -> None:
+        post_mailgun(
+            self.client,
+            "/api/conversations/v1/email/inbound",
+            {
+                "recipient": "team-fa11fb22fc33@mg.posthog.com",
+                "from": f"Agent <{self.user.email}>",
+                "sender": self.user.email,
+                "X-Mailgun-Spf": "Pass",
+                "Message-Id": message_id,
+                "subject": "Fwd: VIP, please be quick",
+                "To": "support@example.com",
+                "body-plain": "Can someone take this?\r\n\r\n" + _gmail_forward("Jane Doe <jane@example.net>"),
+                **extra,
+            },
+        )
+
+    @parameterized.expand(
+        [
+            ("copied_to_a_team_member", {"Cc": "Sam <sam@example.org>"}),
+            ("copied_to_the_customer", {"Cc": "Jane Doe <jane@example.net>"}),
+        ]
+    )
+    def test_forward_from_team_member_opens_ticket_for_original_sender(self, name: str, extra: dict[str, str]):
+        self._forward(f"<{name}@posthog.com>", extra)
+
+        ticket = Ticket.objects.get(team=self.team)
+        assert ticket.email_from == "jane@example.net"
+        assert ticket.anonymous_traits == {
+            "name": "Jane Doe",
+            "email": "jane@example.net",
+            "email_relayed": True,
+            "email_forwarded": True,
+        }
+        assert ticket.identity_verified is False
+        assert ticket.unread_team_count == 1
+        assert ticket.email_subject == "Export is broken"
+        assert ticket.cc_participants == []
+
+        comment = Comment.objects.get(team=self.team, scope="conversations_ticket")
+        assert comment.item_context is not None
+        assert comment.item_context["is_private"] is True
+        assert comment.item_context["author_type"] == "support"
+        assert comment.created_by == self.user
+
+    @parameterized.expand([("flag_off", False), ("flag_service_down", RuntimeError("unavailable"))])
+    def test_forward_keeps_the_sender_without_the_flag(self, _name: str, flag_result: bool | Exception):
+        self.feature_enabled.side_effect = [flag_result]
+        self._forward("<no-flag@posthog.com>", {})
+
+        ticket = Ticket.objects.get(team=self.team)
+        assert ticket.email_from == self.user.email
+        assert ticket.anonymous_traits == {"name": "Agent", "email": self.user.email}
+
+    @parameterized.expand(
+        [
+            ("sender_not_authenticated", {"X-Mailgun-Spf": ""}),
+            ("sent_on_to_an_outsider", {"To": "support@example.com, Bob <bob@example.org>"}),
+            ("forwarded_sender_on_forwarders_domain", {"body-plain": _gmail_forward("Billing <billing@posthog.com>")}),
+            ("forwarded_team_member", {"body-plain": _gmail_forward("Sam <sam@example.org>")}),
+            ("copied_to_a_lookalike_inbound_address", {"Cc": "team-abc123@example.org"}),
+            (
+                "free_mail_forwarder_copies_an_outsider",
+                {
+                    "from": "Ana <ana.forwarding-test@gmail.com>",
+                    "sender": "ana.forwarding-test@gmail.com",
+                    "Cc": "bo.forwarding-test@gmail.com",
+                },
+            ),
+            (
+                "proton_forwarder_copies_an_outsider",
+                {
+                    "from": "Ana <ana.forwarding-test@proton.me>",
+                    "sender": "ana.forwarding-test@proton.me",
+                    "Cc": "bo.forwarding-test@proton.me",
+                },
+            ),
+            ("reply_on_existing_thread", {"In-Reply-To": "<existing@example.net>"}),
+        ]
+    )
+    def test_forward_keeps_the_sender_when_the_original_is_unclear(self, name: str, extra: dict[str, str]):
+        if "In-Reply-To" in extra:
+            customer = {"from": "Customer <customer@example.net>", "sender": "customer@example.net", "body-plain": "Hi"}
+            self._forward("<existing@example.net>", customer)
+        self._forward(f"<{name}@posthog.com>", extra)
+
+        comment = Comment.objects.get(team=self.team, item_context__email_message_id=f"<{name}@posthog.com>")
+        assert comment.item_context is not None
+        assert comment.item_context["is_private"] is False
+        assert not Ticket.objects.filter(team=self.team, anonymous_traits__email_relayed=True).exists()
+
+    @parameterized.expand(
+        [
+            ("team_reply_all", {"To": "support@example.com", "Cc": "Sam <sam@example.org>"}, True, []),
+            ("team_reply_to_customer", {"To": "jane@example.net", "Cc": "sam@example.org"}, False, ["sam@example.org"]),
+            (
+                "outsider_copies_the_customer",
+                {"from": "Lee <lee@example.net>", "sender": "lee@example.net", "Cc": "jane@example.net"},
+                True,
+                [],
+            ),
+            (
+                "non_member_reply_all",
+                {"from": "Am <am@posthog.com>", "sender": "am@posthog.com", "Cc": "Sam <sam@example.org>"},
+                True,
+                [],
+            ),
+            ("customer_reply", {"from": "Jane Doe <jane@example.net>", "sender": "jane@example.net"}, False, []),
+        ]
+    )
+    def test_mail_on_a_forwarded_ticket_is_private_unless_it_reached_the_customer(
+        self, name: str, extra: dict[str, str], expected_private: bool, expected_cc: list[str]
+    ):
+        self._forward("<forward@posthog.com>", {})
+        self._forward(f"<{name}@posthog.com>", {"In-Reply-To": "<forward@posthog.com>", "body-plain": "On it", **extra})
+
+        comment = Comment.objects.get(team=self.team, item_context__email_message_id=f"<{name}@posthog.com>")
+        assert comment.item_context is not None
+        assert comment.item_context["is_private"] is expected_private
+        assert Ticket.objects.get(team=self.team).cc_participants == expected_cc
+
+    @parameterized.expand([("forward_kept", False), ("forward_deleted", True)])
+    def test_ai_context_has_only_the_first_forwarded_email(self, _name: str, deleted: bool):
+        internal = (
+            "\r\n\r\n---------- Forwarded message ---------\r\nFrom: Sam <sam@example.org>\r\n\r\nOffer a discount."
+        )
+        body = "Can someone take this?\r\n\r\n" + _gmail_forward("Jane Doe <jane@example.net>") + internal
+        self._forward("<forward@posthog.com>", {"body-plain": body})
+        Comment.objects.filter(item_context__email_message_id="<forward@posthog.com>").update(deleted=deleted)
+        customer = {"from": "Jane Doe <jane@example.net>", "sender": "jane@example.net", "body-plain": "Any news?"}
+        self._forward("<news@example.net>", {"In-Reply-To": "<forward@posthog.com>", **customer})
+        ticket = Ticket.objects.get(team=self.team)
+
+        with patch("products.conversations.backend.ai.suggest._load_person_properties", return_value={}):
+            context = _build_context_sync(self.team.id, str(ticket.id)).ticket_context
+
+        assert ("[Customer]: ---------- Forwarded message" in context) is not deleted
+        assert ("My export is broken." in context) is not deleted
+        assert "Can someone take this?" not in context
+        assert "Offer a discount." not in context
+        assert "[Customer]: Any news?" in context
 
 
 class TestEmailInboundSelfAddressedAutoreply(MailgunWebhookTestMixin, BaseTest):
@@ -3214,12 +3617,9 @@ class TestEmailSendTestView(BaseTest):
     def _post(self) -> dict:
         return {"config_id": str(self.config.id)}
 
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     @patch("products.conversations.backend.api.email_settings.send_mime")
-    def test_success(self, mock_send_mime: MagicMock, _mock_setting: MagicMock):
+    def test_success(self, mock_send_mime: MagicMock):
         mock_send_mime.return_value = "<mg-id@example.com>"
 
         response = self.client.post(
@@ -3239,10 +3639,7 @@ class TestEmailSendTestView(BaseTest):
             ("permanent_error", "MailgunPermanentError", "bad recipient", 502),
         ]
     )
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     @patch("products.conversations.backend.api.email_settings.send_mime")
     def test_mailgun_error_maps_to_status(
         self,
@@ -3251,7 +3648,6 @@ class TestEmailSendTestView(BaseTest):
         exc_arg: str,
         expected_status: int,
         mock_send_mime: MagicMock,
-        _mock_setting: MagicMock,
     ):
         import products.conversations.backend.mailgun as mailgun_mod
 
@@ -3263,12 +3659,9 @@ class TestEmailSendTestView(BaseTest):
 
         assert response.status_code == expected_status
 
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     @patch("products.conversations.backend.api.email_settings.send_mime")
-    def test_domain_not_registered_flips_verified(self, mock_send_mime: MagicMock, _mock_setting: MagicMock):
+    def test_domain_not_registered_flips_verified(self, mock_send_mime: MagicMock):
         from products.conversations.backend.mailgun import MailgunDomainNotRegistered
 
         mock_send_mime.side_effect = MailgunDomainNotRegistered("gone")
@@ -3307,11 +3700,8 @@ class TestEmailDefaultChannel(BaseTest):
         )
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
-    @patch(
-        "products.conversations.backend.api.email_settings.get_instance_setting",
-        return_value="mg.posthog.com",
-    )
-    def test_first_connected_channel_becomes_default(self, _mock_setting: MagicMock, _mock_mailgun: MagicMock):
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_first_connected_channel_becomes_default(self, _mock_mailgun: MagicMock):
         r1 = self.client.post(
             "/api/conversations/v1/email/connect",
             {"from_email": "support@example.com", "from_name": "Support"},

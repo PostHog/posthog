@@ -23,6 +23,12 @@ from posthog.dataclasses import frozen
 from posthog.helpers.email_utils import email_domain
 from posthog.integrations import IntegrationManager
 from posthog.models.integration import POSTHOG_CONNECT_KIND, WAREHOUSE_SOURCE_TYPE_CONFIG_KEY
+from posthog.models.property.filter_group_validation import (
+    filter_group_error,
+    filter_group_has_empty_group,
+    filter_group_has_leaf,
+    log_record_filter_group_error,
+)
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -33,6 +39,7 @@ from products.cdp.backend.filters import (
     RUNTIME_CONTRACT,
     TEMPLATE_CALLABLES,
     TEMPLATE_GLOBALS,
+    TEMPLATE_GLOBALS_WITHOUT_VARIABLES,
     collect_property_cohort_ids,
     compile_filters_bytecode,
     compile_filters_expr,
@@ -667,6 +674,7 @@ def generate_template_bytecode(
     function_type: Optional[str] = None,
     is_dwh_source: bool = False,
     validate_globals: bool = True,
+    in_workflow: bool = False,
 ) -> Any:
     """
     Clones an object, compiling any string values to bytecode templates
@@ -674,12 +682,16 @@ def generate_template_bytecode(
 
     if isinstance(obj, dict):
         return {
-            key: generate_template_bytecode(value, input_collector, function_type, is_dwh_source, validate_globals)
+            key: generate_template_bytecode(
+                value, input_collector, function_type, is_dwh_source, validate_globals, in_workflow
+            )
             for key, value in obj.items()
         }
     elif isinstance(obj, list):
         return [
-            generate_template_bytecode(item, input_collector, function_type, is_dwh_source, validate_globals)
+            generate_template_bytecode(
+                item, input_collector, function_type, is_dwh_source, validate_globals, in_workflow
+            )
             for item in obj
         ]
     elif isinstance(obj, str):
@@ -716,7 +728,11 @@ def generate_template_bytecode(
             # Every other type resolves its inputs against the invocation globals at run time. A save
             # that disables or deletes the function skips this, so a broken function can be turned off.
             template_validator = TemplateGlobalsValidator(
-                available_globals=TEMPLATE_GLOBALS, runtime_functions=TEMPLATE_CALLABLES, python_stl=False
+                available_globals=TEMPLATE_GLOBALS
+                if in_workflow or function_type == "source_webhook"
+                else TEMPLATE_GLOBALS_WITHOUT_VARIABLES,
+                runtime_functions=TEMPLATE_CALLABLES,
+                python_stl=False,
             )
             template_validator.check(node)
             if template_validator.invalid_globals:
@@ -1144,6 +1160,7 @@ class InputsItemSerializer(serializers.Serializer):
                                 function_type=function_type,
                                 is_dwh_source=is_dwh_source,
                                 validate_globals=self.context.get("function_will_be_enabled", True),
+                                in_workflow=self.context.get("in_workflow", False),
                             )
                             attrs["input_deps"] = list(input_collector)
                             attrs["bytecode_contract"] = RUNTIME_CONTRACT
@@ -1394,6 +1411,9 @@ def require_viewer_access_to_added_actions(context: dict[str, Any], submitted: A
         )
 
 
+_EMPTY_LOG_FILTER_GROUP = {"type": "AND", "values": [{"type": "AND", "values": []}]}
+
+
 class HogFunctionFiltersSerializer(serializers.Serializer):
     source = serializers.ChoiceField(
         choices=["events", "internal-events", "person-updates", *DATA_WAREHOUSE_SOURCES],
@@ -1407,6 +1427,10 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
     bytecode = serializers.JSONField(required=False, allow_null=True)
     transpiled = serializers.JSONField(required=False)
     filter_test_accounts = serializers.BooleanField(required=False)
+    filter_group = serializers.JSONField(
+        required=False,
+        help_text="Log transformations only. An AND/OR tree of log property filters; only matching records are transformed.",
+    )
     bytecode_error = serializers.CharField(required=False)
     bytecode_contract = serializers.CharField(required=False)
 
@@ -1415,7 +1439,7 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
         self.initial_data = data
         return super().to_internal_value(data)
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any] | None) -> dict[str, Any]:
         function_type = self.context.get("function_type")
         team = self.context["get_team"]()
 
@@ -1435,9 +1459,7 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
             data["source"] = "internal-events"
 
         if function_type == "transformation_log":
-            # Filter bytecode is compiled against event-shaped globals, which log records
-            # don't have — silently accepting filters would mis-evaluate at ingestion time.
-            # Log transformations express conditions in Hog code instead.
+            # Event filters compile against event-shaped globals, which log records lack; use filter_group.
             disallowed = [
                 key
                 for key in ("events", "actions", "properties", "data_warehouse", "filter_test_accounts")
@@ -1445,9 +1467,33 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
             ]
             if disallowed:
                 raise serializers.ValidationError(
-                    f"Filters are not supported for log transformations (got: {', '.join(disallowed)}). "
-                    "Use conditions in the Hog code instead."
+                    f"Event filters are not supported for log transformations (got: {', '.join(disallowed)}). "
+                    "Use filter_group to match log records instead."
                 )
+            filter_group = data.get("filter_group")
+            if filter_group is None:
+                return {}
+            # Validate before the empty check: a malformed group must not fall through to "match every record".
+            error = filter_group_error(filter_group) or log_record_filter_group_error(filter_group)
+            if error:
+                raise serializers.ValidationError({"filter_group": error})
+            if not filter_group_has_leaf(filter_group):
+                # Only the editor's empty value clears filters; any other leafless tree is likely a mistake.
+                if filter_group == _EMPTY_LOG_FILTER_GROUP:
+                    return {}
+                raise serializers.ValidationError(
+                    {"filter_group": "filter_group has no filters. Add a filter or remove filter_group."}
+                )
+            if filter_group_has_empty_group(filter_group):
+                raise serializers.ValidationError(
+                    {"filter_group": "filter_group contains an empty group, which would never match any record."}
+                )
+            # Event filter fields don't apply to log records; ingestion matches filter_group directly.
+            return {"filter_group": filter_group}
+
+        if data.get("filter_group"):
+            raise serializers.ValidationError({"filter_group": "Only log transformations support filter_group."})
+        data.pop("filter_group", None)
 
         if data.get("source") == "events":
             # Don't allow events or actions for person-updates
@@ -1546,8 +1592,8 @@ COHORT_NOT_READY_CODE = "cohort_not_ready"
 def _cohort_not_ready_error(cohort: Cohort) -> serializers.ValidationError:
     if cohort.cohort_type == CohortType.REALTIME and not cohort.realtime_enabled and has_realtime_state(cohort):
         return serializers.ValidationError(
-            f"Realtime is off for cohort {cohort.pk}. Turn it on from the cohort's page, and workflows can use the "
-            "cohort once it finishes calculating.",
+            f"Realtime is off for cohort {cohort.pk}, so workflows can't use it. Open the cohort's page to turn "
+            "realtime on, or to see why it can't be turned on.",
             code=COHORT_NOT_READY_CODE,
         )
     readiness = resolve_realtime_readiness([cohort]).get(cohort.pk)

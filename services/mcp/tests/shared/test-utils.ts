@@ -669,6 +669,7 @@ export function makeToolExecutorState(
             trackContextSwitchEvent: vi.fn(),
             getSessionUuid: vi.fn().mockResolvedValue(undefined),
             getEffectiveSessionUuid: vi.fn().mockResolvedValue(undefined),
+            trackEventFor: vi.fn(() => vi.fn()),
         } as any,
         context: {
             api: mockApi(),
@@ -711,6 +712,7 @@ export function makeToolExecutorState(
         gatewayToolsEnabled: false,
         distinctId: 'test-distinct-id',
         renderUiEnabled: false,
+        stepSeconds: {},
         ...overrides,
     }
 }

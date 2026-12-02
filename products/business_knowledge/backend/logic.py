@@ -17,7 +17,6 @@ from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from django.conf import settings
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
 from django.db import (
@@ -49,11 +48,10 @@ import structlog
 from posthog.api.embedding_worker import EmbeddingResponse, async_generate_embedding, generate_embedding
 from posthog.dataclasses import frozen
 from posthog.helpers.full_text_search import process_query
-from posthog.llm.gateway_client import build_ai_gateway_anthropic_client, team_distinct_id
+from posthog.llm.gateway_client import build_anthropic_client, team_distinct_id
 from posthog.models.scoping import team_scope, with_team_scope
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team.team import Team
-from posthog.ph_client import feature_enabled_or_false
 from posthog.security.url_validation import is_url_allowed
 from posthog.sync import database_sync_to_async
 
@@ -2510,50 +2508,18 @@ def get_always_on_context(team_id: int) -> "list[KnowledgeSearchResult]":
     return results
 
 
-def has_feature_flag(team: Team) -> bool:
-    """The `product-business-knowledge` flag check, org-keyed. Canonical home for the
-    check — `ee/hogai/utils/feature_flags.py` delegates here."""
-    if settings.DEBUG:
-        return True
-    return feature_enabled_or_false(
-        "product-business-knowledge",
-        str(team.organization_id),
-        groups={"organization": str(team.organization_id)},
-        group_properties={"organization": {"id": str(team.organization_id)}},
-        send_feature_flag_events=False,
-    )
-
-
-DOCS_SHADOW_FLAG = "business-knowledge-docs-shadow"
-
-
-def has_docs_shadow_feature_flag(team: Team) -> bool:
-    """Org-keyed, same as `has_feature_flag`. Off in DEBUG so local docs search does not shadow."""
-    if settings.DEBUG:
-        return False
-    # Local evaluation only. A remote lookup would run on every docs search.
-    return feature_enabled_or_false(
-        DOCS_SHADOW_FLAG,
-        str(team.organization_id),
-        groups={"organization": str(team.organization_id)},
-        group_properties={"organization": {"id": str(team.organization_id)}},
-        only_evaluate_locally=True,
-        send_feature_flag_events=False,
-    )
-
-
 def is_available_for_team(team: Team) -> bool:
-    """Feature flag + ready sources — the full "should agents use BK?" predicate.
+    """Ready sources — the full "should agents use BK?" predicate.
 
     Accepts a child-environment team: knowledge rows are project-scoped under the canonical
     parent, and `has_ready_sources` is `canonical=True` (it does not resolve the parent itself),
-    so a child id is resolved here. The flag is org-keyed, and a child shares its parent's org.
+    so a child id is resolved here.
     """
-    return has_feature_flag(team) and has_ready_sources(team.parent_team_id or team.id)
+    return has_ready_sources(team.parent_team_id or team.id)
 
 
 def is_maintained_for_team(team: Team) -> bool:
-    """Feature flag + a maintained knowledge base — the "is this worth prompt space?" predicate.
+    """A maintained knowledge base — the "is this worth prompt space?" predicate.
 
     Stricter than `is_available_for_team`, and for a different question. A tool decides whether
     it can serve a search (availability); a prompt section decides whether every run on this
@@ -2564,7 +2530,7 @@ def is_maintained_for_team(team: Team) -> bool:
     before reading the (canonical-scoped) source rows — the scout runner passes the run's team,
     which may be a child env.
     """
-    return has_feature_flag(team) and has_maintained_sources(team.parent_team_id or team.id)
+    return has_maintained_sources(team.parent_team_id or team.id)
 
 
 # ---------------------------------------------------------------------------
@@ -2812,7 +2778,7 @@ def search_knowledge(
     Run one knowledge search, metered as one query when ``trace`` is given.
 
     Every product surface passes its ``RetrievalTrace``, so every retrieval is metered, whatever it
-    returns, except PostHog's internal docs-shadow comparison (see ``billing.UNMETERED_SURFACES``).
+    returns.
     Only offline evals and tests search without a trace. A search that raises meters nothing.
     The query is metered to ``usage_team_id`` (the canonical team) when given, else to ``team_id``.
     """
@@ -3130,7 +3096,7 @@ def rerank_chunks(
     id_to_result = {result.chunk_id: result for result in results}
 
     try:
-        client = build_ai_gateway_anthropic_client(
+        client = build_anthropic_client(
             ai_product=llm_telemetry.BK_AI_PRODUCT,
             trace_id=trace.trace_id,
             distinct_id=team_distinct_id(team.id),

@@ -133,6 +133,14 @@ class ArtifactStorageUnavailable(RuntimeError):
 
 
 @dataclass(frozen=True)
+class ActionTarget:
+    id: int
+    name: str
+    team_id: int
+    created_by_id: int | None
+
+
+@dataclass(frozen=True)
 class TrainingTrendPoint:
     iteration_number: int
     best_holdout_score: float
@@ -203,6 +211,7 @@ class Pipeline:
     effective_agent_reasoning_effort: str | None
     training_phase: str
     next_research_at: datetime | None
+    research_backoff_failed_runs: int | None
     not_promoted_reason: str | None
     success_auc: float | None
     plateau_iterations: int
@@ -286,12 +295,23 @@ class TrainingRunSummary:
     horizon_days: int
     best_holdout_score: float | None
     champion_promoted: bool
+    champion_refreshed: bool
     champion_model_class: str
     kept_ladder: list[TrainingRunSummaryLadderItem]
     dead_ends: list[TrainingRunSummaryLadderItem]
     recommended_next: str
     distillation: str
     report_notebook_short_id: str
+
+
+@dataclass(frozen=True)
+class ResearchEvidence:
+    """Facts the backend computed about the pipeline's research when the run completed."""
+
+    research_runs_since_gain: int
+    champion_validated_dates: int
+    first_outcome_due: date | None
+    consecutive_failed_runs: int
 
 
 @dataclass(frozen=True)
@@ -316,6 +336,10 @@ class TrainingRun:
     reader_summary: str | None
     headline: str | None
     next_steps: list[str] | None
+    verdict: str | None
+    verdict_reason: str | None
+    verdict_next_run_in_days: int | None
+    research_evidence: ResearchEvidence | None
     iterations: list[IterationTrailEntry]
     error: str
     started_at: datetime | None
@@ -342,6 +366,7 @@ class Iteration:
     headline: str | None
     agent_confidence: float | None
     parent_suggestion: UUID | None
+    baseline_of_model: UUID | None
     created_at: datetime
 
 
@@ -528,6 +553,9 @@ class TrainingRunHistoryEntry:
     iteration_count: int
     completed_at: datetime | None
     summary: dict[str, Any] | None
+    verdict: str | None
+    verdict_reason: str | None
+    verdict_next_run_in_days: int | None
     iterations: list[IterationTrailEntry]
 
 

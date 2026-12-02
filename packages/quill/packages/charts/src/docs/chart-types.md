@@ -238,6 +238,7 @@ An axis-less preset over `LineChart` (default, gradient-filled line) or stacked 
 Takes a flat `number[]` plus `color`, or full `series` for multi-series, and `height` and `width` props instead of filling its container.
 The tooltip is off by default; opt in with a `tooltip` render prop.
 Bars use `hitArea: 'band'`.
+Bars stand on a baseline at half the strength of the theme's axis line color, so a zero-value bucket reads as an empty day and sparse data does not look like stray marks.
 `onHoverIndexChange` lets a consumer drive a hover-following headline without subscribing to `useChartHover` itself.
 `minBarSize` is not exposed.
 

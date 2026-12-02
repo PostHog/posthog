@@ -337,14 +337,17 @@ def _build_signals() -> list[SignalData]:
 @pytest.mark.parametrize(
     ("parent_status", "prior_status", "dismissal_reason", "expected"),
     [
-        (SignalReport.Status.RESOLVED, None, None, True),
-        (SignalReport.Status.CLOSED, None, None, True),
-        (SignalReport.Status.SUPPRESSED, SignalReport.Status.CLOSED, None, True),
-        (SignalReport.Status.SUPPRESSED, None, "already_fixed", True),
-        (SignalReport.Status.SUPPRESSED, None, "wrong_repo", False),
+        (SignalReport.Status.RESOLVED, None, None, "resolved"),
+        (SignalReport.Status.CLOSED, None, None, "closed"),
+        (SignalReport.Status.SUPPRESSED, SignalReport.Status.CLOSED, None, "closed"),
+        (SignalReport.Status.SUPPRESSED, None, "already_fixed", "resolved"),
+        # The successor researches another repository, so the parent's findings are not context.
+        (SignalReport.Status.SUPPRESSED, None, "wrong_repo", None),
+        # Dismissed without a verdict on the issue: research hears why, but not that it was fixed.
+        (SignalReport.Status.SUPPRESSED, None, "analysis_wrong", "dismissed"),
         # Archived because nobody wants to see it, not because it was fixed: there is no prior fix
         # to reason about, so the research agent is told nothing.
-        (SignalReport.Status.SUPPRESSED, None, "wontfix_intentional", False),
+        (SignalReport.Status.SUPPRESSED, None, "wontfix_intentional", None),
     ],
 )
 @pytest.mark.parametrize("typed_link", [False, True])
@@ -354,7 +357,7 @@ async def test_recurrence_context_preserves_the_predecessor_outcome(
     parent_status: str,
     prior_status: str | None,
     dismissal_reason: str | None,
-    expected: bool,
+    expected: str | None,
     typed_link: bool,
     safety_verdicts: list[bool | str],
 ) -> None:
@@ -369,7 +372,7 @@ async def test_recurrence_context_preserves_the_predecessor_outcome(
         await database_sync_to_async(SignalReportArtefact.append_dismissal)(
             team_id=ateam.id,
             report_id=str(parent.id),
-            content=Dismissal(reason=dismissal_reason),
+            content=Dismissal(reason=dismissal_reason, note="cleared with the rest of last quarter"),
             attribution=ArtefactAttribution.system(),
         )
     fork = await database_sync_to_async(SignalReport.objects.create)(team=ateam, title="fork", summary="fork")
@@ -399,11 +402,12 @@ async def test_recurrence_context_preserves_the_predecessor_outcome(
         assert context is not None
         assert context.title == "stale chunk TypeError"
         assert context.summary == "Imports fail after a deploy."
-        assert context.status == (
-            "closed"
-            if parent_status == SignalReport.Status.CLOSED or prior_status == SignalReport.Status.CLOSED
-            else "resolved"
-        )
+        assert context.status == expected
+        if expected == "dismissed":
+            assert (context.dismissal_reason, context.dismissal_note) == (
+                dismissal_reason,
+                "cleared with the rest of last quarter",
+            )
     else:
         assert context is None
     assert await _load_previous_research(ateam.id, str(fork.id)) is None
@@ -985,6 +989,7 @@ async def test_select_repository_activity_does_not_raise_with_only_user_integrat
             False,
         ),
         ("RepositoryAccessError", None, False),
+        ("CredentialUnavailableError", None, False),
         ("UnknownSandboxError", None, False),
         ("UnknownSandboxError", "GitHub rejected the repository credentials", False),
         ("startup_requires_action", None, False),
@@ -1063,7 +1068,7 @@ async def test_run_agentic_report_activity_flags_transient_sandbox_failures(
         assert isinstance(error.value, ApplicationError)
         assert error.value.type == RESEARCH_SANDBOX_UNAVAILABLE_ERROR_TYPE
         assert not error.value.non_retryable
-    elif sandbox_error_type in {"RepositoryAccessError", "RepositoryCloneError"}:
+    elif sandbox_error_type in {"RepositoryAccessError", "RepositoryCloneError", "CredentialUnavailableError"}:
         assert isinstance(error.value, ApplicationError)
         assert error.value.type == sandbox_error_type
         assert error.value.non_retryable
