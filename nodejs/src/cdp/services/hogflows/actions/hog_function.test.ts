@@ -1297,15 +1297,13 @@ describe('HogFunctionHandler', () => {
 
         beforeEach(() => {
             fakeSes.deliveries.length = 0
-            fakeSes.clickEvents.length = 0
         })
 
         type EmailConfig = Partial<Extract<HogFlowAction, { type: 'function_email' }>['config']>
 
         const emailStepThroughSes = async (
             config: EmailConfig,
-            send: CyclotronJobInvocationHogFlow['state']['send'],
-            html = '<body><a href="https://example.com/reset/tok">Reset</a></body>'
+            send: CyclotronJobInvocationHogFlow['state']['send']
         ) => {
             const emailIntegrationId = uniqueTestId()
             const emailTemplateId = `template-test-email-${team.id}`
@@ -1411,7 +1409,7 @@ describe('HogFunctionHandler', () => {
                                 subject: 'Reset your password',
                                 preheader: '',
                                 text: 'Reset',
-                                html,
+                                html: '<body><a href="https://example.com/reset/tok">Reset</a></body>',
                             },
                             templating: 'liquid',
                         },
@@ -1451,12 +1449,7 @@ describe('HogFunctionHandler', () => {
                 await emailHandler.execute({ invocation: stepInvocation, action: emailAction, result })
                 return result
             }
-            const deliver = async (): Promise<void> => {
-                const queued = await runOnQueue(emailInvocation, 'hogflow')
-                await runOnQueue(queued.invocation, 'email')
-            }
-
-            return { emailAction, emailInvocation, runOnQueue, deliver }
+            return { emailAction, emailInvocation, runOnQueue }
         }
 
         it.each([
