@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import structlog
 
+from posthog.dataclasses import frozen
+
 from products.warehouse_sources.backend.facade.models import (
     ExternalDataSource,
     get_schemas_for_direct_reconciliation,
@@ -157,11 +159,18 @@ def _discovered_location_metadata(source_schema: SourceSchema) -> dict[str, Any]
     }
 
 
+@frozen
+class _MatchedSchema[Location: Hashable]:
+    discovered: SourceSchema
+    row: ExternalDataSchema
+    location: Location
+
+
 def _match_rows[Location: Hashable](
     hooks: SqlReconcileHooks[Location],
     active_schemas: list[ExternalDataSchema],
     source_schemas: list[SourceSchema],
-) -> list[tuple[SourceSchema, ExternalDataSchema, Location]]:
+) -> list[_MatchedSchema[Location]]:
     schema_models = {s.name: s for s in active_schemas}
 
     # Location-indexed fallback so unqualified legacy rows still resolve to their qualified
@@ -175,33 +184,32 @@ def _match_rows[Location: Hashable](
         )
         schema_models_by_location.setdefault(location, schema_model)
 
-    resolved: list[tuple[SourceSchema, ExternalDataSchema, Location]] = []
+    resolved: list[_MatchedSchema[Location]] = []
     for source_schema in source_schemas:
         location = hooks.location(
             schema_name=source_schema.name, schema_metadata=_discovered_location_metadata(source_schema)
         )
         matched = schema_models.get(source_schema.name) or schema_models_by_location.get(location)
         if matched is not None:
-            resolved.append((source_schema, matched, location))
+            resolved.append(_MatchedSchema(discovered=source_schema, row=matched, location=location))
 
     # Process in a stable row-id order rather than `source_schemas`' order, which follows the
     # source database's own (unordered) catalog query. Two concurrent refreshes updating an
     # overlapping set of these rows could otherwise take their row locks in different sequences
     # and deadlock; a consistent order makes one call simply wait behind the other.
-    resolved.sort(key=lambda entry: entry[1].id)
+    resolved.sort(key=lambda match: match.row.id)
     return resolved
 
 
-def _reconcile_row[Location: Hashable](
-    hooks: SqlReconcileHooks[Location], source_schema: SourceSchema, matched: ExternalDataSchema, location: Location
-) -> None:
+def _reconcile_row[Location: Hashable](hooks: SqlReconcileHooks[Location], match: _MatchedSchema[Location]) -> None:
     source = hooks.source
+    matched = match.row
     # Metadata holds the full column list (column-picker UI); projection lives on `enabled_columns`.
-    schema_metadata = hooks.schema_metadata(source_schema, location)
+    schema_metadata = hooks.schema_metadata(match.discovered, match.location)
     matched.source = source
     # Drop dead columns so next sync doesn't emit `SELECT … missing_col`.
     removed_columns = persist_schema_metadata(
-        matched, schema_metadata=schema_metadata, detected_primary_keys=source_schema.detected_primary_keys
+        matched, schema_metadata=schema_metadata, detected_primary_keys=match.discovered.detected_primary_keys
     )
     if removed_columns:
         log.info(
@@ -222,9 +230,9 @@ def _reconcile_row[Location: Hashable](
 
     table_model = hooks.upsert_table(
         matched.table,
-        schema_name=source_schema.name,
-        columns=hooks.direct_table_columns(source_schema, matched),
-        location=location,
+        schema_name=match.discovered.name,
+        columns=hooks.direct_table_columns(match.discovered, matched),
+        location=match.location,
     )
     if matched.table_id != table_model.id:
         matched.table = table_model
@@ -246,8 +254,8 @@ def reconcile_sql_schemas[Location: Hashable](
         current_schema_names=[s.name for s in source_schemas],
     )
     resolved = _match_rows(hooks, reconciliation.active_schemas, source_schemas)
-    for source_schema, matched, location in resolved:
-        _reconcile_row(hooks, source_schema, matched, location)
+    for match in resolved:
+        _reconcile_row(hooks, match)
 
     if not source.is_direct_query:
         # Warehouse mode delegates add/delete to `sync_old_schemas_with_new_schemas`.
@@ -255,7 +263,7 @@ def reconcile_sql_schemas[Location: Hashable](
 
     # A row matched by location keeps its old name (e.g. bare `users` for discovered `db.users`),
     # so a name-only check would hide a table that this refresh just updated.
-    matched_ids = {matched.id for _, matched, _ in resolved}
+    matched_ids = {match.row.id for match in resolved}
     stale_names: list[str] = []
     for s in reconciliation.stale_schemas:
         if s.id in matched_ids:
