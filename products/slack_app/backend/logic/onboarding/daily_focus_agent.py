@@ -73,6 +73,14 @@ MAX_ITEMS_PER_SECTION = 3
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 
+# Sent once on the same session when the first answer is not the JSON object. The agent keeps what it read, so it
+# answers without reading Slack again.
+JSON_RETRY_PROMPT = (
+    "Your last reply did not contain the JSON object the task asks for. Do not wait for anything. "
+    'If the Slack tools failed, answer with "slack_unavailable" set and empty lists. '
+    "Reply now with only that JSON object, matching the schema above. Do not add prose or code fences."
+)
+
 # The agent writes these from what it read, so a message in a thread can shape them. They render into Slack mrkdwn,
 # so anything that is not a whole id, a channel name or a Slack permalink is dropped.
 _CHANNEL_ID = re.compile(r"[CG][A-Z0-9]+")
@@ -106,6 +114,8 @@ class AgentSuggestion(BaseModel):
 
 
 class DailyFocusAgentOutput(BaseModel):
+    # Set when the Slack tools failed, so the run reports why there is no DM instead of ending in prose.
+    slack_unavailable: Literal["rate_limited", "not_authorized", "other"] | None = None
     intro: str = ""
     summary: list[AgentSummaryItem] = Field(default_factory=list)
     suggestions: list[AgentSuggestion] = Field(default_factory=list)
@@ -317,8 +327,8 @@ def run_daily_focus_agent(
     if blocked := blocked_reason(integration, slack_user_id):
         return blocked
     focus = _agent_focus(integration, slack_user_id, since=since, zone=zone)
-    if focus is None:
-        return "agent_unavailable"
+    if isinstance(focus, str):
+        return focus
     return send_daily_focus(integration, slack_user_id, focus, at=daily.at, zone=zone, run_at=run_at, since=since)
 
 
@@ -336,8 +346,8 @@ def run_work_focus_agent(integration: WorkspaceIntegration, slack_user_id: str) 
     zone = person_zone(integration, slack_user_id)
     since = previous_workday(zone)
     focus = _agent_focus(integration, slack_user_id, since=since, zone=zone)
-    if focus is None:
-        return "agent_unavailable"
+    if isinstance(focus, str):
+        return focus
     outcome = send_onboarding_focus(integration, slack_user_id, focus, since=since, zone=zone)
     update_onboarding(integration.integration_id, slack_user_id, work_focus_outcome=outcome)
     return outcome
@@ -345,15 +355,23 @@ def run_work_focus_agent(integration: WorkspaceIntegration, slack_user_id: str) 
 
 def _agent_focus(
     integration: WorkspaceIntegration, slack_user_id: str, *, since: datetime, zone: ZoneInfo
-) -> WorkFocus | None:
-    """The agent's work focus, or None when the agent cannot run for the person now."""
+) -> WorkFocus | str:
+    """The agent's work focus, or the outcome that says why there is none: the agent cannot run for the person now,
+    or it ran and could not read Slack."""
     owner_id = agent_owner_id(integration, slack_user_id)
     if owner_id is None:
-        return None
+        return "agent_unavailable"
     installation_id = _slack_mcp(integration, slack_user_id, owner_id)
     if installation_id is None:
-        return None
+        return "agent_unavailable"
     output = asyncio.run(_ask_agent(integration, slack_user_id, owner_id, installation_id, since=since, zone=zone))
+    if output.slack_unavailable is not None:
+        logger.warning(
+            "slack_app_daily_focus_slack_unavailable",
+            integration_id=integration.id,
+            reason=output.slack_unavailable,
+        )
+        return "slack_unavailable"
     return to_work_focus(output, slack_user_id, workspace_host=workspace_host(integration))
 
 
@@ -396,6 +414,7 @@ async def _ask_agent(
             **slack_actor_state_updates(user_id=owner_id),
         },
         output_schema=DailyFocusAgentOutput.model_json_schema(),
+        json_retry_prompt=JSON_RETRY_PROMPT,
     )
     try:
         return output
