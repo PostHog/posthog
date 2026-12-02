@@ -59,9 +59,15 @@ def _with_unpushed_commit(main: Path) -> None:
     _commit(main, "notes.txt", "local")
 
 
-def _with_ignored_file_in_the_way(main: Path) -> None:
-    (main / ".git" / "info" / "exclude").write_text(".env\n")
-    (main / ".env").write_text("SECRET=local")
+def _ignore_local(main: Path, name: str) -> None:
+    (main / ".git" / "info" / "exclude").write_text(f"{name}\n")
+    (main / name).write_text("SECRET=local")
+
+
+def _push_rename_onto_env(other: Path) -> None:
+    _commit(other, "template.env", "EXAMPLE=1")
+    _git(other, "mv", "template.env", ".env")
+    _git(other, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--no-verify", "-m", "rename")
 
 
 @pytest.mark.parametrize(
@@ -70,15 +76,14 @@ def _with_ignored_file_in_the_way(main: Path) -> None:
         (_on_feature_branch, Outcome.OTHER_BRANCH),
         (_with_local_change, Outcome.LOCAL_CHANGES),
         (_with_unpushed_commit, Outcome.UNPUSHED_COMMITS),
-        (_with_ignored_file_in_the_way, Outcome.LOCAL_FILES_IN_THE_WAY),
     ],
-    ids=["feature_branch", "local_change", "unpushed_commit", "ignored_file_in_the_way"],
+    ids=["feature_branch", "local_change", "unpushed_commit"],
 )
 def test_refresh_leaves_a_checkout_with_pending_work_alone(
     checkouts: tuple[Path, Path], setup: Callable[[Path], None], expected: Outcome
 ) -> None:
     main, other = checkouts
-    _push(other, ".env")
+    _push(other, "app.py")
     setup(main)
     head_before = _git(main, "rev-parse", "HEAD")
 
@@ -86,6 +91,29 @@ def test_refresh_leaves_a_checkout_with_pending_work_alone(
 
     assert outcome == expected
     assert _git(main, "rev-parse", "HEAD") == head_before
+
+
+@pytest.mark.parametrize(
+    "ignored, incoming",
+    [
+        (".env", lambda other: _push(other, ".env")),
+        (".env", _push_rename_onto_env),
+        ("cfgdir", lambda other: _push(other, "cfgdir/inner.txt")),
+    ],
+    ids=["added", "renamed_onto", "directory_over"],
+)
+def test_refresh_never_overwrites_an_ignored_local_file(
+    checkouts: tuple[Path, Path], ignored: str, incoming: Callable[[Path], object]
+) -> None:
+    main, other = checkouts
+    incoming(other)
+    _git(other, "push", "-q", "origin", "master")
+    _ignore_local(main, ignored)
+
+    _, outcome = refresh(main, cwds=_nobody)
+
+    assert outcome == Outcome.LOCAL_FILES_IN_THE_WAY
+    assert (main / ignored).read_text() == "SECRET=local"
 
 
 def test_refresh_stops_before_a_lockfile_change_and_waits_there(checkouts: tuple[Path, Path]) -> None:

@@ -200,13 +200,6 @@ def _lockfile_safe_target(root: Path, upstream: str) -> str | None:
     return None if target == _git_out(root, "rev-parse", "HEAD") else target
 
 
-def _local_files_in_the_way(root: Path, target: str) -> bool:
-    # A fast-forward overwrites an ignored file, such as `.env`, when an incoming commit adds a
-    # tracked file at the same path.
-    added = _git_out(root, "diff", "--name-only", "--diff-filter=A", "HEAD", target) or ""
-    return any((root / path).exists() for path in added.splitlines())
-
-
 def refresh(root: Path, *, cwds: Callable[[], set[Path] | None]) -> tuple[CheckoutState, Outcome]:
     """Fast-forward the main checkout when it is on the default branch and nothing local is pending."""
     default_branch = _default_branch(root)
@@ -227,16 +220,21 @@ def refresh(root: Path, *, cwds: Callable[[], set[Path] | None]) -> tuple[Checko
     target = _lockfile_safe_target(root, f"origin/{default_branch}")
     if target is None:
         return state, Outcome.BLOCKED_BY_LOCKFILE_CHANGE
-    if _local_files_in_the_way(root, target):
-        return state, Outcome.LOCAL_FILES_IN_THE_WAY
     # Sampled after the fetch, which can take minutes, so a process started meanwhile still counts.
     if is_in_use(root, cwds()):
         return state, Outcome.IN_USE
 
     # Hooks off, because the fetched commits could add or change one and it would run unattended.
-    merged = _git(root, "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "--quiet", target)
-    if merged is None or merged.returncode != 0:
+    # --no-overwrite-ignore stops git from replacing an ignored local file such as `.env`, which a
+    # fast-forward does by default when an incoming commit adds, renames or nests a path there.
+    merged = _git(
+        root, "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", target
+    )
+    if merged is None:
         return state, Outcome.MERGE_FAILED
+    if merged.returncode != 0:
+        in_the_way = "would be overwritten" in merged.stderr or "would be removed" in merged.stderr
+        return state, Outcome.LOCAL_FILES_IN_THE_WAY if in_the_way else Outcome.MERGE_FAILED
     upstream_head = _git_out(root, "rev-parse", f"origin/{default_branch}")
     return state, Outcome.REFRESHED if target == upstream_head else Outcome.REFRESHED_UNTIL_LOCKFILE_CHANGE
 
