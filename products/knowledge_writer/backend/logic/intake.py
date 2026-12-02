@@ -19,6 +19,7 @@ from .caps import (
     OPEN_PULL_REQUEST_CAP,
     WriterCapReached,
     alert_cap_reached,
+    cap_for,
     daily_run_cap_reached,
     in_flight_writer_run_count,
 )
@@ -105,7 +106,7 @@ def launch_request(
     team = Team.objects.get(id=team_id)
     if not is_agent_launch_enabled(team):
         return IntakeOutcome(status="shadow")
-    if daily_run_cap_reached(writer):
+    if daily_run_cap_reached(writer, request.source):
         alert_cap_reached("daily_run", team_id=team_id, dedupe_id=request.dedupe_id)
         return IntakeOutcome(status="capped")
     routing = route_request(request, team_id=team_id, github=source_repository_github(team_id))
@@ -224,18 +225,18 @@ def remove_held_entry(task_id: UUID, entry: object, team_id: int) -> None:
 def admit_launch(
     writer: WriterSettings, open_pull_request_count: int, request: DocsRequest, replacing_task_id: UUID | None
 ) -> None:
-    admit_under_open_pull_request_cap(writer, open_pull_request_count)
+    admit_under_open_pull_request_cap(writer, open_pull_request_count, cap_for(request.source, OPEN_PULL_REQUEST_CAP))
     if replacing_task_id is not None:
         tasks_facade.release_task_origin_key(writer.team_id, request.dedupe_id)
 
 
-def admit_under_open_pull_request_cap(writer: WriterSettings, open_pull_request_count: int) -> None:
+def admit_under_open_pull_request_cap(writer: WriterSettings, open_pull_request_count: int, cap: int) -> None:
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
             [f"knowledge-writer-open-pull-request-cap:{writer.team_id}:{writer.user_id}"],
         )
-    if open_pull_request_count + in_flight_writer_run_count(writer) >= OPEN_PULL_REQUEST_CAP:
+    if open_pull_request_count + in_flight_writer_run_count(writer) >= cap:
         raise WriterCapReached("open_pull_request")
 
 

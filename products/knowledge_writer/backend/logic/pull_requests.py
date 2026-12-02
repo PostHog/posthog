@@ -25,6 +25,7 @@ from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.contracts import TaskRunDTO
 
 from ..facade.contracts import DocsRequest
+from ..facade.enums import DocsRequestSource
 from ..feature_flags import open_pull_requests_author_flag_state, open_pull_requests_flag_state
 from ..settings import WriterSettings, docs_source_for, writer_settings
 from .docs_pages import (
@@ -40,7 +41,7 @@ from .docs_pages import (
     is_companion_path,
     is_editable_base_mode,
 )
-from .grounding import MAX_GROUNDED_LINES, GroundingResult, ground_draft
+from .grounding import GROUNDING_NOT_RUN, MAX_GROUNDED_LINES, GroundingResult, ground_draft
 from .launch import HEAD_BRANCH_PREFIX, replace_entry_with
 from .records import (
     BASE_SHA_STATE_KEY,
@@ -97,9 +98,10 @@ AUTHOR_NOT_OPTED_IN = "author_not_opted_in"
 AUTHOR_FLAG_UNREADABLE = "author_flag_unreadable"
 NO_HUMAN_AUTHOR = "no_human_author"
 REVIEW_REQUEST_FAILED = "review_request_failed"
+PAGE_LEFT_UNCHANGED = "page_left_unchanged"
 REVIEW_REQUEST_REJECTED = "review_request_rejected"
 MAINTAINER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
-DraftOutcome = Literal["refused", "logged", "opened", "failed"]
+DraftOutcome = Literal["refused", "logged", "opened", "failed", "left"]
 CloseReason = Literal["merged", "closed_by_reviewer", "closed_stale"]
 MAX_LISTED_UNSUPPORTED_LINES = 50
 MAX_LISTED_LINE_CHARACTERS = 300
@@ -445,6 +447,11 @@ def publish_change(
     if change is None:
         fail_draft(draft, "no_writer_change")
         return None
+    is_docs_report = request.source == DocsRequestSource.DOCS_REPORT
+    if not change.paths and is_docs_report:
+        capture_draft(draft, outcome="left")
+        record_pull_request_failure(task_id, team_id, PAGE_LEFT_UNCHANGED)
+        return None
     if not change.paths:
         refuse_draft(draft, "no_changes")
         return None
@@ -466,8 +473,12 @@ def publish_change(
         refuse_draft(draft, publication.refusal)
         return None
     flags = DraftFlags(
-        grounding=ground_draft(
-            source_github(team_id, source_change, writer.docs_repository), source_change, changed_files
+        grounding=(
+            GROUNDING_NOT_RUN
+            if is_docs_report
+            else ground_draft(
+                source_github(team_id, source_change, writer.docs_repository), source_change, changed_files
+            )
         ),
         extra_pages=extra_pages(changed_files, docs_folders, routed_page_keys(task_id, team_id)),
         companion_flags=publication.flags,
@@ -483,7 +494,7 @@ def publish_change(
         capture_draft(draft, outcome="logged")
         record_pull_request_failure(task_id, team_id, OPEN_PULL_REQUESTS_OFF)
         return None
-    is_author_opted_in = author_opt_in_state(source_change.author_login)
+    is_author_opted_in = True if is_docs_report else author_opt_in_state(source_change.author_login)
     if is_author_opted_in is None and not is_final_attempt:
         raise WriterPullRequestFailed("knowledge writer could not read the open pull requests authors flag")
     if not is_author_opted_in:
