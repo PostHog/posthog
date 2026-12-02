@@ -7,6 +7,7 @@ description: >
   fails with "Depot CI does not run fork pull requests", when its
   `Backend CI on Depot / Test results` check stays pending, or when someone asks
   how to merge, land, carry over, or take over a contributor or community PR.
+  Covers the `@posthog recreate` command.
   Not for pull requests opened from a branch in this repository.
 ---
 
@@ -18,7 +19,23 @@ A maintainer re-creates the reviewed change on a branch in this repository.
 
 A branch in this repository is trusted: secret-gated CI steps run with its code in control.
 Push only the commits you reviewed.
-The push and the new PR act in the user's name. Get the user's go-ahead for each one.
+The push, the new PR, the approval and the `@posthog recreate` comment act in the user's name. Get the user's go-ahead for each one.
+
+## Start with `@posthog recreate`
+
+Pin and review the head SHA as in step 1 below.
+GitHub ties an approval to whatever the PR head is when you submit it, so approve the pinned SHA by name:
+
+```sh
+gh api repos/PostHog/posthog/pulls/<n>/reviews -f commit_id=<sha> -f event=APPROVE
+```
+
+Then comment `@posthog recreate` on the fork PR, or `@posthog recreate --enqueue` to also queue the new PR.
+The newest approval from anyone with write access decides which commit the command copies.
+PostHog Review opens a PR from `fork-pr/<n>` and closes the fork PR. If a step after opening the PR fails, comment again to finish it.
+
+When the command refuses, its reply names the fix. Fix it and comment again.
+Use steps 2 to 4 below only when the reply says "Re-create it by hand", or when the contributor cannot merge `master` into their branch to clear an overlap.
 
 ```text
 - [ ] 1. Pin the fork PR's head SHA, then review it

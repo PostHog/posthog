@@ -15,6 +15,7 @@ VALID = AIEventLimits(
     media_offload_min_bytes=15_000,
     text_offload_enabled=False,
     text_offload_min_event_bytes=100_000,
+    heavy_properties=("$ai_input", "$ai_output"),
 )
 
 
@@ -25,6 +26,7 @@ def test_file_and_loader_agree() -> None:
         assert dataclasses.asdict(get_ai_event_limits()) == {
             **raw,
             "max_event_bytes_overrides": tuple(raw["max_event_bytes_overrides"]),
+            "heavy_properties": tuple(raw["heavy_properties"]),
         }
     finally:
         get_ai_event_limits.cache_clear()
@@ -46,3 +48,12 @@ def test_file_and_loader_agree() -> None:
 def test_rejects_limits_that_contradict_each_other(changes: dict[str, Any], error: str) -> None:
     with pytest.raises(ValueError, match=error):
         dataclasses.replace(VALID, **changes)
+
+
+@pytest.mark.parametrize(
+    "heavy_properties",
+    [(), ("input",), ("$ai_input", "$ai_input"), (1,)],
+)
+def test_rejects_invalid_heavy_properties(heavy_properties: tuple[Any, ...]) -> None:
+    with pytest.raises(ValueError, match="heavy_properties"):
+        dataclasses.replace(VALID, heavy_properties=heavy_properties)

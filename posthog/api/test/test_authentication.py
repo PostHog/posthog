@@ -73,7 +73,7 @@ from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.middleware import KnownLoginDeviceCookieMiddleware
 from posthog.models import User
 from posthog.models.activity_logging.signal_handlers import post_login
-from posthog.models.instance_setting import override_instance_config, set_instance_setting
+from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration import Integration
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import Organization, OrganizationMembership
@@ -580,6 +580,19 @@ class TestLoginAPI(APIBaseTest):
 
         response = self.client.get(f"/api/projects/{permitted_team.id}/", HTTP_AUTHORIZATION=f"Bearer {key_value}")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_service_account_key_reaches_enforced_org(self):
+        self._enforce_current_test_org()
+        service_account = User.objects.create_and_join(
+            self.organization, "deploys@hedgebox.net", None, type=UserType.SERVICE_ACCOUNT
+        )
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Test key", user=service_account, secure_value=hash_key_value(key_value), scopes=["*"]
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/", HTTP_AUTHORIZATION=f"Bearer {key_value}")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
 
     def _blocked_admin_parked_in_permitted_org(self) -> None:
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
@@ -2172,7 +2185,7 @@ class TestPasswordResetAPI(APIBaseTest):
     @time_machine.travel("2021-10-05T12:00:00", tick=False)
     @patch("posthoganalytics.capture")
     def test_anonymous_user_can_request_password_reset(self, mock_capture):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, SITE_URL="https://my.posthog.net"):
             response = self.client.post("/api/reset/", {"email": self.CONFIG_EMAIL})
@@ -2209,7 +2222,7 @@ class TestPasswordResetAPI(APIBaseTest):
         )
 
     def test_password_reset_is_case_insensitive(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         assert self.CONFIG_EMAIL is not None
 
         # User registered as "user1@posthog.com", request reset with different casing
@@ -2222,7 +2235,7 @@ class TestPasswordResetAPI(APIBaseTest):
         self.assertSetEqual({",".join(outmail.to) for outmail in mail.outbox}, {self.CONFIG_EMAIL})
 
     def test_password_reset_reaches_the_account_login_would_authenticate(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         abandoned = User.objects.create_and_join(self.organization, "casey@posthog.com", None)
         in_use = User.objects.create_and_join(self.organization, "casey-alt@posthog.com", self.CONFIG_PASSWORD)
         # `create_user` normalizes the address to lowercase, so write the variation in directly — the
@@ -2241,7 +2254,7 @@ class TestPasswordResetAPI(APIBaseTest):
         """
         If the user has logged in / signed up with SSO, we let them know so they don't have to reset their password.
         """
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         UserSocialAuth.objects.create(
             user=self.user,
@@ -2285,7 +2298,7 @@ class TestPasswordResetAPI(APIBaseTest):
         self.assertIn("https://my.posthog.net/login", html_message)  # CTA link
 
     def test_success_response_even_on_invalid_email(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, SITE_URL="https://my.posthog.net"):
             response = self.client.post("/api/reset/", {"email": "i_dont_exist@posthog.com"})
@@ -2309,7 +2322,7 @@ class TestPasswordResetAPI(APIBaseTest):
         )
 
     def test_cant_reset_more_than_six_times(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         for i in range(7):
             with self.settings(CELERY_TASK_ALWAYS_EAGER=True, SITE_URL="https://my.posthog.net"):
@@ -2328,7 +2341,7 @@ class TestPasswordResetAPI(APIBaseTest):
         self.assertEqual(len(mail.outbox), 6)
 
     def test_is_rate_limited_on_email_not_ip(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         for email in ["email@posthog.com", "other-email@posthog.com"]:
             for i in range(7):
@@ -2476,7 +2489,7 @@ class TestPasswordResetAPI(APIBaseTest):
         self.assertFalse(self.user.check_password("123"))
 
     def test_service_account_cant_request_or_complete_a_password_reset(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         User.objects.filter(pk=self.user.pk).update(type=UserType.SERVICE_ACCOUNT)
 
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True):
@@ -2949,6 +2962,7 @@ class TestTimeSensitivePermissions(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("service_account_create", "post", "/api/organizations/@current/service_accounts/"),
             ("passkey_register_begin", "post", "/api/webauthn/register/begin/"),
             ("passkey_register_complete", "post", "/api/webauthn/register/complete/"),
             ("passkey_rename", "patch", "/api/webauthn/credentials/1/"),
@@ -2976,6 +2990,8 @@ class TestTimeSensitivePermissions(APIBaseTest):
         ]
     )
     def test_credential_writes_require_recent_authentication(self, _name, method, url):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
         now = datetime.now()
         with time_machine.travel(now + timedelta(seconds=settings.SESSION_SENSITIVE_ACTIONS_AGE + 10), tick=False):
             res = getattr(self.client, method)(url, {}, format="json")
@@ -2984,6 +3000,12 @@ class TestTimeSensitivePermissions(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("service_account_list", "get", "/api/organizations/@current/service_accounts/"),
+            (
+                "service_account_rename",
+                "patch",
+                "/api/organizations/@current/service_accounts/00000000-0000-0000-0000-000000000001/",
+            ),
             ("passkey_list", "get", "/api/webauthn/credentials/"),
             ("connected_app_list", "get", "/api/oauth/connected-apps"),
             ("personal_integration_list", "get", "/api/users/@me/integrations/"),
@@ -2998,6 +3020,8 @@ class TestTimeSensitivePermissions(APIBaseTest):
         ]
     )
     def test_credential_reads_do_not_require_recent_authentication(self, _name, method, url):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
         now = datetime.now()
         with time_machine.travel(now + timedelta(seconds=settings.SESSION_SENSITIVE_ACTIONS_AGE + 10), tick=False):
             res = getattr(self.client, method)(url, {}, format="json")
@@ -3194,16 +3218,6 @@ class TestProjectSecretAPIKeyAuthentication(APIBaseTest):
         unknown_token = "phs_" + "z" * 35
         authenticator = ProjectSecretAPIKeyAuthentication()
         result = authenticator.authenticate(self._request_with_header(unknown_token))
-        self.assertIsNone(result)
-
-    def test_does_not_fall_back_to_team_secret_api_token(self):
-        # Set Team.secret_api_token to a legacy token; PSAK auth should ignore it.
-        legacy_token = "phs_" + "b" * 35
-        self.team.secret_api_token = legacy_token
-        self.team.save()
-
-        authenticator = ProjectSecretAPIKeyAuthentication()
-        result = authenticator.authenticate(self._request_with_header(legacy_token))
         self.assertIsNone(result)
 
     def test_authenticate_without_token_returns_none(self):
@@ -3636,7 +3650,7 @@ class TestOAuthLoginNotification(APIBaseTest):
         ua1, ip1 = "BrowserA/99.0 (X11; Linux x86_64)", "1.1.1.1"
 
         # test SMTP email notification
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, POSTHOG_TRANSACTIONAL_EMAIL_API_KEY=""):
             social_login_notification(self._build_strategy(rf, ua1, ip1), Backend(), user)
             assert len(mail.outbox) == 1
@@ -3648,7 +3662,7 @@ class TestOAuthLoginNotification(APIBaseTest):
         ua1, ip1 = "BrowserA/99.0 (X11; Linux x86_64)", "1.1.1.1"
 
         # test SMTP email notification
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, POSTHOG_TRANSACTIONAL_EMAIL_API_KEY=""):
             social_login_notification(self._build_strategy(rf, ua1, ip1), Backend(), user)
             assert len(mail.outbox) == 1
@@ -3663,7 +3677,7 @@ class TestOAuthLoginNotification(APIBaseTest):
         ua2, ip2 = "BrowserB/100.0 (Macintosh; Intel Mac OS X)", "2.2.2.2"
 
         # test SMTP email notification
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, POSTHOG_TRANSACTIONAL_EMAIL_API_KEY=""):
             social_login_notification(self._build_strategy(rf, ua1, ip1), Backend(), user)
             assert len(mail.outbox) == 1
@@ -3677,7 +3691,7 @@ class TestOAuthLoginNotification(APIBaseTest):
         ua1, ip1 = "BrowserA/99.0 (X11; Linux x86_64)", "1.1.1.1"
         ua2, ip2 = "BrowserB/100.0 (Macintosh; Intel Mac OS X)", "2.2.2.2"
 
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, POSTHOG_TRANSACTIONAL_EMAIL_API_KEY=""):
             # First login from device 1 — notification sent
             social_login_notification(self._build_strategy(rf, ua1, ip1), Backend(), user)
@@ -3698,7 +3712,7 @@ class TestOAuthLoginNotification(APIBaseTest):
         Backend = type("Backend", (), {"name": "google-oauth2"})
         ua1, ip1 = "BrowserA/99.0 (X11; Linux x86_64)", "1.1.1.1"
 
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, POSTHOG_TRANSACTIONAL_EMAIL_API_KEY=""):
             # Attacker-forged cookie without a valid signature should not suppress the notification
             social_login_notification(
@@ -3715,7 +3729,7 @@ class TestOAuthLoginNotification(APIBaseTest):
         ua1, ip1 = "BrowserA/99.0 (X11; Linux x86_64)", "1.1.1.1"
 
         # test SMTP email notification
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, POSTHOG_TRANSACTIONAL_EMAIL_API_KEY=""):
             # simulating signup with post_login signal
             req_signup = rf.get("/", HTTP_USER_AGENT=ua1, REMOTE_ADDR=ip1)
@@ -3769,7 +3783,7 @@ class TestKnownLoginDeviceCookieMiddleware(APIBaseTest):
         assert has_valid_known_device_cookie(req, self.user)
 
     def test_known_cookie_suppresses_notification(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         new_device_subject = "A new device logged into your account"
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, POSTHOG_TRANSACTIONAL_EMAIL_API_KEY=""):
             # First login - sets cookie and sends new-device notification

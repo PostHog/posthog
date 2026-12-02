@@ -208,6 +208,7 @@ describe('cyclotron probe', () => {
             const evidence: MeasureEvidence = {
                 journal: [],
                 truth: [],
+                unobserved: [],
                 fetchRetries: 3,
                 truthFrom: 0,
                 samples: [],

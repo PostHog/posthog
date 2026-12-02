@@ -7,6 +7,7 @@ import {
     businessKnowledgeLibrariesCreate,
     businessKnowledgeLibrariesDestroy,
     businessKnowledgeLibrariesList,
+    businessKnowledgeLibrariesAddSources,
     businessKnowledgeLibrariesPartialUpdate,
     businessKnowledgeLibrariesRetrieve,
     businessKnowledgePlaygroundChatsAskCreate,
@@ -212,6 +213,10 @@ export async function updateLibrary(
     payload: { name?: string; source_ids?: string[]; repos?: string[]; is_default?: boolean }
 ): Promise<KnowledgeLibrary> {
     return await businessKnowledgeLibrariesPartialUpdate(String(getCurrentTeamId()), id, payload)
+}
+
+export async function addLibrarySources(id: string, sourceIds: string[]): Promise<KnowledgeLibrary> {
+    return await businessKnowledgeLibrariesAddSources(String(getCurrentTeamId()), id, { source_ids: sourceIds })
 }
 
 export async function deleteLibrary(id: string): Promise<void> {

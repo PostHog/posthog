@@ -165,7 +165,7 @@
       "uv": {
         "pkg-path": "flox/uv",
         "pkg-group": "uv",
-        "version": "^0.13.4"
+        "version": "^0.13.10"
       },
       "watchman": {
         "pkg-path": "watchman"
@@ -3224,29 +3224,29 @@
     {
       "attr_path": "uv",
       "broken": false,
-      "derivation": "/nix/store/59d7asqmaq3vmaqq8j631jlnvhhvn2v7-uv-0.13.7.drv",
+      "derivation": "/nix/store/vv06w92k5cp9057n1971x8b74z08wz9a-uv-0.13.10.drv",
       "description": "Extremely fast Python package installer and resolver, written in Rust",
       "install_id": "uv",
       "license": "[ Apache-2.0, MIT ]",
-      "locked_url": "https://github.com/flox/floxenvs?rev=1d2e4cf3f5a4695f44c682cd0df64358167529ce",
-      "name": "uv-0.13.7",
+      "locked_url": "https://github.com/flox/floxenvs?rev=7bc1e014219a9c81bef23f99fa3fbdca9abae0f4",
+      "name": "uv-0.13.10",
       "pname": "uv",
-      "rev": "1d2e4cf3f5a4695f44c682cd0df64358167529ce",
-      "rev_count": 30684,
-      "rev_date": "2026-11-03T08:05:54Z",
-      "scrape_date": "2026-11-03T18:00:42.975080Z",
+      "rev": "7bc1e014219a9c81bef23f99fa3fbdca9abae0f4",
+      "rev_count": 32546,
+      "rev_date": "2026-11-25T01:00:22Z",
+      "scrape_date": "2026-11-30T15:24:35.870187Z",
       "stabilities": [
         "unstable",
         "stable",
         "staging"
       ],
       "unfree": false,
-      "version": "0.13.7",
+      "version": "0.13.10",
       "outputs_to_install": [
         "out"
       ],
       "outputs": {
-        "out": "/nix/store/45x0byfhv0132fpbnjz4zkcr6j2zrm6m-uv-0.13.7"
+        "out": "/nix/store/hmq4jrh5qc9p9vg0gn2a1d99ximmrsk5-uv-0.13.10"
       },
       "system": "aarch64-darwin",
       "group": "uv",
@@ -3255,29 +3255,29 @@
     {
       "attr_path": "uv",
       "broken": false,
-      "derivation": "/nix/store/f10aikkn6g7rfv84mbcd8zdxn15rrsc3-uv-0.13.7.drv",
+      "derivation": "/nix/store/71ajixba7q4sx2m828m6vywd1q0rrxzw-uv-0.13.10.drv",
       "description": "Extremely fast Python package installer and resolver, written in Rust",
       "install_id": "uv",
       "license": "[ Apache-2.0, MIT ]",
-      "locked_url": "https://github.com/flox/floxenvs?rev=1d2e4cf3f5a4695f44c682cd0df64358167529ce",
-      "name": "uv-0.13.7",
+      "locked_url": "https://github.com/flox/floxenvs?rev=7bc1e014219a9c81bef23f99fa3fbdca9abae0f4",
+      "name": "uv-0.13.10",
       "pname": "uv",
-      "rev": "1d2e4cf3f5a4695f44c682cd0df64358167529ce",
-      "rev_count": 30684,
-      "rev_date": "2026-11-03T08:05:54Z",
-      "scrape_date": "2026-11-03T18:00:42.975081Z",
+      "rev": "7bc1e014219a9c81bef23f99fa3fbdca9abae0f4",
+      "rev_count": 32546,
+      "rev_date": "2026-11-25T01:00:22Z",
+      "scrape_date": "2026-11-30T15:24:35.870189Z",
       "stabilities": [
         "unstable",
         "stable",
         "staging"
       ],
       "unfree": false,
-      "version": "0.13.7",
+      "version": "0.13.10",
       "outputs_to_install": [
         "out"
       ],
       "outputs": {
-        "out": "/nix/store/y6aqqwxnjidlklrwz8qwjpj9z27d1jy8-uv-0.13.7"
+        "out": "/nix/store/s43xxp3xdnzfc8xwngsqg4mp2lh8hppj-uv-0.13.10"
       },
       "system": "aarch64-linux",
       "group": "uv",
@@ -3286,29 +3286,29 @@
     {
       "attr_path": "uv",
       "broken": false,
-      "derivation": "/nix/store/j03d3malhmrdkh7y17gk0xkjj1g9g4hl-uv-0.13.7.drv",
+      "derivation": "/nix/store/5ya7d7pqcpcwrsx7hmlccljawmsl5v50-uv-0.13.10.drv",
       "description": "Extremely fast Python package installer and resolver, written in Rust",
       "install_id": "uv",
       "license": "[ Apache-2.0, MIT ]",
-      "locked_url": "https://github.com/flox/floxenvs?rev=1d2e4cf3f5a4695f44c682cd0df64358167529ce",
-      "name": "uv-0.13.7",
+      "locked_url": "https://github.com/flox/floxenvs?rev=7bc1e014219a9c81bef23f99fa3fbdca9abae0f4",
+      "name": "uv-0.13.10",
       "pname": "uv",
-      "rev": "1d2e4cf3f5a4695f44c682cd0df64358167529ce",
-      "rev_count": 30684,
-      "rev_date": "2026-11-03T08:05:54Z",
-      "scrape_date": "2026-11-03T18:00:42.975081Z",
+      "rev": "7bc1e014219a9c81bef23f99fa3fbdca9abae0f4",
+      "rev_count": 32546,
+      "rev_date": "2026-11-25T01:00:22Z",
+      "scrape_date": "2026-11-30T15:24:35.870189Z",
       "stabilities": [
         "unstable",
         "stable",
         "staging"
       ],
       "unfree": false,
-      "version": "0.13.7",
+      "version": "0.13.10",
       "outputs_to_install": [
         "out"
       ],
       "outputs": {
-        "out": "/nix/store/9p61l36lp1w75hg5rr4wdbh5wpjsipk7-uv-0.13.7"
+        "out": "/nix/store/cpbaaqcik8s6d67s9rh6qk30cd1gyb0v-uv-0.13.10"
       },
       "system": "x86_64-linux",
       "group": "uv",

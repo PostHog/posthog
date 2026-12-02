@@ -314,12 +314,6 @@ export const urls = {
     instanceSettings: (): string => '/instance/settings',
     instanceMetrics: (): string => `/instance/metrics`,
     // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrations: (): string => '/instance/async_migrations',
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrationsFuture: (): string => '/instance/async_migrations/future',
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrationsSettings: (): string => '/instance/async_migrations/settings',
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
     deadLetterQueue: (): string => '/instance/dead_letter_queue',
     materializedColumns: (): string => '/data-management/materialized-columns',
     unsubscribe: (): string => '/unsubscribe',
@@ -370,11 +364,6 @@ export const urls = {
     legacyPlugin: (id: string): string => `/pipeline/plugins/${id}`,
     hogFunction: (id: string, tab?: HogFunctionSceneTab): string => `/functions/${id}${tab ? `?tab=${tab}` : ''}`,
     hogFunctionNew: (templateId: string): string => `/functions/new/${templateId}`,
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    productTours: (): string => '/product_tours',
-    productTour: (id: string, params?: string): string =>
-        // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-        `/product_tours/${id}${params ? `?${params.startsWith('?') ? params.slice(1) : params}` : ''}`,
     organizationDeactivated: (): string => '/organization-deactivated',
     organizationPendingDeletion: (): string => '/organization-pending-deletion',
     projectPendingDeletion: (): string => '/project-pending-deletion',

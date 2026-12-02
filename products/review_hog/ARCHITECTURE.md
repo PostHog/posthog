@@ -418,10 +418,6 @@ time loop, and most of what a late round flags was already there in the first. A
 `reviewhog_review_completed` event carries `review_round`, so convergence (how many rounds a pull request takes before
 a clean turn) reads from the events.
 
-The first review that posts findings on a pull request ends with one more note (`first_review_note` in
-`backend/review_notes.py`). It links the report in the PostHog Review UI (`report_deep_link`). On a Standard review,
-where comment commands run, it also offers `@posthog review --deep`. Later reviews do not repeat the note: the published watermark is set after the first post.
-
 Every finding the turn drops after scope cleaning persists as a `dropped_finding` artefact (`DroppedFindingArtefact`,
 written by `replace_dropped_findings` beside `replace_deduplicated_findings` in the dedup activity): the full finding
 with its `reported_priority`, the session's pass and part, the `disposition` (`old_code`, `dedup_prior`, `dedup_comment`,
@@ -719,7 +715,7 @@ run_sandbox_review (executor.py)
 The PR-branch checkout that ReviewHog depends on is performed by master's
 `get_sandbox_for_repository.py` block (driven by `ctx.branch`, which originates from `TaskRun.branch`), **not**
 by ReviewHog. The contract surface ReviewHog binds to — **imported only through the Tasks facade
-`products.tasks.backend.facade.agents`** (Tasks is an isolated product; hoglint's `public-surface` rule reports any import past its facade) and
+`products.tasks.backend.facade.agents`** (Tasks is an isolated product; Hoglint's `public-surface` rule reports any import past its facade) and
 that any future merge must preserve: `MultiTurnSession.start(prompt, context, model, *, branch, step_name)
 -> (session, model)`, `CustomPromptSandboxContext(team_id, user_id, repository)`, and `session.end()`.
 

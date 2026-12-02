@@ -117,7 +117,17 @@ const cohortsList = (): ToolBase<ReturnType<typeof CohortsListSchema>, WithPostH
             const filtered = {
                 ...result,
                 results: (result.results ?? []).map((item: any) =>
-                    pickResponseFields(item, ['id', 'name', 'description', 'count', 'is_static', 'created_at'])
+                    pickResponseFields(item, [
+                        'id',
+                        'name',
+                        'description',
+                        'count',
+                        'is_static',
+                        'created_at',
+                        'realtime_enabled',
+                        'realtime.state',
+                        'realtime.reason',
+                    ])
                 ),
             } as typeof result
             return await withPostHogUrl(

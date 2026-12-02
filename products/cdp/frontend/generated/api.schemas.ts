@@ -377,6 +377,8 @@ export interface HogFunctionFiltersApi {
     bytecode?: unknown
     transpiled?: unknown
     filter_test_accounts?: boolean
+    /** Log transformations only. An AND/OR tree of log property filters; only matching records are transformed. */
+    filter_group?: unknown
     bytecode_error?: string
     bytecode_contract?: string
 }
@@ -594,7 +596,7 @@ export type HogFunctionInvocationApiGlobals = { [key: string]: unknown }
 export type HogFunctionInvocationApiClickhouseEvent = { [key: string]: unknown }
 
 export interface HogFunctionInvocationApi {
-    /** Full function configuration to test. Omit when use_draft is true. */
+    /** Function configuration to test. Omit it to test the saved function, or set use_draft to test its staged draft. */
     configuration?: HogFunctionApi
     /** Test the function's staged draft instead of passing a configuration. Staged secret inputs are used; secrets the draft doesn't change fall back to the live values. 400 when nothing is staged. */
     use_draft?: boolean
@@ -763,6 +765,11 @@ export interface HogFunctionRevisionApi {
 export interface HogFunctionRevisionRestoreRequestApi {
     /** Replace the open staged draft with this revision's config. Without it, restoring while a draft is open returns 409. */
     overwrite?: boolean
+    /**
+     * The draft_updated_at of the staged draft this overwrite was confirmed against. If a draft exists with a different stamp (it was staged or edited since the confirmation was shown), the restore returns 409 instead of overwriting it. Omit to overwrite unconditionally.
+     * @nullable
+     */
+    expected_draft_updated_at?: string | null
 }
 
 export interface HogFunctionMaskedSecretApi {

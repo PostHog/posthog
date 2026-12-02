@@ -8,7 +8,7 @@ import { parseNumberFromEnv } from '~/common/config'
 import { getDefaultConfig } from '~/common/config/config'
 
 import { durationMs } from '../duration'
-import { EMAIL_ACTION, TRAFFIC } from '../generator/traffic'
+import { EMAIL_ACTION, TRAFFIC, TrafficKind } from '../generator/traffic'
 import { MIN_BASELINE_SECONDS, SAMPLE_INTERVAL_MS, SCRAPE_TIMEOUT_MS } from '../judge/measurements'
 import { roleFreeze, roleKill, roleTerminate } from '../valves/valves'
 import { DEFINITIONS, Definition, Definitions } from './definitions'
@@ -175,6 +175,8 @@ function checkProfile(card: Card, profile: Profile, definitions: Definitions, de
 // the queue.
 const RATE_LIMIT_SHARE = 0.8
 
+const RATE_LIMITED_INTAKES: readonly TrafficKind['intake'][] = ['event', 'capture']
+
 // The card may load on a machine other than the run host, so only the profile can set the limit its roles run with.
 function settingOf(profile: Profile, defaults: Settings, key: string): number {
     const fallback = Number(defaults[key])
@@ -190,7 +192,7 @@ function checkWorkflowRate(card: Card, profile: Profile, defaults: Settings): st
     return card.drive.traffic.flatMap(({ name }) => {
         const kind = TRAFFIC.find((traffic) => traffic.name === name)
         const shape = kind?.profile.safeParse(profile.traffic[name])
-        if (kind === undefined || kind.intake === 'transactional' || !shape?.success) {
+        if (kind === undefined || !RATE_LIMITED_INTAKES.includes(kind.intake) || !shape?.success) {
             return []
         }
         const perWorkflow = (shape.data.ratePerSecond * topScale) / card.setup.teams
@@ -204,14 +206,18 @@ function checkWorkflowRate(card: Card, profile: Profile, defaults: Settings): st
 
 const ROLE_STOPPING_VALVES = [roleKill.name, roleTerminate.name, roleFreeze.name]
 
+const WHAT_REPLICA_0_CANNOT_STOP: Record<string, string> = {
+    'cdp-api': 'the runner keeps sending every other request to it',
+    'cdp-ses-webhooks': 'another replica can keep consuming SES notifications',
+}
+
 function checkIntakeReplicaValves(card: Card, profile: Profile): string[] {
-    if ((profile.replicas['cdp-api'] ?? 1) === 1) {
-        return []
-    }
     return card.valves.flatMap(({ valve, target }, i) =>
-        ROLE_STOPPING_VALVES.includes(valve) && target === 'cdp-api'
+        ROLE_STOPPING_VALVES.includes(valve) &&
+        Object.hasOwn(WHAT_REPLICA_0_CANNOT_STOP, target) &&
+        (profile.replicas[target as keyof Profile['replicas']] ?? 1) > 1
             ? [
-                  `valves.${i}.target: ${valve} stops cdp-api replica 0 only, and the runner keeps sending every other request to it; run one cdp-api replica on this card`,
+                  `valves.${i}.target: ${valve} stops ${target} replica 0 only, and ${WHAT_REPLICA_0_CANNOT_STOP[target]}; run one ${target} replica on this card`,
               ]
             : []
     )

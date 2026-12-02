@@ -38,6 +38,16 @@ _CAMPAIGN_COLUMNS = {
     "ad_network_icon_url": "The icon of the channel.",
 }
 
+_SKAN_COLUMNS = {
+    "sk_ad_network_id": "SKAdNetwork ID for the ad network.",
+    "sk_campaign_id": "SKAdNetwork campaign ID, an integer from 0-99.",
+    "fidelity_type": "1 for StoreKit-rendered ads, 0 for view-through ads.",
+    "conversion_value": "SKAdNetwork conversion value, an integer from 0-63.",
+    "conversion_value_count": "Count of occurrences of the conversion value.",
+    "conversion_value_total": "Sum of conversion values.",
+    "conversion_value_avg": "Average of conversion values.",
+}
+
 _AD_REVENUE_COLUMNS = {
     **_APP_COLUMNS,
     "app_name": "The name of the app in Tenjin.",
@@ -98,14 +108,8 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "campaign_id": "The ID of the campaign in Tenjin.",
             "campaign_name": "The name of the campaign in Tenjin.",
             "remote_campaign_id": "The campaign's ID on the ad network.",
-            "sk_ad_network_id": "SKAdNetwork ID for the ad network.",
-            "sk_campaign_id": "SKAdNetwork campaign ID, an integer from 0-99.",
             "sk_source_app_id": "The Store ID of the app that showed the advertisement that led to a conversion.",
-            "fidelity_type": "1 for StoreKit-rendered ads, 0 for view-through ads.",
-            "conversion_value": "SKAdNetwork conversion value, an integer from 0-63.",
-            "conversion_value_count": "Count of occurrences of the conversion value.",
-            "conversion_value_total": "Sum of conversion values.",
-            "conversion_value_avg": "Average of conversion values.",
+            **_SKAN_COLUMNS,
         },
     },
     "campaign_cohort_report": {
@@ -134,6 +138,51 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             **_AD_REVENUE_COLUMNS,
             "ad_placement_id": "The ID of the ad placement in Tenjin.",
             "ad_placement_name": "The name of the ad placement.",
+        },
+    },
+    "creative_report": {
+        "description": "Daily user-acquisition performance per ad creative from Tenjin's spend report, including the creative's app and channel.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            **_APP_COLUMNS,
+            "creative_id": "The ID of the creative in Tenjin.",
+            "name": "The name of the creative.",
+            "remote_creative_id": "The creative's ID on the ad network.",
+            "app_name": "The name of the app in Tenjin.",
+            "app_icon_url": "The icon of the app in the App Store.",
+            **_CHANNEL_COLUMNS,
+            "ad_network_icon_url": "The icon of the channel.",
+            **_SPEND_METRIC_COLUMNS,
+        },
+    },
+    "skan_apple_report": {
+        "description": "Daily SKAdNetwork aggregates from the postbacks Apple sends, per app, channel, SKAN campaign, fidelity type, and conversion value (iOS only).",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            **_APP_COLUMNS,
+            "app_name": "The name of the app in Tenjin.",
+            **_CHANNEL_COLUMNS,
+            "ad_network_short_id": "Friendly URL slug used to identify the channel.",
+            **_SKAN_COLUMNS,
+        },
+    },
+    "campaigns": {
+        "description": "Campaigns configured in Tenjin from the Campaign Management API.",
+        "docs_url": "https://api-docs.tenjin.com/campaign-management-api",
+        "columns": {
+            "id": "The ID of the campaign in Tenjin.",
+            "type": "The resource type, always campaign.",
+            "app_id": "The ID of the app the campaign promotes.",
+            "channel_id": "The ID of the campaign's channel.",
+            "ad_account_id": "The ID of the campaign's ad account.",
+            "name": "The name of the campaign in Tenjin.",
+            "short_id": "URL-safe ID of the campaign in Tenjin.",
+            "remote_campaign_id": "The campaign's ID on the ad network.",
+            "click_tracking_url": "Click tracking URL of the campaign, with the ad network's macros left as is.",
+            "impression_tracking_url": "Impression tracking URL of the campaign, with the ad network's macros left as is.",
+            "attribution_window": "Click attribution window in seconds. Null uses the ad account's window.",
+            "created_at": "When the campaign was created.",
+            "hidden": "Whether the campaign is deleted.",
         },
     },
 }
