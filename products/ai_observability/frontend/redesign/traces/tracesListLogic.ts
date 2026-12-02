@@ -217,7 +217,7 @@ export const tracesListLogic = kea<tracesListLogicType>([
                         }
                     }
                     breakpoint()
-                    // A page read aborts this one, so counts it brought back belong to a selection no longer shown.
+                    // A first page read aborts this one, so counts it brought back belong to a selection no longer shown.
                     return controller.signal.aborted ? values.freshCounts : counts
                 },
             },
@@ -267,15 +267,16 @@ export const tracesListLogic = kea<tracesListLogicType>([
                 loadTracesPageFailure: () => true,
             },
         ],
+        // A next page carries no counts and keeps the rows on screen, so only a first page read replaces both.
         freshCounts: {
             selectionChanged: () => null,
-            loadTracesPage: () => null,
+            loadTracesPage: (freshCounts, params) => (params.cursor ? freshCounts : null),
         },
         rowsReloadPending: [
             false,
             {
                 rowsReloadDeferred: () => true,
-                loadTracesPage: () => false,
+                loadTracesPage: (rowsReloadPending, params) => (params.cursor ? rowsReloadPending : false),
             },
         ],
     }),
@@ -329,7 +330,11 @@ export const tracesListLogic = kea<tracesListLogicType>([
     }),
     listeners(({ actions, values, cache }) => ({
         selectionChanged: () => actions.loadTracesPage(values.requestParams),
-        loadTracesPage: () => cache.disposables.dispose(COUNTS_REQUEST),
+        loadTracesPage: ({ cursor }) => {
+            if (!cursor) {
+                cache.disposables.dispose(COUNTS_REQUEST)
+            }
+        },
         reload: () => actions.loadTracesPage(values.requestParams),
         // Needs review leaves reviewed traces out of its rows and its count. While the drawer is open on a row, the rows
         // stay, so it keeps its place and its previous and next, and they read again once it closes.
