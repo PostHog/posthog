@@ -285,6 +285,24 @@ class TestProjectTypeScopedFanOut:
         assert result.paths[2] == path
         assert result.queries[2] == {"projectId": ("p2",)}
 
+    def test_secret_rotation_error_message_is_not_synced(self):
+        # Infisical stores the raw provider response of a failed rotation, which can echo a credential.
+        projects = ScriptedResponse(json={"projects": [{"id": "p1", "orgId": "org-123", "type": "secret-manager"}]})
+        rotations = ScriptedResponse(
+            json={
+                "secretRotations": [
+                    {
+                        "id": "r1",
+                        "rotationStatus": "failed",
+                        "lastRotationMessage": 'Infisical encountered an issue: {"error":"bad key fake_sk_000111"}',
+                    }
+                ]
+            }
+        )
+        result = _driver().run("secret_rotations", [_scripted_login_response(), projects, rotations])
+
+        assert result.rows == [{"id": "r1", "rotationStatus": "failed"}]
+
 
 class TestProjectEnvironmentsFanOut:
     def test_fetches_each_embedded_environment_of_the_org_projects(self):

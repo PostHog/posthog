@@ -30,6 +30,8 @@ class InfisicalEndpointConfig:
     parent_id_param: str | None = None
     # Send these parent fields as query params, as {query param: parent field}.
     parent_params: dict[str, str] = field(default_factory=dict)
+    # Drop these fields from every row before it is synced.
+    excluded_fields: tuple[str, ...] = ()
     # Stamp the parent ID onto child rows under this key, for children that don't carry it.
     parent_id_field: str | None = None
     # The endpoint is scoped by the access token's org rather than a path parameter, so an
@@ -162,7 +164,9 @@ INFISICAL_ENDPOINTS: dict[str, InfisicalEndpointConfig] = {
         fan_out_project_type="secret-manager",
         parent_id_param="projectId",
     ),
-    # One recursive listing from the root of each environment gives the whole folder tree.
+    # One recursive listing from the root of each environment gives the whole folder tree. Infisical
+    # leaves the queried folder out of the listing, and no list endpoint exposes the root's ID, so
+    # the root of each environment is not a row.
     "folders": InfisicalEndpointConfig(
         name="folders",
         path="/api/v2/folders",
@@ -182,6 +186,9 @@ INFISICAL_ENDPOINTS: dict[str, InfisicalEndpointConfig] = {
         fan_out_over="projects",
         fan_out_project_type="secret-manager",
         parent_id_param="projectId",
+        # Infisical fills this with the raw response body of the failed provider call, which can
+        # echo a credential.
+        excluded_fields=("lastRotationMessage",),
     ),
 }
 

@@ -746,6 +746,8 @@ def _get_fan_out_rows(
             for rows in _get_fan_out_child_pages(client, config, path, params, fan_out_deadline, logger):
                 if config.parent_id_field:
                     rows = [{**row, config.parent_id_field: parent_id} for row in rows]
+                if config.excluded_fields:
+                    rows = [{k: v for k, v in row.items() if k not in config.excluded_fields} for row in rows]
                 yielded = True
                 yield rows
             any_parent_read = True
