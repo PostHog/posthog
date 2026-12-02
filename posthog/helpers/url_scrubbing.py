@@ -213,7 +213,9 @@ def _scrub_readable_value(value: object, depth: int) -> object:
         unchanged = len(scrubbed_dict) == len(value) and all(
             key in scrubbed_dict and _same(scrubbed_dict[key], item) for key, item in value.items()
         )
-        return value if unchanged else scrubbed_dict
+        if unchanged:
+            return value
+        return scrubbed_dict if type(value) is dict else _rebuilt(type(value), scrubbed_dict)
     if isinstance(value, list | tuple):
         items = [_scrub_log_value(item, depth - 1) for item in value]
         if all(_same(scrubbed, item) for scrubbed, item in zip(items, value)):
@@ -225,6 +227,13 @@ def _scrub_readable_value(value: object, depth: int) -> object:
     if inspect.getattr_static(value, "__structlog__", None) is not None:
         return ScrubbedSerializerOnRender(value, depth)
     return ScrubbedOnRender(value)
+
+
+def _rebuilt(kind: type, items: dict[object, object]) -> object:
+    try:
+        return kind(items)
+    except Exception:
+        return items
 
 
 def _same(scrubbed: object, original: object) -> bool:

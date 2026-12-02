@@ -1,6 +1,7 @@
 import re
 import json
 from collections import OrderedDict
+from datetime import date
 from typing import NamedTuple, NoReturn
 from urllib.parse import quote, urlsplit
 
@@ -815,6 +816,16 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "_Result(status=200, url='https://example.com/a?api_key=[REDACTED]')",
             ),
             ("ordered_dict", OrderedDict({"pages": [1, 2]}), "OrderedDict({'pages': [1, 2]})"),
+            (
+                "ordered_dict_with_an_object",
+                OrderedDict({"on": date(2026, 12, 2)}),
+                "OrderedDict({'on': datetime.date(2026, 12, 2)})",
+            ),
+            (
+                "ordered_dict_with_credential",
+                OrderedDict({"url": "https://user:pw@example.com/a"}),
+                "OrderedDict({'url': 'https://example.com/a'})",
+            ),
         ]
     )
     def test_log_event_keeps_container_types_on_the_console(self, _name: str, value: object, expected: str) -> None:
