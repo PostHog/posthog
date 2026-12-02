@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
 
+import { strip } from '@/brand/draw'
+import { logo } from '@/brand/logo'
 import { EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
 import { VERSION } from '@/version'
 
-import { runHog } from './testing'
+import { type FakeRuntimeOptions, runHog } from './testing'
 
 describe('hog', () => {
     test.each([
@@ -23,6 +25,31 @@ describe('hog', () => {
         expect(result.exitCode).toBe(EXIT_SUCCESS)
         expect(result.stdout).toContain(stdout)
     })
+
+    test.each([
+        ['--version for a script is the version alone', ['--version'], {}, `${VERSION}\n`],
+        [
+            '--version for a person starts with the logo strip',
+            ['--version'],
+            { stdoutIsTTY: true, background: 'dark' },
+            `${strip(24, 'dark')} hog ${VERSION}\n`,
+        ],
+    ] satisfies [string, string[], FakeRuntimeOptions, string][])('%s', async (_name, argv, options, stdout) => {
+        const result = await runHog(argv, options)
+        expect(result.stdout).toBe(stdout)
+    })
+
+    test.each([
+        ['a terminal that names its background', { stdoutIsTTY: true, background: 'light' }, true],
+        ["a terminal that doesn't", { stdoutIsTTY: true }, false],
+    ] satisfies [string, FakeRuntimeOptions, boolean][])(
+        'hog alone, on %s, draws the logo: %p',
+        async (_name, options, drawn) => {
+            const result = await runHog([], options)
+            expect(result.stdout.startsWith(`${logo('light')[0]}\n`)).toBe(drawn)
+            expect(result.stdout.includes(`hog ${VERSION}, the PostHog command line`)).toBe(!drawn)
+        }
+    )
 
     test.each([
         ['an unknown command', ['nope'], 'unknown_command', 'hog feedback "<what happened>"'],
@@ -177,6 +204,7 @@ describe('hog', () => {
             'config check',
             'config schema',
             'commands',
+            'completion',
             'upgrade',
             'feedback',
         ])

@@ -3,8 +3,9 @@ import json
 import pytest
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
+import httpx
 from parameterized import parameterized
 from posthoganalytics.types import FeatureFlagResult
 
@@ -22,6 +23,7 @@ from products.slack_app.backend.logic.message_sentiment import (
     SentimentResponseRequest,
     SentimentResult,
     SentimentVerdict,
+    classify_sentiment,
     respond_to_sentiment,
 )
 
@@ -73,6 +75,31 @@ class TestSentimentVerdict(SimpleTestCase):
     )
     def test_sentiment(self, _name, choice, confidence, probabilities, expected):
         assert SentimentVerdict(choice=choice, confidence=confidence, probabilities=probabilities).sentiment == expected
+
+
+class TestClassifySentiment(SimpleTestCase):
+    def test_a_clearly_positive_message_reads_happy(self):
+        def gateway(request: httpx.Request, **_kwargs) -> httpx.Response:
+            offered = json.loads(request.content)["questions"]["sentiment"]["criteria"]
+            # The server picks "happy" by name. The parser refuses a pick that is not an offered option, so a
+            # rename of the criteria keys away from the Sentiment values makes this fail.
+            probabilities = dict.fromkeys(offered, 0.02) | {"happy": 0.92}
+            answer = {"type": "choice", "choice": "happy", "confidence": 0.92, "probabilities": probabilities}
+            return httpx.Response(200, json={"model": "m", "answers": {"sentiment": answer}})
+
+        with (
+            override_settings(AI_GATEWAY_URL="https://ai-gateway.example.com/v1", AI_GATEWAY_API_KEY="phs_test"),
+            patch.object(httpx.Client, "send", side_effect=gateway),
+        ):
+            verdict = classify_sentiment(
+                "this is brilliant, exactly the breakdown I needed. thank you!",
+                team_id=1,
+                distinct_id=None,
+                trace_id=None,
+            )
+
+        assert verdict is not None
+        assert verdict.sentiment == Sentiment.HAPPY
 
 
 def _model(choice: str) -> MagicMock:

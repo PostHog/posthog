@@ -84,6 +84,10 @@ from posthog.clickhouse.query_log_archive import (
     SHARDED_QUERY_LOG_ARCHIVE_V3_TABLE_SQL,
     WRITABLE_QUERY_LOG_ARCHIVE_V3_TABLE_SQL,
 )
+from posthog.clickhouse.replay_metadata_purge import (
+    DROP_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
+    REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
+)
 from posthog.cloud_utils import TEST_clear_instance_license_cache
 from posthog.dataclasses import frozen
 from posthog.errors import CHQueryErrorUnknownTable
@@ -754,15 +758,12 @@ class PostHogTestCase(SimpleTestCase):
         # assertNumQueries blocks: production workers serve requests with this cache warm
         # (60s TTL), and counting the cold reads would make every exact-count test depend
         # on which events-schema mode CI is running. The deferred-revenue-views gate is read
-        # on the same database-build path, so it is warmed for the same reason.
+        # on the same database-build path, so it is warmed for the same reason, as is the
+        # persons-on-events mode.
         get_instance_setting("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA")
         get_instance_setting("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS")
         get_instance_setting("HOGQL_DEFERRED_REVENUE_VIEWS_ENABLED")
-
-        if get_instance_setting("PERSON_ON_EVENTS_ENABLED"):
-            from posthog.models.team import util
-
-            util.can_enable_actor_on_events = True
+        get_instance_setting("PERSON_ON_EVENTS_ENABLED")
 
         if self._shares_organization_and_user_across_tests():
             _setup_test_project_and_team(self)
@@ -2283,6 +2284,7 @@ def reset_clickhouse_database(materialized_event_properties: tuple[str, ...] = (
         DROP_WEB_PRE_AGGREGATED_TEAM_SELECTION_DICTIONARY_SQL(),
         DROP_ADHOC_EVENTS_DELETION_TABLE_SQL(),
         *[drop_sql() for drop_sql in DROP_CLEANUP_SNAPSHOT_TABLE_SQL],
+        DROP_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL(),
     ]
     drop_and_truncate_tables = [
         DROP_CHANNEL_DEFINITION_TABLE_SQL,
@@ -2397,6 +2399,7 @@ def reset_clickhouse_database(materialized_event_properties: tuple[str, ...] = (
             SESSIONS_VIEW_SQL(),
             ADHOC_EVENTS_DELETION_TABLE_SQL(),
             *[table_sql() for table_sql in CLEANUP_SNAPSHOT_TABLE_SQL],
+            REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL(),
             CUSTOM_METRICS_VIEW(include_counters=True),
             WEB_PRE_AGGREGATED_TEAM_SELECTION_DATA_SQL(),
             PRECALCULATED_EVENTS_MV_SQL(),

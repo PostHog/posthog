@@ -159,6 +159,8 @@ class TestSourceResponse:
             body = {"workflows": []}
         elif endpoint == "lead_sources":
             body = {"sources": []}
+        elif endpoint == "files":
+            body = {"count": 0, "files": []}
         else:
             body = {"count": 0, "results": []}
 

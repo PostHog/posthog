@@ -100,7 +100,7 @@ A changed metric has a new fingerprint, so it recomputes, and the upsert replace
 The previous `recalculation_id` then reads the new result for that metric, the same as a stopped experiment after a config change (below).
 
 **Stopped experiments never get per-run isolation.**
-A stopped experiment has a fixed window: `_resolve_query_to` returns `end_date` for every run (`recalculation/logic.py`).
+A stopped experiment has a fixed window: `_resolve_query_to` returns `end_date` for every run (`recalculation/progress.py`).
 So every run of a stopped experiment uses the same `(experiment, metric_uuid, query_to)` row for a metric, and the rule above decides what a reload does:
 
 - **Same config, completed row:** the reload skips the query and keeps the row. It never recomputes the fixed window, so late events and data warehouse corrections for that window do not reach the stored result.
@@ -173,6 +173,7 @@ The set is more than a manual click.
 User and frontend triggers: `MANUAL`, `MANUAL_RETRY`, `COLD_RUN`, `HEAL_LATEST_RUN`, `STALE_REFRESH`, `EXPERIMENT_CONFIG_CHANGE`, `METRIC_CONFIG_CHANGE`.
 The page sends `STALE_REFRESH` when results stop more than 12 hours before the window end, which is now for a running experiment and the end date for a stopped one.
 `_results_are_stale` in `recalculation/admission.py` checks the same rule with server time, so a final result is never recalculated.
+The health endpoint's `stale_before` is one day before the cutoff of the same rule, through `results_stale_before` in the same module, because the exposure answer and the scan of the flag's calls are cached for up to a day.
 Server-side triggers: `AGENT_MCP` (set by the view from the client header), `TIMESERIES_SYNC` and `SCHEDULED` (written by their workflows).
 Deprecated values stay for old rows: `AUTO_REFRESH`, `CONFIG_CHANGE`, `EXPERIMENT_LAUNCH`, `EXPERIMENT_STOP`, `EXPERIMENT_UPDATE`.
 `RequestTrigger` is the subset a client may send on POST; the request serializer rejects the rest.
@@ -251,6 +252,7 @@ For an in-progress run, `get_live_query_progress` reads `system.processes` and `
 - **Start window.** No run starts later than `RUN_START_WINDOW` after the firing. The deadline bounds the activity timeouts, and `start_scheduled_recalculation` checks it again before it creates the row, so a delayed retry cannot start a run late. Candidates left over are counted as `deferred`. The window plus the start budget plus `RUN_WAIT_TIMEOUT` (the staleness threshold) stays under the hourly interval, because the schedule's `SKIP` overlap policy would otherwise drop the next hour's teams. `test_last_run_ends_before_the_next_hourly_firing` keeps that sum below an hour.
 - **Fail closed on unknown outcomes.** A start activity that fails, a dispatch that raised after Temporal may have accepted the run (`dispatch_uncertain`), or a wait that cannot observe the run each stop new admissions for the rest of the batch. The run may still be live, so releasing its slot could exceed the cap.
 - **Replay safety.** The wait, the window and the stop are gated on `workflow.patched("scheduled-recalc-wait-for-runs-2026-10")`.
+- **Scheduled worker queue.** `run_scheduled_recalculation` is the only activity on `EXPERIMENTS_SCHEDULED_RECALCULATION_TASK_QUEUE`, so that worker's slot count caps the scheduled runs in flight. It starts one run with no start window and holds its slot until the run's workflow is closed or never started (`NOT_FOUND`). A Temporal error during the wait does not free the slot. Past `RUN_WAIT_BUDGET`, the slot frees once `get_active_recalculation` no longer returns the run, which happens by the queued run ceiling of one hour. A retry never starts a second run: it waits on the experiment's active run. When that run's workflow is `NOT_FOUND` and the row is a scheduled row created before the retry, the retry fails the row with the dispatch rollback guard (still `PENDING`, no `query_to`) and starts the run again. A start that fails, or a dispatch whose workflow never started, raises so that Temporal retries the activity and no experiment loses its run. The workflow does not call the activity yet.
 
 ## Eviction
 

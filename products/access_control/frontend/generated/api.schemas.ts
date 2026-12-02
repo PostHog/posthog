@@ -91,6 +91,7 @@ export const ResolvedAccessSourceSubjectEnumApi = {
  * * `external_data_schema` - external_data_schema
  * * `external_data_source` - external_data_source
  * * `feature_flag` - feature_flag
+ * * `feature_request` - feature_request
  * * `file_system` - file_system
  * * `file_system_shortcut` - file_system_shortcut
  * * `group` - group
@@ -218,6 +219,7 @@ export const ScopeObjectEnumApi = {
     ExternalDataSchema: 'external_data_schema',
     ExternalDataSource: 'external_data_source',
     FeatureFlag: 'feature_flag',
+    FeatureRequest: 'feature_request',
     FileSystem: 'file_system',
     FileSystemShortcut: 'file_system_shortcut',
     Group: 'group',
@@ -368,6 +370,7 @@ export interface ProjectAccessSourceApi {
      * * `external_data_schema` - external_data_schema
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `file_system` - file_system
      * * `file_system_shortcut` - file_system_shortcut
      * * `group` - group
@@ -538,6 +541,7 @@ export interface AccessControlObjectRuleApi {
      * * `external_data_schema` - external_data_schema
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `file_system` - file_system
      * * `file_system_shortcut` - file_system_shortcut
      * * `group` - group
@@ -680,6 +684,7 @@ export interface AccessControlPropertyRulesResponseApi {
  * * `export` - export
  * * `external_data_source` - external_data_source
  * * `feature_flag` - feature_flag
+ * * `feature_request` - feature_request
  * * `heatmap` - heatmap
  * * `hog_flow` - hog_flow
  * * `inbox` - inbox
@@ -740,6 +745,7 @@ export const RuleResourceEnumApi = {
     Export: 'export',
     ExternalDataSource: 'external_data_source',
     FeatureFlag: 'feature_flag',
+    FeatureRequest: 'feature_request',
     Heatmap: 'heatmap',
     HogFlow: 'hog_flow',
     Inbox: 'inbox',
@@ -805,6 +811,7 @@ export interface AccessControlRuleRequestApi {
      * * `export` - export
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `heatmap` - heatmap
      * * `hog_flow` - hog_flow
      * * `inbox` - inbox
@@ -939,6 +946,7 @@ export interface AccessControlObjectRuleResourceApi {
      * * `external_data_schema` - external_data_schema
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `file_system` - file_system
      * * `file_system_shortcut` - file_system_shortcut
      * * `group` - group
@@ -1092,6 +1100,7 @@ export interface AccessControlMemberRuleRequestApi {
      * * `export` - export
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `heatmap` - heatmap
      * * `hog_flow` - hog_flow
      * * `inbox` - inbox
@@ -1233,6 +1242,7 @@ export interface ResolvedAccessApi {
      * * `external_data_schema` - external_data_schema
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `file_system` - file_system
      * * `file_system_shortcut` - file_system_shortcut
      * * `group` - group
@@ -1411,6 +1421,7 @@ export interface AccessControlRoleRuleRequestApi {
      * * `export` - export
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `heatmap` - heatmap
      * * `hog_flow` - hog_flow
      * * `inbox` - inbox

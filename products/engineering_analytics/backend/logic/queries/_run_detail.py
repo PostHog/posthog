@@ -5,11 +5,14 @@ from typing import Any
 from products.engineering_analytics.backend.facade.contracts import CIEngine, RepoRef, WorkflowRunDetail
 
 # to_run_detail unpacks rows by position, so keep this column order in sync with it.
-RUN_DETAIL_COLUMNS = """
+RUN_DETAIL_SELECT = """
+    SELECT
         id, workflow_name, head_sha, head_branch, status, conclusion,
         run_started_at, updated_at, duration_seconds, run_attempt, pr_number, commit_pr_number,
         repo_owner, repo_name, is_merge_queue, ci_engine, native_run_id, native_workflow_run_id,
         workflow_id, event
+    FROM __RUNS_SOURCE__ AS r
+    WHERE id IS NOT NULL
 """
 
 
@@ -39,7 +42,7 @@ def to_run_detail(row: tuple[Any, ...]) -> WorkflowRunDetail:
     return WorkflowRunDetail(
         repo=RepoRef(provider="github", owner=repo_owner, name=repo_name),
         id=int(run_id),
-        workflow_name=workflow_name,
+        workflow_name=workflow_name or "",
         head_sha=head_sha or "",
         head_branch=head_branch or "",
         status=status or "",

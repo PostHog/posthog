@@ -83,6 +83,7 @@ export function trackPinHintDismissed(props: { reason: PinHintDismissReason }): 
 export interface RefreshPassReport {
     trigger: RefreshTrigger
     screen: ViewsScreen
+    hintShown: boolean
     itemsRequested: number
     itemsForced: number
     itemsComputed: number
@@ -114,6 +115,7 @@ export function trackViewsRefreshed(report: RefreshPassReport, now: number = Dat
     track('mobile_views_refreshed', {
         trigger: report.trigger,
         screen: report.screen,
+        hint_shown: report.hintShown,
         items_requested: report.itemsRequested,
         items_forced: report.itemsForced,
         items_computed: report.itemsComputed,

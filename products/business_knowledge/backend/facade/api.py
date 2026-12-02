@@ -6,7 +6,7 @@ from products.business_knowledge.backend import (
     citations as run_citations,
     docs_library,
 )
-from products.business_knowledge.backend.facade.contracts import DocsPage, KnowledgeHit, KnowledgeUsageByTeam
+from products.business_knowledge.backend.facade.contracts import DocsLibrarySearch, KnowledgeHit, KnowledgeUsageByTeam
 from products.business_knowledge.backend.models import (
     KnowledgeGapSuggestion,
     KnowledgeLearningRun,
@@ -68,10 +68,10 @@ def search_knowledge(*, team_id: int, query: str, limit: int = 5) -> list[Knowle
     ]
 
 
-async def search_docs_library(*, query: str, organization_id: str) -> list[DocsPage]:
+async def search_docs_library(*, query: str, organization_id: str) -> DocsLibrarySearch:
     """PostHog documentation pages for `query`, from the docs library.
 
-    Returns an empty list when the library is off for this organization, is not configured, fails, or finds
-    nothing. The caller then uses its other docs search.
+    The pages are empty when the library is off for this organization, is not configured, fails, or finds
+    nothing, and `outcome` says which. The caller then uses its other docs search.
     """
     return await docs_library.search_docs_library(query, organization_id=organization_id)
