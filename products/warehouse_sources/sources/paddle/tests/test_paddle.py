@@ -379,6 +379,21 @@ class TestDiscountGroups:
 
 class TestIncremental:
     @pytest.mark.parametrize(
+        "table, supports_append",
+        [
+            # These reads include the rows on the watermark again, so an append sync would store them twice.
+            ("events", False),
+            ("subscription_history", False),
+            ("transactions", True),
+        ],
+    )
+    def test_inclusive_watermark_tables_are_merge_only(self, table: str, supports_append: bool) -> None:
+        [schema] = PaddleSource().get_schemas(PaddleSourceConfig(paddle_api_key="key"), team_id=1, names=[table])
+
+        assert schema.supports_incremental is True
+        assert schema.supports_append is supports_append
+
+    @pytest.mark.parametrize(
         "table, inputs, expected_order_by, expected_params, expected_sort_mode",
         [
             (
