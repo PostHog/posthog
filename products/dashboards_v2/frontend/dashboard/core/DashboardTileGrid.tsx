@@ -11,7 +11,7 @@ import { type SavedPanel } from '../../panels/core/panelSchema'
 import { findPanel } from '../../panels/core/panelSpec'
 import { ContentTile } from '../../tiles/core/ContentTile'
 import { ContentTilePlaceholder } from '../../tiles/core/ContentTilePlaceholder'
-import { useContentTileActions, useContentTilePlacementActions } from '../../tiles/menu/tileMenuActions'
+import { useContentTileActions, useContentTilePlacementActions } from '../../tiles/menu/useTileMenuActions'
 import { type SectionGridProps, SectionTile } from '../../tiles/SectionTile'
 import { type Tile, type TilePlace, isSectionPanel } from '../document/dashboardTypes'
 import { findTile } from '../document/tileTree'
@@ -29,7 +29,7 @@ type WindowedContentTileProps = DashboardContentTileProps & { panels: PanelType[
 function DashboardContentTile({ id, panel, editable }: DashboardContentTileProps): JSX.Element {
     const { panels, disabledReasonFor, onEdit, tileRefreshes } = useDashboard()
     const host = useContext(PanelHostContext)
-    const tileRefresh = tileRefreshes[id] ?? 0
+    const tileRefresh = Object.hasOwn(tileRefreshes, id) ? tileRefreshes[id] : 0
     const tileHost = useMemo(() => ({ ...host, refresh: Math.max(host.refresh, tileRefresh) }), [host, tileRefresh])
     const actions = useContentTileActions(id, panel)
     const placementActions = useContentTilePlacementActions(id, panel)

@@ -26,7 +26,7 @@ COLUMN_TYPES = {
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("replay_vision", "0163_drop_replayobservationanchorsimilarity_table"),
+        ("replay_vision", "0164_replayscanner_version_changed_at"),
     ]
 
     operations = [

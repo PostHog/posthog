@@ -4514,6 +4514,18 @@ export namespace Schemas {
     }
 
     /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
+
+
+    export const UserTypeEnum = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
+
+    /**
      * * `engineering` - Engineering
      * * `data` - Data
      * * `product` - Product Management
@@ -4559,6 +4571,11 @@ export namespace Schemas {
          * @nullable
          */
       distinct_id?: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -18115,9 +18132,9 @@ export namespace Schemas {
       passing: number;
       /** Latest runs that ended in failure, timeout, startup failure, or staleness. */
       failing: number;
-      /** Latest runs not yet completed (queued or in progress). */
+      /** Latest runs not yet completed (queued or in progress), except runs that stopped reporting. */
       pending: number;
-      /** Latest runs that completed without a pass-or-fail verdict: cancelled, skipped, neutral, or action required. Together with the three counts above this covers every run, so a PR whose CI was entirely cancelled is not readable as passing. */
+      /** Latest runs without a pass-or-fail verdict: cancelled, skipped, neutral, action required, or stopped reporting. A run stops reporting when it has not completed and has had no update for a day. Together with the three counts above this covers every run, so a PR whose CI was entirely cancelled is not readable as passing. */
       inconclusive: number;
       /** The workflow names behind `failing`, sorted - names what is failing instead of leaving a bare count. */
       failing_workflows?: string[];
@@ -18135,7 +18152,7 @@ export namespace Schemas {
       wall_seconds: number | null;
       /** True when any latest-per-workflow run on this push ended in a decisive failure. */
       failed: boolean;
-      /** True when any latest-per-workflow run on this push hasn't completed yet. */
+      /** True when any latest-per-workflow run on this push hasn't completed yet and hasn't stopped reporting. A run stops reporting after a day with no update. */
       pending: boolean;
     }
 
@@ -24895,9 +24912,74 @@ export namespace Schemas {
       value: string | number;
     }
 
+    export interface TagShare {
+      /** The tag, configured or freeform. */
+      tag: string;
+      /** Answers with this label that carried the tag. */
+      observations: number;
+    }
+
+    /**
+     * The per-format aggregate. `kind` says which shape the rest of the object has.
+     *
+     * Only the keys of that kind are emitted, so a monitor's mix never carries a null `mean` that a
+     * reader could mistake for a scorer with no scores.
+     */
+    export interface BreakdownMix {
+      /** monitor, classifier or scorer. */
+      kind: string;
+      /** Monitor: answers that said yes. */
+      yes?: number;
+      /** Monitor: answers that said no. */
+      no?: number;
+      /** Monitor: answers that committed to neither. */
+      inconclusive?: number;
+      /** Monitor: answers whose verdict is none of the three, so the parts reconcile. */
+      other?: number;
+      /** Classifier: answers with this label, the denominator of each tag's share. */
+      observations?: number;
+      /** Classifier: most-used tags first. */
+      tags?: TagShare[];
+      /**
+         * Scorer: mean score.
+         * @nullable
+         */
+      mean?: number | null;
+      /**
+         * Scorer: lowest score.
+         * @nullable
+         */
+      minimum?: number | null;
+      /**
+         * Scorer: highest score.
+         * @nullable
+         */
+      maximum?: number | null;
+    }
+
+    export interface BreakdownReadout {
+      /** The label the scope gave, such as an experiment variant key. */
+      key: string;
+      /** Succeeded observations with this label. */
+      observations: number;
+      /** Distinct people whose sessions carried this label. */
+      distinct_people: number;
+      /** The per-format aggregate; null when the format has none. */
+      mix: BreakdownMix | null;
+    }
+
     export interface BreakdownValue {
       count: number;
       value: string;
+    }
+
+    export interface BreakdownWindow {
+      /** Succeeded observations across every label. */
+      total_observations: number;
+      /** @nullable */
+      first_observation_at: string | null;
+      /** @nullable */
+      last_observation_at: string | null;
     }
 
     export interface BriefAnchors {
@@ -27244,7 +27326,7 @@ export namespace Schemas {
       inline_queries_enabled: boolean;
       /** True when the draft enables requests to the canvas's authoring agent and the current head does not. */
       agent_requests_enabled: boolean;
-      /** Network origins the draft newly declares it may reach. */
+      /** Network origins the draft newly declares. Declared origins are listed but not granted. */
       network_origins_added: string[];
       /** State scopes (user, shared) the draft newly declares for ph.state. */
       state_scopes_added: string[];
@@ -40352,10 +40434,10 @@ export namespace Schemas {
       use_as_profile: boolean;
     }
 
-    export type Type = typeof Type[keyof typeof Type];
+    export type UserTypeEnumApi = typeof UserTypeEnumApi[keyof typeof UserTypeEnumApi];
 
 
-    export const Type = {
+    export const UserTypeEnumApi = {
       Human: 'human',
       ServiceAccount: 'service_account',
     } as const;
@@ -40369,7 +40451,7 @@ export namespace Schemas {
       is_email_verified?: unknown;
       last_name?: string | null;
       role_at_organization?: string | null;
-      type?: Type | null;
+      type?: UserTypeEnumApi | null;
       uuid: string;
     }
 
@@ -62542,20 +62624,20 @@ export namespace Schemas {
       DataWarehouseView: 'data-warehouse-view',
     } as const;
 
-    export type HogFunctionFiltersActionsItem = { [key: string]: unknown };
+    export type HogFlowFiltersActionsItem = { [key: string]: unknown };
 
-    export type HogFunctionFiltersEventsItem = { [key: string]: unknown };
+    export type HogFlowFiltersEventsItem = { [key: string]: unknown };
 
-    export type HogFunctionFiltersDataWarehouseItem = { [key: string]: unknown };
+    export type HogFlowFiltersDataWarehouseItem = { [key: string]: unknown };
 
-    export type HogFunctionFiltersPropertiesItem = { [key: string]: unknown };
+    export type HogFlowFiltersPropertiesItem = { [key: string]: unknown };
 
-    export interface HogFunctionFilters {
+    export interface HogFlowFilters {
       source?: HogFunctionFiltersSourceEnum;
-      actions?: HogFunctionFiltersActionsItem[];
-      events?: HogFunctionFiltersEventsItem[];
-      data_warehouse?: HogFunctionFiltersDataWarehouseItem[];
-      properties?: HogFunctionFiltersPropertiesItem[];
+      actions?: HogFlowFiltersActionsItem[];
+      events?: HogFlowFiltersEventsItem[];
+      data_warehouse?: HogFlowFiltersDataWarehouseItem[];
+      properties?: HogFlowFiltersPropertiesItem[];
       bytecode?: unknown;
       transpiled?: unknown;
       filter_test_accounts?: boolean;
@@ -62565,7 +62647,7 @@ export namespace Schemas {
 
     export interface HogFlowConversionEvent {
       /** Event/action filters for this conversion event, same shape as trigger filters: {events: [{id, name, type: 'events', properties?: [<cond>]}], actions?: [...], properties?: [<cond>]}. bytecode is compiled server-side. */
-      filters: HogFunctionFilters;
+      filters: HogFlowFilters;
     }
 
     export type HogFlowConversionFiltersItem = { [key: string]: unknown };
@@ -62663,14 +62745,14 @@ export namespace Schemas {
       /** Property-based wait condition; continues when the person matches. A condition with no property filters is ignored — the wait then relies on 'events' and the max_wait_duration timeout. */
       condition?: {
       /** Property conditions, e.g. {properties: [{key, value, operator, type}]}. */
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** Optional display name. */
       name?: string;
     };
       /** Events to wait for: continues when ANY entry fires (OR'd with 'condition'). Each entry: {filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}. */
       events?: ({
       /** Event/action filters; the workflow wakes when a matching event fires. Must target at least one event or action (entries targeting neither are dropped). */
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** Optional display name. */
       name?: string;
     })[];
@@ -62701,7 +62783,7 @@ export namespace Schemas {
       /** Updated at (epoch ms). Frontend-managed. */
       updated_at?: number;
       /** Property filters gating this action. */
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
        *
        * * `trigger` - trigger
@@ -63496,7 +63578,7 @@ export namespace Schemas {
       on_error?: OnErrorEnum | null;
       created_at?: number;
       updated_at?: number;
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
        *
        * * `trigger` - trigger
@@ -63817,6 +63899,29 @@ export namespace Schemas {
       integration_field?: string;
       requiredScopes?: string;
       templating?: boolean | 'hog' | 'liquid';
+    }
+
+    export type HogFunctionFiltersActionsItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersEventsItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersDataWarehouseItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersPropertiesItem = { [key: string]: unknown };
+
+    export interface HogFunctionFilters {
+      source?: HogFunctionFiltersSourceEnum;
+      actions?: HogFunctionFiltersActionsItem[];
+      events?: HogFunctionFiltersEventsItem[];
+      data_warehouse?: HogFunctionFiltersDataWarehouseItem[];
+      properties?: HogFunctionFiltersPropertiesItem[];
+      bytecode?: unknown;
+      transpiled?: unknown;
+      filter_test_accounts?: boolean;
+      /** Log transformations only. An AND/OR tree of log property filters; only matching records are transformed. */
+      filter_group?: unknown;
+      bytecode_error?: string;
+      bytecode_contract?: string;
     }
 
     export interface HogFunctionMasking {
@@ -78020,6 +78125,8 @@ export namespace Schemas {
      * * `recording` - Session recording
      * * `subscription` - Subscription
      * * `alert` - Alert
+     * * `mcp_shared_connection` - Shared MCP connection
+     * * `mcp_agent_grant` - MCP connection shared with an agent
      */
     export type MemberOffboardingResourceKindEnum = typeof MemberOffboardingResourceKindEnum[keyof typeof MemberOffboardingResourceKindEnum];
 
@@ -78031,6 +78138,8 @@ export namespace Schemas {
       Recording: 'recording',
       Subscription: 'subscription',
       Alert: 'alert',
+      McpSharedConnection: 'mcp_shared_connection',
+      McpAgentGrant: 'mcp_agent_grant',
     } as const;
 
     export interface MemberOffboardingResource {
@@ -78038,14 +78147,16 @@ export namespace Schemas {
       id: string;
       /** Identifier accepted by the resource’s own API. */
       resource_id: string;
-      /** The kind of public object or automated delivery.
+      /** The kind of public object, automated delivery, or MCP connection others rely on.
        *
        * * `dashboard` - Dashboard
        * * `insight` - Insight
        * * `notebook` - Notebook
        * * `recording` - Session recording
        * * `subscription` - Subscription
-       * * `alert` - Alert */
+       * * `alert` - Alert
+       * * `mcp_shared_connection` - Shared MCP connection
+       * * `mcp_agent_grant` - MCP connection shared with an agent */
       kind: MemberOffboardingResourceKindEnum;
       /** The resource's display name. */
       name: string;
@@ -78068,6 +78179,21 @@ export namespace Schemas {
          * @nullable
          */
       destination?: string | null;
+      /**
+         * Name of the agent that uses this MCP connection. Set only for MCP agent grants.
+         * @nullable
+         */
+      agent_name?: string | null;
+      /**
+         * URL of the MCP server. Set only for MCP connections.
+         * @nullable
+         */
+      server_url?: string | null;
+      /**
+         * Brand domain for the MCP server's logo. Empty for custom servers. Set only for MCP connections.
+         * @nullable
+         */
+      icon_domain?: string | null;
       /** Whether all active public links require a password. */
       password_protected: boolean;
       /**
@@ -78264,6 +78390,25 @@ export namespace Schemas {
     export interface MemberProjectAccessResponse {
       /** One entry per visible organization member. */
       results: MemberProjectAccess[];
+    }
+
+    export interface MemberScopedApiKey {
+      /** The key's label. */
+      name: string;
+      /**
+         * When the key was last used. Null when it has never been used.
+         * @nullable
+         */
+      last_used_at: string | null;
+    }
+
+    export interface MemberScopedApiKeys {
+      /** Whether the member has personal API keys that can reach this organization. */
+      has_keys: boolean;
+      /** Whether any of those keys was used in the last 7 days. */
+      has_keys_active_last_week: boolean;
+      /** The member's personal API keys that are scoped to this organization, one of its projects, or everything. */
+      keys: MemberScopedApiKey[];
     }
 
     export interface MergeReleases {
@@ -78538,7 +78683,7 @@ export namespace Schemas {
       message_category?: string | null;
       /** Soft-delete flag. Set true to remove the template from the library. */
       deleted?: boolean;
-      /** For emails that carry login codes, reset links or other secrets. PostHog keeps no copy of each sent email's body or filled-in subject, turns click tracking off by default, and records only the site address when click tracking is on. Can change at any time. */
+      /** For emails that carry login codes, reset links or other secrets. PostHog keeps no copy of each sent email's body or filled-in subject, turns click tracking off by default, and records only the site address when click tracking is on. With click tracking and the project's workflow link tagging on, a link to the sender's domain without a query can also get the workflow run tag, so its clicks can count as sessions. PostHog adds no run tag to a link with a query. Can change at any time. */
       sensitive?: boolean;
       /**
          * Whether links in emails sent from this template are rewritten to count clicks. Null uses the default: off when `sensitive` is true, on when `sensitive` is false. Set true to opt a sensitive template into click tracking, or false to turn click tracking off. Changing `sensitive` resets this to null unless `click_tracking_enabled` is sent in the same request.
@@ -86811,6 +86956,42 @@ export namespace Schemas {
       start_on_launch?: boolean;
     }
 
+    export type ScannerStatusEnum = typeof ScannerStatusEnum[keyof typeof ScannerStatusEnum];
+
+
+    export const ScannerStatusEnum = {
+      Off: 'off',
+      NoSampling: 'no_sampling',
+      ReplayOff: 'replay_off',
+      NoRecordings: 'no_recordings',
+      LimitReached: 'limit_reached',
+      QuotaExhausted: 'quota_exhausted',
+      FilterError: 'filter_error',
+      Paused: 'paused',
+      Starting: 'starting',
+      Delayed: 'delayed',
+      NoMatches: 'no_matches',
+      Throttled: 'throttled',
+      Running: 'running',
+    } as const;
+
+    export type ScannerStatusReasonEnum = typeof ScannerStatusReasonEnum[keyof typeof ScannerStatusReasonEnum];
+
+
+    export const ScannerStatusReasonEnum = {
+      Manual: 'manual',
+      FreeCreditsUsed: 'free_credits_used',
+      NoAiConsent: 'no_ai_consent',
+      CreatorLostAccess: 'creator_lost_access',
+      ExperimentDeleted: 'experiment_deleted',
+      CreditLimit: 'credit_limit',
+      ExperimentNotRunning: 'experiment_not_running',
+      FilterError: 'filter_error',
+      NoPrincipal: 'no_principal',
+      NeverMatched: 'never_matched',
+      NoMatchesSinceChange: 'no_matches_since_change',
+    } as const;
+
     /**
      * * `manual` - Turned off by a person
      * * `free_credits_used` - Free credits used
@@ -86958,6 +87139,10 @@ export namespace Schemas {
          * @nullable
          */
       readonly sweep_interval_minutes: number | null;
+      /** What the scanner is doing now. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, so nothing is scanned. `replay_off`: session replay is off for the project. `no_recordings`: the project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. `quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day or more after its last edit, sweeps since that edit found nothing to observe, see `status_reason`. `throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. Only callers who can read session recordings get `replay_off`, `no_recordings` or `no_matches`. */
+      readonly status: ScannerStatusEnum;
+      /** Why the scanner has its `status`, or null when no reason applies. For `off`: the same values as `disabled_reason`, null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an observation, otherwise `no_matches_since_change`. */
+      readonly status_reason: ScannerStatusReasonEnum | null;
       /**
          * Dashboard created for this scanner with the create_dashboard action. Null when none was created or the user deleted it.
          * @nullable
@@ -89194,7 +89379,7 @@ export namespace Schemas {
     }
 
     /**
-     * Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys.
+     * Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. Sources listed by the filter catalogs endpoint read `hogql_filter`: send a string boolean expression over the fields that endpoint lists for the source, for example `project_name = 'Core' AND NOT has(label_names, 'internal')`. Records that fail it never reach AI processing. It reads back as an object with the `expression` and the `catalog_version` it is pinned to; sending that object back unchanged keeps it. Set it with `config_set`, remove it with `config_remove`, and check an expression first with the filter preview endpoint. `filter_status` reports how emission went with the saved filter. Sources not in the catalog reject this key. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys.
      */
     export type SignalSourceConfigConfig = { [key: string]: unknown };
 
@@ -89208,7 +89393,7 @@ export namespace Schemas {
       source_product: SignalSourceProductEnum;
       source_type: SignalSourceConfigSourceTypeEnum;
       enabled?: boolean;
-      /** Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys. */
+      /** Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. Sources listed by the filter catalogs endpoint read `hogql_filter`: send a string boolean expression over the fields that endpoint lists for the source, for example `project_name = 'Core' AND NOT has(label_names, 'internal')`. Records that fail it never reach AI processing. It reads back as an object with the `expression` and the `catalog_version` it is pinned to; sending that object back unchanged keeps it. Set it with `config_set`, remove it with `config_remove`, and check an expression first with the filter preview endpoint. `filter_status` reports how emission went with the saved filter. Sources not in the catalog reject this key. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys. */
       config?: SignalSourceConfigConfig;
       /** Top-level config keys to set atomically on update. Unspecified keys are preserved. Cannot be combined with config. */
       config_set?: SignalSourceConfigConfigSet;
@@ -91793,6 +91978,11 @@ export namespace Schemas {
       readonly uuid: string;
       /** @nullable */
       readonly distinct_id: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -99152,7 +99342,7 @@ export namespace Schemas {
       message_category?: string | null;
       /** Soft-delete flag. Set true to remove the template from the library. */
       deleted?: boolean;
-      /** For emails that carry login codes, reset links or other secrets. PostHog keeps no copy of each sent email's body or filled-in subject, turns click tracking off by default, and records only the site address when click tracking is on. Can change at any time. */
+      /** For emails that carry login codes, reset links or other secrets. PostHog keeps no copy of each sent email's body or filled-in subject, turns click tracking off by default, and records only the site address when click tracking is on. With click tracking and the project's workflow link tagging on, a link to the sender's domain without a query can also get the workflow run tag, so its clicks can count as sessions. PostHog adds no run tag to a link with a query. Can change at any time. */
       sensitive?: boolean;
       /**
          * Whether links in emails sent from this template are rewritten to count clicks. Null uses the default: off when `sensitive` is true, on when `sensitive` is false. Set true to opt a sensitive template into click tracking, or false to turn click tracking off. Changing `sensitive` resets this to null unless `click_tracking_enabled` is sent in the same request.
@@ -101562,6 +101752,10 @@ export namespace Schemas {
          * @nullable
          */
       readonly sweep_interval_minutes?: number | null;
+      /** What the scanner is doing now. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, so nothing is scanned. `replay_off`: session replay is off for the project. `no_recordings`: the project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. `quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day or more after its last edit, sweeps since that edit found nothing to observe, see `status_reason`. `throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. Only callers who can read session recordings get `replay_off`, `no_recordings` or `no_matches`. */
+      readonly status?: ScannerStatusEnum;
+      /** Why the scanner has its `status`, or null when no reason applies. For `off`: the same values as `disabled_reason`, null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an observation, otherwise `no_matches_since_change`. */
+      readonly status_reason?: ScannerStatusReasonEnum | null;
       /**
          * Dashboard created for this scanner with the create_dashboard action. Null when none was created or the user deleted it.
          * @nullable
@@ -102097,6 +102291,29 @@ export namespace Schemas {
       archived?: boolean;
     }
 
+    export interface PatchedServiceAccountAPIKeyWrite {
+      /**
+         * Name given to the API key.
+         * @maxLength 40
+         */
+      label?: string;
+      /**
+         * What the key is used for.
+         * @maxLength 1000
+         * @nullable
+         */
+      description?: string | null;
+      /** API scopes granted to the key. Use '*' for all scopes. */
+      scopes?: string[];
+      /** Project IDs to restrict the key to within this organization. Empty means all projects the account can access. */
+      scoped_teams?: number[];
+      /**
+         * When the key stops working. Null means the key never expires.
+         * @nullable
+         */
+      expires_at?: string | null;
+    }
+
     export interface PatchedServiceAccountWrite {
       /**
          * Display name of the service account.
@@ -102506,7 +102723,7 @@ export namespace Schemas {
     }
 
     /**
-     * Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys.
+     * Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. Sources listed by the filter catalogs endpoint read `hogql_filter`: send a string boolean expression over the fields that endpoint lists for the source, for example `project_name = 'Core' AND NOT has(label_names, 'internal')`. Records that fail it never reach AI processing. It reads back as an object with the `expression` and the `catalog_version` it is pinned to; sending that object back unchanged keeps it. Set it with `config_set`, remove it with `config_remove`, and check an expression first with the filter preview endpoint. `filter_status` reports how emission went with the saved filter. Sources not in the catalog reject this key. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys.
      */
     export type PatchedSignalSourceConfigConfig = { [key: string]: unknown };
 
@@ -102520,7 +102737,7 @@ export namespace Schemas {
       source_product?: SignalSourceProductEnum;
       source_type?: SignalSourceConfigSourceTypeEnum;
       enabled?: boolean;
-      /** Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys. */
+      /** Per-source settings as a JSON object. Keys read by the emission actionability gate on sources that define one (most data warehouse imports, and Conversations): `steering` (string, max 2000 characters) holds the team's preferences about this source's records in plain language: what matters, what to skip, what's out of scope. The emission actionability gate applies it when deciding which records become signals; rules apply from the next sync and nothing already emitted is retracted. `default_not_actionable` (boolean, default false) flips the gate's default: instead of keeping every record the steering rules don't exclude, only records that clearly match the team's preferences are kept. Other sources store these keys without reading them yet; future pipeline stages will consume the same steering text. Some sources read additional keys, for example `recording_filters` and `sample_rate` for session analysis. The Linear issue source (`source_product=linear`, `source_type=issue`) reads `linear_team_ids` (list of Linear team id strings, max 100): the warehouse still syncs the whole Linear workspace, but only issues from those teams become signals. Omit the key or pass an empty list to use every team. Get the ids from the Linear integration's teams endpoint. Sources listed by the filter catalogs endpoint read `hogql_filter`: send a string boolean expression over the fields that endpoint lists for the source, for example `project_name = 'Core' AND NOT has(label_names, 'internal')`. Records that fail it never reach AI processing. It reads back as an object with the `expression` and the `catalog_version` it is pinned to; sending that object back unchanged keeps it. Set it with `config_set`, remove it with `config_remove`, and check an expression first with the filter preview endpoint. `filter_status` reports how emission went with the saved filter. Sources not in the catalog reject this key. The error tracking sources (`source_product=error_tracking`) read `issue_filters`: an object with a `properties` list of event property filters, the same shape error tracking alert filters use. The filter sees the issue's own fields (`name`, `description`, `severity`, `assignee`) and the properties of one exception: the first one for a new issue, the reopening one, or an example for a spike. Only issues that match become signals. The server compiles the filter and ignores any bytecode sent with it. Save the same filter on all three error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to future signals only, and they decide which issues are eligible. They are not a spend cap. The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the investigation agent confirmed into signals, `all_firing_alerts` also includes alerts without the investigation agent, and `off` turns no alerts into signals. Alert checks, notifications, and investigations still run with `off`. It also accepts `alert_allow_patterns` and `alert_block_patterns` (lists of up to 20 regex patterns, max 200 characters each). A pattern matches when it finds a match anywhere in the alert name or the insight name, and matching is case sensitive unless the pattern uses the `(?i)` flag. When allow patterns are set, an alert must match one of them. An alert that matches a block pattern is dropped, also when it matches an allow pattern. Patterns use RE2 syntax, which has no lookaround and no backreferences. Both keys apply to either `all_firing_alerts` or `investigated_only`. Other sources reject these keys. */
       config?: PatchedSignalSourceConfigConfig;
       /** Top-level config keys to set atomically on update. Unspecified keys are preserved. Cannot be combined with config. */
       config_set?: PatchedSignalSourceConfigConfigSet;
@@ -104269,8 +104486,17 @@ export namespace Schemas {
          * @nullable
          */
       snoozed_until?: string | null;
-      /** Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags. */
+      /**
+         * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+         * @items.maxLength 255
+         */
       tags?: string[];
+      /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+       *
+       * * `add` - add
+       * * `remove` - remove
+       * * `set` - set */
+      tags_mode?: BulkUpdateTagsActionEnum;
     }
 
     export interface PatchedTicketView {
@@ -104608,6 +104834,11 @@ export namespace Schemas {
       readonly uuid?: string;
       /** @nullable */
       readonly distinct_id?: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type?: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -105259,6 +105490,38 @@ export namespace Schemas {
       $unset: string | string[];
     }
 
+    export interface PersonEmail {
+      /** The workflow run this email was sent in. */
+      invocation_id: string;
+      /** The email step (action node) within the workflow that sent this email. */
+      action_id: string;
+      /** The workflow id that sent this email — used to navigate from a person's Emails tab back into the originating workflow. */
+      function_id: string;
+      /** Human-readable workflow name for display. Empty when the workflow has been deleted; clients should fall back to function_id in that case. */
+      function_name: string;
+      /** The batch run this email belongs to, for batch-triggered workflows. Empty for event-triggered runs. */
+      parent_run_id: string;
+      /** Message channel this asset was sent on: 'email' or 'push'. The per-person endpoints return one channel each. */
+      kind: string;
+      /** The recipient's distinct_id. */
+      distinct_id: string;
+      /** The recipient's person UUID, if resolved. */
+      person_id: string;
+      /** Who the message went to: the email address for 'email', or the recipient's distinct ID for 'push'. */
+      recipient: string;
+      /** The email subject line, or the push notification title. */
+      subject: string;
+      /** Delivery status at capture time. Currently always 'sent' - only delivered messages are captured. */
+      status: string;
+      /** When the message was sent. */
+      sent_at: string;
+      /**
+         * For a transactional email: true when the transactional email log still keeps the send and the user may view it, so its send page opens. Null for a workflow email, for a token without hog_flow:read, or when the log could not be checked.
+         * @nullable
+         */
+      in_transactional_email_log: boolean | null;
+    }
+
     export interface PersonFirstSeen {
       /** The person's UUID. */
       personId: string;
@@ -105432,6 +105695,14 @@ export namespace Schemas {
       value?: unknown;
       /** Property keys and values to set together, instead of 'key' and 'value'. One request sets up to 1000 properties and emits a single $set event. */
       properties?: PersonUpdatePropertyRequestProperties;
+    }
+
+    export interface PersonalAPIKeyRoll {
+      /**
+         * When the rolled key stops working. Null means the key never expires. Omit it to keep the key's current expiry.
+         * @nullable
+         */
+      expires_at?: string | null;
     }
 
     /**
@@ -115555,7 +115826,7 @@ export namespace Schemas {
       bucket_start: string;
       /** PRs merged in this bucket, all authors and bots included. */
       merged_pr_count: number;
-      /** Of those, PRs whose title names a revert: GitHub's 'Revert "..."' or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. */
+      /** Of those, PRs whose title names a revert: GitHub's 'Revert "..."', the same wording after a conventional-commit type such as 'fix(scope): revert "..."', or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. */
       reverting_pr_count: number;
       /**
          * reverting_pr_count divided by merged_pr_count. Null when nothing merged in the bucket.
@@ -115601,7 +115872,7 @@ export namespace Schemas {
       merged_pr_count: number;
       /** Merged-PR count over the previous window. */
       merged_pr_count_prev: number;
-      /** PRs merged in the window whose title names a revert: GitHub's 'Revert "..."' or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. Counts the revert when it merges, not the change it undid, which may have merged in an earlier window. Same population as merged_pr_count. */
+      /** PRs merged in the window whose title names a revert: GitHub's 'Revert "..."', the same wording after a conventional-commit type such as 'fix(scope): revert "..."', or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. Counts the revert when it merges, not the change it undid, which may have merged in an earlier window. Same population as merged_pr_count. */
       reverting_pr_count: number;
       /** Reverting-PR count over the previous window. */
       reverting_pr_count_prev: number;
@@ -120334,6 +120605,20 @@ export namespace Schemas {
       skipped: SavedQueryRunSkippedNode[];
     }
 
+    export interface ScannerBreakdownReadout {
+      /**
+         * The scope's kind, such as experiment.
+         * @nullable
+         */
+      kind: string | null;
+      /** The scanner's answer format, which decides the shape of `mix`. */
+      output_kind: string;
+      breakdowns: BreakdownReadout[];
+      /** Succeeded observations the scope gave no label. */
+      unattributed_count: number;
+      window: BreakdownWindow;
+    }
+
     /**
      * Distinct creators across all scanners on the team — feeds the `Created by` filter dropdown.
      */
@@ -123625,7 +123910,7 @@ export namespace Schemas {
     export type SendEmailMessageData = {[key: string]: unknown};
 
     /**
-     * What PostHog tracks for the email your code rendered. `true` tracks opens and clicks and captures engagement events. `false` turns off all of it, now and for any kind of tracking added later. An object sets each kind on its own, and a kind it leaves out keeps its default. Without `clicks`, PostHog follows the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass `tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or `tracking: { clicks: false }` to keep links direct even if its matched template opted in. A link with `data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open tracking. A project whose admin turned engagement capture off captures nothing, whatever the send says. The object form needs a JSON body.
+     * What PostHog tracks for the email your code rendered. `true` tracks opens and clicks and captures engagement events. `false` turns off all of it, now and for any kind of tracking added later. An object sets each kind on its own, and a kind it leaves out keeps its default. Without `clicks`, PostHog follows the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass `tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or `tracking: { clicks: false }` to keep links direct even if its matched template opted in. Click tracking on a sensitive email, with the project's workflow link tagging on, can also put the workflow run tag on its links to the sender's domain without a query. A link with `data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open tracking. A project whose admin turned engagement capture off captures nothing, whatever the send says. The object form needs a JSON body.
      */
     export type SendEmailTracking = boolean | {
       /** Whether PostHog adds its open pixel to the email. Defaults to true. */
@@ -123693,7 +123978,7 @@ export namespace Schemas {
          * @deprecated
          */
       capture_engagement?: boolean;
-      /** What PostHog tracks for the email your code rendered. `true` tracks opens and clicks and captures engagement events. `false` turns off all of it, now and for any kind of tracking added later. An object sets each kind on its own, and a kind it leaves out keeps its default. Without `clicks`, PostHog follows the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass `tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or `tracking: { clicks: false }` to keep links direct even if its matched template opted in. A link with `data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open tracking. A project whose admin turned engagement capture off captures nothing, whatever the send says. The object form needs a JSON body. */
+      /** What PostHog tracks for the email your code rendered. `true` tracks opens and clicks and captures engagement events. `false` turns off all of it, now and for any kind of tracking added later. An object sets each kind on its own, and a kind it leaves out keeps its default. Without `clicks`, PostHog follows the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass `tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or `tracking: { clicks: false }` to keep links direct even if its matched template opted in. Click tracking on a sensitive email, with the project's workflow link tagging on, can also put the workflow run tag on its links to the sender's domain without a query. A link with `data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open tracking. A project whose admin turned engagement capture off captures nothing, whatever the send says. The object form needs a JSON body. */
       tracking?: SendEmailTracking;
       /**
          * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the `List-Unsubscribe` of a marketing email, keeps PostHog's value.
@@ -123710,7 +123995,7 @@ export namespace Schemas {
          * @nullable
          */
       scheduled_at?: string | null;
-      /** Mark the email as sensitive when it carries login links, reset tokens, or codes. Sensitive emails leave the subject off engagement events, turn click tracking off by default (unless the matched sensitive template opted in or `tracking` enables clicks), record only the site address of a clicked link when click tracking is on, and keep the content out of logs. Pass `tracking: { clicks: false }` to keep links direct even on a sensitive template that opted in. Defaults to the matched template's setting, or true when no template matches. It can't be false when the matched template is sensitive. */
+      /** Mark the email as sensitive when it carries login links, reset tokens, or codes. Sensitive emails leave the subject off engagement events, turn click tracking off by default (unless the matched sensitive template opted in or `tracking` enables clicks), record only the site address of a clicked link when click tracking is on, and keep the content out of logs. With click tracking and the project's workflow link tagging on, a link to the sender's domain without a query can also get the workflow run tag, so its clicks can count as sessions, and PostHog adds no run tag to a link with a query. Pass `tracking: { clicks: false }` to keep links direct even on a sensitive template that opted in. Defaults to the matched template's setting, or true when no template matches. It can't be false when the matched template is sensitive. */
       sensitive?: boolean;
       /**
          * Key of one of the project's message categories, such as `newsletter`, for the email your code rendered. A marketing category skips recipients who opted out of it or of all marketing email, fills `{{ unsubscribe_url }}` with the recipient's preferences link, and adds List-Unsubscribe headers. A marketing email can't have `cc` or `bcc`. A send with `template_id` ignores this field and uses the template's own category. Categories on emails your code rendered are on only in some projects so far, and a project without them refuses this field with a 400.
@@ -124060,6 +124345,123 @@ export namespace Schemas {
          * @nullable
          */
       region_url?: string | null;
+    }
+
+    export interface ServiceAccountAPIKey {
+      /** Identifier of the API key. */
+      readonly id: string;
+      /** Name given to the API key. */
+      readonly label: string;
+      /**
+         * Masked hint identifying the key, never its secret.
+         * @nullable
+         */
+      readonly mask_value: string | null;
+      /**
+         * What the key is used for.
+         * @nullable
+         */
+      readonly description: string | null;
+      /**
+         * When the key was last rotated.
+         * @nullable
+         */
+      readonly last_rolled_at: string | null;
+      /** API scopes granted to the key. */
+      readonly scopes: readonly string[];
+      /**
+         * Project IDs the key is restricted to. Empty or null means no project restriction.
+         * @nullable
+         */
+      readonly scoped_teams: readonly number[] | null;
+      /**
+         * Organization IDs the key is restricted to. Empty or null means no organization restriction.
+         * @nullable
+         */
+      readonly scoped_organizations: readonly string[] | null;
+      /** When the key was created. */
+      readonly created_at: string;
+      /**
+         * When the key last authenticated a request.
+         * @nullable
+         */
+      readonly last_used_at: string | null;
+      /**
+         * When the key expires. Null means it never expires.
+         * @nullable
+         */
+      readonly expires_at: string | null;
+    }
+
+    export interface ServiceAccountAPIKeyCreate {
+      /**
+         * Name given to the API key.
+         * @maxLength 40
+         */
+      label: string;
+      /**
+         * What the key is used for.
+         * @maxLength 1000
+         * @nullable
+         */
+      description?: string | null;
+      /** API scopes granted to the key. Use '*' for all scopes. */
+      scopes: string[];
+      /** Project IDs to restrict the key to within this organization. Empty means all projects the account can access. */
+      scoped_teams?: number[];
+      /**
+         * When the key stops working. Null means the key never expires.
+         * @nullable
+         */
+      expires_at?: string | null;
+    }
+
+    export interface ServiceAccountAPIKeyCreated {
+      /** Identifier of the API key. */
+      readonly id: string;
+      /** Name given to the API key. */
+      readonly label: string;
+      /**
+         * Masked hint identifying the key, never its secret.
+         * @nullable
+         */
+      readonly mask_value: string | null;
+      /**
+         * What the key is used for.
+         * @nullable
+         */
+      readonly description: string | null;
+      /**
+         * When the key was last rotated.
+         * @nullable
+         */
+      readonly last_rolled_at: string | null;
+      /** API scopes granted to the key. */
+      readonly scopes: readonly string[];
+      /**
+         * Project IDs the key is restricted to. Empty or null means no project restriction.
+         * @nullable
+         */
+      readonly scoped_teams: readonly number[] | null;
+      /**
+         * Organization IDs the key is restricted to. Empty or null means no organization restriction.
+         * @nullable
+         */
+      readonly scoped_organizations: readonly string[] | null;
+      /** When the key was created. */
+      readonly created_at: string;
+      /**
+         * When the key last authenticated a request.
+         * @nullable
+         */
+      readonly last_used_at: string | null;
+      /**
+         * When the key expires. Null means it never expires.
+         * @nullable
+         */
+      readonly expires_at: string | null;
+      /** Secret key value, returned only when the key is created or rolled. */
+      readonly value: string;
     }
 
     export interface ServiceAccountAccessUpdate {
@@ -125391,6 +125793,11 @@ export namespace Schemas {
       sentiment: SignalReportFeedbackSentimentEnum | null;
       /** The current user's saved note, or an empty string. */
       note: string;
+    }
+
+    export interface SignalReportForYouCount {
+      /** Reports in the requesting person's own inbox: the total a list request with `view=for_you` returns. Cached for a few minutes, so it can trail the list. */
+      count: number;
     }
 
     export interface SignalReportLeaveReviewers {
@@ -127052,6 +127459,22 @@ export namespace Schemas {
       is_private_without_access: boolean;
     }
 
+    /**
+     * * `problems` - Problems and requests
+     * * `highlights` - Highlights and announcements
+     * * `unanswered_questions` - Unanswered questions
+     * * `custom` - Custom
+     */
+    export type SlackScoutGoalEnum = typeof SlackScoutGoalEnum[keyof typeof SlackScoutGoalEnum];
+
+
+    export const SlackScoutGoalEnum = {
+      Problems: 'problems',
+      Highlights: 'highlights',
+      UnansweredQuestions: 'unanswered_questions',
+      Custom: 'custom',
+    } as const;
+
     export interface SlackChannelScoutCreate {
       /**
          * Name shown wherever people identify this scout. The scout's skill name is generated from it.
@@ -127067,8 +127490,15 @@ export namespace Schemas {
          * @items.maxLength 64
          */
       channel_ids: string[];
+      /** What the scout reports. 'problems': bug reports, repeated requests, and complaints. 'highlights': announcements, decisions, and changes people should know about, where one message can be a report. 'unanswered_questions': questions with no reply after 24 hours, grouped by topic. 'custom': only what `steer` describes, so `steer` is required.
+       *
+       * * `problems` - Problems and requests
+       * * `highlights` - Highlights and announcements
+       * * `unanswered_questions` - Unanswered questions
+       * * `custom` - Custom */
+      goal?: SlackScoutGoalEnum;
       /**
-         * What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints. Ignored when `instructions` is set.
+         * What the scout looks for in the messages, in plain words. With a preset goal it narrows the goal, and blank uses the goal's default focus. Required when `goal` is 'custom' and `instructions` is blank. Ignored when `instructions` is set.
          * @maxLength 4000
          */
       steer?: string;
@@ -133097,8 +133527,17 @@ export namespace Schemas {
          * @nullable
          */
       snoozed_until?: string | null;
-      /** Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags. */
+      /**
+         * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+         * @items.maxLength 255
+         */
       tags?: string[];
+      /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+       *
+       * * `add` - add
+       * * `remove` - remove
+       * * `set` - set */
+      tags_mode?: BulkUpdateTagsActionEnum;
     }
 
     export interface TolerationPileupEntry {
@@ -150525,7 +150964,7 @@ export namespace Schemas {
      */
     source_id?: string;
     /**
-     * Optional exact workflow name to scope results to, e.g. 'Backend CI'. Omit to rank every workflow. Pass it when you want one workflow's figures over the whole window rather than the top slice.
+     * Optional exact workflow name to scope results to, e.g. 'Backend CI'. Omit to rank every workflow.
      */
     workflow_name?: string;
     };

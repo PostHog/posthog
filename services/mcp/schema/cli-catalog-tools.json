@@ -13116,6 +13116,10 @@
                 {
                     "param": "tags",
                     "key": "tags"
+                },
+                {
+                    "param": "tags_mode",
+                    "key": "tags_mode"
                 }
             ],
             "injectBody": {},
@@ -46073,6 +46077,10 @@
                 {
                     "param": "channel_ids",
                     "key": "channel_ids"
+                },
+                {
+                    "param": "goal",
+                    "key": "goal"
                 },
                 {
                     "param": "steer",

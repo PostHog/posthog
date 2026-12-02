@@ -313,10 +313,10 @@ procs:
             layer: Product services
             tech: Rust
 
-    replay-vision-watch-rank:
+    replay-vision-highlight-rank:
         shell: |-
             bin/wait-for-docker && \
-            python manage.py run_replay_vision_watch_rank_consumer --health-port 8092 --metrics-port 8093
+            python manage.py run_replay_vision_highlight_rank_consumer --health-port 8092 --metrics-port 8093
         capability: embedding_service
         ready_pattern: 'replay_vision.watch_rank_consumer.started'
         groups:
