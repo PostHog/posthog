@@ -218,14 +218,14 @@ List the old name under `metadata.aliases`, with commas between names, so it sti
 
 ```yaml
 ---
-name: creating-experiments
+name: analyzing-funnel-drop-off
 metadata:
   audience: customer
-  aliases: instrument-experiments
+  aliases: funnel-drop-off
 ---
 ```
 
-An alias can also give a skill a second name, as `instrument-experiments` does: `hog setup` names each product's setup skill `instrument-<product>`.
+Keep aliases for renames. A new name for a different job is a new skill.
 The MCP `learn` command and `hog skills` resolve an alias to the skill on read and install, and name the skill by its own name in what they return.
 They never list an alias or match one in a search.
 `hogli lint:skills` and `hogli build:skills` fail when an alias is another skill's name, another skill's alias, or a name PostHog/context-mill owns.

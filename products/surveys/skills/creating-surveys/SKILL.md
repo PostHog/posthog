@@ -2,7 +2,6 @@
 name: creating-surveys
 metadata:
   audience: customer
-  aliases: instrument-surveys
 description: >
   Creates and launches PostHog surveys through MCP, including NPS/CSAT popovers,
   hosted feedback forms, and headless surveys. Guides survey type selection,
