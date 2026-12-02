@@ -288,7 +288,8 @@ def _decode(value: object) -> str:
 
 
 def _slack_error_code(exc: SlackApiError) -> str | None:
-    code = exc.response.get("error") if exc.response else None
+    data = getattr(exc.response, "data", None)
+    code = data.get("error") if isinstance(data, dict) else None
     return code if isinstance(code, str) else None
 
 

@@ -16,6 +16,7 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.web import SlackResponse
 from structlog.testing import capture_logs
 
+from posthog.constants import AvailableFeature
 from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.integration import Integration
@@ -23,6 +24,7 @@ from posthog.models.user_integration import UserIntegration
 from posthog.redis import get_client
 from posthog.test.authentication_checks import covers_authentication
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.workflows.backend.presentation.views.workflow_slack_team_member_messages import (
     SLACK_DM_TEAM_MEMBER_TEMPLATE_ID,
@@ -38,13 +40,15 @@ def _slack_member(member_id: str, **overrides: object) -> dict:
     return {"ok": True, "user": {"id": member_id, "team_id": SLACK_WORKSPACE_ID, **overrides}}
 
 
-def _slack_error(code: str, headers: dict[str, str] | None = None, status_code: int = 200) -> SlackApiError:
+def _slack_error(
+    code: str, headers: dict[str, str] | None = None, status_code: int = 200, data: object = None
+) -> SlackApiError:
     response = SlackResponse(
         client=None,
         http_verb="POST",
         api_url="https://slack.com/api/chat.postMessage",
         req_args={},
-        data={"ok": False, "error": code} if code else {"ok": False},
+        data=cast(dict, data) if data is not None else ({"ok": False, "error": code} if code else {"ok": False}),
         headers=headers or {},
         status_code=status_code,
     )
@@ -392,6 +396,13 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
                 200,
                 2,
             ),
+            (
+                "throttled_with_a_body_that_is_not_an_object_so_retry_sends",
+                _slack_error("", headers={"Retry-After": "7"}, status_code=429, data=[]),
+                "again in 7 seconds",
+                200,
+                2,
+            ),
             ("access_denied_so_retry_sends", _slack_error("access_denied"), "access_denied", 200, 2),
             ("network_policy_denied_so_retry_sends", _slack_error("accesslimited"), "accesslimited", 200, 2),
             ("truncated_request_so_retry_sends", _slack_error("request_timeout"), "request_timeout", 200, 2),
@@ -474,6 +485,14 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         OrganizationMembership.objects.filter(user=self.member).delete()
         return "ada@example.com"
 
+    def _member_without_project_access(self) -> str:
+        self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
+        self.organization.save()
+        AccessControl.objects.create(
+            team=self.team, resource="project", resource_id=str(self.team.id), access_level="none"
+        )
+        return "ada@example.com"
+
     def _deactivated_member(self) -> str:
         self.member.is_active = False
         self.member.save(update_fields=["is_active"])
@@ -497,6 +516,7 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
             ("member_of_another_organization", _member_of_another_organization, "not a member of this project"),
             ("member_who_left", _member_who_left, "not a member of this project"),
             ("deactivated_member", _deactivated_member, "not a member of this project"),
+            ("member_without_project_access", _member_without_project_access, "not a member of this project"),
             ("not_an_email_or_id", lambda t: "Ada Lovelace", "not an email address or a PostHog user ID"),
             ("unicode_digits", lambda t: "²", "not an email address or a PostHog user ID"),
             ("email_shared_by_two_members", lambda t: t._two_members_with_email(), "More than one member"),
