@@ -820,6 +820,7 @@ class InputsSchemaItemSerializer(serializers.Serializer):
             "task_model",
             "task_repository",
             "task_mcp_installations",
+            "task_sandbox_environment",
             "signals_scout",
             "posthog_survey",
             "task_skills",
@@ -1028,6 +1029,9 @@ class InputsItemSerializer(serializers.Serializer):
         elif item_type == "task_mcp_installations":
             if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                 raise serializers.ValidationError({"input": "Value must be a list of MCP connector IDs."})
+        elif item_type == "task_sandbox_environment":
+            if not isinstance(value, str):
+                raise serializers.ValidationError({"input": "Value must be a cloud environment ID."})
         elif item_type == "signals_scout":
             if not isinstance(value, str):
                 raise serializers.ValidationError({"input": "Value must be a scout skill name."})

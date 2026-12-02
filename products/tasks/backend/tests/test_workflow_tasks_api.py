@@ -32,7 +32,7 @@ from products.tasks.backend.logic.services.workflow_tasks import (
     WORKFLOW_TASK_RATE_CAP_PER_DAY,
     WORKFLOW_TASK_TEAM_RATE_CAP_PER_DAY,
 )
-from products.tasks.backend.models import Channel, Task, TaskRun, TeamTasksConfig
+from products.tasks.backend.models import Channel, SandboxEnvironment, Task, TaskRun, TeamTasksConfig
 from products.tasks.backend.visibility import task_control_q, task_visibility_q
 from products.workflows.backend.facade.team_extension import TeamWorkflowsConfig
 from products.workflows.backend.facade.testing import create_workflow_for_test
@@ -354,6 +354,39 @@ class TestWorkflowTasksAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "server-unknown" in response.json()["detail"]
         assert not Task.objects.filter(hog_flow_id=self.hog_flow.id).exists()
+
+    @parameterized.expand(
+        [
+            ("shared", {}, True),
+            ("private", {"private": True}, False),
+            ("internal", {"internal": True}, False),
+            ("other_team", {"other_team": True}, False),
+        ]
+    )
+    def test_runs_in_the_picked_cloud_environment_only_when_shared_with_the_project(
+        self, _name: str, kind: dict, accepted: bool
+    ) -> None:
+        team = Team.objects.create(organization=self.organization) if kind.get("other_team") else self.team
+        environment = SandboxEnvironment.objects.create(
+            team=team,
+            created_by=self.user,
+            name="Alert triage",
+            network_access_level=SandboxEnvironment.NetworkAccessLevel.CUSTOM,
+            allowed_domains=["api.example.com"],
+            private=kind.get("private", False),
+            internal=kind.get("internal", False),
+        )
+
+        response = self._post({"sandbox_environment": str(environment.id)})
+
+        if accepted:
+            assert response.status_code == status.HTTP_201_CREATED
+            run = TaskRun.objects.get(id=response.json()["run_id"])
+            assert run.state["sandbox_environment_id"] == str(environment.id)
+        else:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST
+            assert response.json()["attr"] == "sandbox_environment"
+            assert not Task.objects.filter(hog_flow_id=self.hog_flow.id).exists()
 
     @patch("products.tasks.backend.logic.services.workflow_tasks.usage_limit_response")
     def test_refuses_a_workflow_whose_owner_is_deactivated(self, usage_limit_response_mock) -> None:

@@ -26,6 +26,7 @@ from products.tasks.backend.constants import (
     BAKED_REPO_CLONE_FEATURE_FLAG,
     BENJAMIN_FEATURE_FLAG,
     CLAUDE_OWN_SUBSCRIPTION_CLOUD_FEATURE_FLAG,
+    DEFAULT_TRUSTED_DOMAINS,
     DESKTOP_WORKSPACE_WARM_FEATURE_FLAG,
     DEV_STACK_IMAGE_NAME,
     DEV_STACK_PREVIEW_FEATURE_FLAG,
@@ -1504,6 +1505,8 @@ class TestGetTaskProcessingContextActivity:
             ("business_knowledge", "picked_by_a_person", TaskInvalidStateError),
             ("mcp_analytics", "picked_by_a_person", TaskInvalidStateError),
             ("wizard", "picked_by_a_person", TaskInvalidStateError),
+            ("workflow", None, DEFAULT_TRUSTED_DOMAINS),
+            ("workflow", "picked_by_a_person", None),
         ],
     )
     def test_a_profiled_task_takes_its_network_from_the_profile_and_refuses_a_picked_environment_that_widens_it(
