@@ -1,0 +1,239 @@
+from dataclasses import replace
+from datetime import timedelta
+from typing import Any
+
+from posthog.test.base import BaseTest
+from unittest import TestCase
+
+from django.utils import timezone
+
+from parameterized import parameterized
+
+from products.experiments.backend.facade.api import get_experiment_health
+from products.experiments.backend.facade.contracts import (
+    ExperimentHealthCheckKey,
+    ExperimentHealthFinding,
+    ExperimentHealthReaderAccess,
+)
+from products.experiments.backend.health.checks.result_ready import WAITS_FOR_DAYS
+from products.experiments.backend.health.checks.secondary_significance import (
+    NEEDS_SECONDARY_METRIC_RESULTS,
+    SECONDARY_METRICS_UNREADABLE,
+    WITHIN_CHANCE,
+    secondary_significance,
+)
+from products.experiments.backend.health.context import HealthContext, PrimaryMetric, SecondaryMetric, SecondaryMetrics
+from products.experiments.backend.health.skips import CheckOutcome, not_applicable, not_checked
+from products.experiments.backend.health.test.factories import RUNNING_CONTEXT
+from products.experiments.backend.logic.result_stats import BaselineStats, MetricResultStats, StatsMethod, VariantStats
+from products.experiments.backend.metric_calculation.config import build_calculation_configs
+from products.experiments.backend.models.experiment import Experiment, ExperimentMetricResult
+from products.experiments.backend.running_time_target import RunningTimeTarget
+from products.feature_flags.backend.models.feature_flag import FeatureFlag
+
+NO_QUERIES = ExperimentHealthReaderAccess(
+    can_read_flag_history=False,
+    can_query_events=False,
+    denied_event_properties=frozenset(),
+    restricted_properties=frozenset(),
+)
+FLAT = 0.6
+# Each variant is a chance to win, or a p-value for the frequentist method; None stands for a variant without an
+# analysis.
+Variants = list[float | None]
+
+
+def _result(method: StatsMethod, variants: Variants, *, level: float = 0.95) -> MetricResultStats:
+    def variant(key: str, value: float | None) -> VariantStats:
+        if value is None:
+            significant = None
+        elif method == "bayesian":
+            significant = value > level or value < 1 - level
+        else:
+            significant = value < 1 - level
+        return VariantStats(
+            key=key,
+            number_of_samples=1000,
+            mean=0.1,
+            interval=None,
+            chance_to_win=value if method == "bayesian" else None,
+            p_value=value if method == "frequentist" else None,
+            significant=significant,
+        )
+
+    return MetricResultStats(
+        method=method,
+        baseline=BaselineStats(key="control", number_of_samples=1000, mean=0.1),
+        variants=tuple(variant(f"test-{index}", value) for index, value in enumerate(variants)),
+    )
+
+
+def _context(
+    secondary: list[Variants | None],
+    *,
+    primary: Variants | None = None,
+    method: StatsMethod = "bayesian",
+    level: float = 0.95,
+    **changes: Any,
+) -> HealthContext:
+    return replace(
+        RUNNING_CONTEXT,
+        secondary_metric_count=len(secondary),
+        primary_metric=PrimaryMetric(
+            name="Purchase",
+            is_funnel=True,
+            target=RunningTimeTarget(minimum_detectable_effect=30, recommended_sample_size=None),
+            result=_result(method, primary or [0.5 if method == "frequentist" else FLAT], level=level),
+        ),
+        secondary_metrics=SecondaryMetrics(
+            metrics=tuple(
+                SecondaryMetric(
+                    name=f"Step {index + 1}",
+                    result=_result(method, variants, level=level) if variants is not None else None,
+                )
+                for index, variants in enumerate(secondary)
+            ),
+            method=method,
+            confidence_level=level,
+        ),
+        **changes,
+    )
+
+
+def _subcode_or_skip(outcome: CheckOutcome) -> object:
+    return outcome.subcode if isinstance(outcome, ExperimentHealthFinding) else outcome
+
+
+BORDERLINE_STEPS = _context([[0.81], [0.62], [0.968], [0.957], [0.982], [0.7]])
+
+
+class TestSecondarySignificance(TestCase):
+    @parameterized.expand(
+        [
+            ("borderline_increases", BORDERLINE_STEPS, WITHIN_CHANCE),
+            ("borderline_decrease", _context([[0.02], [0.5], [0.5]]), WITHIN_CHANCE),
+            ("strong_increase", _context([[0.999], [0.5], [0.5], [0.5], [0.5], [0.5]]), None),
+            ("strong_decrease", _context([[0.0005], [0.97], [0.5], [0.5], [0.5], [0.5]]), None),
+            ("no_significant_secondary", _context([[0.9], [0.1]]), None),
+            ("primary_significant", _context([[0.97], [0.5]], primary=[0.99]), None),
+            ("primary_variant_without_an_analysis", _context([[0.97], [0.5]], primary=[FLAT, None]), None),
+            # A tail of 0.015 is beyond chance at 0.05 / 2 comparisons, and within it at 0.05 / 4.
+            ("one_variant", _context([[0.985], [0.5]]), None),
+            ("two_variants", _context([[0.985, 0.5], [0.5, 0.5]]), WITHIN_CHANCE),
+            ("frequentist_borderline", _context([[0.03], [0.5]], method="frequentist"), WITHIN_CHANCE),
+            ("frequentist_strong", _context([[0.01], [0.5]], method="frequentist"), None),
+            ("bayesian_at_90", _context([[0.93], [0.5]], level=0.9), WITHIN_CHANCE),
+        ]
+    )
+    def test_reports_significant_secondary_metrics_that_chance_can_explain(
+        self, _name: str, ctx: HealthContext, expected: str | None
+    ) -> None:
+        self.assertEqual(_subcode_or_skip(secondary_significance(ctx)), expected)
+
+    def test_states_the_counts_and_the_chance(self) -> None:
+        finding = secondary_significance(BORDERLINE_STEPS)
+
+        assert isinstance(finding, ExperimentHealthFinding)
+        self.assertEqual(finding.title, "3 of 6 secondary metrics are significant, and the primary metric isn't")
+        self.assertEqual(
+            finding.detail,
+            'The current results show "Step 3", "Step 4" and "Step 5" as significant, and the primary metric '
+            '"Purchase" as not significant. The secondary metrics make 6 comparisons with the control, and each can '
+            "turn significant as an increase or as a decrease. When no variant changes anything, up to 47% of "
+            "experiments with 6 comparisons show at least one significant result at a 95% confidence level.",
+        )
+        self.assertEqual(
+            finding.evidence,
+            {
+                "significant_metric_count": 3,
+                "secondary_metric_count": 6,
+                "comparison_count": 6,
+                "chance_percentage": 46.9,
+                "confidence_level": 95,
+            },
+        )
+        self.assertEqual(finding.actions, ())
+
+    @parameterized.expand(
+        [
+            (
+                "a_secondary_metric_without_a_result",
+                _context([[0.97], None]),
+                not_checked(NEEDS_SECONDARY_METRIC_RESULTS),
+            ),
+            (
+                "secondary_metrics_not_read",
+                replace(BORDERLINE_STEPS, secondary_metrics=None),
+                not_checked(SECONDARY_METRICS_UNREADABLE),
+            ),
+            ("first_days", replace(BORDERLINE_STEPS, hours_since_launch=48), not_applicable(WAITS_FOR_DAYS)),
+        ]
+    )
+    def test_says_why_it_did_not_look(self, _name: str, ctx: HealthContext, expected: CheckOutcome) -> None:
+        self.assertEqual(secondary_significance(ctx), expected)
+
+
+MEAN = {"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "EventsNode", "event": "purchase"}}
+
+
+class TestSecondarySignificanceFromStoredResults(BaseTest):
+    def test_reads_the_stored_results_of_the_secondary_metrics(self) -> None:
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            key="checkout-flag",
+            created_by=self.user,
+            filters={
+                "groups": [{"properties": [], "rollout_percentage": 100}],
+                "multivariate": {
+                    "variants": [
+                        {"key": "control", "rollout_percentage": 50},
+                        {"key": "test", "rollout_percentage": 50},
+                    ]
+                },
+            },
+        )
+        now = timezone.now()
+        start = now - timedelta(days=10)
+        experiment = Experiment.objects.create(
+            team=self.team,
+            name="checkout",
+            feature_flag=flag,
+            start_date=start,
+            metrics=[{**MEAN, "uuid": "revenue"}],
+            metrics_secondary=[{**MEAN, "uuid": "clicks", "name": "Clicks"}, {**MEAN, "uuid": "views"}],
+        )
+        chance_to_win = {"revenue": 0.6, "clicks": 0.97, "views": 0.4}
+        for calculation_config in build_calculation_configs(experiment):
+            value = chance_to_win[calculation_config.metric_id]
+            ExperimentMetricResult.objects.create(
+                experiment=experiment,
+                metric_uuid=calculation_config.metric_id,
+                fingerprint=calculation_config.calculation_key(),
+                query_from=start,
+                query_to=now - timedelta(hours=2),
+                completed_at=now - timedelta(hours=2),
+                status=ExperimentMetricResult.Status.COMPLETED,
+                result={
+                    "baseline": {"key": "control", "number_of_samples": 1000, "sum": 5000, "sum_squares": 50000},
+                    "variant_results": [
+                        {
+                            "key": "test",
+                            "method": "bayesian",
+                            "number_of_samples": 1000,
+                            "sum": 5100,
+                            "sum_squares": 51000,
+                            "credible_interval": [-0.01, 0.05],
+                            "chance_to_win": value,
+                            "significant": value > 0.95 or value < 0.05,
+                        }
+                    ],
+                },
+            )
+
+        health = get_experiment_health(
+            team_id=self.team.id, experiment_id=experiment.id, reader_access=NO_QUERIES, user=self.user
+        )
+
+        finding = next(f for f in health.findings if f.check == ExperimentHealthCheckKey.SECONDARY_SIGNIFICANCE)
+        self.assertEqual((finding.subcode, finding.evidence["comparison_count"]), (WITHIN_CHANCE, 2))
+        self.assertIn('show "Clicks" as significant', finding.detail)

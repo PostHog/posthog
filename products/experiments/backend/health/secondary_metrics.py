@@ -1,0 +1,49 @@
+from posthog.exceptions_capture import capture_exception
+
+from products.experiments.backend.health.context import SecondaryMetric, SecondaryMetrics
+from products.experiments.backend.hogql_queries.utils import BayesianSettings
+from products.experiments.backend.metric_calculation.config import (
+    ExperimentCalculationSettings,
+    calculation_metric_name,
+)
+from products.experiments.backend.metric_calculation.results import MetricResultStore
+from products.experiments.backend.metric_resolution import get_metrics_for_calculation
+from products.experiments.backend.models.experiment import Experiment, metric_display_rank
+from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
+
+
+def load_secondary_metrics(experiment: Experiment, *, team_config: TeamExperimentsConfig) -> SecondaryMetrics | None:
+    """
+    The secondary metrics of a running experiment with their current stored results, or None. Never raises: the check
+    that reads them then reports that it couldn't check.
+    """
+    if not experiment.is_running or experiment.archived:
+        return None
+    try:
+        return _load_secondary_metrics(experiment, team_config)
+    except Exception as error:
+        capture_exception(error)
+        return None
+
+
+def _load_secondary_metrics(experiment: Experiment, team_config: TeamExperimentsConfig) -> SecondaryMetrics:
+    settings = ExperimentCalculationSettings.from_experiment(experiment, team_config=team_config)
+    rank = metric_display_rank(experiment.secondary_metrics_ordered_uuids)
+    calculation_configs = sorted(
+        (
+            settings.build_metric_config(metric_id=metric.uuid, role=metric.role, definition=metric.definition)
+            for metric in get_metrics_for_calculation(experiment)
+            if metric.role == "secondary"
+        ),
+        key=lambda config: rank(config.metric_id),
+    )
+    store = MetricResultStore(experiment_id=experiment.id)
+    stats = settings.stats
+    return SecondaryMetrics(
+        metrics=tuple(
+            SecondaryMetric(name=calculation_metric_name(experiment, config), result=store.current_result(config))
+            for config in calculation_configs
+        ),
+        method=settings.stats_method,
+        confidence_level=stats.ci_level if isinstance(stats, BayesianSettings) else 1 - stats.alpha,
+    )
