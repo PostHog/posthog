@@ -24,7 +24,7 @@ class EmailInbox(TeamScopedRootMixin, UUIDModel):
     local_part = models.CharField(max_length=64, default=generate_local_part)
     name = models.CharField(max_length=200, blank=True, default="")
     # Addresses ("ops@acme.com") or domains ("acme.com"). Empty takes mail from anyone.
-    allowed_senders = ArrayField(models.CharField(max_length=320), default=list, blank=True)
+    allowed_senders = ArrayField(models.CharField(max_length=320), default=list, db_default=[], blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey(
         "posthog.User", on_delete=models.SET_NULL, null=True, blank=True, db_constraint=False, related_name="+"

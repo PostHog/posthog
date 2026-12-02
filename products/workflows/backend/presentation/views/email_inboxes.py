@@ -190,4 +190,8 @@ def _uuid(value: str) -> UUID:
 
 
 def _senders(senders: list[str]) -> list[str]:
-    return sorted(filter(None, {sender.strip().lower().removeprefix("@") for sender in senders}))
+    normalized = {sender.strip().lower().removeprefix("@") for sender in senders}
+    # Dropping an empty entry could empty the list, and an empty list takes mail from anyone.
+    if "" in normalized:
+        raise serializers.ValidationError({"allowed_senders": "Each entry needs an address or a domain."})
+    return sorted(normalized)

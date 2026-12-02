@@ -10,7 +10,7 @@ class Migration(migrations.Migration):
             model_name="emailinbox",
             name="allowed_senders",
             field=django.contrib.postgres.fields.ArrayField(
-                base_field=models.CharField(max_length=320), blank=True, default=list, size=None
+                base_field=models.CharField(max_length=320), blank=True, db_default=[], default=list, size=None
             ),
         ),
     ]

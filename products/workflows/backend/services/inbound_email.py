@@ -97,16 +97,7 @@ def receive_inbound_email(sns_message: str) -> None:
     received_at = parse_datetime(str(mail.get("timestamp", ""))) or timezone.now()
     for inbox in inboxes:
         team = Team.objects.get(id=inbox.team_id)
-        # The flag is the kill switch: turning it off stops mail to inboxes that already exist.
-        enabled = inbound_email_enabled(team, str(team.uuid))
-        if enabled is None:
-            # A flag outage must not drop mail, so the task retries it.
-            raise RuntimeError("inbound_email_flag_unavailable")
-        if not enabled:
-            logger.info("inbound_email_flag_off", team_id=team.id, ses_message_id=ses_message_id)
-            continue
-        if inbox.allowed_senders and not _sender_allowed(inbox.allowed_senders, from_address, verdicts):
-            logger.info("inbound_email_sender_not_allowed", team_id=team.id, ses_message_id=ses_message_id)
+        if not _inbox_takes_mail(team, inbox, from_address, verdicts, ses_message_id):
             continue
         with transaction.atomic():
             # Two workers must not both take a project's last slot under the cap.
@@ -154,6 +145,23 @@ def _addressed_inboxes(recipients: Any) -> list[EmailInbox]:
         if recipient_domain.lower() == domain and local
     }
     return list(EmailInbox.objects.unscoped().filter(local_part__in=local_parts)) if local_parts else []
+
+
+def _inbox_takes_mail(
+    team: Team, inbox: EmailInbox, from_address: str, verdicts: dict[str, str], ses_message_id: str
+) -> bool:
+    # The flag is the kill switch: turning it off stops mail to inboxes that already exist.
+    enabled = inbound_email_enabled(team, str(team.uuid))
+    if enabled is None:
+        # A flag outage must not drop mail, so the task retries it.
+        raise RuntimeError("inbound_email_flag_unavailable")
+    if not enabled:
+        logger.info("inbound_email_flag_off", team_id=team.id, ses_message_id=ses_message_id)
+        return False
+    if inbox.allowed_senders and not _sender_allowed(inbox.allowed_senders, from_address, verdicts):
+        logger.info("inbound_email_sender_not_allowed", team_id=team.id, ses_message_id=ses_message_id)
+        return False
+    return True
 
 
 def _sender_allowed(allowed_senders: list[str], from_address: str, verdicts: dict[str, str]) -> bool:
