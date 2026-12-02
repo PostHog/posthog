@@ -24895,9 +24895,74 @@ export namespace Schemas {
       value: string | number;
     }
 
+    export interface TagShare {
+      /** The tag, configured or freeform. */
+      tag: string;
+      /** Answers with this label that carried the tag. */
+      observations: number;
+    }
+
+    /**
+     * The per-format aggregate. `kind` says which shape the rest of the object has.
+     *
+     * Only the keys of that kind are emitted, so a monitor's mix never carries a null `mean` that a
+     * reader could mistake for a scorer with no scores.
+     */
+    export interface BreakdownMix {
+      /** monitor, classifier or scorer. */
+      kind: string;
+      /** Monitor: answers that said yes. */
+      yes?: number;
+      /** Monitor: answers that said no. */
+      no?: number;
+      /** Monitor: answers that committed to neither. */
+      inconclusive?: number;
+      /** Monitor: answers whose verdict is none of the three, so the parts reconcile. */
+      other?: number;
+      /** Classifier: answers with this label, the denominator of each tag's share. */
+      observations?: number;
+      /** Classifier: most-used tags first. */
+      tags?: TagShare[];
+      /**
+         * Scorer: mean score.
+         * @nullable
+         */
+      mean?: number | null;
+      /**
+         * Scorer: lowest score.
+         * @nullable
+         */
+      minimum?: number | null;
+      /**
+         * Scorer: highest score.
+         * @nullable
+         */
+      maximum?: number | null;
+    }
+
+    export interface BreakdownReadout {
+      /** The label the scope gave, such as an experiment variant key. */
+      key: string;
+      /** Succeeded observations with this label. */
+      observations: number;
+      /** Distinct people whose sessions carried this label. */
+      distinct_people: number;
+      /** The per-format aggregate; null when the format has none. */
+      mix: BreakdownMix | null;
+    }
+
     export interface BreakdownValue {
       count: number;
       value: string;
+    }
+
+    export interface BreakdownWindow {
+      /** Succeeded observations across every label. */
+      total_observations: number;
+      /** @nullable */
+      first_observation_at: string | null;
+      /** @nullable */
+      last_observation_at: string | null;
     }
 
     export interface BriefAnchors {
@@ -62542,20 +62607,20 @@ export namespace Schemas {
       DataWarehouseView: 'data-warehouse-view',
     } as const;
 
-    export type HogFunctionFiltersActionsItem = { [key: string]: unknown };
+    export type HogFlowFiltersActionsItem = { [key: string]: unknown };
 
-    export type HogFunctionFiltersEventsItem = { [key: string]: unknown };
+    export type HogFlowFiltersEventsItem = { [key: string]: unknown };
 
-    export type HogFunctionFiltersDataWarehouseItem = { [key: string]: unknown };
+    export type HogFlowFiltersDataWarehouseItem = { [key: string]: unknown };
 
-    export type HogFunctionFiltersPropertiesItem = { [key: string]: unknown };
+    export type HogFlowFiltersPropertiesItem = { [key: string]: unknown };
 
-    export interface HogFunctionFilters {
+    export interface HogFlowFilters {
       source?: HogFunctionFiltersSourceEnum;
-      actions?: HogFunctionFiltersActionsItem[];
-      events?: HogFunctionFiltersEventsItem[];
-      data_warehouse?: HogFunctionFiltersDataWarehouseItem[];
-      properties?: HogFunctionFiltersPropertiesItem[];
+      actions?: HogFlowFiltersActionsItem[];
+      events?: HogFlowFiltersEventsItem[];
+      data_warehouse?: HogFlowFiltersDataWarehouseItem[];
+      properties?: HogFlowFiltersPropertiesItem[];
       bytecode?: unknown;
       transpiled?: unknown;
       filter_test_accounts?: boolean;
@@ -62565,7 +62630,7 @@ export namespace Schemas {
 
     export interface HogFlowConversionEvent {
       /** Event/action filters for this conversion event, same shape as trigger filters: {events: [{id, name, type: 'events', properties?: [<cond>]}], actions?: [...], properties?: [<cond>]}. bytecode is compiled server-side. */
-      filters: HogFunctionFilters;
+      filters: HogFlowFilters;
     }
 
     export type HogFlowConversionFiltersItem = { [key: string]: unknown };
@@ -62663,14 +62728,14 @@ export namespace Schemas {
       /** Property-based wait condition; continues when the person matches. A condition with no property filters is ignored — the wait then relies on 'events' and the max_wait_duration timeout. */
       condition?: {
       /** Property conditions, e.g. {properties: [{key, value, operator, type}]}. */
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** Optional display name. */
       name?: string;
     };
       /** Events to wait for: continues when ANY entry fires (OR'd with 'condition'). Each entry: {filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}. */
       events?: ({
       /** Event/action filters; the workflow wakes when a matching event fires. Must target at least one event or action (entries targeting neither are dropped). */
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** Optional display name. */
       name?: string;
     })[];
@@ -62701,7 +62766,7 @@ export namespace Schemas {
       /** Updated at (epoch ms). Frontend-managed. */
       updated_at?: number;
       /** Property filters gating this action. */
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
        *
        * * `trigger` - trigger
@@ -63496,7 +63561,7 @@ export namespace Schemas {
       on_error?: OnErrorEnum | null;
       created_at?: number;
       updated_at?: number;
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
        *
        * * `trigger` - trigger
@@ -63817,6 +63882,29 @@ export namespace Schemas {
       integration_field?: string;
       requiredScopes?: string;
       templating?: boolean | 'hog' | 'liquid';
+    }
+
+    export type HogFunctionFiltersActionsItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersEventsItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersDataWarehouseItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersPropertiesItem = { [key: string]: unknown };
+
+    export interface HogFunctionFilters {
+      source?: HogFunctionFiltersSourceEnum;
+      actions?: HogFunctionFiltersActionsItem[];
+      events?: HogFunctionFiltersEventsItem[];
+      data_warehouse?: HogFunctionFiltersDataWarehouseItem[];
+      properties?: HogFunctionFiltersPropertiesItem[];
+      bytecode?: unknown;
+      transpiled?: unknown;
+      filter_test_accounts?: boolean;
+      /** Log transformations only. An AND/OR tree of log property filters; only matching records are transformed. */
+      filter_group?: unknown;
+      bytecode_error?: string;
+      bytecode_contract?: string;
     }
 
     export interface HogFunctionMasking {
@@ -120332,6 +120420,20 @@ export namespace Schemas {
       node_ids: string[];
       /** Views an upstream or downstream run selected but left out, because their query doesn't compile or they depend on one that doesn't. Their sources can't be checked against your access, so they don't run. Always empty for a run of only this view. */
       skipped: SavedQueryRunSkippedNode[];
+    }
+
+    export interface ScannerBreakdownReadout {
+      /**
+         * The scope's kind, such as experiment.
+         * @nullable
+         */
+      kind: string | null;
+      /** The scanner's answer format, which decides the shape of `mix`. */
+      output_kind: string;
+      breakdowns: BreakdownReadout[];
+      /** Succeeded observations the scope gave no label. */
+      unattributed_count: number;
+      window: BreakdownWindow;
     }
 
     /**
