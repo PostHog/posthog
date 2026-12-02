@@ -917,17 +917,24 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("utc_day", "UTC", "-30d", True),
-            ("half_hour_offset_day", "Asia/Kolkata", "-30d", True),
-            ("half_hour_offset_hour", "Asia/Kolkata", "-36h", False),
+            ("utc_day", "UTC", "-30d", True, None),
+            ("half_hour_offset_day", "Asia/Kolkata", "-30d", True, None),
+            ("half_hour_offset_hour", "Asia/Kolkata", "-36h", False, None),
+            ("timezone_conversion_off", "Asia/Kolkata", "-30d", True, {"convertToProjectTimezone": False}),
         ]
     )
     def test_workflow_health_lists_every_workflow(
-        self, _name: str, timezone_name: str, date_from: str, daily: bool
+        self, _name: str, timezone_name: str, date_from: str, daily: bool, team_modifiers: dict[str, bool] | None
     ) -> None:
         self.team.timezone = timezone_name
+        self.team.modifiers = team_modifiers
         self.team.save()
-        started = _ago(1)
+        # 20:00 UTC is already the next day in Asia/Kolkata, so a bucket cut in UTC lands on another day.
+        now = _seed_now()
+        ran_at = now.replace(hour=20, minute=0, second=0, microsecond=0)
+        if ran_at > now - timedelta(hours=1):
+            ran_at -= timedelta(days=1)
+        started = ran_at.strftime("%Y-%m-%dT%H:%M:%SZ")
         self._create_table(
             "github_pull_requests",
             PULL_REQUESTS_COLUMNS,
@@ -941,11 +948,7 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 for index in range(101)
             ],
         )
-        # The fixture's timestamps are team-local wall-clock time. A bucket is keyed by the UTC instant
-        # of its team-local start.
-        local_hour = datetime.strptime(started, "%Y-%m-%d %H:%M:%S").replace(
-            minute=0, second=0, tzinfo=ZoneInfo(timezone_name)
-        )
+        local_hour = ran_at.astimezone(ZoneInfo(timezone_name)).replace(minute=0)
         expected_bucket = (local_hour.replace(hour=0) if daily else local_hour).astimezone(UTC)
 
         items = api.list_workflow_health(team=self.team, date_from=date_from)
