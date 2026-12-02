@@ -264,11 +264,10 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
         features: set[Feature],
         now: str = _NOW,
     ) -> None:
-        self._set_up_team(timezone)
-        self._seed()
-        query = _query(**overrides)
-
         with time_machine.travel(now, tick=False):
+            self._set_up_team(timezone)
+            self._seed()
+            query = _query(**overrides)
             live = self._live(query)[0]
             with self.capture_select_queries() as selects:
                 precomputed = precomputed_series_values(TrendsQueryRunner(team=self.team, query=query))
