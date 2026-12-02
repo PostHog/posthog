@@ -621,3 +621,119 @@ async fn a_concurrent_rewrite_of_a_file_this_upsert_rewrites_conflicts() {
         );
     }
 }
+
+/// Compact the files of partition `value` of `t`'s table with deltalite's compaction.
+async fn compact_partition(t: &mut Table, value: &str) {
+    let table = t.handle.table().clone();
+    let opts = deltalite_core::CompactOptions {
+        partitions: Some(vec![value.to_string()]),
+        limits: Arc::new(ProcessLimits::with_fetch(8, 16, 256 << 20, 256 << 20)),
+        ..Default::default()
+    };
+    let (stats, _) = deltalite_core::compact(&table, opts).await.unwrap();
+    assert!(stats.files_removed > 1, "nothing compacted: {stats:?}");
+    t.handle.refresh().await.unwrap();
+}
+
+/// A compaction of a partition the upsert does not rewrite lands first. Its output holds
+/// keys 4 and 6, which bracket the batch key 5, so the probe reads it and finds no batch
+/// key: the upsert commits on the new version without a new plan.
+#[tokio::test]
+async fn a_concurrent_compaction_of_other_files_does_not_force_a_new_plan() {
+    for (mode, cache) in configs() {
+        let c = ctx(mode, cache);
+        let mut t = Table::new(Layout::Partitioned, mode, cache).await;
+        t.upsert(&[row(1, 10, "a")], true).await;
+        t.upsert(&[row(4, 40, "b")], true).await;
+        t.upsert(&[row(6, 60, "b")], true).await;
+        let stale = t.handle.table().clone();
+
+        compact_partition(&mut t, "b").await;
+
+        let stats = deltalite_core::upsert::upsert(
+            &stale,
+            vec![batch(&[row(5, 50, "c")])],
+            schema(),
+            t.opts(true),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{c}: the commit must land on the new version: {e:?}"));
+        assert_eq!((stats.rows_updated, stats.rows_inserted), (0, 1), "{c}");
+
+        t.handle.refresh().await.unwrap();
+        assert_eq!(
+            t.rows().await,
+            vec![
+                row(1, 10, "a"),
+                row(4, 40, "b"),
+                row(5, 50, "c"),
+                row(6, 60, "b")
+            ],
+            "{c}"
+        );
+    }
+}
+
+/// A compaction that lands first removed the file that holds the key this upsert moves,
+/// so the planned Remove names a dead file and the upsert plans again.
+#[tokio::test]
+async fn a_concurrent_compaction_of_a_file_this_upsert_rewrites_conflicts() {
+    for (mode, cache) in configs() {
+        let c = ctx(mode, cache);
+        let mut t = Table::new(Layout::Partitioned, mode, cache).await;
+        t.upsert(&[row(1, 10, "a")], true).await;
+        t.upsert(&[row(2, 20, "a")], true).await;
+        let stale = t.handle.table().clone();
+
+        compact_partition(&mut t, "a").await;
+
+        let err = deltalite_core::upsert::upsert(
+            &stale,
+            vec![batch(&[row(1, 11, "b")])],
+            schema(),
+            t.opts(true),
+        )
+        .await
+        .expect_err("the planned rewrite removes a file the compaction removed");
+        assert!(matches!(err, Error::Conflict(_)), "{c}: {err:?}");
+
+        t.handle.refresh().await.unwrap();
+        t.upsert(&[row(1, 11, "b")], true).await;
+        assert_eq!(
+            t.rows().await,
+            vec![row(1, 11, "b"), row(2, 20, "a")],
+            "{c}"
+        );
+    }
+}
+
+/// A plain append by another writer (delta-rs, no index entry) lands first with a key of
+/// the batch in another partition, so the upsert plans again instead of duplicating it.
+#[tokio::test]
+async fn a_concurrent_append_of_a_batch_key_conflicts() {
+    for (mode, cache) in configs() {
+        let c = ctx(mode, cache);
+        let mut t = Table::new(Layout::Partitioned, mode, cache).await;
+        t.upsert(&[row(1, 10, "a")], true).await;
+        let stale = t.handle.table().clone();
+
+        t.write_foreign(&[row(5, 50, "b")]).await;
+
+        let err = deltalite_core::upsert::upsert(
+            &stale,
+            vec![batch(&[row(5, 51, "c")])],
+            schema(),
+            t.opts(true),
+        )
+        .await
+        .expect_err("a new file holds a key of the batch");
+        assert!(matches!(err, Error::Conflict(_)), "{c}: {err:?}");
+
+        t.upsert(&[row(5, 51, "c")], true).await;
+        assert_eq!(
+            t.rows().await,
+            vec![row(1, 10, "a"), row(5, 51, "c")],
+            "{c}"
+        );
+    }
+}
