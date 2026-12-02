@@ -297,6 +297,11 @@
             "Rejected: Authorization: Api-Key password=\"fake-pw\"",
             "Rejected: Authorization: [REDACTED] password=\"[REDACTED]\""
         ],
+        ["Authorization: Api-Key a%3Db_token:fake-value1", "Authorization: [REDACTED]"],
+        [
+            "Authorization: Api-Key aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_token=fake-value1",
+            "Authorization: [REDACTED]"
+        ],
         [
             "headers {\"authorization\": \"Api-Key fake0token0value0x1\"} sent",
             "headers {\"authorization\": \"[REDACTED]\"} sent"

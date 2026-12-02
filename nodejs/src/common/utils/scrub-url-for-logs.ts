@@ -12,7 +12,7 @@ const CREDENTIAL_SUFFIX = /[_.-](?:secret|token|password|passwd|signature|creden
 
 const VALUE = /[^\s&#"'<>\\,;]+/y
 const SECOND_WORD = /[ \t]+([^\s&#"'<>\\,;]+)/y
-const LEADING_NAME = /^([A-Za-z](?:[\w.-]|%[0-9A-F]{2})*)[:=]/i
+const LEADING_NAME = /^([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)(?:[:=]|%3D)/i
 const USER_INFO = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\\?\/\\?\/)(?:\\[^\s/?#]|[^\s/?#"\\])*@/g
 const ASSIGNMENT =
     /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/gi
