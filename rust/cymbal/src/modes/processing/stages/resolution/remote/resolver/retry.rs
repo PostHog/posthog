@@ -102,7 +102,7 @@ pub(super) async fn resolve_work_item(
                 .increment(1);
                 debug!(
                     endpoint = %endpoint,
-                    token = work_item.token,
+                    work_item_id = work_item.token,
                     attempt,
                     error = %err,
                     reason = err.reason_tag(),
@@ -175,7 +175,7 @@ pub(super) async fn resolve_work_item(
                 metrics::counter!(REMOTE_RESOLUTION_OVERLOAD_ESCALATIONS).increment(1);
                 debug!(
                     endpoint = %endpoint,
-                    token = work_item.token,
+                    work_item_id = work_item.token,
                     attempt,
                     "remote resolution returned item overload; rerouting with overload policy"
                 );
@@ -196,7 +196,7 @@ pub(super) async fn resolve_work_item(
                     .increment(1);
                 debug!(
                     endpoint = %endpoint,
-                    token = work_item.token,
+                    work_item_id = work_item.token,
                     attempt,
                     "remote resolution returned item retry; rerouting"
                 );

@@ -127,6 +127,7 @@ fn scrubs_event_and_span_fields_in_coloured_text() {
         tracing::info!(password = "fake", "signed in");
         let shown = format_args!("{}", "\x1b[2Jcleared");
         tracing::info!(shown, "{}", "\x1b]0;title\x07");
+        tracing::info!(message = "\x1b[1Arewritten");
     });
 
     let output = buffer.text();
@@ -145,4 +146,5 @@ fn scrubs_event_and_span_fields_in_coloured_text() {
     assert!(!output.contains("fake"), "{output}");
     assert!(output.contains(r"\x1b]0;title\x07"), "{output}");
     assert!(output.contains(r"shown=\x1b[2Jcleared"), "{output}");
+    assert!(output.contains(r"\x1b[1Arewritten"), "{output}");
 }

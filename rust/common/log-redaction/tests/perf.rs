@@ -16,14 +16,16 @@ fn assert_scrubs_within(input: &str, expected: &str, limit: Duration) {
 
 #[test]
 fn scrubs_adversarial_text_in_linear_time() {
-    let inputs = [
-        "abcdefghij".repeat(10_000),
-        "a-".repeat(50_000),
-        format!("token{}x", " ".repeat(50_000)),
-    ];
+    let inputs = ["abcdefghij".repeat(10_000), "a-".repeat(50_000)];
     for input in inputs {
         assert_scrubs_within(&input, &input, Duration::from_millis(100));
     }
+    let spaces = " ".repeat(50_000);
+    assert_scrubs_within(
+        &format!("token{spaces}= x"),
+        &format!("token{spaces}= [REDACTED]"),
+        Duration::from_millis(100),
+    );
 }
 
 #[test]

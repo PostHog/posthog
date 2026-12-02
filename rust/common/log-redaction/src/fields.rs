@@ -42,7 +42,7 @@ impl ScrubbingVisitor<'_, '_> {
             true => REDACTED.to_owned(),
             false => scrub_log_text(value),
         };
-        if !quoted && self.writer.sanitizes_ansi_escapes() {
+        if (!quoted || name == "message") && self.writer.sanitizes_ansi_escapes() {
             value = escape_controls(&value);
         }
         let separator = if self.empty { "" } else { " " };
