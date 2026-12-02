@@ -1,7 +1,10 @@
 import { createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
 
+import { register } from 'prom-client'
+
 import { HogFlow, HogFlowAction } from '~/cdp/schema/hogflow'
 import { closeHub, createHub } from '~/common/utils/db/hub'
+import { PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
@@ -130,5 +133,31 @@ describe('CdpCyclotronWorkerEmailSandbox', () => {
         expect(result.invocation.queueScheduledAt).toBeDefined()
         expect(currentAction(result)).toMatchObject({ id: 'wait', routingOnlyReschedule: true })
         expect(result.logs).toEqual([])
+    })
+
+    it('counts a job of a deactivated organization in shadow mode only when it runs its sandbox step', async () => {
+        await hub.postgres.query(
+            PostgresUse.COMMON_WRITE,
+            'UPDATE posthog_organization SET is_active = false WHERE id = (SELECT organization_id FROM posthog_team WHERE id = $1)',
+            [hogFlow.team_id],
+            'setOrganizationActive'
+        )
+        const dispatchCount = async (): Promise<number> => {
+            const values = (await register.getSingleMetric('cdp_deactivated_organization_work_total')?.get())?.values
+            return values?.find((v) => v.labels.stage === 'hog_flow_dispatch')?.value ?? 0
+        }
+        const sandboxWorker = new CdpCyclotronWorkerEmailSandbox(
+            { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
+            createCdpConsumerDeps(hub),
+            createMockJobQueue()
+        )
+        const countBefore = await dispatchCount()
+
+        await sandboxWorker.processInvocations([jobAt('wait')])
+        const countedWhenRoutedBack = (await dispatchCount()) - countBefore
+        await sandboxWorker.processInvocations([jobAt('email')])
+
+        expect(countedWhenRoutedBack).toEqual(0)
+        expect((await dispatchCount()) - countBefore).toEqual(1)
     })
 })

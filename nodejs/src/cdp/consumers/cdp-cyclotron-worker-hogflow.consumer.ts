@@ -84,6 +84,10 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
         return await this.hogFlowManager.getHogFlowsCheckingPrimaryOnMiss(invocations.map((item) => item.functionId))
     }
 
+    protected countsDispatch(_invocation: CyclotronJobInvocationHogFlow): boolean {
+        return true
+    }
+
     @instrumented('cdpConsumer.handleEachBatch.loadHogFlows')
     protected async loadHogFlows(invocations: CyclotronJobInvocation[]): Promise<LoadHogFlowsResult> {
         const failedInvocations: CyclotronJobInvocation[] = []
@@ -158,8 +162,6 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
                     return
                 }
 
-                this.organizationAdmission.countTeam(team, 'hog_flow_dispatch')
-
                 const hogFlowInvocationState = item.state as CyclotronJobInvocationHogFlow['state']
                 applyPendingWake(hogFlowInvocationState, item.pendingWake)
 
@@ -217,6 +219,9 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
                     person,
                     groups,
                     filterGlobals,
+                }
+                if (this.countsDispatch(loaded)) {
+                    this.organizationAdmission.countTeam(team, 'hog_flow_dispatch')
                 }
 
                 if (personLookup) {
