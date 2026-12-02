@@ -1234,7 +1234,7 @@ class TransactionalEmailTeamSustainedThrottle(ProjectSecretApiKeyTeamRateThrottl
 
 # LEGACY_SCOPE_FALLBACKS lets a `hog_flow` key satisfy these scopes too.
 TRANSACTIONAL_EMAIL_SEND_SCOPE = "transactional_email:write"
-TRANSACTIONAL_PUSH_SEND_SCOPE = "transactional_push:write"
+TRANSACTIONAL_PUSH_SEND_SCOPE = "messaging:write"
 TRANSACTIONAL_EMAIL_STATUS_SCOPE = "transactional_email:read"
 
 
@@ -1925,7 +1925,7 @@ class MessageTemplatesViewSet(
             "with its own metrics, run history and versions. This can't be undone: the template stays transactional. "
             "Transactional sends ignore marketing opt-outs. Calling it again on a transactional template changes "
             "nothing. Needs the scope that sends the template: `transactional_email:write` for an email template, "
-            "`transactional_push:write` for a push template. A key with `hog_flow:write` also works, but that scope "
+            "`messaging:write` for a push template. A key with `hog_flow:write` also works, but that scope "
             "reaches the rest of Workflows too. Without `hog_flow:read`, "
             "the response leaves out `content` and `draft_content`."
         ),
@@ -2060,7 +2060,7 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
             "Send one push notification from a push template made transactional to every device of one person. "
             "`message_data` fills the template's `{{ variables.* }}` placeholders. Transactional push "
             "notifications skip opt-outs and frequency caps. Send an `Idempotency-Key` header to retry safely "
-            "without sending the notification twice. Needs the `transactional_push:write` scope. A key with "
+            "without sending the notification twice. Needs the `messaging:write` scope. A key with "
             "`hog_flow:write` also works, but that scope reaches the rest of Workflows too."
         ),
         parameters=[IDEMPOTENCY_KEY_PARAMETER],
@@ -2106,7 +2106,7 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
             "recipient's `message_data` is merged over the shared `message_data`. The response holds one result per "
             "recipient, in the order of the request: a recipient can fail while the others are queued. A refusal of "
             "the whole batch, such as a turned-off workflow or an exhausted quota, answers with an error and no "
-            "`results`. Each recipient counts against the send rate limit. Needs the `transactional_push:write` "
+            "`results`. Each recipient counts against the send rate limit. Needs the `messaging:write` "
             "scope."
         ),
     )
@@ -2159,8 +2159,7 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
                     "auth_method": "project_secret_api_key"
                     if is_authenticated_via_project_secret_api_key(request)
                     else "user",
-                    "authorized_by": legacy_scope_object_used(request, TRANSACTIONAL_PUSH_SEND_SCOPE)
-                    or "transactional_push",
+                    "authorized_by": legacy_scope_object_used(request, TRANSACTIONAL_PUSH_SEND_SCOPE) or "messaging",
                     "has_idempotency_key": request.headers.get("Idempotency-Key") is not None,
                     **properties,
                 },
