@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use anyhow::Context;
 use tracing::info;
 
-use crate::config::Config;
+use crate::config::{Config, EnvelopeCompression};
 use crate::outputs::{record_active_target, Output};
 use crate::producers::{ProducerConfig, ProducerName, ProducerRegistry};
 use crate::sinks::kafka::KafkaSink;
@@ -27,18 +27,38 @@ pub async fn build(
     producer_configs: &HashMap<ProducerName, ProducerConfig>,
     liveness: Option<lifecycle::Handle>,
 ) -> anyhow::Result<(Output, ProducerRegistry)> {
-    // Runs before any producer connects, so a blank topic refuses boot
-    // immediately instead of after a broker connect attempt.
+    let primary = primary_table(config)?;
+    let fallback = Fallback::resolve(config, producer_configs)?;
+    let producers = start_producers(&primary, &fallback, producer_configs, liveness)?;
+    run_boot_checks(&fallback, |name| producers.get(*name)).await?;
+    let output = select_output(
+        &primary,
+        &fallback,
+        &producers,
+        config.replay_envelope_compression,
+    );
+    Ok((output, producers))
+}
+
+/// Runs before any producer connects, so a blank topic refuses boot
+/// immediately instead of after a broker connect attempt.
+fn primary_table(config: &Config) -> anyhow::Result<OutputTable> {
     let primary = OutputTable::new(&config.outputs, config.capture_mode.has_ai_overflow_lane());
     if config.outputs_completeness_check_enabled {
         primary.check_complete()?;
     } else {
         info!("outputs completeness check disabled; a blank output topic will fail at first produce instead of at boot");
     }
+    Ok(primary)
+}
 
-    let fallback = Fallback::resolve(config, producer_configs)?;
-
-    let used: HashSet<ProducerName> = std::iter::once(&primary)
+fn start_producers(
+    primary: &OutputTable,
+    fallback: &Fallback,
+    producer_configs: &HashMap<ProducerName, ProducerConfig>,
+    liveness: Option<lifecycle::Handle>,
+) -> anyhow::Result<ProducerRegistry> {
+    let used: HashSet<ProducerName> = std::iter::once(primary)
         .chain(fallback.table())
         .flat_map(OutputTable::producers)
         .collect();
@@ -64,23 +84,28 @@ pub async fn build(
                 .collect()
         })
         .unwrap_or_default();
-    let producers = ProducerRegistry::build(&producer_configs, liveness)
-        .context("failed to start Kafka producers")?;
+    ProducerRegistry::build(&producer_configs, liveness).context("failed to start Kafka producers")
+}
 
-    run_boot_checks(&fallback, |name| producers.get(*name)).await?;
+fn select_output(
+    primary: &OutputTable,
+    fallback: &Fallback,
+    producers: &ProducerRegistry,
+    compression: EnvelopeCompression,
+) -> Output {
     let sink = |table: &OutputTable| {
         Output::single(KafkaSink::new(
             table.map_producers(|name| producers.get(*name)),
-            config.replay_envelope_compression,
+            compression,
         ))
     };
     let active = fallback.active_target();
     let output = match fallback.table() {
-        None => sink(&primary),
-        Some(table) => Output::select(sink(&primary), sink(table), active),
+        None => sink(primary),
+        Some(table) => Output::select(sink(primary), sink(table), active),
     };
     record_active_target(active);
-    Ok((output, producers))
+    output
 }
 
 #[cfg(test)]
