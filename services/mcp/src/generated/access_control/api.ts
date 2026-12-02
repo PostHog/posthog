@@ -325,7 +325,7 @@ export const OrganizationsProjectsAccessControlMemberRulesUpdateBody = () => zod
     .describe('A rule for one organization member.')
 
 /**
- * Every active human organization member's access in this project. For the project and for each resource type, the response gives the member's own rule and the level that is enforced. It also says where the enforced level comes from: the member's rule, a role's rule, the project default, or full access as an organization admin. Pass `member_id` for one member.
+ * List members and their project and product permissions. Excludes service accounts. For the project and for each resource type, the response gives the member's own rule and the level that is enforced. It also says where the enforced level comes from: the member's rule, a role's rule, the project default, or full access as an organization admin. Pass `member_id` for one member.
  */
 export const organizationsProjectsAccessControlMembersRetrievePathIdMin = -2147483648
 export const organizationsProjectsAccessControlMembersRetrievePathIdMax = 2147483647
@@ -520,7 +520,7 @@ export const OrganizationsProjectsAccessControlRolesRetrieveQueryParams = () => 
 })
 
 /**
- * Active service accounts' access in this project, including project and product rules and effective levels. Pass `member_id` for one service account's organization membership.
+ * List service accounts and their project and product permissions. Pass `member_id` for one service account's organization membership.
  */
 export const organizationsProjectsAccessControlServiceAccountsRetrievePathIdMin = -2147483648
 export const organizationsProjectsAccessControlServiceAccountsRetrievePathIdMax = 2147483647

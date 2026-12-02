@@ -315,7 +315,7 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
         return Response(AccessControlRolesResponseSerializer(payload).data)
 
     @extend_schema(
-        description="Every active human organization member's access in this project. For the project and for each resource type, "
+        description="List members and their project and product permissions. Excludes service accounts. For the project and for each resource type, "
         "the response gives the member's own rule and the level that is enforced. It also says where the enforced "
         "level comes from: the member's rule, a role's rule, the project default, or full access as an organization admin. Pass "
         "`member_id` for one member.",
@@ -336,7 +336,7 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
         return Response(AccessControlMembersResponseSerializer(self._account_access(request, UserType.HUMAN)).data)
 
     @extend_schema(
-        description="Active service accounts' access in this project, including project and product rules and effective levels. "
+        description="List service accounts and their project and product permissions. "
         "Pass `member_id` for one service account's organization membership.",
         parameters=[
             OpenApiParameter(
