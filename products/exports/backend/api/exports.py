@@ -707,7 +707,7 @@ class ExportContentQuerySerializer(serializers.Serializer):
         return data
 
 
-def get_png_band_response(asset: ExportedAsset, top: int, height: int) -> HttpResponse:
+def get_png_band_response(asset: ExportedAsset, top: int, height: int, download: bool = False) -> HttpResponse:
     if asset.export_format != ExportedAsset.ExportFormat.PNG:
         raise ValidationError({"crop_top": ["Cropping is only supported for PNG exports."]})
     try:
@@ -718,6 +718,8 @@ def get_png_band_response(asset: ExportedAsset, top: int, height: int) -> HttpRe
     response = HttpResponse(band.content, content_type=ExportedAsset.ExportFormat.PNG)
     response[IMAGE_WIDTH_HEADER] = str(band.full_width)
     response[IMAGE_HEIGHT_HEADER] = str(band.full_height)
+    if download:
+        response["Content-Disposition"] = f'attachment; filename="{asset.filename}"'
     if not settings.DEBUG:
         response["Cache-Control"] = f"max-age={MAX_AGE_CONTENT}"
     return response
@@ -914,10 +916,11 @@ class ExportedAssetViewSet(
                 raise NotFound()
             query = request.META.get("QUERY_STRING")
             return HttpResponseRedirect(f"{owner_path}?{query}" if query else owner_path)
+        download = params.validated_data.get("download") == "true"
         if crop_top is not None and crop_height is not None:
-            return get_png_band_response(instance, top=crop_top, height=crop_height)
+            return get_png_band_response(instance, top=crop_top, height=crop_height, download=download)
         return get_content_response(
             instance,
-            download=params.validated_data.get("download") == "true",
+            download=download,
             direct=params.validated_data.get("direct") == "true",
         )

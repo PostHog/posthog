@@ -1246,8 +1246,9 @@ class TestExports(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("a band inside the image", 100, 100, 100, [(255, 0, 0), (0, 0, 255)]),
-            ("a band past the bottom", 250, 100, 50, [(0, 0, 255), (0, 0, 255)]),
+            ("a band inside the image", 100, 100, 100, [(255, 0, 0), (0, 0, 255)], False),
+            ("a band past the bottom", 250, 100, 50, [(0, 0, 255), (0, 0, 255)], False),
+            ("a downloaded band", 100, 100, 100, [(255, 0, 0), (0, 0, 255)], True),
         ]
     )
     def test_content_crop_returns_a_band_of_a_png(
@@ -1257,6 +1258,7 @@ class TestExports(APIBaseTest):
         crop_height: int,
         expected_height: int,
         expected_first_and_last_rows: list[tuple[int, int, int]],
+        download: bool,
     ) -> None:
         asset = ExportedAsset.objects.create(
             team=self.team,
@@ -1268,9 +1270,11 @@ class TestExports(APIBaseTest):
 
         response = self.client.get(
             f"/api/projects/{self.team.id}/exports/{asset.id}/content/?crop_top={crop_top}&crop_height={crop_height}"
+            + ("&download=true" if download else "")
         )
 
         assert response.status_code == status.HTTP_200_OK
+        assert response.get("Content-Disposition") == (f'attachment; filename="{asset.filename}"' if download else None)
         assert (response["Content-Type"], response["X-PostHog-Image-Width"], response["X-PostHog-Image-Height"]) == (
             "image/png",
             "40",

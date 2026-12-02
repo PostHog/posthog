@@ -337,7 +337,12 @@ LOGIN_REDIRECT_URL = "/"
 APPEND_SLASH = False
 CORS_URLS_REGEX = r"^(/site_app/|/array/|/static/|/oauth/token/?|/toolbar_oauth/check|/api/(?!early_access_features|surveys|web_experiments).*$)"
 CORS_ALLOW_HEADERS = default_headers + CORS_ALLOWED_TRACING_HEADERS + ("x-posthog-client-provenance",)
-CORS_EXPOSE_HEADERS = ["X-PostHog-Events-Default-After", "X-Request-ID"]
+CORS_EXPOSE_HEADERS = [
+    "X-PostHog-Events-Default-After",
+    "X-PostHog-Image-Height",
+    "X-PostHog-Image-Width",
+    "X-Request-ID",
+]
 X_FRAME_OPTIONS = "SAMEORIGIN"
 REDIRECT_APP_TO_US: bool = get_from_env("REDIRECT_APP_TO_US", False, type_cast=str_to_bool)
 
