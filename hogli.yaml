@@ -295,10 +295,10 @@ tasks:
         description: Check local setup
     tasks:run:
         click: hogli_commands.tasks.run:tasks_run
-        description: Start a Tasks cloud run on your local stack (--wait to follow it, --smoke for the PONG check, --json for agents)
+        description: Start a local task run
     tasks:logs:
         click: hogli_commands.tasks.run:tasks_logs
-        description: Print a Tasks run's conversation with tool calls and errors highlighted (--follow, --json for agents)
+        description: Show a run's conversation
 devenv:
     dev:setup:
         click: hogli_commands.devenv.cli:dev_setup

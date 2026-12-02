@@ -30,19 +30,19 @@ EXIT_TIMEOUT = 2
 HINTS = (
     (
         "isn't included in the free plan",
-        "The local org is on the free PostHog Code plan. Run `hogli tasks:doctor` and apply its org_plan fix.",
+        "Org on the free plan: see hogli tasks:doctor",
     ),
     (
         "AI gateway isn't configured",
-        "Run `hogli tasks:setup`, then re-activate flox and restart the stack.",
+        "hogli tasks:setup, then restart the stack",
     ),
     (
         "Couldn't get a PostHog AI token",
-        "Run `hogli tasks:doctor` to check the gateway dev token.",
+        "Dev token problem: hogli tasks:doctor",
     ),
     (
         "MCP server didn't connect",
-        "The sandbox could not reach your MCP server. Run `hogli tasks:funnel status`, then `hogli tasks:doctor`.",
+        "MCP unreachable: hogli tasks:funnel status",
     ),
 )
 
@@ -71,16 +71,16 @@ class Collected:
         return [event for event in self.events if event["event"] == name]
 
 
-@click.command(name="tasks:run", help="Start a Tasks cloud run on your local stack (exit 1 on failure, 2 on timeout).")
+@click.command(name="tasks:run", help="Start a local task run.")
 @click.argument("prompt", required=False)
-@click.option("--repo", help="Repository as org/name. Without it, the run has no repository.")
-@click.option("--wait", is_flag=True, help="Follow the run until it ends and print the agent's reply.")
-@click.option("--smoke", is_flag=True, help="Run the built-in PONG prompt (sandbox, AI gateway, MCP); implies --wait.")
+@click.option("--repo", help="Repository (org/name).")
+@click.option("--wait", is_flag=True, help="Follow until it ends.")
+@click.option("--smoke", is_flag=True, help="PONG check; implies --wait.")
 @click.option("--timeout", "timeout_seconds", type=int, default=TIMEOUT_SECONDS_DEFAULT, show_default=True)
-@click.option("--user-email", help="Run as this local user. Defaults to the first one.")
-@click.option("--team-id", type=int, help="Run in this team. Defaults to the user's first team.")
-@click.option("--devbox", "devbox_target", help="Run it on the stack on this devbox.")
-@click.option("--json", "as_json", is_flag=True, help="Print one JSON object at the end, for agents.")
+@click.option("--user-email", help="Local user (default first).")
+@click.option("--team-id", type=int, help="Team (default first).")
+@click.option("--devbox", "devbox_target", help="Run on this devbox.")
+@click.option("--json", "as_json", is_flag=True, help="JSON output.")
 def tasks_run(
     prompt: str | None,
     repo: str | None,
@@ -93,7 +93,7 @@ def tasks_run(
     as_json: bool,
 ) -> None:
     if smoke == (prompt is not None):
-        raise click.UsageError("Pass a PROMPT or --smoke, not both.")
+        raise click.UsageError("Pass PROMPT or --smoke")
     wait = wait or smoke
     args = ["run", SMOKE_PROMPT if prompt is None else prompt, "--timeout", str(timeout_seconds)]
     args += _optional("--repo", repo) + _optional("--user-email", user_email) + _optional("--team-id", team_id)
@@ -104,12 +104,12 @@ def tasks_run(
     _finish(report, as_json, lambda: _print_run_footer(collected, report, wait=wait))
 
 
-@click.command(name="tasks:logs", help="Print a Tasks run's conversation: replies, tool calls and errors.")
+@click.command(name="tasks:logs", help="Show a run's conversation.")
 @click.argument("run_id")
-@click.option("--follow", is_flag=True, help="Keep printing until the run ends.")
+@click.option("--follow", is_flag=True, help="Follow until it ends.")
 @click.option("--timeout", "timeout_seconds", type=int, default=TIMEOUT_SECONDS_DEFAULT, show_default=True)
-@click.option("--devbox", "devbox_target", help="Read it from the stack on this devbox.")
-@click.option("--json", "as_json", is_flag=True, help="Print one JSON object at the end, for agents.")
+@click.option("--devbox", "devbox_target", help="Read from this devbox.")
+@click.option("--json", "as_json", is_flag=True, help="JSON output.")
 def tasks_logs(run_id: str, follow: bool, timeout_seconds: int, devbox_target: str | None, as_json: bool) -> None:
     args = ["logs", run_id, "--timeout", str(timeout_seconds)] + (["--follow"] if follow else [])
     collected = execute(args, devbox_target, as_json)
@@ -252,7 +252,7 @@ def _finish(report: dict[str, Any], as_json: bool, print_footer: Callable[[], No
 def render_event(event: dict[str, Any]) -> None:
     kind = event["event"]
     if kind == "created":
-        _shared.print_done(f"Created task {event['task_id']} as {event['user_email']} in team {event['team_id']}")
+        _shared.print_done(f"Task {event['task_id']} ({event['user_email']}, team {event['team_id']})")
         _shared.echo(f"  Run {click.style(event['run_id'], bold=True)}")
     elif kind == "run":
         _shared.echo(click.style(f"Run {event['run_id']} (task {event['task_id']})", bold=True))
@@ -279,7 +279,7 @@ def _print_run_footer(collected: Collected, report: dict[str, Any], *, wait: boo
     if report["run_id"] is None:
         _print_failure(collected)
     elif not wait:
-        _shared.echo(f"  Follow it: hogli tasks:logs {report['run_id']} --follow")
+        _shared.echo(f"  Follow: hogli tasks:logs {report['run_id']} --follow")
     else:
         _print_result(report)
         _print_failure(collected)
@@ -292,11 +292,11 @@ def _print_result(report: dict[str, Any]) -> None:
     if outcome is None:
         return
     if outcome == "timeout":
-        _shared.print_check(False, f"Still {report['status']} after {elapsed}: gave up waiting")
-        _shared.echo(f"  Keep following: hogli tasks:logs {report['run_id']} --follow")
+        _shared.print_check(False, f"Still {report['status']} after {elapsed}")
+        _shared.echo(f"  Follow: hogli tasks:logs {report['run_id']} --follow")
         return
     if outcome == "turn_completed":
-        summary = f"The agent's turn ended after {elapsed} (the run is still {report['status']})"
+        summary = f"Turn ended after {elapsed} (run {report['status']})"
     else:
         summary = f"Run {outcome} after {elapsed}"
     _shared.print_check(report["run_ok"], summary)
@@ -306,15 +306,15 @@ def _print_result(report: dict[str, Any]) -> None:
         _shared.echo("    " + "\n    ".join(report["reply"].splitlines()))
     if "smoke" in report:
         passed = report["smoke"]["passed"]
-        verdict = "passed" if passed else "failed: the reply is not `PONG <project name>`"
+        verdict = "passed" if passed else "failed: no PONG <project name>"
         _shared.print_check(passed, f"Smoke test {verdict}")
 
 
 def _print_logs_footer(collected: Collected, report: dict[str, Any]) -> None:
     if report["outcome"] == "timeout":
-        _shared.print_check(False, f"Still {report['status']} after {_elapsed(report)}: stopped following")
+        _shared.print_check(False, f"Still {report['status']} after {_elapsed(report)}")
     elif report["status"] is not None:
-        _shared.echo(click.style(f"Run is {report['status']} ({_elapsed(report)} since it was created)", bold=True))
+        _shared.echo(click.style(f"Run {report['status']} ({_elapsed(report)})", bold=True))
         _print_error(report)
     _print_failure(collected)
     _print_hints(report["hints"])
@@ -328,7 +328,7 @@ def _print_error(report: dict[str, Any]) -> None:
 def _print_failure(collected: Collected) -> None:
     if collected.first("result") is not None or collected.first("error") is not None or not collected.noise:
         return
-    _shared.echo(click.style("The management command printed no result. Its last output:", fg="red"))
+    _shared.echo(click.style("No result. Last output:", fg="red"))
     for line in collected.noise[-NOISE_TAIL_LINES:]:
         _shared.echo(f"    {line}")
 
