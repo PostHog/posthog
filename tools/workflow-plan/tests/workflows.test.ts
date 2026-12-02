@@ -912,14 +912,17 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         }))
     ),
     ...[
-        { name: 'backend-only push labeled run-ci-frontend', github: pullRequest({ labels: ['run-ci-frontend'] }) },
-    ].map(({ name, github }) => {
+        { name: 'backend-only push labeled run-ci-frontend', frontendCode: 'false', outsideNodeWorkspaces: 'true' },
+        { name: 'Node-workspace-only push labeled run-ci-frontend', frontendCode: 'true', outsideNodeWorkspaces: 'false' },
+    ].map(({ name, frontendCode, outsideNodeWorkspaces }) => {
+        const github = pullRequest({ labels: ['run-ci-frontend'] })
         const filters = allFiltersChanged(workflow('ci-frontend.yml'))
         const steps = {
             ...filters,
             changes: {
                 ...filters.changes,
-                filter: { outputs: { ...filters.changes?.filter?.outputs, frontend_code: 'false' } },
+                filter: { outputs: { ...filters.changes?.filter?.outputs, frontend_code: frontendCode } },
+                exclude: { outputs: { outside_node_product_workspaces: outsideNodeWorkspaces } },
             },
         }
         return {

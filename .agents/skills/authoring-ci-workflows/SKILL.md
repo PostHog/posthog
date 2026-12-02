@@ -500,7 +500,7 @@ Without a blocking label, an empty commit changes no file, so a workflow that re
 To make every suite that reuses results run again, add the `ci-no-reuse` label and push, or re-run the workflow: a re-run never reuses.
 
 Each label buys one full run, not one per push.
-The `changes` job of the first run that carries the label removes it, and events GitHub creates after that select tests again.
+The `changes` job of the first run that carries the label and runs the labeled suite removes it, and events GitHub creates after that select tests again.
 A push that lands before the removal carries the label too, so its run is also full.
 The run that removes the label still runs the full matrix, because every job reads labels from the event payload, not from the live PR.
 `ci-storybook.yml` reads the same payload for the same event, so when that event renders stories, it renders every story.
