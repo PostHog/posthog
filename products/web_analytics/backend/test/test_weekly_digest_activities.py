@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import time_machine
@@ -21,7 +21,7 @@ from posthog.test.project_access import enable_access_control
 from posthog.token_bucket import BucketDecision, BucketUnavailable, TEST_reset_scripts
 
 from products.access_control.backend.models.access_control import AccessControl
-from products.web_analytics.backend.models import WebAnalyticsVisit
+from products.web_analytics.backend.models import WebAnalyticsDigestSnapshot, WebAnalyticsVisit
 from products.web_analytics.backend.temporal.weekly_digest.activities import (
     PACING_WAIT_SLICE_SECONDS,
     PARITY_MAX_TEAMS,
@@ -599,6 +599,23 @@ class TestGetOrgBatchPage(APIBaseTest):
             _get_org_batch_page(OrgBatchPageInput(workflow_input=WAWeeklyDigestInput()))
         assert ctx.exception.type == WA_DIGEST_EMAIL_UNAVAILABLE_TYPE
         assert ctx.exception.non_retryable is True
+
+    @parameterized.expand([("real_run", False), ("dry_run", True)])
+    def test_the_first_page_deletes_expired_snapshots_except_on_a_dry_run(self, _name: str, dry_run: bool):
+        expired = datetime(2020, 1, 8, tzinfo=UTC)
+        WebAnalyticsDigestSnapshot.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk,
+            period_start=expired - timedelta(days=7),
+            period_end=expired,
+            anchor=expired,
+            overview={},
+            top_pages={},
+            top_sources={},
+        )
+
+        _get_org_batch_page(OrgBatchPageInput(workflow_input=WAWeeklyDigestInput(dry_run=dry_run)))
+
+        assert WebAnalyticsDigestSnapshot.objects.for_team(self.team.pk).exists() is dry_run
 
     def test_kill_switch_short_circuits_before_email_check(self):
         self.mock_kill_switch.return_value = KillSwitchLevel.LIGHT

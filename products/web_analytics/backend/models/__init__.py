@@ -4,6 +4,7 @@ from .content_autopilot import (
     ContentAutopilotRun,
     ContentAutopilotSiteProfile,
 )
+from .digest_snapshot import WebAnalyticsDigestSnapshot
 from .health_rollups import EventsHealthDaily, HostProxyDaily, SessionIdState
 from .heatmap_capture_config_version import HeatmapCaptureConfigVersion
 from .heatmap_saved import HeatmapSnapshot, SavedHeatmap
@@ -28,6 +29,7 @@ __all__ = [
     "HostProxyDaily",
     "SessionIdState",
     "WebAnalyticsAchievementProgress",
+    "WebAnalyticsDigestSnapshot",
     "WebAnalyticsFilterPreset",
     "WebAnalyticsInteraction",
     "WebAnalyticsUserConfig",

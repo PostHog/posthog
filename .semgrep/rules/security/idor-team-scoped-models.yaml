@@ -574,6 +574,7 @@ rules:
                               |WarehouseMigrationItem
                               |WarehouseSuggestion
                               |WebAnalyticsAchievementProgress
+                              |WebAnalyticsDigestSnapshot
                               |WebAnalyticsFilterPreset
                               |WebAnalyticsInteraction
                               |WebAnalyticsVisit
@@ -1135,6 +1136,7 @@ rules:
                         |WarehouseMigrationItem
                         |WarehouseSuggestion
                         |WebAnalyticsAchievementProgress
+                        |WebAnalyticsDigestSnapshot
                         |WebAnalyticsFilterPreset
                         |WebAnalyticsInteraction
                         |WebAnalyticsVisit
@@ -1470,6 +1472,7 @@ rules:
                         |UserInterviewTopic
                         |UserRepoPreference
                         |WarehouseSuggestionTeamConfig
+                        |WebAnalyticsDigestSnapshot
                         |WebAnalyticsFilterPreset
                     )$
       metadata:
