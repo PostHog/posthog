@@ -61,9 +61,11 @@ function scopeColumnsForTab(activeTab: AccessControlsTab): ColumnDef<AccessContr
                                             <Text size="xs" weight="medium" render={<span className="truncate" />}>
                                                 {fullName(user)}
                                             </Text>
-                                            <Text size="xs" variant="muted" render={<span className="truncate" />}>
-                                                {user.type === 'service_account' ? 'Service account' : user.email}
-                                            </Text>
+                                            {user.type !== 'service_account' && (
+                                                <Text size="xs" variant="muted" render={<span className="truncate" />}>
+                                                    {user.email}
+                                                </Text>
+                                            )}
                                         </>
                                     ) : (
                                         <Text size="xs" variant="muted" render={<span className="truncate" />}>
