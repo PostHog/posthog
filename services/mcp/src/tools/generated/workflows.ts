@@ -126,7 +126,8 @@ const emailInboxEmailGet = (): ToolBase<ReturnType<typeof EmailInboxEmailGetSche
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/email_inboxes/${encodeURIComponent(String(params.inbox_id))}/emails/${encodeURIComponent(String(params.id))}/`,
         })
-        return result
+        const filtered = omitResponseFields(result, ['from_address', 'from_name', 'subject']) as typeof result
+        return filtered
     },
 })
 
