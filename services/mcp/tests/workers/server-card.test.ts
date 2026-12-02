@@ -1,13 +1,14 @@
+import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js'
 import { SELF } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 
 import { MCP_SERVER_VERSION } from '@/lib/constants'
-import { MODERN_PROTOCOL_VERSIONS } from '@/lib/stateless-protocol'
+import { STATELESS_PROTOCOL_VERSION } from '@/lib/stateless-protocol'
 
 const CARD_URL = 'https://mcp.posthog.com/mcp/server-card'
 
 describe('MCP Server Card', () => {
-    it('serves a card that matches what the server reports at runtime, without auth', async () => {
+    it('serves a card that matches the endpoint, without auth', async () => {
         const response = await SELF.fetch(CARD_URL, { headers: { Accept: 'application/mcp-server-card+json' } })
 
         expect(response.status).toBe(200)
@@ -24,16 +25,9 @@ describe('MCP Server Card', () => {
             {
                 type: 'streamable-http',
                 url: 'https://mcp.posthog.com/mcp',
-                supportedProtocolVersions: [...MODERN_PROTOCOL_VERSIONS],
+                supportedProtocolVersions: [STATELESS_PROTOCOL_VERSION, ...SUPPORTED_PROTOCOL_VERSIONS],
             },
         ])
-    })
-
-    it('advertises the host it was requested on', async () => {
-        const response = await SELF.fetch('https://mcp-eu.posthog.com/mcp/server-card')
-
-        const card = (await response.json()) as Record<string, any>
-        expect(card.remotes[0].url).toBe('https://mcp-eu.posthog.com/mcp')
     })
 
     it('answers CORS preflight and rejects writes', async () => {

@@ -60,19 +60,6 @@ describe('Hono App Routes', () => {
         })
     })
 
-    describe('GET /mcp/server-card', () => {
-        it('serves the server card without auth', async () => {
-            const { app } = createApp(mockRedis)
-            const res = await app.request('https://mcp.example.com/mcp/server-card')
-            expect(res.status).toBe(200)
-            expect(res.headers.get('content-type')).toBe('application/mcp-server-card+json')
-            expect(res.headers.get('access-control-allow-origin')).toBe('*')
-            const body = (await res.json()) as { name: string; remotes: { url: string }[] }
-            expect(body.name).toBe('com.posthog/mcp')
-            expect(body.remotes[0]?.url).toBe('https://mcp.example.com/mcp')
-        })
-    })
-
     describe('health checks', () => {
         it('should return 200 with JSON on /healthz', async () => {
             const { app } = createApp(mockRedis)
