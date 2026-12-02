@@ -7,16 +7,10 @@ description: >
   Send a data warehouse source's tables to the user's own warehouse (Snowflake, BigQuery, Postgres, Redshift,
   Databricks, S3, Azure Blob storage, MotherDuck and other destinations). Use when the user wants to "sync Stripe to
   Snowflake", "send my source to BigQuery", add a destination, attach sources to one, or fix a destination that is
-  failing or paused. Covers reusing or creating a destination through a secure connect link, keeping the source's
-  PostHog tables updating, attaching sources, resyncing history, and diagnosing a failing destination. The source
-  must exist first: connect it with setting-up-a-data-warehouse-source.
+  failing or paused. The source must exist first: connect it with setting-up-a-data-warehouse-source.
 ---
 
 # Sending warehouse sources to destinations
-
-Use this skill when the user wants a source's tables in their own Snowflake, BigQuery, Postgres, Redshift, Databricks,
-S3, Azure Blob storage or MotherDuck. MotherDuck also needs its own feature flag, so creating one can fail with a 400
-on `type` while that flag is off.
 
 ## When to use this skill
 
@@ -56,13 +50,14 @@ To connect the source itself, use `setting-up-a-data-warehouse-source` first.
 4. Ask the user for the target (database and schema, dataset, bucket and prefix, and so on), then call
    `external-data-destinations-create` with `type`, `name`, `integration` and `config`. Creation tests the
    connection for every type except Redshift, and a 400 names the field to fix. A wrong Redshift target only shows up
-   when the first sync fails. The target cannot change later, so confirm it before creating.
+   when the first sync fails. The target cannot change later, so confirm it before creating. MotherDuck also needs its
+   own feature flag, so creating one can fail with a 400 on `type` while that flag is off.
 5. Before you attach a source, check two things and tell the user what you find:
    - Call `external-data-sources-destinations-retrieve`. When `destination_ids` holds only the PostHog warehouse
-     destination (`is_posthog_warehouse` in `external-data-destinations-list`), the source may write there by
+     destination (`is_posthog_warehouse` in the list from step 1), the source may write there by
      default, and attaching would stop its PostHog tables updating. If the user wants to keep them, call
      `external-data-sources-destinations-update` with that same list before step 6: it makes the warehouse an
-     explicit link. Skip that call while any destination in `external-data-destinations-list` is paused, because it
+     explicit link. Skip that call while any destination in the list from step 1 is paused, because it
      would delete a hidden link to that destination. Tell the user instead. When `destination_ids` is empty, tell
      the user the PostHog tables stop updating.
    - Tables with their own destination override keep it and ignore the new source link. Call
@@ -79,11 +74,3 @@ If a destination shows `status: "failing"` or `"paused"`, run `external-data-des
 the message of the first failed step. Redshift has no test: relay `latest_error` from
 `external-data-destinations-retrieve` instead. The test only reports. A paused destination stays paused until the user
 fixes the problem and saves it on the warehouse destinations page.
-
-## Important notes
-
-- **A new source syncs to the PostHog warehouse.** That is the default and it needs no setup: a source nobody
-  configured destinations for writes there and nowhere else. Sending it to the user's own database is a separate step
-  and never something to do as part of creating a source. Adding a destination to a source that has already synced
-  leaves the destination holding none of the history until the tables are resynced, and a resync bills every
-  destination the source writes to.
