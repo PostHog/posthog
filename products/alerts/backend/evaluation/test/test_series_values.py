@@ -55,6 +55,7 @@ _LIVE_DURATION_MS = 25
 
 _THRESHOLD_DETECTOR = {"type": "threshold", "upper_bound": 100.0}
 _ZSCORE_DETECTOR = {"type": "zscore", "window": 24}
+_COUNT = {"kind": "EventsNode", "event": "signed_up", "math": "total"}
 _DAILY_SQL = {
     "kind": "HogQLQuery",
     "query": "SELECT toStartOfDay(timestamp) AS day, count() AS value FROM events GROUP BY day ORDER BY day",
@@ -85,7 +86,7 @@ def _platform_check(
 def _trends_query(interval: str) -> dict[str, Any]:
     return {
         "kind": "TrendsQuery",
-        "series": [{"kind": "EventsNode", "event": "signed_up", "math": "total"}],
+        "series": [_COUNT],
         "interval": interval,
         "dateRange": {"date_from": "-7d" if interval == "day" else "-24h"},
     }
@@ -381,19 +382,27 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert (properties["outcome"], properties["reason"]) == ("unavailable", "no_query_slot")
         assert self._jobs() == 0
 
-    def test_a_result_with_several_series_is_not_compared(self) -> None:
-        count = {"kind": "EventsNode", "event": "signed_up", "math": "total"}
+    @parameterized.expand(
+        [
+            ("several_series", {"series": [_COUNT, {**_COUNT, "event": "other"}]}, 1, "unavailable", "multiple_series"),
+            ("compare", {"compareFilter": {"compare": True}}, 0, "unavailable", "compare"),
+            ("all_time_insight_narrowed_by_the_alert", {"dateRange": {"date_from": "all"}}, 0, "match", None),
+        ]
+    )
+    def test_the_query_the_check_runs_decides_whether_it_is_compared(
+        self, _name: str, overrides: dict[str, Any], series_index: int, outcome: str, reason: str | None
+    ) -> None:
         alert = self._alert_on(
-            {**_trends_query("day"), "series": [count, {**count, "event": "other"}]},
-            {"type": "TrendsAlertConfig", "series_index": 1},
+            {**_trends_query("day"), **overrides},
+            {"type": "TrendsAlertConfig", "series_index": series_index},
             detector=None,
             calculation_interval="daily",
         )
 
         _, properties = self._shadowed_check(alert)
 
-        assert (properties["outcome"], properties["reason"]) == ("unavailable", "multiple_series")
-        assert self._jobs() == 0
+        assert (properties["outcome"], properties["reason"]) == (outcome, reason)
+        assert (self._jobs() > 0) is (outcome == "match")
 
     @parameterized.expand(
         [
