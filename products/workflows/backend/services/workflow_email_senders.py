@@ -32,7 +32,8 @@ sender_unusable_notice_failures_total = Counter(
 
 _FUNCTION_STEP_TYPES = ("function", "function_email", "function_sms")
 
-# The send path merges the object this key's template returns over the stored fields, so a sender can come from it.
+# A Hog input merges the object this key's template returns under the fields stored next to it, so a sender can
+# come from it at send time.
 _EXTEND_OBJECT_KEY = "$$_extend_object"
 
 # Kept in sync with MAX_WORKFLOW_EMAIL_SENDERS in nodejs/src/cdp/schema/cyclotron.ts, the queue schema's rotation limit.
@@ -70,9 +71,9 @@ def email_step_sender_ids(action: Mapping[str, Any]) -> list[str | None]:
 
 
 def _queued_sender_ids(action: Mapping[str, Any]) -> list[str | None] | None:
-    """`None` when the sender is only known at send time, so the stored step can't show whether it sends."""
-    email = _mapping(_mapping(_mapping(_mapping(action.get("config")).get("inputs")).get("email")).get("value"))
-    if _EXTEND_OBJECT_KEY in email or _EXTEND_OBJECT_KEY in _mapping(email.get("from")):
+    """`None` when the stored step can't show whether it sends: it never runs the email template, or it gets its
+    sender at send time."""
+    if not _runs_email_template(action) or _sender_set_at_send(action):
         return None
     sender_ids = email_step_sender_ids(action)
     if not sender_ids:
@@ -96,6 +97,18 @@ def _email_sender(action: Mapping[str, Any]) -> Mapping[str, Any]:
         return {}
     inputs = _mapping(_mapping(action.get("config")).get("inputs"))
     return _mapping(_mapping(_mapping(inputs.get("email")).get("value")).get("from"))
+
+
+def _sender_set_at_send(action: Mapping[str, Any]) -> bool:
+    email = _mapping(_mapping(_mapping(action.get("config")).get("inputs")).get("email"))
+    # Liquid renders the extend key as an ordinary field.
+    if (email.get("templating") or "hog") != "hog":
+        return False
+    value = _mapping(email.get("value"))
+    if "from" not in value:
+        return _EXTEND_OBJECT_KEY in value
+    sender = _mapping(value.get("from"))
+    return _EXTEND_OBJECT_KEY in sender and not {"integrationId", "integrationIds"} <= sender.keys()
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -232,12 +245,15 @@ def _unusable_steps(
 def _is_email_step(action: Any) -> bool:
     if not isinstance(action, Mapping):
         return False
-    # The worker runs a step's template only for the function step types, so another step type keeps a leftover
-    # template_id without sending.
-    return action.get("type") == "function_email" or (
-        action.get("type") in _FUNCTION_STEP_TYPES
-        and _mapping(action.get("config")).get("template_id") == "template-email"
+    return (
+        action.get("type") == "function_email" or _mapping(action.get("config")).get("template_id") == "template-email"
     )
+
+
+def _runs_email_template(action: Mapping[str, Any]) -> bool:
+    # The worker runs a step's template only for the function step types, so another step type keeps a leftover
+    # template_id without sending. The go-live guard reads those steps too, as it does on master.
+    return action.get("type") in _FUNCTION_STEP_TYPES
 
 
 def _teams_with_live_email_workflows() -> Iterator[int]:

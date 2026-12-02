@@ -115,6 +115,23 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             step_sending_as(
                 "runtime_from", "Runtime sender email", {"from": {"$$_extend_object": "{event.properties.sender}"}}
             ),
+            step_sending_as(
+                "stored_from",
+                "Stored sender email",
+                {"$$_extend_object": "{event.properties.email}", "from": {"integrationId": None}},
+            ),
+            {
+                **step_sending_as("liquid", "Liquid email", {"from": {"$$_extend_object": "{{ event.properties }}"}}),
+                "config": {
+                    "template_id": "template-email",
+                    "inputs": {
+                        "email": {
+                            "templating": "liquid",
+                            "value": {"from": {"$$_extend_object": "{{ event.properties }}"}},
+                        }
+                    },
+                },
+            },
         )
         broken.actions.append(
             {"id": "wait", "name": "Wait a day", "type": "delay", "config": {"template_id": "template-email"}}
@@ -143,11 +160,14 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             "Rotation email : A sender can't be found. "
             "Boolean rotation email : A sender can't be found. "
             "Null rotation email : A sender can't be found. "
-            "Long rotation email : A sender can't be found. How to fix it"
+            "Long rotation email : A sender can't be found. "
+            "Stored sender email : It has no sender. Choose a verified sender. "
+            "Liquid email : It has no sender. Choose a verified sender. How to fix it"
         ) in text
         assert "Hello email" not in text
         assert "Fraction rotation email" not in text
-        assert "Runtime" not in text
+        assert "Runtime email" not in text
+        assert "Runtime sender email" not in text
         assert "Wait a day" not in text
         assert "evil.com" not in body + message.subject
         assert f"/project/{self.team.id}/workflows/{broken.id}/workflow" in body
