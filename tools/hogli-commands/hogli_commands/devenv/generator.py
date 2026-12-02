@@ -302,7 +302,7 @@ class MprocsGenerator(ConfigGenerator):
                 proc_config = self._add_personhog_env(proc_config, resolved)
             if name == "nodejs":
                 proc_config = self._add_personhog_env(proc_config, resolved)
-            if name in ("backend", "celery-worker", "temporal-worker"):
+            if name in ("backend", "celery-worker", "temporal-worker", "dagster"):
                 proc_config = self._add_personhog_leader_write_env(proc_config, resolved)
 
             # Special handling for temporal-worker - install uv groups when capabilities require them

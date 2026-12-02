@@ -16,7 +16,7 @@ python manage.py run_autoreload_celery --type=worker &
 python manage.py run_autoreload_celery --type=beat &
 
 if [[ "$PLUGIN_SERVER_IDLE" != "1" && "$PLUGIN_SERVER_IDLE" != "true" ]]; then
-  # Event ingestion is not started here: it needs the Rust consumers and the PersonHog services, which hogli start runs.
+  echo "Event ingestion is not started here. It needs the Rust consumers and the PersonHog services, which 'hogli start' runs."
   # Runs separate node processes for each server class:
   # - default: CDP, logs, evaluation scheduler (PluginServer)
   # - recordings-blob-ingestion-v2: session replay ingestion (IngestionSessionReplayServer)
