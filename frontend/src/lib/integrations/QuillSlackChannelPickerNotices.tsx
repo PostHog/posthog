@@ -15,10 +15,12 @@ export function QuillSlackChannelPickerNotices({
     integration,
     values,
     showUnselectedSearchError,
+    onJoin,
 }: {
     integration: IntegrationType
     values: string[]
     showUnselectedSearchError: boolean
+    onJoin?: () => void
 }): JSX.Element {
     const logic = slackIntegrationLogic({ id: integration.id })
     const {
@@ -27,6 +29,7 @@ export function QuillSlackChannelPickerNotices({
         slackChannelByIdLoading,
         isMemberOfSlackChannel,
         isPrivateChannelWithoutAccess,
+        joiningSlackChannels,
         slackIntegrationInactiveMessage,
     } = useValues(logic)
     const { recheckSlackChannelMembership } = useActions(logic)
@@ -54,11 +57,14 @@ export function QuillSlackChannelPickerNotices({
 
             {channelsMissingTheApp.length ? (
                 <Item tone="info" size="sm" className="flex-wrap">
-                    <ItemContent>
-                        <ItemDescription>
+                    <ItemContent className="basis-52 min-w-0">
+                        <ItemDescription className="line-clamp-none">
                             {values.length > 1
                                 ? 'The PostHog Slack app is not in every selected channel. '
                                 : 'The PostHog Slack app is not in this channel. '}
+                            {onJoin ? (
+                                <span>Joining takes effect immediately and may post a welcome message. </span>
+                            ) : null}
                             Invite it with <code>/invite @PostHog</code> in Slack, then check again.{' '}
                             <Button
                                 variant="link"
@@ -70,7 +76,17 @@ export function QuillSlackChannelPickerNotices({
                             </Button>
                         </ItemDescription>
                     </ItemContent>
-                    <ItemActions>
+                    <ItemActions className="flex-wrap">
+                        {onJoin ? (
+                            <Button
+                                variant="primary"
+                                onClick={onJoin}
+                                loading={joiningSlackChannels}
+                                data-attr="slack-channel-join"
+                            >
+                                Add PostHog to Slack
+                            </Button>
+                        ) : null}
                         <Button
                             variant="outline"
                             onClick={() => recheckSlackChannelMembership(channelsMissingTheApp.map(slackChannelId))}

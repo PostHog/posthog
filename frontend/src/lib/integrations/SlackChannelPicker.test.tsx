@@ -1,17 +1,19 @@
-import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
+import { MOCK_DEFAULT_BASIC_USER, MOCK_DEFAULT_TEAM, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Provider } from 'kea'
+import { ToastContainer } from 'react-toastify'
 
 import { OrganizationMembershipLevel } from 'lib/constants'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
-import { IntegrationType } from '~/types'
+import { IntegrationType, SlackIntegrationScope } from '~/types'
 
 import { SlackChannelPicker } from './SlackIntegrationHelpers'
 
@@ -20,7 +22,7 @@ const INTEGRATION: IntegrationType = {
     kind: 'slack',
     display_name: 'Fake Workspace',
     icon_url: '',
-    config: {},
+    config: { scope: SlackIntegrationScope.CHANNELS_JOIN },
     created_by: null,
     created_at: '2026-01-01T00:00:00Z',
 }
@@ -76,6 +78,7 @@ const NOT_JOINED_CHANNEL = {
     is_private_without_access: false,
 }
 const MISSING_APP_WARNING = /The PostHog Slack app is not in this channel/
+const ADD_POSTHOG_TO_SLACK = 'Add PostHog to Slack'
 
 // Typing a channel name and then clicking away is the interaction that drops a search. Two cases
 // below start from it and differ only in what they assert next.
@@ -96,6 +99,9 @@ describe('SlackChannelPicker', () => {
     let extraListedChannels: (typeof NOT_JOINED_CHANNEL)[] = []
     // Whether Slack now reports the app as a member of NOT_JOINED_CHANNEL.
     let appJoinedTheChannel = false
+    let joinRequests: string[] = []
+    let holdJoin: Promise<void> | null = null
+    let failJoin = false
 
     beforeEach(() => {
         channelsRequestSearchQueries = []
@@ -104,6 +110,9 @@ describe('SlackChannelPicker', () => {
         holdChannelIdLookup = null
         extraListedChannels = []
         appJoinedTheChannel = false
+        joinRequests = []
+        holdJoin = null
+        failJoin = false
         useMocks({
             get: {
                 '/api/environments/:team_id/integrations/:id/channels': async ({ request }) => {
@@ -146,6 +155,18 @@ describe('SlackChannelPicker', () => {
                             has_more: false,
                         },
                     ]
+                },
+            },
+            post: {
+                '/api/environments/:team_id/integrations/:id/channels/join': async ({ request }) => {
+                    const { channel_id } = (await request.json()) as { channel_id: string }
+                    joinRequests.push(channel_id)
+                    await holdJoin
+                    if (failJoin) {
+                        return [403, { detail: 'PostHog could not join this channel.' }]
+                    }
+                    const channel = extraListedChannels.find((listed) => listed.id === channel_id)
+                    return [200, { channels: channel ? [{ ...channel, is_member: true }] : [] }]
                 },
             },
         })
@@ -239,6 +260,137 @@ describe('SlackChannelPicker', () => {
         // One live lookup of the picked channel, not a full re-enumeration of the workspace.
         expect(forcedChannelIdLookups).toEqual([NOT_JOINED_CHANNEL.id])
         expect(channelsRequestSearchQueries).toEqual([''])
+    })
+
+    it.each([
+        ['LemonUI', false],
+        ['Quill', true],
+    ])('joins a selected public channel only after clicking the %s action', async (_surface, quillSurface) => {
+        extraListedChannels = [NOT_JOINED_CHANNEL]
+        const onChange = jest.fn()
+        const picker = (value?: string): JSX.Element => (
+            <Provider>
+                <QuillSurfaceContext.Provider value={quillSurface}>
+                    <SlackChannelPicker integration={INTEGRATION} value={value} onChange={onChange} />
+                </QuillSurfaceContext.Provider>
+            </Provider>
+        )
+        const { container, rerender } = render(picker())
+        const input = container.querySelector<HTMLInputElement>('input[data-attr="select-slack-channel"]')!
+        await userEvent.click(input)
+        await userEvent.type(input, NOT_JOINED_CHANNEL.name)
+        await waitFor(() => expect(channelsRequestSearchQueries).toContain(NOT_JOINED_CHANNEL.name))
+        expect(joinRequests).toEqual([])
+
+        await userEvent.click(await screen.findByText(`#${NOT_JOINED_CHANNEL.name}`))
+        const selected = `${NOT_JOINED_CHANNEL.id}|#${NOT_JOINED_CHANNEL.name}`
+        expect(onChange).toHaveBeenCalledWith(selected)
+        rerender(picker(selected))
+        const button = await screen.findByText(ADD_POSTHOG_TO_SLACK)
+        expect(joinRequests).toEqual([])
+
+        let releaseJoin = (): void => {}
+        holdJoin = new Promise<void>((resolve) => {
+            releaseJoin = resolve
+        })
+        await userEvent.click(button)
+        await waitFor(() => expect(joinRequests).toEqual([NOT_JOINED_CHANNEL.id]))
+        await userEvent.click(button)
+        releaseJoin()
+
+        await waitFor(() => expect(screen.queryByText(MISSING_APP_WARNING)).not.toBeInTheDocument())
+        expect(within(container).getByText(`#${NOT_JOINED_CHANNEL.name}`)).toBeVisible()
+        expect(joinRequests).toEqual([NOT_JOINED_CHANNEL.id])
+        expect(onChange).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+        ['the installer', MOCK_DEFAULT_USER.id, false, true, true],
+        ['another member', MOCK_DEFAULT_USER.id + 1, false, true, false],
+        ['a disabled picker', MOCK_DEFAULT_USER.id, true, true, false],
+        ['an install without the join scope', MOCK_DEFAULT_USER.id, false, false, false],
+    ])('only offers joining when permitted for %s', async (_role, creatorId, disabled, hasJoinScope, offersJoin) => {
+        extraListedChannels = [NOT_JOINED_CHANNEL]
+        teamLogic.actions.loadCurrentTeamSuccess({
+            ...MOCK_DEFAULT_TEAM,
+            effective_membership_level: OrganizationMembershipLevel.Member,
+        })
+        render(
+            <Provider>
+                <SlackChannelPicker
+                    integration={{
+                        ...INTEGRATION,
+                        config: hasJoinScope ? INTEGRATION.config : { scope: SlackIntegrationScope.CHANNELS_READ },
+                        created_by: { ...MOCK_DEFAULT_BASIC_USER, id: creatorId },
+                    }}
+                    value={`${NOT_JOINED_CHANNEL.id}|#${NOT_JOINED_CHANNEL.name}`}
+                    disabled={disabled}
+                />
+            </Provider>
+        )
+
+        expect(await screen.findByText(MISSING_APP_WARNING)).toBeVisible()
+        expect(screen.queryByText(ADD_POSTHOG_TO_SLACK)).toEqual(offersJoin ? expect.anything() : null)
+        expect(screen.getByText('Check again')).toBeVisible()
+        expect(joinRequests).toEqual([])
+    })
+
+    it('joins only confirmed public channels from a multiple selection', async () => {
+        const shared = { ...NOT_JOINED_CHANNEL, id: 'CSHARED001', name: 'shared', is_ext_shared: true }
+        extraListedChannels = [
+            NOT_JOINED_CHANNEL,
+            shared,
+            { ...NOT_JOINED_CHANNEL, id: 'CPRIVATE01', name: 'private', is_private: true },
+            { ...NOT_JOINED_CHANNEL, id: 'GGROUP001', name: 'group' },
+            { ...NOT_JOINED_CHANNEL, id: 'DDIRECT001', name: 'direct' },
+        ]
+        render(
+            <Provider>
+                <SlackChannelPicker
+                    integration={INTEGRATION}
+                    mode="multiple"
+                    value={[
+                        ...extraListedChannels.map(({ id, name }) => `${id}|#${name}`),
+                        CHANNELS[0].id,
+                        'CUNKNOWN01',
+                    ]}
+                />
+            </Provider>
+        )
+
+        const button = await screen.findByText(ADD_POSTHOG_TO_SLACK)
+        expect(joinRequests).toEqual([])
+        await userEvent.click(button)
+
+        await waitFor(() => expect(screen.queryByText(ADD_POSTHOG_TO_SLACK)).not.toBeInTheDocument())
+        expect(joinRequests.sort()).toEqual([NOT_JOINED_CHANNEL.id, shared.id].sort())
+        expect(screen.getByText('Check again')).toBeVisible()
+    })
+
+    it('keeps the destination and the manual invite path when Slack rejects a join', async () => {
+        extraListedChannels = [NOT_JOINED_CHANNEL]
+        failJoin = true
+        const onChange = jest.fn()
+        render(
+            <Provider>
+                <SlackChannelPicker
+                    integration={INTEGRATION}
+                    value={`${NOT_JOINED_CHANNEL.id}|#${NOT_JOINED_CHANNEL.name}`}
+                    onChange={onChange}
+                />
+                <ToastContainer />
+            </Provider>
+        )
+
+        await userEvent.click(await screen.findByText(ADD_POSTHOG_TO_SLACK))
+        expect(await screen.findByText('PostHog could not join this channel.')).toBeVisible()
+        expect(screen.getByText(MISSING_APP_WARNING)).toBeVisible()
+        expect(screen.getByText('/invite @PostHog')).toBeVisible()
+
+        appJoinedTheChannel = true
+        await userEvent.click(screen.getByText('Check again'))
+        await waitFor(() => expect(screen.queryByText(MISSING_APP_WARNING)).not.toBeInTheDocument())
+        expect(onChange).not.toHaveBeenCalled()
     })
 
     it('resolves a saved channel name when the picker is disabled without displaying its ID', async () => {

@@ -8,7 +8,7 @@ import { LemonTag } from '@posthog/lemon-ui'
 
 import { useStorybookMocks } from '~/mocks/browser'
 import { mockIntegration } from '~/test/mocks'
-import { SlackChannelType } from '~/types'
+import { SlackChannelType, SlackIntegrationScope } from '~/types'
 
 import { recordRecentSlackChannel } from './slackChannel'
 import { SlackChannelPicker } from './SlackIntegrationHelpers'
@@ -26,7 +26,7 @@ const channel = (id: string, name: string): SlackChannelType => ({
 })
 
 // The channel someone picks before inviting the PostHog app to it.
-const notJoinedChannel: SlackChannelType = { ...channel('C7', 'launch-plans'), is_member: false }
+const notJoinedChannel: SlackChannelType = { ...channel('C1234567890', 'launch-plans'), is_member: false }
 
 const channels: SlackChannelType[] = [
     channel('C1', 'alerts'),
@@ -160,8 +160,7 @@ export const PastedChannelId: Story = {
     },
 }
 
-// The app is not in the picked channel yet. "Check again" re-reads that one channel from Slack,
-// so the warning clears as soon as someone runs the invite.
+// The app is missing from the selected public channel. Add it from the picker or invite it in Slack and check again.
 export const MissingAppInChannel: Story = {
     decorators: [
         function NotJoinedMocks(Story) {
@@ -172,6 +171,11 @@ export const MissingAppInChannel: Story = {
                         channels: [...channels, notJoinedChannel],
                     },
                 },
+                post: {
+                    '/api/environments/:id/integrations/:intId/channels/join': {
+                        channels: [{ ...notJoinedChannel, is_member: true }],
+                    },
+                },
             })
             return <Story />
         },
@@ -179,7 +183,10 @@ export const MissingAppInChannel: Story = {
     render: () => (
         <div className="p-4 max-w-md">
             <SlackChannelPicker
-                integration={integration}
+                integration={{
+                    ...integration,
+                    config: { ...integration.config, scope: SlackIntegrationScope.CHANNELS_JOIN },
+                }}
                 value={`${notJoinedChannel.id}|#${notJoinedChannel.name}`}
                 onChange={() => {}}
             />
@@ -188,7 +195,7 @@ export const MissingAppInChannel: Story = {
     // The warning renders only once the membership lookup lands, so settle it before the
     // screenshot rather than racing the banner into frame.
     play: async ({ canvasElement }) => {
-        await within(canvasElement).findByText('Check again')
+        await within(canvasElement).findByText('Add PostHog to Slack')
     },
 }
 

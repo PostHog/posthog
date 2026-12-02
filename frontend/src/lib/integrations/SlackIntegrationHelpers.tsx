@@ -20,10 +20,11 @@ import { Spinner } from 'lib/lemon-ui/Spinner'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { urls } from 'scenes/urls'
 
-import { IntegrationType, SlackChannelType } from '~/types'
+import { IntegrationType, SlackChannelType, SlackIntegrationScope } from '~/types'
 
 import type { SlackUserApi } from 'products/integrations/frontend/generated/api.schemas'
 
+import { getGrantedScopes } from './integrationScopes'
 import { integrationsLogic } from './integrationsLogic'
 import { QuillSlackChannelPicker } from './QuillSlackChannelPicker'
 import { QuillSlackChannelPickerNotices } from './QuillSlackChannelPickerNotices'
@@ -364,10 +365,12 @@ function SlackChannelPickerNotices({
     integration,
     values,
     showUnselectedSearchError,
+    onJoin,
 }: {
     integration: IntegrationType
     values: string[]
     showUnselectedSearchError: boolean
+    onJoin?: () => void
 }): JSX.Element {
     const logic = slackIntegrationLogic({ id: integration.id })
     const {
@@ -376,6 +379,7 @@ function SlackChannelPickerNotices({
         slackChannelByIdLoading,
         isMemberOfSlackChannel,
         isPrivateChannelWithoutAccess,
+        joiningSlackChannels,
         slackIntegrationInactiveMessage,
     } = useValues(logic)
     const { recheckSlackChannelMembership } = useActions(logic)
@@ -403,23 +407,38 @@ function SlackChannelPickerNotices({
 
             {channelsMissingTheApp.length ? (
                 <LemonBanner type="info">
-                    <div className="flex gap-2 items-center">
-                        <span>
+                    <div className="flex flex-wrap gap-2 items-center">
+                        <span className="basis-52 grow min-w-0">
                             {values.length > 1
                                 ? 'The PostHog Slack app is not in every selected channel. '
                                 : 'The PostHog Slack app is not in this channel. '}
+                            {onJoin ? (
+                                <span>Joining takes effect immediately and may post a welcome message. </span>
+                            ) : null}
                             Invite it with <code>/invite @PostHog</code> in Slack, then check again.{' '}
                             <Link to="https://posthog.com/docs/webhooks/slack" target="_blank">
                                 See the docs for more information
                             </Link>
                         </span>
-                        <LemonButton
-                            type="secondary"
-                            onClick={() => recheckSlackChannelMembership(channelsMissingTheApp.map(slackChannelId))}
-                            loading={slackChannelByIdLoading}
-                        >
-                            Check again
-                        </LemonButton>
+                        <div className="flex flex-wrap gap-2 items-center">
+                            {onJoin ? (
+                                <LemonButton
+                                    type="primary"
+                                    onClick={onJoin}
+                                    loading={joiningSlackChannels}
+                                    data-attr="slack-channel-join"
+                                >
+                                    Add PostHog to Slack
+                                </LemonButton>
+                            ) : null}
+                            <LemonButton
+                                type="secondary"
+                                onClick={() => recheckSlackChannelMembership(channelsMissingTheApp.map(slackChannelId))}
+                                loading={slackChannelByIdLoading}
+                            >
+                                Check again
+                            </LemonButton>
+                        </div>
                     </div>
                 </LemonBanner>
             ) : showPrivateChannelWarning ? (
@@ -475,10 +494,14 @@ export function SlackChannelPicker(props: SlackChannelPickerProps): JSX.Element 
         allSlackChannelsLoading,
         slackChannelByIdLoading,
         attemptedSlackChannelIds,
+        canJoinSlackChannels,
+        getJoinableSlackChannelIds,
         isPrivateChannelWithoutAccess,
+        slackIntegrationInactiveMessage,
         getChannelRefreshButtonDisabledReason,
     } = useValues(logic)
-    const { loadAllSlackChannels, loadSlackChannelById, loadSlackChannelByIdSuccess } = useActions(logic)
+    const { joinSlackChannels, loadAllSlackChannels, loadSlackChannelById, loadSlackChannelByIdSuccess } =
+        useActions(logic)
     const quillSurface = useQuillSurface()
     const [localValue, setLocalValue] = useState<string | null>(null)
     // Gates the empty-val recovery reload: LemonInputSelect's setInputValue('') on blur and
@@ -497,6 +520,17 @@ export function SlackChannelPicker(props: SlackChannelPickerProps): JSX.Element 
     // A pasted channel id is already an unambiguous choice, so hold it until the lookup resolves and
     // then pick it. Nobody should have to recognize their channel by id in the list.
     const [pastedChannelId, setPastedChannelId] = useState<string | null>(null)
+
+    const installerId = integration.created_by?.id
+    const onJoin =
+        !disabled &&
+        !allSlackChannelsLoading &&
+        !slackIntegrationInactiveMessage &&
+        canJoinSlackChannels(installerId) &&
+        getJoinableSlackChannelIds(values).length &&
+        getGrantedScopes(integration).includes(SlackIntegrationScope.CHANNELS_JOIN)
+            ? () => joinSlackChannels(values, installerId)
+            : undefined
 
     const channelRefreshButtonDisabledReason = getChannelRefreshButtonDisabledReason()
     // 1s tick while the cooldown is active so the countdown updates; otherwise idle the rerender (60s, picker is short-lived).
@@ -664,6 +698,7 @@ export function SlackChannelPicker(props: SlackChannelPickerProps): JSX.Element 
                     integration={integration}
                     values={values}
                     showUnselectedSearchError={showUnselectedSearchError}
+                    onJoin={onJoin}
                 />
             </>
         )
@@ -706,6 +741,7 @@ export function SlackChannelPicker(props: SlackChannelPickerProps): JSX.Element 
                 integration={integration}
                 values={values}
                 showUnselectedSearchError={showUnselectedSearchError}
+                onJoin={onJoin}
             />
         </>
     )

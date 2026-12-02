@@ -200,7 +200,14 @@ def update_message(
     )
 
 
-def join_channel(slack: SlackIntegration, channel_id: str) -> str | None:
+def slack_api_error_code(error: SlackApiError) -> str | None:
+    response = error.response
+    data = response.data if isinstance(response, SlackResponse) else response
+    code = data.get("error") if isinstance(data, Mapping) else None
+    return code if isinstance(code, str) else None
+
+
+def join_channel(slack: SlackIntegration, channel_id: str, *, raise_on_error: bool = False) -> str | None:
     """Join the channel so the retried post lands. Returns Slack's error code when it refused.
 
     A channel resolved by name match is one the app was never invited to, which is the normal state
@@ -213,13 +220,17 @@ def join_channel(slack: SlackIntegration, channel_id: str) -> str | None:
     ``already_in_channel`` counts as joined: two audiences can resolve to the same channel, so
     another worker may join between this one's failed post and its join, and treating that as a
     refusal would fail a message whose retry would have gone through.
+
+    Callers that need the provider's status and retry headers can opt into the full Slack error.
     """
     try:
         slack.client.conversations_join(channel=channel_id)
     except SlackApiError as e:
-        error = str(e.response.get("error") or "unknown_error")
+        error = slack_api_error_code(e) or "unknown_error"
         if error == "already_in_channel":
             return None
+        if raise_on_error:
+            raise
         logger.warning("team_notifications_slack_join_failed", slack_channel_id=channel_id, error=error)
         return error
     return None
