@@ -107,8 +107,8 @@ interface World {
 // One machine across several hog runs: files and the keychain carry over, and PostHog answers the
 // device login, the project, product intents and event counts.
 // Picks a product, reads the rules, and sends an event, so the next `setup --reviewed` finishes.
-async function reachReview(machine: World): Promise<void> {
-    await machine.run(['setup', ...ONE_PRODUCT])
+async function reachReview(machine: World, loginOptions: string[] = []): Promise<void> {
+    await machine.run(['setup', ...loginOptions, ...ONE_PRODUCT])
     await machine.run(['setup'])
     await machine.run(['skills', 'read', 'instrument-integration'])
     await machine.run(['skills', 'read', 'instrument-integration', '--file', 'references/COMMANDMENTS.md'])
@@ -132,6 +132,10 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                 const origin = new URL(url).origin
                 if (url === TELEMETRY) {
                     return { status: 200, body: {} }
+                }
+                // Only PostHog Cloud serves the catalog here, as an older self-hosted PostHog serves none.
+                if (url.endsWith('/api/wizard/tool_catalog/') && !/^https:\/\/(us|eu)\.posthog\.com$/.test(origin)) {
+                    return { status: 404, body: { detail: 'Not found.' } }
                 }
                 if (url.endsWith('/api/wizard/tool_catalog/')) {
                     return state.toolCatalog === null
@@ -617,6 +621,21 @@ describe('hog setup', () => {
             expect(result.next.message).not.toContain('Open a link')
             expect(result.next.instructions).not.toContain('external-data-sources-create')
         }
+    })
+
+    test('the sources step finds nothing on a self-hosted PostHog without a catalog, quietly and without PostHog Cloud', async () => {
+        const machine = world({ '/work/package.json': '{"dependencies": {"stripe": "1"}}' })
+        await reachReview(machine, ['--host', 'https://ph.example.com'])
+
+        const finished = await machine.run(['setup', '--reviewed'], { telemetry: true })
+
+        const result = finished.json() as any
+        expect(result.status).toBe('connected')
+        expect(result.context.sources).toBeUndefined()
+        expect(result.context.warnings ?? []).toEqual([])
+        expect(finished.requests.filter((request) => /^https:\/\/(us|eu)\.posthog\.com\//.test(request.url))).toEqual(
+            []
+        )
     })
 
     test.each<[string, Record<string, string>, boolean, { path: string } | null]>([
