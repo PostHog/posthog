@@ -724,17 +724,39 @@ class TestDeniedTableError(BaseTest):
             param(
                 "system_table_none",
                 "none",
-                "SELECT title AS name FROM system.notebooks",
-                resource="notebook",
+                "SELECT id AS name FROM system.support_tickets",
+                resource="ticket",
                 denied=True,
             ),
             param(
                 "system_table_viewer",
                 "viewer",
-                "SELECT title AS name FROM system.notebooks",
-                resource="notebook",
+                "SELECT id AS name FROM system.support_tickets",
+                resource="ticket",
                 denied=False,
-                recorded={"system.notebooks"},
+                # Every table a copy could hold under the resource, since a lazy field can reach them unnamed.
+                recorded={
+                    "system.support_tickets",
+                    "system._account_email_threads",
+                    "system._account_email_thread_links",
+                },
+            ),
+            param(
+                "system_table_edited_after_build",
+                "none",
+                "SELECT '' AS name",
+                resource="ticket",
+                edited_after_build=True,
+                denied=True,
+            ),
+            # The lazy field joins the tickets, though the definition names only the accounts.
+            param(
+                "system_table_through_a_lazy_field",
+                "viewer",
+                "SELECT name, support_tickets FROM system.accounts",
+                resource="ticket",
+                denied=False,
+                recorded_includes="system.support_tickets",
             ),
             param(
                 "upstream_soft_deleted_after_build",
@@ -754,6 +776,7 @@ class TestDeniedTableError(BaseTest):
         denied: bool,
         resource: str = "tracing",
         recorded: set[str] | None = None,
+        recorded_includes: str | None = None,
         edited_after_build: bool = False,
         join_events_to: str | None = None,
         rebuilt_on_managed_warehouse: bool = False,
@@ -823,7 +846,10 @@ class TestDeniedTableError(BaseTest):
             else:
                 resolve_types(parse_select(f"SELECT name FROM {read_name}"), context, dialect="clickhouse")
                 # Caches and async statuses check later readers against this.
-                assert read_scopes == (recorded or set())
+                if recorded_includes is not None:
+                    assert recorded_includes in read_scopes
+                else:
+                    assert read_scopes == (recorded or set())
 
     @parameterized.expand(
         [

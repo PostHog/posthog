@@ -9,7 +9,7 @@ import contextlib
 import dataclasses
 import pickletools
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar, Token
 from datetime import UTC, datetime
 from functools import cache, lru_cache, partial
@@ -975,8 +975,21 @@ def materialized_view_read_scopes(
         warehouse_lookups,
     )
 
+    from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES  # noqa: PLC0415
+
     gated_tables = access_controlled_posthog_tables()
-    gated = frozenset(gated_tables.values()) | frozenset(PRODUCT_RESOURCE_TABLES)
+    # A build reads only the allowlisted system tables, so a copy holds no other system table's rows.
+    copyable_system_reads = system_table_reads(
+        {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in DATA_MODELING_ALLOWED_SYSTEM_TABLES}
+    )
+    product_gated = frozenset(gated_tables.values()) | frozenset(PRODUCT_RESOURCE_TABLES)
+    gated = product_gated | copyable_system_reads
+
+    def fail_closed(texts: Iterable[object]) -> frozenset[str]:
+        # A copy holds system rows only when its definition names a system table, and holding every userless
+        # run to the system tables would deny it every such view, since none of them is readable without a user.
+        return gated if any(isinstance(text, str) and "system." in text.lower() for text in texts) else product_gated
+
     # A backing table read under its own name carries the view's id but not its definition.
     definition = table.saved_query_sql or _saved_query_definition(table.saved_query_id, team.pk)
     if definition is None:
@@ -984,7 +997,8 @@ def materialized_view_read_scopes(
     catalog = (lookups or warehouse_lookups(team.pk)).for_next_fingerprint()
     scopes = queried_access_controlled_resources(HogQLQuery(query=definition), team, _catalog=catalog)
     if scopes is None:
-        return gated
+        view_texts = (query.get("query") for query in catalog.view_queries.values() if isinstance(query, dict))
+        return fail_closed([definition, *view_texts])
     definitions = [definition]
     for name in catalog.walked_views:
         view_query = catalog.view_queries.get(name)
@@ -995,14 +1009,19 @@ def materialized_view_read_scopes(
     if _reads_tables_the_walk_cannot_name(
         definitions, catalog.read_names, frozenset(gated_tables) | product_tables, team.pk
     ):
-        return gated
+        return fail_closed(definitions)
     if _definition_changed_since_materialized(table.saved_query_id, catalog.read_names, team.pk):
         return gated
     # The root `logs` tables carry no access scope of their own, so the walk can't map them to a resource.
     read_products = {
         resource for resource, names in PRODUCT_RESOURCE_TABLES.items() if not catalog.read_names.isdisjoint(names)
     }
-    return frozenset((scopes & gated) | read_products | system_table_reads(catalog.system_read_names))
+    # A lazy field or a table's row rules can read system tables the definition never names, such as the tickets
+    # behind `system.accounts`, so every copyable table under a resource the walk found counts as read.
+    system_reads = (
+        system_table_reads(catalog.system_read_names) | system_table_reads_under(scopes)
+    ) & copyable_system_reads
+    return frozenset((scopes & gated) | read_products | system_reads)
 
 
 def _saved_query_definition(saved_query_id: str, team_id: int) -> str | None:
@@ -1479,6 +1498,7 @@ class Database(BaseModel):
         self._denied_tables = set()
         self._denied_warehouse_table_ids = set()
         self._denied_saved_query_ids = set()
+        self._userless = False
         self._models_aliases = {}
         self._models_alias_nodes = {}
         self._connection_id = None
@@ -1543,6 +1563,9 @@ class Database(BaseModel):
 
         Same rule as `denied_read_scopes`: a materialized copy's rows were not narrowed to this principal's grants.
         """
+        # A userless run reads a copy as it reads product tables, and what it stores is gated on these reads later.
+        if self._userless:
+            return set()
         scoped = _scoped_system_tables()
         names = {name.removeprefix(SYSTEM_TABLE_READ_PREFIX) for name in self._denied_tables}
         names = (names & set(scoped)) | _system_tables_without_resource_access(self.user_access_control)
@@ -3291,6 +3314,7 @@ class Database(BaseModel):
 
         with timings.measure("filter_system_tables_for_user", emit_span=True):
             database._apply_system_table_access(sources.user_access_control, sources.denied_system_table_names)
+            database._userless = sources.user is None
             if not sources.is_billing_usage_records_enabled:
                 posthog_node = database.tables.children.get("posthog")
                 if posthog_node is not None:
