@@ -1,6 +1,12 @@
 import { getEdgeId } from '../../edgeId'
 import type { HogFlow, HogFlowAction, HogFlowEdge } from '../../types'
-import { abTestJudgingWindow, labelTooltip, reachedAfterTriggerText, timeFromTrigger } from './timeFromTrigger'
+import {
+    abTestGoalWindow,
+    abTestJudgingWindow,
+    labelTooltip,
+    reachedAfterTriggerText,
+    timeFromTrigger,
+} from './timeFromTrigger'
 
 type Config = Record<string, unknown>
 
@@ -106,9 +112,9 @@ describe('timeFromTrigger', () => {
             { judgedAfterDays: 10, unevenWaits: true },
         ],
         [
-            'a conversion goal with no window uses the 90 day default',
+            'a conversion goal with no window uses the 7 day default',
             abTestFlow(step('a'), step('b'), { arms, metric: 'conversion', goal: {} }),
-            { judgedAfterDays: 90, unevenWaits: false },
+            { judgedAfterDays: 7, unevenWaits: false },
         ],
         [
             'a wait with no readable length leaves the window unknown',
@@ -121,6 +127,16 @@ describe('timeFromTrigger', () => {
         >[1]
 
         expect(abTestJudgingWindow(workflow, test)).toEqual(expected)
+    })
+
+    test.each([
+        [undefined, '7d'],
+        ['90d', '7d'],
+        ['3d', '3d'],
+        ['12h', '12h'],
+        ['soon', '7d'],
+    ])('starts an A/B test goal from a workflow goal window of %s with %s', (workflowWindow, expected) => {
+        expect(abTestGoalWindow(workflowWindow)).toBe(expected)
     })
 
     test.each([

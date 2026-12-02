@@ -9,7 +9,7 @@ import { LemonRadio } from 'lib/lemon-ui/LemonRadio'
 
 import { workflowLogic } from '../../workflowLogic'
 import { pathColor } from '../editor/tile-canvas/tileCanvasModel'
-import { abTestJudgingWindow } from '../editor/tile-canvas/timeFromTrigger'
+import { abTestGoalWindow, abTestJudgingWindow } from '../editor/tile-canvas/timeFromTrigger'
 import { hogFlowEditorLogic } from '../hogFlowEditorLogic'
 import { HogFlowAction } from '../types'
 import { abTestArmLabel } from '../workflowBranches'
@@ -116,7 +116,7 @@ export function StepABTestConfiguration({ node }: { node: Node<ABTestAction> }):
                 error={metricError}
                 help={
                     action.config.metric === 'conversion'
-                        ? 'Share of people in each arm who reach the goal below. It starts as a copy of the workflow goal, and changes here only affect this test.'
+                        ? "Share of people in each arm who reach the goal below. It starts with the workflow goal's events and filters over a window of 7 days at most. Changes here only affect this test."
                         : 'Share of people in each arm who click a link in an email on their branch within 24h.'
                 }
             >
@@ -126,7 +126,13 @@ export function StepABTestConfiguration({ node }: { node: Node<ABTestAction> }):
                     onChange={(metric) =>
                         setConfig(
                             metric === 'conversion'
-                                ? { metric, goal: action.config.goal ?? workflow.conversion ?? null }
+                                ? {
+                                      metric,
+                                      goal: action.config.goal ?? {
+                                          ...workflow.conversion,
+                                          window: abTestGoalWindow(workflow.conversion?.window),
+                                      },
+                                  }
                                 : { metric }
                         )
                     }

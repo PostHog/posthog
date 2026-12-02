@@ -219,7 +219,17 @@ export function timeFromTrigger(workflow: FlowGraph): TimesFromTrigger {
 }
 
 const CLICK_WINDOW = '1d'
-const DEFAULT_CONVERSION_WINDOW = '90d'
+// A test judged on the workflow goal's 90 day default would take months, so its own goal waits a week at most.
+const AB_TEST_GOAL_WINDOW = '7d'
+
+/** The window an A/B test's goal starts with: a week, or the workflow goal's window when that is shorter. */
+export function abTestGoalWindow(workflowWindow: string | null | undefined): string {
+    const workflowSeconds = durationSeconds(workflowWindow, DELAY_CEILINGS)
+    const weekSeconds = durationSeconds(AB_TEST_GOAL_WINDOW, DELAY_CEILINGS) as number
+    return workflowWindow && workflowSeconds !== null && workflowSeconds < weekSeconds
+        ? workflowWindow
+        : AB_TEST_GOAL_WINDOW
+}
 
 export interface ABTestJudgingWindow {
     /** How long after entering the test each person is judged, or null when a wait on a branch has no end the editor can read. */
@@ -254,7 +264,7 @@ function branchWaitSeconds(workflow: FlowGraph, stepId: string, index: number): 
 export function abTestJudgingWindow(workflow: FlowGraph, step: ActionOf<'ab_test'>): ABTestJudgingWindow {
     const armWaits = step.config.arms.map((_, index) => branchWaitSeconds(workflow, step.id, index))
     const goalWindow = step.config.metric === 'clicks' ? CLICK_WINDOW : step.config.goal?.window
-    const goalSeconds = durationSeconds(goalWindow ?? DEFAULT_CONVERSION_WINDOW, DELAY_CEILINGS)
+    const goalSeconds = durationSeconds(goalWindow ?? AB_TEST_GOAL_WINDOW, DELAY_CEILINGS)
     if (goalSeconds === null || armWaits.some((wait) => wait === null)) {
         return { judgedAfterDays: null, unevenWaits: false }
     }
