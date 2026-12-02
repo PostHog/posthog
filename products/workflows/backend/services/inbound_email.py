@@ -158,10 +158,10 @@ def _addressed_inboxes(recipients: Any) -> list[EmailInbox]:
 
 def _sender_allowed(allowed_senders: list[str], from_address: str, verdicts: dict[str, str]) -> bool:
     # Anyone can write any From. A DMARC pass ties it to the sender's organization domain, not the exact subdomain.
-    if verdicts["dmarc"] != "PASS":
+    local, _, domain = from_address.lower().rpartition("@")
+    if verdicts["dmarc"] != "PASS" or not local or not domain:
         return False
-    address = from_address.lower()
-    return address in allowed_senders or address.rpartition("@")[2] in allowed_senders
+    return f"{local}@{domain}" in allowed_senders or domain in allowed_senders
 
 
 def _over_daily_cap(team_id: int) -> bool:

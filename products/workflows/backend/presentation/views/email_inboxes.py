@@ -190,4 +190,4 @@ def _uuid(value: str) -> UUID:
 
 
 def _senders(senders: list[str]) -> list[str]:
-    return sorted({sender.strip().lower().removeprefix("@") for sender in senders if sender.strip()})
+    return sorted(filter(None, {sender.strip().lower().removeprefix("@") for sender in senders}))

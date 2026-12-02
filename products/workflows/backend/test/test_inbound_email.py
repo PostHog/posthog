@@ -176,19 +176,21 @@ class TestInboundEmailEndpoint(BaseTest):
 
     @parameterized.expand(
         [
-            ("listed_address", ["ada@example.org"], "PASS", True),
-            ("listed_domain", ["example.org"], "PASS", True),
-            ("unlisted_sender", ["ops@example.com"], "PASS", False),
-            ("forged_from", ["example.org"], "FAIL", False),
+            ("listed_address", ["ada@example.org"], "PASS", "ada@example.org", True),
+            ("listed_domain", ["example.org"], "PASS", "ada@example.org", True),
+            ("unlisted_sender", ["ops@example.com"], "PASS", "ada@example.org", False),
+            ("forged_from", ["example.org"], "FAIL", "ada@example.org", False),
+            ("from_without_address", ["example.org"], "PASS", "example.org", False),
         ]
     )
     def test_takes_mail_only_from_allowed_senders(
-        self, _name: str, allowed: list[str], dmarc: str, stored: bool
+        self, _name: str, allowed: list[str], dmarc: str, sender: str, stored: bool
     ) -> None:
         self.inbox.allowed_senders = allowed
         self.inbox.save()
+        content = _RAW_MIME.replace("<ada@example.org>", f"<{sender}>")
 
-        self._post(_notification(_received(f"receipts@{DOMAIN}", dmarc=dmarc)))
+        self._post(_notification(_received(f"receipts@{DOMAIN}", dmarc=dmarc, content=content)))
 
         assert ReceivedEmail.objects.unscoped().exists() is stored
 
