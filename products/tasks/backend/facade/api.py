@@ -2212,10 +2212,10 @@ def reopen_swept_task_runs(
 
 
 def delete_stale_resume_snapshots(
-    *, older_than_days: int, team_id: int | None = None, dry_run: bool = True
+    *, older_than_days: int | None = None, team_id: int | None = None, dry_run: bool = True
 ) -> contracts.StaleResumeSnapshotCleanup:
     return _delete_stale_resume_snapshots(
-        cutoff=django_timezone.now() - timedelta(days=older_than_days), team_id=team_id, dry_run=dry_run
+        now=django_timezone.now(), older_than_days=older_than_days, team_id=team_id, dry_run=dry_run
     )
 
 

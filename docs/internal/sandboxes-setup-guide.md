@@ -136,8 +136,10 @@ and agent state. Paths outside that directory are not included.
 Modal deletes a resume snapshot after the task profile's `resume_snapshot_ttl_days`, which defaults to 30 days.
 A resume after that starts from a fresh sandbox and the run-log history, and checks out the run's branch again.
 Work that was not pushed is lost.
-`python manage.py delete_stale_resume_snapshots` lists the snapshots of tasks that no run has touched for 30 days, and `--live-run` deletes them from Modal and from the run state.
-Pass `--team-id` to limit it to one project and `--older-than-days` to change the cutoff.
+`python manage.py delete_stale_resume_snapshots` lists the snapshots of tasks that no run has touched for longer than the task profile's `resume_snapshot_ttl_days`, and `--live-run` deletes them from Modal and from the run state.
+It keeps a snapshot that has not expired.
+Pass `--team-id` to limit it to one project.
+`--older-than-days` uses that number for every task in place of its profile and ignores snapshot expiry, so `--older-than-days 0` deletes every snapshot of tasks with no live run.
 Cloud launches set `POSTHOG_AGENT_STATE_DIR=/tmp/workspace/.posthog/agent-state`.
 The agent server links Claude's projects, session environment, plans and todos, and
 Codex's sessions and shell snapshots into that directory before starting a session.
