@@ -10,7 +10,7 @@ from products.workflows.backend.facade.contracts import EmailInboxNotFound, Emai
 from products.workflows.backend.models import EmailInbox, ReceivedEmail
 from products.workflows.backend.services.inbound_email import inbound_email_enabled
 
-from ee.hogai.utils.untrusted import as_untrusted_data
+from ee.hogai.utils.untrusted import as_untrusted_data, neutralize_markup
 
 _LINK_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 _UNTRUSTED_SOURCE = "an email that anyone could have sent to this inbox"
@@ -51,12 +51,12 @@ def get_email(*, team_id: int, inbox_id: UUID, email_id: UUID) -> ReceivedEmailR
     if email is None:
         return None
     lines = [f"From: {email.from_name} <{email.from_address}>", f"Subject: {email.subject}", "", email.text_body]
-    content = as_untrusted_data("email", [_unlink(line) for line in lines], source=_UNTRUSTED_SOURCE)
+    content = as_untrusted_data("email", [_defang(line) for line in lines], source=_UNTRUSTED_SOURCE)
     return _email_record(email, content=content)
 
 
-def _unlink(text: str) -> str:
-    return _LINK_RE.sub("[link removed]", text)
+def _defang(text: str) -> str:
+    return neutralize_markup(_LINK_RE.sub("[link removed]", text))
 
 
 def _inbox(team_id: int, inbox_id: UUID) -> EmailInbox:
@@ -74,9 +74,9 @@ def _email_record(email: ReceivedEmail, *, content: str) -> ReceivedEmailRecord:
     return ReceivedEmailRecord(
         id=email.id,
         inbox_id=email.inbox_id,
-        from_address=email.from_address,
-        from_name=_unlink(email.from_name),
-        subject=_unlink(email.subject),
+        from_address=_defang(email.from_address),
+        from_name=_defang(email.from_name),
+        subject=_defang(email.subject),
         verdicts=dict(email.verdicts),
         received_at=email.received_at,
         content=content,
