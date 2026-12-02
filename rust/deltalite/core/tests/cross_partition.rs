@@ -551,3 +551,73 @@ async fn a_stale_cross_partition_upsert_conflicts_instead_of_duplicating_a_key()
         );
     }
 }
+
+/// A commit that landed after the plan but holds no key of the batch does not force a new
+/// plan: the upsert commits the same actions on the new version. Keys 4 and 6 bracket the
+/// batch key 5, so the Add stats cannot rule the new file out and its key column is read.
+#[tokio::test]
+async fn a_concurrent_commit_without_a_batch_key_does_not_force_a_new_plan() {
+    for (mode, cache) in configs() {
+        let c = ctx(mode, cache);
+        let mut t = Table::new(Layout::Partitioned, mode, cache).await;
+        t.upsert(&[row(1, 10, "a")], true).await;
+        let stale = t.handle.table().clone();
+
+        t.upsert(&[row(4, 40, "b"), row(6, 60, "b")], true).await;
+
+        let stats = deltalite_core::upsert::upsert(
+            &stale,
+            vec![batch(&[row(5, 50, "c")])],
+            schema(),
+            t.opts(true),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{c}: the commit must land on the new version: {e:?}"));
+        assert_eq!((stats.rows_updated, stats.rows_inserted), (0, 1), "{c}");
+
+        t.handle.refresh().await.unwrap();
+        assert_eq!(
+            t.rows().await,
+            vec![
+                row(1, 10, "a"),
+                row(4, 40, "b"),
+                row(5, 50, "c"),
+                row(6, 60, "b")
+            ],
+            "{c}"
+        );
+    }
+}
+
+/// A concurrent commit that rewrote a file this upsert also rewrites leaves the upsert's
+/// Remove pointing at a dead file, so it must plan again.
+#[tokio::test]
+async fn a_concurrent_rewrite_of_a_file_this_upsert_rewrites_conflicts() {
+    for (mode, cache) in configs() {
+        let c = ctx(mode, cache);
+        let mut t = Table::new(Layout::Partitioned, mode, cache).await;
+        t.upsert(&[row(1, 10, "a"), row(2, 20, "a")], true).await;
+        let stale = t.handle.table().clone();
+
+        // Rewrites the file that holds keys 1 and 2.
+        t.upsert(&[row(2, 21, "a")], true).await;
+
+        let err = deltalite_core::upsert::upsert(
+            &stale,
+            vec![batch(&[row(1, 11, "b")])],
+            schema(),
+            t.opts(true),
+        )
+        .await
+        .expect_err("the planned rewrite removes a file that is no longer live");
+        assert!(matches!(err, Error::Conflict(_)), "{c}: {err:?}");
+
+        t.handle.refresh().await.unwrap();
+        t.upsert(&[row(1, 11, "b")], true).await;
+        assert_eq!(
+            t.rows().await,
+            vec![row(1, 11, "b"), row(2, 21, "a")],
+            "{c}"
+        );
+    }
+}

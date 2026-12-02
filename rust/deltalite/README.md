@@ -108,7 +108,7 @@ flag-gated change).
 
 ## Operational knobs
 
-Per-call (arguments to `DeltaLiteTable.upsert`): `max_parallel_partitions` (8),
+Per-call (arguments to `DeltaLiteTable.upsert`): `max_parallel_partitions` (2),
 `max_parallel_files` (4), `max_buffered_bytes` (64 MiB), `max_fetch_bytes`
 (128 MiB: compressed row-group bytes readers hold before decoding), `prune_strategy`
 (`probe`), `probe_concurrency` (8), `read_batch_size` (8192),
@@ -200,7 +200,10 @@ key hashes on storage:
 - **Phase 2.** `match_across_partitions` matches on the key alone, in every
   partition, like a MERGE whose predicate leaves out the partition column. With
   the index, finding the old copies costs segment reads, not a read of every key
-  column.
+  column. Its commit names only the partitions it writes, so when another commit
+  lands first it checks that commit itself: it plans again only when a file it
+  rewrites is gone or a new file holds a key of the batch, and otherwise commits
+  on the new version.
 
 ## Pre-rollout conditions (from the spike verdict, still open)
 

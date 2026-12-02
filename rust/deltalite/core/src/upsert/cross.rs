@@ -18,19 +18,31 @@
 //!
 //! A NULL partition value cannot be written back by the rewrite, so a NULL-partition file
 //! that stats cannot rule out makes the upsert fail as unsupported.
+//!
+//! The commit names only the partitions it writes, and the conflict check of this delta-rs
+//! build (no DataFusion) does not see a concurrent add in another partition: two calls
+//! could each insert one new key into different partitions. So [`commit`] commits with no
+//! retry of its own and, when another commit landed first, checks what changed since the
+//! snapshot the upsert planned on. It plans again (`Error::Conflict`) only when the change
+//! can alter the result: a file this upsert rewrites is gone, or a new file holds a key of
+//! the batch. Otherwise it commits the same actions on the new version.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
+use deltalake::kernel::Action;
+use deltalake::table::state::DeltaTableState;
 use deltalake::DeltaTable;
 use futures::TryStreamExt;
 use serde_json::Value;
+use tracing::debug;
 
 use super::{
-    file_cannot_match, note_snapshot_scan, source_pk_range, source_pkset, target_file,
-    PartitionSource, PartitionWork, PruneStrategy, RowSel, TargetFile, UpsertOptions, UpsertStats,
+    commit_partition_overwrite, file_cannot_match, note_snapshot_scan, probe_file, source_pk_range,
+    source_pkset, target_file, Budgets, Committed, PartitionSource, PartitionWork, PruneStrategy,
+    RowSel, TargetFile, UpsertOptions, UpsertStats,
 };
 use crate::errors::{Error, Result};
 use crate::pkindex::resolve::IndexDecision;
@@ -199,5 +211,117 @@ impl CrossPartition {
         stats.null_pk_rows = self.pkset.null_pk_rows;
         stats.partitions_touched = self.source_partitions + stats.partitions_matched_only;
         stats.files_carried_over += self.carried;
+    }
+}
+
+/// Live files of `table`'s loaded snapshot, by decoded path.
+async fn live_files(table: &DeltaTable) -> Result<HashMap<String, TargetFile>> {
+    let mut out = HashMap::new();
+    let mut views = table.get_active_add_actions_by_partitions(&[]);
+    while let Some(view) = views.try_next().await? {
+        let f = target_file(&view);
+        out.insert(f.path.clone(), f);
+    }
+    Ok(out)
+}
+
+/// Commit a cross-partition rewrite planned on `snapshot` (see the module docs). Each
+/// attempt commits with no retry inside delta-rs; when another commit landed first, the
+/// table is reloaded and compared with the planned snapshot:
+///
+/// - schema, partitioning or protocol changed: `Error::Unsupported`, as for a
+///   partition-scoped upsert;
+/// - a file this upsert removes is no longer live: `Error::Conflict` (plan again);
+/// - a new live file may hold a key of the batch (Add stats on the first key column
+///   cannot rule it out and its key column holds one): `Error::Conflict`;
+/// - otherwise the same actions are committed on the new version.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn commit(
+    table: &DeltaTable,
+    snapshot: &DeltaTableState,
+    actions: Vec<Action>,
+    partition_columns: &[String],
+    opts: &UpsertOptions,
+    pkset: &PkSet,
+    source_range: Option<&(Value, Value)>,
+    table_schema: &SchemaRef,
+    budgets: &Budgets,
+) -> Result<Committed> {
+    let removed: HashSet<String> = actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Remove(r) => Some(r.path.clone()),
+            _ => None,
+        })
+        .collect();
+    let partition_col = partition_columns.first().cloned();
+    let store = table.object_store();
+    let mut base: DeltaTableState = snapshot.clone();
+    let mut base_live: Option<HashSet<String>> = None;
+    let mut attempt = 0usize;
+    loop {
+        match commit_partition_overwrite(
+            table,
+            &base,
+            actions.clone(),
+            partition_columns,
+            0,
+            opts.commit_metadata.clone(),
+        )
+        .await
+        {
+            Err(Error::Conflict(e)) if attempt < opts.commit_max_retries => {
+                debug!(attempt, error = %e, "cross-partition commit lost a race; checking the winners");
+            }
+            other => return other,
+        }
+        attempt += 1;
+
+        let planned = match base_live.take() {
+            Some(live) => live,
+            None => {
+                let mut at_base = table.clone();
+                at_base.state = Some(base.clone());
+                live_files(&at_base).await?.into_keys().collect()
+            }
+        };
+        let mut latest = table.clone();
+        latest.update_incremental(None).await?;
+        let now = latest.snapshot()?.clone();
+        if now.metadata() != base.metadata() || now.protocol() != base.protocol() {
+            return Err(Error::Unsupported(
+                "a concurrent commit changed the table's metadata or protocol".into(),
+            ));
+        }
+        let live_now = live_files(&latest).await?;
+        if let Some(gone) = removed.iter().find(|p| !live_now.contains_key(*p)) {
+            return Err(Error::Conflict(format!(
+                "a concurrent commit removed {gone}, which this upsert rewrites"
+            )));
+        }
+        for (path, f) in &live_now {
+            if planned.contains(path) || file_cannot_match(f, &opts.primary_keys, source_range) {
+                continue;
+            }
+            let (hit, _, _) = probe_file(
+                &store,
+                f,
+                pkset,
+                table_schema,
+                &partition_col,
+                "",
+                opts,
+                budgets,
+                None,
+            )
+            .await?;
+            if hit {
+                return Err(Error::Conflict(format!(
+                    "a concurrent commit added {path}, which holds a key of this batch"
+                )));
+            }
+        }
+        base = now;
+        base_live = Some(live_now.into_keys().collect());
     }
 }

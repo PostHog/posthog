@@ -334,7 +334,7 @@ All inherit from `DeltaLiteError`, so you can catch the base or branch on kind:
 
 | Argument | Default | Purpose |
 |---|---|---|
-| `max_parallel_partitions` | `8` | Partitions merged concurrently. The process-wide ceiling (`DELTALITE_PROCESS_MAX_PARALLEL_PARTITIONS`, 8) still bounds the total across concurrent upserts. |
+| `max_parallel_partitions` | `2` | Partitions merged concurrently. Up to the process-wide ceiling (`DELTALITE_PROCESS_MAX_PARALLEL_PARTITIONS`, 8), a higher value cuts the wall time of a batch that rewrites many small files. The ceiling still bounds the total across concurrent upserts. |
 | `max_parallel_files` | `4` | Files read concurrently within a partition. |
 | `max_buffered_bytes` | `64 MiB` | Decoded rows in flight between the file readers and the writer. |
 | `max_fetch_bytes` | `128 MiB` | Compressed row-group bytes the file readers hold before decoding. A reader reserves its file's largest row group before fetching; a row group larger than the cap still runs, alone. |
@@ -355,7 +355,7 @@ All inherit from `DeltaLiteError`, so you can catch the base or branch on kind:
 | `use_probe_cache` | `True` | Use the process-wide probe cache (see below). `False` reads every candidate file from storage. |
 | `pk_index` | `"off"` | Primary-key index mode: `"off"`, `"write"`, `"shadow"` or `"on"`. See "Primary-key index". |
 | `pk_index_read_concurrency` | `16` | Index segments read at once. |
-| `match_across_partitions` | `False` | Match on the primary key alone, in every partition. A batch row replaces the stored row with the same key in any partition and is written to its own partition, so `partitions_matched_only` partitions only lose rows. Duplicate keys anywhere in the batch raise an error. `order_column` is not supported with it. On an unpartitioned table, or when the key holds the partition column, it changes nothing. |
+| `match_across_partitions` | `False` | Match on the primary key alone, in every partition. A batch row replaces the stored row with the same key in any partition and is written to its own partition, so `partitions_matched_only` partitions only lose rows. Duplicate keys anywhere in the batch raise an error. `order_column` is not supported with it. On an unpartitioned table, or when the key holds the partition column, it changes nothing. When another commit lands first, the upsert plans again only if a file it rewrites is gone or a new file holds a key of the batch; otherwise it commits on the new version. |
 | `order_column` | `None` | A column name, or a list of them compared as a tuple. A batch row replaces a matched row only when its order value is greater than or equal to the stored one. An older batch row is not written, the stored row stays, and `rows_older_than_main` counts it. The order columns must not be null in the batch. A stored null order value is older than any batch value. A batch whose every row is older makes no commit. |
 
 **Process-global** — environment variables, enforced *on top of* the per-call

@@ -720,7 +720,7 @@ impl DeltaLiteTable {
         partition_key = None,
         *,
         commit_metadata = None,
-        max_parallel_partitions = 8,
+        max_parallel_partitions = 2,
         max_parallel_files = 4,
         max_buffered_bytes = 67108864,
         max_fetch_bytes = 134217728,

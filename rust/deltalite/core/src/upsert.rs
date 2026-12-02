@@ -232,10 +232,10 @@ pub struct UpsertOptions {
     pub partition_key: Option<String>,
     /// Extra `commitInfo` metadata (e.g. `run_uuid` / `batch_index` idempotency tags).
     pub commit_metadata: Option<HashMap<String, Value>>,
-    /// Concurrent partition workers within this call. The default (8) equals the
-    /// process-wide ceiling: when a batch rewrites many small files, the partitions spend
-    /// most of their time waiting on storage round trips, so more of them in flight cut
-    /// the wall time. The process-wide limits still bound the total across calls.
+    /// Concurrent partition workers within this call. When a batch rewrites many small
+    /// files, the partitions spend most of their time waiting on storage round trips, and
+    /// up to the process-wide ceiling (8) more of them cut the wall time. The default stays
+    /// 2 so that a deltalite upgrade alone changes nothing; the caller raises it.
     pub max_parallel_partitions: usize,
     /// How the rewrite set is chosen. See [`PruneStrategy`].
     pub prune_strategy: PruneStrategy,
@@ -333,7 +333,7 @@ impl Default for UpsertOptions {
             primary_keys: Vec::new(),
             partition_key: None,
             commit_metadata: None,
-            max_parallel_partitions: 8,
+            max_parallel_partitions: 2,
             prune_strategy: PruneStrategy::Probe,
             probe_concurrency: 8,
             max_parallel_files: 4,
@@ -1392,25 +1392,35 @@ async fn upsert_inner(
     };
 
     // --- Commit ----------------------------------------------------------------------
-    // A cross-partition upsert read the whole table, but its commit names only the
-    // partitions it writes, and the conflict check of this delta-rs build (no DataFusion)
-    // does not see a concurrent add in another partition: two calls could each insert one
-    // new key into different partitions. With no retry, any commit since the snapshot
-    // fails as a conflict, and `TableHandle` plans the whole upsert again on the new state.
-    let max_retries = if cross_applies {
-        0
-    } else {
-        opts.commit_max_retries
+    // A cross-partition upsert read the whole table, so it checks concurrent commits
+    // itself (see `cross::commit`); the others rely on delta-rs's retry and conflict check.
+    let committed = match &cross {
+        Some(cross) => {
+            cross::commit(
+                table,
+                snapshot,
+                actions,
+                &partition_columns,
+                &opts,
+                &cross.pkset,
+                cross.source_range.as_ref(),
+                &table_schema,
+                &budgets,
+            )
+            .await?
+        }
+        None => {
+            commit_partition_overwrite(
+                table,
+                snapshot,
+                actions,
+                &partition_columns,
+                opts.commit_max_retries,
+                opts.commit_metadata.clone(),
+            )
+            .await?
+        }
     };
-    let committed = commit_partition_overwrite(
-        table,
-        snapshot,
-        actions,
-        &partition_columns,
-        max_retries,
-        opts.commit_metadata.clone(),
-    )
-    .await?;
 
     // Only a landed commit makes the written files live and the removed files dead. Before
     // it, a written file may be an orphan that no snapshot ever names.
