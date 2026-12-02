@@ -1293,9 +1293,9 @@ jobs:
         env:
             # The full scheduled run records which functions and files each test file uses, for the
             # runtime test selector (tools/runtime_test_map_plugin.py). Empty values leave pytest and Python untouched.
-            PYTEST_PLUGINS: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && 'tools.runtime_test_map_plugin' || '' }}
-            RUNTIME_TEST_MAP_DIR: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && format('{0}/runtime-test-map', github.workspace) || '' }}
-            PYTHONPATH: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && github.workspace || '' }}
+            PYTEST_PLUGINS: ${{ ((github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') || contains(github.head_ref, 'runtime-test-map')) && 'tools.runtime_test_map_plugin' || '' }}
+            RUNTIME_TEST_MAP_DIR: ${{ ((github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') || contains(github.head_ref, 'runtime-test-map')) && format('{0}/runtime-test-map', github.workspace) || '' }}
+            PYTHONPATH: ${{ ((github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') || contains(github.head_ref, 'runtime-test-map')) && github.workspace || '' }}
         steps:
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
             # Start Docker early (before dependency installs) so containers can pull
@@ -1740,7 +1740,7 @@ jobs:
             - name: Upload runtime test map records
               continue-on-error: true
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-              if: ${{ always() && (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') }}
+              if: ${{ always() && ((github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') || contains(github.head_ref, 'runtime-test-map')) }}
               with:
                   name: runtime-test-map-product-${{ strategy.job-index }}
                   path: runtime-test-map/
@@ -3674,9 +3674,9 @@ jobs:
         env:
             # The full scheduled run records which functions and files each test file uses, for the
             # runtime test selector (tools/runtime_test_map_plugin.py). Empty values leave pytest and Python untouched.
-            PYTEST_PLUGINS: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && 'tools.runtime_test_map_plugin' || '' }}
-            RUNTIME_TEST_MAP_DIR: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && format('{0}/runtime-test-map', github.workspace) || '' }}
-            PYTHONPATH: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && github.workspace || '' }}
+            PYTEST_PLUGINS: ${{ ((github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') || contains(github.head_ref, 'runtime-test-map')) && 'tools.runtime_test_map_plugin' || '' }}
+            RUNTIME_TEST_MAP_DIR: ${{ ((github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') || contains(github.head_ref, 'runtime-test-map')) && format('{0}/runtime-test-map', github.workspace) || '' }}
+            PYTHONPATH: ${{ ((github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') || contains(github.head_ref, 'runtime-test-map')) && github.workspace || '' }}
         steps:
             # The default ref, which is the PR merge commit. turbo-discover selects the test files
             # from this tree, so a checkout of any other ref can lack a file that the selection lists.
@@ -4392,7 +4392,7 @@ jobs:
             - name: Upload runtime test map records
               continue-on-error: true
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-              if: ${{ always() && (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') }}
+              if: ${{ always() && ((github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') || contains(github.head_ref, 'runtime-test-map')) }}
               with:
                   name: runtime-test-map-django-${{ matrix.artifact_key }}
                   path: runtime-test-map/
@@ -5101,7 +5101,7 @@ jobs:
         # of the timed test files is not saved, so the verdict keeps reading the previous one.
         if: >-
             !cancelled() &&
-            (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *')
+            ((github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') || contains(github.head_ref, 'runtime-test-map'))
         runs-on: depot-ubuntu-24.04
         continue-on-error: true
         timeout-minutes: 10
