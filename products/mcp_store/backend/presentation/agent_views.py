@@ -216,7 +216,6 @@ class MCPGatewayAgentViewSet(viewsets.ViewSet):
                         server,
                         viewer_id=principal.credential_owner_id,
                         viewer_is_admin=credential_owner_is_admin,
-                        grant_owner_id=access.user_id,
                     ),
                     "description": server.description,
                     "credential_owner_id": access.user_id,

@@ -783,7 +783,7 @@ export interface MCPServiceAccountServerApi {
     name: string
     /** Server description. */
     description: string
-    /** MCP server URL. Clients derive a brand icon from it when icon_domain is empty. Project admins, the member who registered the server, and the member who shared it get the full URL; other members get only its scheme and host. */
+    /** MCP server URL. Clients derive a brand icon from it when icon_domain is empty. Project admins and the member who registered the server get the full URL; other members get only its scheme and host. */
     url: string
     /** Deprecated brand icon key. Empty for custom servers. */
     icon_key: string

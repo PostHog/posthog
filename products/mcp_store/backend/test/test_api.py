@@ -1540,7 +1540,7 @@ class TestMCPServiceAccountAPI(APIBaseTest):
                 "id": str(server.id),
                 "name": "Personal Notion",
                 "description": "",
-                "url": "https://mcp.personal-notion.example.com/mcp",
+                "url": "https://mcp.personal-notion.example.com",
                 "icon_key": "",
                 "icon_domain": "",
                 "connection_state": "ready",
@@ -2578,7 +2578,7 @@ class TestMCPServiceAccountAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("member", False, False, "https://mcp.redact.example.com:8443"),
-            ("member_who_owns_the_grant", False, True, SECRET_SERVER_URL),
+            ("member_who_owns_the_grant", False, True, "https://mcp.redact.example.com:8443"),
             ("admin", True, False, SECRET_SERVER_URL),
         ]
     )
@@ -2600,7 +2600,7 @@ class TestMCPServiceAccountAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("member", False, False, "https://mcp.redact.example.com:8443"),
-            ("member_who_owns_the_grant", False, True, SECRET_SERVER_URL),
+            ("member_who_owns_the_grant", False, True, "https://mcp.redact.example.com:8443"),
             ("admin", True, False, SECRET_SERVER_URL),
         ]
     )

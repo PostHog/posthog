@@ -67,15 +67,16 @@ def mcp_url_origin(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
 
 
-def gateway_server_url_for_viewer(
-    server: MCPGatewayServer, *, viewer_id: int | None, viewer_is_admin: bool, grant_owner_id: int | None = None
-) -> str:
-    """The full URL goes to project admins, the member who registered the
-    server, and the member whose agent grant is shown."""
+def gateway_server_url_for_viewer(server: MCPGatewayServer, *, viewer_id: int | None, viewer_is_admin: bool) -> str:
+    """Catalog URLs are public; a custom server's full URL goes only to project
+    admins and the member who registered it. Sharing a connection with an agent
+    does not widen that, since a member can connect to a teammate's server by
+    its ID alone."""
     return mcp_url_for_viewer(
         server.url,
-        may_see_full_url=viewer_is_admin
-        or (viewer_id is not None and viewer_id in (server.created_by_id, grant_owner_id)),
+        may_see_full_url=server.template_id is not None
+        or viewer_is_admin
+        or (viewer_id is not None and viewer_id == server.created_by_id),
     )
 
 

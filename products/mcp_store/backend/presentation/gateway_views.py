@@ -658,9 +658,8 @@ class MCPServiceAccountServerSerializer(serializers.Serializer):
     description = serializers.CharField(help_text="Server description.")
     url = serializers.CharField(
         help_text=(
-            "MCP server URL. Clients derive a brand icon from it when icon_domain is empty. Project admins, the "
-            "member who registered the server, and the member who shared it get the full URL; other members get "
-            "only its scheme and host."
+            "MCP server URL. Clients derive a brand icon from it when icon_domain is empty. Project admins and the "
+            "member who registered the server get the full URL; other members get only its scheme and host."
         )
     )
     icon_key = serializers.CharField(help_text="Deprecated brand icon key. Empty for custom servers.")
@@ -755,9 +754,7 @@ class MCPServiceAccountSerializer(serializers.ModelSerializer):
                     "scope": access.scope,
                     "name": server.name,
                     "description": server.description,
-                    "url": gateway_server_url_for_viewer(
-                        server, viewer_id=viewer_id, viewer_is_admin=viewer_is_admin, grant_owner_id=access.user_id
-                    ),
+                    "url": gateway_server_url_for_viewer(server, viewer_id=viewer_id, viewer_is_admin=viewer_is_admin),
                     "icon_key": server.template.icon_key if server.template else "",
                     "icon_domain": server.template.icon_domain if server.template else "",
                     "connection_state": connection_state,
