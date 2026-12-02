@@ -165,6 +165,23 @@ With 3 shards the Jest steps took 119s, 106s and 126s, and the serial lane was n
 
 _Also asked as:_ fewer Node.js serial shards, merge the serial shards, save a runner on the Node.js tests
 
+### Shard the Node.js parallel tests across more runners
+
+**Verdict: landed** · Dec 2026 · [#145201](https://github.com/PostHog/posthog/pull/145201)
+
+The parallel Jest lane ran as one shard on `depot-ubuntu-24.04-4`. It now runs as 2 shards on the same runner size.
+Against a baseline of 12 runs, the slowest parallel shard went from 610s to 538s, and the Node.js lane from 646s to 572s. That is about 11%. A 50/50 split of the 433s Jest step suggested about 30%.
+Parallel runner time increased from about 610s to about 930s for each run, because the second shard pays for a full runner.
+
+One test file sets the floor. `tests/scenarios/runner/runner.test.ts` takes about 356s in one Jest worker, so the shard that holds it cannot finish sooner than its setup plus that file.
+In the trial run, shard 1 held it and took 538s, with 176s of setup. Shard 2 had no file of that length and took 393s.
+A third shard does not move this floor, and it adds another runner. Jest's sharding does not balance by duration, so the shards stay uneven.
+
+To make the lane faster, make `runner.test.ts` run its scenarios concurrently. That is a test change, not a CI change.
+A per-file duration map was not built. It needs a recorder job and a cache to keep current, and the same idea for the jest shards was removed. Read "Give the jest PR matrix a fixed shard count".
+
+_Also asked as:_ more Node.js parallel shards, a third parallel shard, speed up Node.js Tests Pass, why is one Node.js parallel shard slower than the other
+
 ### Run the Rust ingestion consumer e2e job on 2-CPU runners
 
 **Verdict: rejected** · Nov 2026 · [#129158](https://github.com/PostHog/posthog/pull/129158), [run](https://github.com/PostHog/posthog/actions/runs/41834630979)
