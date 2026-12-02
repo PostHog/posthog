@@ -93,7 +93,7 @@ from products.feature_flags.backend.api.feature_flag import (
     MinimalFeatureFlagSerializer,
     assert_feature_flag_write_scope,
 )
-from products.feature_flags.backend.facade.api import create_flag, update_flag
+from products.feature_flags.backend.facade.api import create_flag, lock_and_check_flag_activation, update_flag
 from products.feature_flags.backend.facade.config import ConfigFormatError
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.ownership import FLAG_OWNER_SURVEY, assert_flag_available_for
@@ -524,6 +524,9 @@ def sync_survey_flags_active_state(survey: "Survey", user: User) -> None:
             # A database constraint keeps an archived flag disabled, and a person archived it on purpose.
             if flag.archived or flag.active == should_be_active:
                 continue
+            if should_be_active:
+                # This write skips the flag serializer, so the dependency runtime check runs here.
+                lock_and_check_flag_activation(flag.id, team=survey.team, user=user)
             flag.active = should_be_active
             # The flag's activity log names last_modified_by as the person who changed it.
             flag.last_modified_by = user

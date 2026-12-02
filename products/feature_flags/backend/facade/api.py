@@ -197,6 +197,20 @@ def set_flag_active(
     return update_flag(flag, {"active": active}, team=team, user=user, request=request)
 
 
+def lock_and_check_flag_activation(flag_id: int, *, team: Team, user: User) -> None:
+    """Refuse to turn on a flag whose stored dependencies evaluate in a runtime it cannot read.
+
+    For a caller that flips `active` on its own flag without the gated serializer. Raises a
+    `ValidationError` with the code `dependency_runtime_mismatch`. Locks the flag and its dependencies
+    in the order every serializer write uses, and holds the locks until the caller's transaction ends,
+    so call it inside one and save the flag before leaving it.
+    """
+    flag = FeatureFlag.objects_including_soft_deleted.get(pk=flag_id, team__project_id=team.project_id)
+    context = _serializer_context(team, user, None, method="PATCH")
+    serializer = FeatureFlagSerializer(flag, data={"active": True}, partial=True, context=context)
+    serializer.lock_and_check_activation()
+
+
 def archive_flag(
     flag: FeatureFlag,
     *,
