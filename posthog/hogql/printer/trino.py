@@ -422,6 +422,7 @@ _TRINO_FILTER_AWARE_AGGREGATES = frozenset(
     | TRINO_QUANTILES
 )
 _TRINO_IF_COMBINATOR_NAMES = {"array_agg": "groupArrayIf"}
+_TRINO_NATIVE_FILTER_AGGREGATES = frozenset({"count", "sum", "avg", "min", "max", "countdistinct"})
 _ARRAY_READ = "__hogql_array_read"
 _ARRAY_INDEX = "__hogql_array_index"
 _PRINTED_IDENTIFIER = re.compile(r'"[^"]*"(?:\."[^"]*")*')
@@ -834,16 +835,9 @@ class TrinoPrinter(PostgresPrinter):
             offset = self._date_offset(node.args[0], node.args[1], subtract=name == "minus")
             if offset is not None:
                 return self._print_date_offset(offset)
-        if node.filter_expr is not None and name in {"count", "sum", "avg", "min", "max", "countdistinct"}:
-            unfiltered = clone_expr(node, clear_types=False)
-            unfiltered.filter_expr = None
-            return f"{self.visit_call(unfiltered)} FILTER (WHERE {self._visit_predicate(node.filter_expr)})"
-        if (
-            node.filter_expr is not None
-            and name not in _TRINO_FILTER_AWARE_AGGREGATES
-            and find_hogql_aggregation(node.name) is not None
-        ):
-            return self.visit_call(self._filter_as_if_combinator(node, node.filter_expr))
+        filtered = self._visit_filtered_aggregate(node, name)
+        if filtered is not None:
+            return filtered
         if find_hogql_aggregation(node.name) is None and (
             node.distinct or node.within_group is not None or node.order_by is not None or node.filter_expr is not None
         ):
@@ -3798,6 +3792,17 @@ class TrinoPrinter(PostgresPrinter):
         if base in {"min", "max"} and isinstance(value_type, ast.FloatType):
             result = f"IF(any_match(__hogql_arg_rows, __hogql_arg_row -> coalesce(is_nan(__hogql_arg_row[1]), false)), fail('NaN argument-selection values are not supported'), {result})"
         return f"element_at(transform(ARRAY[{rows}], __hogql_arg_rows -> {result}), 1)"
+
+    def _visit_filtered_aggregate(self, node: ast.Call, name: str) -> str | None:
+        if node.filter_expr is None or find_hogql_aggregation(node.name) is None:
+            return None
+        if name in _TRINO_NATIVE_FILTER_AGGREGATES:
+            unfiltered = clone_expr(node, clear_types=False)
+            unfiltered.filter_expr = None
+            return f"{self.visit_call(unfiltered)} FILTER (WHERE {self._visit_predicate(node.filter_expr)})"
+        if name in _TRINO_FILTER_AWARE_AGGREGATES:
+            return None
+        return self.visit_call(self._filter_as_if_combinator(node, node.filter_expr))
 
     def _filter_as_if_combinator(self, node: ast.Call, filter_expr: ast.Expr) -> ast.Call:
         folded = clone_expr(node, clear_types=False)
