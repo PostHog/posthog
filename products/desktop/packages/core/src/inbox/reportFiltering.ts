@@ -99,10 +99,6 @@ export function buildStatusFilterParam(statuses: SignalReportStatus[]): string {
   return statuses.join(",");
 }
 
-/**
- * The sorts the inbox offers. `recommended` is a server preset, not an
- * `ordering` field, so it is sent as `sort` and merged by `inbox_merge_key`.
- */
 export type InboxReportSortField =
   | "recommended"
   | Extract<
@@ -110,11 +106,7 @@ export type InboxReportSortField =
       "priority" | "created_at" | "total_weight"
     >;
 
-/**
- * The sort params for a report list request. `recommended` goes out as `sort`
- * with no `ordering`, because the server ignores the preset when `ordering` is
- * set. `groupByStatus: false` picks the archive ordering for the other fields.
- */
+/** `recommended` is a server preset, which the server ignores when `ordering` is also set. */
 export function buildSignalReportListSortParams(
   field: InboxReportSortField | SignalReportOrderingField,
   direction: "asc" | "desc",
@@ -191,9 +183,7 @@ export function sortInboxReports(
   const directionMultiplier = direction === "asc" ? 1 : -1;
   return [...reports].sort((left, right) => {
     if (field === "recommended") {
-      // Rows from separate status requests carry keys from one ranking, so the
-      // key alone gives the server's order. Ties follow the server's
-      // `-updated_at` tiebreak.
+      // Every section's keys come from one ranking, so the key alone gives the server's order.
       const keyOrder = inboxMergeKey(left) - inboxMergeKey(right);
       if (keyOrder !== 0 && !Number.isNaN(keyOrder)) return keyOrder;
       return (

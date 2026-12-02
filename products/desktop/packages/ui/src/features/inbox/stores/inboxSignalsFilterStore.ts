@@ -191,9 +191,8 @@ export const useInboxSignalsFilterStore = create<InboxSignalsFilterStore>()(
             reportStateFilter: DEFAULT_INBOX_REPORT_STATE_FILTER,
           };
         }
-        // Newest first was the default before v4, and the store kept no record
-        // of whether a person picked it. Move everyone on it to the new
-        // default once. The web inbox treats its old default the same way.
+        // Newest first was the old default, and the store never recorded whether
+        // a person picked it, so everyone on it moves to the new default once.
         if (
           version < 4 &&
           next.sortField === "created_at" &&

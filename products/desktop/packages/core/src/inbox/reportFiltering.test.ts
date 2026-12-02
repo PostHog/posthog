@@ -147,7 +147,6 @@ describe("buildSignalReportListOrdering", () => {
 });
 
 describe("buildSignalReportListSortParams", () => {
-  // The server ignores the `recommended` preset when `ordering` is also set.
   it.each([
     ["recommended", true, { sort: "recommended" }],
     ["recommended", false, { sort: "recommended" }],
