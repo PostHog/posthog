@@ -93,7 +93,7 @@ impl TeamUsage {
 enum Begun {
     Taken(SlotGuard),
     Refused,
-    Wait(Arc<TeamSlots>),
+    Wait(Arc<TeamSlots>, Instant),
 }
 
 struct SlotGuard {
@@ -119,12 +119,19 @@ impl Drop for SlotGuard {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
+pub enum SlotAdmission {
+    #[default]
+    Uncapped,
+    RefuseAtLimit,
+    /// The call waits for a slot, and is shed if it is still waiting then.
+    WaitUntil(Instant),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ConnectionLimits {
-    pub lane: Option<Lane>,
     /// An enforcing main-lane budget's deadline. A call that has no connection by then is shed.
     pub deadline: Option<Instant>,
-    /// An overflow-lane call that is still waiting for a team slot then is shed.
-    pub slot_wait_deadline: Option<Instant>,
+    pub admission: SlotAdmission,
 }
 
 /// A pooled connection that holds one of its team's slots until it goes back to the pool.
@@ -157,11 +164,7 @@ pub async fn acquire_connection(
     // An event shed at the deadline must not take a slot or mark its team hot on the way out.
     shed_if_spent(limits.deadline)?;
     let slot = match slots {
-        Some(slots) => Some(
-            slots
-                .acquire(team_id, limits.lane, limits.slot_wait_deadline)
-                .await?,
-        ),
+        Some(slots) => Some(slots.acquire(team_id, limits.admission).await?),
         None => None,
     };
     let conn = acquire_before(limits.deadline, pool.acquire()).await?;
@@ -217,8 +220,13 @@ impl TeamDbSlots {
         }
     }
 
-    pub fn slot_wait_deadline(&self) -> Instant {
-        now() + self.overflow_wait
+    /// Call it once per batch, because the overflow wait counts from the batch start.
+    pub fn admission(&self, lane: Option<Lane>) -> SlotAdmission {
+        match (self.enforce, lane) {
+            (true, Some(Lane::Main)) => SlotAdmission::RefuseAtLimit,
+            (true, Some(Lane::Overflow)) => SlotAdmission::WaitUntil(now() + self.overflow_wait),
+            _ => SlotAdmission::Uncapped,
+        }
     }
 
     pub fn is_hot(&self, team_id: TeamId) -> bool {
@@ -227,7 +235,7 @@ impl TeamDbSlots {
 
     /// Shedding a hot team before any work starts keeps its resolution work off the main lane too.
     pub fn sheds_hot_teams(&self, lane: Option<Lane>) -> bool {
-        self.enforce && lane == Some(Lane::Main)
+        matches!(self.admission(lane), SlotAdmission::RefuseAtLimit)
     }
 
     pub fn record_hot_arrivals(
@@ -248,22 +256,16 @@ impl TeamDbSlots {
     async fn acquire(
         &self,
         team_id: TeamId,
-        lane: Option<Lane>,
-        wait_deadline: Option<Instant>,
+        admission: SlotAdmission,
     ) -> Result<SlotGuard, UnhandledError> {
-        let capped = lane.filter(|_| self.enforce);
-        match self.begin_at(team_id, capped, Instant::now()) {
+        match self.begin_at(team_id, admission, Instant::now()) {
             Begun::Taken(guard) => Ok(guard),
             Begun::Refused => Err(UnhandledError::Shed {
                 code: TEAM_BUSY,
                 message: "the team is at its database slot limit",
             }),
-            Begun::Wait(slots) => {
-                let wait = slots.permits.clone().acquire_owned();
-                let waited = match wait_deadline {
-                    Some(deadline) => finish_before(deadline, wait).await,
-                    None => Some(wait.await),
-                };
+            Begun::Wait(slots, deadline) => {
+                let waited = finish_before(deadline, slots.permits.clone().acquire_owned()).await;
                 let outcome = if waited.is_some() {
                     "waited"
                 } else {
@@ -285,7 +287,7 @@ impl TeamDbSlots {
         }
     }
 
-    fn begin_at(&self, team_id: TeamId, capped: Option<Lane>, now: Instant) -> Begun {
+    fn begin_at(&self, team_id: TeamId, admission: SlotAdmission, now: Instant) -> Begun {
         let limit = self.limit(team_id);
         let mut state = self.lock(now);
         let usage = state
@@ -293,14 +295,19 @@ impl TeamDbSlots {
             .entry(team_id)
             .or_insert_with(|| TeamUsage::new(limit));
         let slots = usage.slots.clone();
-        let permit = capped.map(|_| slots.permits.clone().try_acquire_owned());
-        let (begun, in_flight) = match (capped, permit) {
-            (Some(Lane::Main), Some(Err(_))) => {
+        let permit = match admission {
+            SlotAdmission::Uncapped => None,
+            SlotAdmission::RefuseAtLimit | SlotAdmission::WaitUntil(_) => {
+                Some(slots.permits.clone().try_acquire_owned())
+            }
+        };
+        let (begun, in_flight) = match (admission, permit) {
+            (SlotAdmission::RefuseAtLimit, Some(Err(_))) => {
                 (Begun::Refused, slots.in_flight.load(Ordering::Relaxed))
             }
-            (_, Some(Err(_))) => {
+            (SlotAdmission::WaitUntil(deadline), Some(Err(_))) => {
                 let in_flight = slots.in_flight.load(Ordering::Relaxed);
-                (Begun::Wait(slots), in_flight)
+                (Begun::Wait(slots, deadline), in_flight)
             }
             (_, permit) => {
                 let (guard, in_flight) = SlotGuard::take(slots, permit.and_then(Result::ok));
@@ -320,7 +327,7 @@ impl TeamDbSlots {
         // A wait is counted when it ends, as `waited` or `wait_expired`.
         let outcome = match &begun {
             Begun::Refused => Some("refused"),
-            Begun::Wait(_) => None,
+            Begun::Wait(..) => None,
             Begun::Taken(_) if over_limit => Some("over_limit"),
             Begun::Taken(_) => Some("within"),
         };
@@ -453,9 +460,9 @@ mod tests {
 
     impl TeamDbSlots {
         fn acquire_at(&self, team_id: TeamId, now: Instant) -> SlotGuard {
-            match self.begin_at(team_id, None, now) {
+            match self.begin_at(team_id, SlotAdmission::Uncapped, now) {
                 Begun::Taken(guard) => guard,
-                Begun::Refused | Begun::Wait(_) => {
+                Begun::Refused | Begun::Wait(..) => {
                     unreachable!("a call without a cap never finds the team full")
                 }
             }
@@ -465,9 +472,10 @@ mod tests {
     #[tokio::test]
     async fn an_enforcing_main_lane_call_over_the_limit_is_refused_and_sheds_the_team() {
         let slots = enforcing(1);
-        let held = slots.acquire(1, Some(Lane::Main), None).await.unwrap();
+        let main = slots.admission(Some(Lane::Main));
+        let held = slots.acquire(1, main).await.unwrap();
 
-        let refused = slots.acquire(1, Some(Lane::Main), None).await;
+        let refused = slots.acquire(1, main).await;
 
         assert!(
             matches!(
@@ -487,7 +495,7 @@ mod tests {
         );
         drop(held);
         assert!(
-            slots.acquire(1, Some(Lane::Main), None).await.is_ok(),
+            slots.acquire(1, main).await.is_ok(),
             "a released slot was not given to the next call"
         );
     }
@@ -496,19 +504,19 @@ mod tests {
     async fn an_enforcing_overflow_call_over_the_limit_waits_for_a_slot_until_its_deadline() {
         let slots = enforcing(1);
         let overflow = Some(Lane::Overflow);
-        let held = slots.acquire(1, overflow, None).await.unwrap();
+        let held = slots.acquire(1, slots.admission(overflow)).await.unwrap();
 
-        let mut waiting = Box::pin(slots.acquire(1, overflow, Some(slots.slot_wait_deadline())));
+        let mut waiting = Box::pin(slots.acquire(1, slots.admission(overflow)));
         assert!(
             futures::poll!(&mut waiting).is_pending(),
             "an overflow call over the limit did not wait"
         );
-        assert!(slots.acquire(2, overflow, None).await.is_ok());
+        assert!(slots.acquire(2, slots.admission(overflow)).await.is_ok());
 
         drop(held);
         let held = waiting.await.unwrap();
 
-        let mut expiring = Box::pin(slots.acquire(1, overflow, Some(slots.slot_wait_deadline())));
+        let mut expiring = Box::pin(slots.acquire(1, slots.admission(overflow)));
         tokio::time::advance(OVERFLOW_WAIT - Duration::from_millis(1)).await;
         assert!(
             futures::poll!(&mut expiring).is_pending(),
@@ -537,8 +545,8 @@ mod tests {
             (slots(1, &[]), Some(Lane::Main)),
             (slots(1, &[]), Some(Lane::Overflow)),
         ] {
-            let _first = slots.acquire(1, lane, None).await.unwrap();
-            let second = slots.acquire(1, lane, None).now_or_never();
+            let _first = slots.acquire(1, slots.admission(lane)).await.unwrap();
+            let second = slots.acquire(1, slots.admission(lane)).now_or_never();
 
             assert!(
                 matches!(second, Some(Ok(_))),

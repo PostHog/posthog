@@ -6,11 +6,7 @@ use crate::{
     app_context::AppContext,
     error::{EventError, UnhandledError},
     metric_consts::EXCEPTION_PROCESSING_PIPELINE,
-    modes::processing::{
-        batch_budget::BatchBudget,
-        lane::Lane,
-        team_db_slots::{ConnectionLimits, TeamDbSlots},
-    },
+    modes::processing::{batch_budget::BatchBudget, lane::Lane, team_db_slots::ConnectionLimits},
     stages::{
         adaptive_ingestion::AdaptiveIngestionStage,
         alerting::AlertingStage,
@@ -74,12 +70,12 @@ impl Stage for ExceptionEventPipeline {
         let mut budget = BatchBudget::start(ctx.main_lane_budget, self.lane);
         let budget_deadline = budget.deadline();
         let limits = ConnectionLimits {
-            lane: self.lane,
             deadline: budget.shed_deadline(),
-            slot_wait_deadline: ctx
+            admission: ctx
                 .team_db_slots
                 .as_deref()
-                .map(TeamDbSlots::slot_wait_deadline),
+                .map(|slots| slots.admission(self.lane))
+                .unwrap_or_default(),
         };
 
         // Resolve stack traces and the event-level release
