@@ -1,6 +1,7 @@
 import re
 
-# Run ids read {team_id}_{level}_{YYYYMMDD}_{HHMMSS}[_{job_id}][_{run_label}], and only a manual admin run sets a label.
+# Run ids read {team_id}_{level}_{YYYYMMDD}_{HHMMSS}[_{job_id}][_{run_label}], and every manual admin run sets a label.
+MANUAL_RUN_LABEL = "manual"
 _UNLABELLED_RUN_ID = re.compile(r"\d+_[a-z]+_\d{8}_\d{6}(?:_(?P<job_id>[^_]+))?")
 
 
