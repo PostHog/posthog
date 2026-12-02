@@ -1308,13 +1308,12 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
             and context_layer_facade.is_context_layer_enabled(organization_id=organization_id, distinct_id=distinct_id)
         )
 
-    if codex_model_access == "own-subscription" and allowed_domains is not None:
+    shared_infrastructure_egress = profile is None or profile.network.shared_infrastructure
+    if codex_model_access == "own-subscription" and allowed_domains is not None and shared_infrastructure_egress:
         allowed_domains = [
             *allowed_domains,
             *(domain for domain in CODEX_SUBSCRIPTION_EGRESS_DOMAINS if domain not in allowed_domains),
         ]
-
-    shared_infrastructure_egress = profile is None or profile.network.shared_infrastructure
     effective_network_policy: EffectiveNetworkPolicy | None = None
     if allowed_domains is not None:
         try:
