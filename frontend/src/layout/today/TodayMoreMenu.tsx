@@ -13,6 +13,7 @@ import {
 
 import { getAppContext } from 'lib/utils/getAppContext'
 
+import { todayPlacesLogic } from './places/todayPlacesLogic'
 import { todayDesignChangelogLogic } from './todayDesignChangelogLogic'
 import { TodayMoreMenuRow } from './TodayMoreMenuRow'
 import { todayRailLayoutLogic } from './todayRailLayoutLogic'
@@ -25,7 +26,9 @@ export function TodayMoreMenu({ overflowPanes }: { overflowPanes: TodayRailPane[
     const { hiddenRailPanes, moreMenuOpen } = useValues(todayRailLayoutLogic)
     const { setCustomizeOpen, setMoreMenuOpen } = useActions(todayRailLayoutLogic)
     const { showChangelogAgain } = useActions(todayDesignChangelogLogic)
-    const panes = [...overflowPanes, ...hiddenRailPanes]
+    const { placesEnabled } = useValues(todayPlacesLogic)
+    const { createPlace, resetPlaces } = useActions(todayPlacesLogic)
+    const panes = placesEnabled ? [] : [...overflowPanes, ...hiddenRailPanes]
 
     return (
         // Its open state lives in the logic, so the design changelog's demo can open it.
@@ -53,9 +56,20 @@ export function TodayMoreMenu({ overflowPanes }: { overflowPanes: TodayRailPane[
                         <DropdownMenuSeparator />
                     </>
                 )}
-                <DropdownMenuItem data-attr="today-rail-customize" onClick={() => setCustomizeOpen(true)}>
-                    Customize navigation
-                </DropdownMenuItem>
+                {placesEnabled ? (
+                    <>
+                        <DropdownMenuItem data-attr="today-rail-new-place-menu" onClick={() => createPlace(null)}>
+                            New place
+                        </DropdownMenuItem>
+                        <DropdownMenuItem data-attr="today-rail-reset-places" onClick={() => resetPlaces()}>
+                            Reset rail to defaults
+                        </DropdownMenuItem>
+                    </>
+                ) : (
+                    <DropdownMenuItem data-attr="today-rail-customize" onClick={() => setCustomizeOpen(true)}>
+                        Customize navigation
+                    </DropdownMenuItem>
+                )}
                 {getAppContext()?.preflight?.is_debug && (
                     <DropdownMenuItem onClick={showChangelogAgain}>Show design changelog</DropdownMenuItem>
                 )}

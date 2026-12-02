@@ -573,7 +573,9 @@ export const todayShellLogic = kea<todayShellLogicType>([
         paneHasSidebar: [
             (s) => [s.activePane, s.featureFlags],
             (activePane: TodayRailPane, featureFlags: FeatureFlagsSet): boolean =>
-                activePane !== 'home' || isTodayHomePaneEnabled(featureFlags),
+                activePane !== 'home' ||
+                isTodayHomePaneEnabled(featureFlags) ||
+                !!featureFlags[FEATURE_FLAGS.TODAY_CUSTOM_PLACES],
         ],
         currentView: [
             (s) => [router.selectors.location, s.activePane, s.sidebarOpen],

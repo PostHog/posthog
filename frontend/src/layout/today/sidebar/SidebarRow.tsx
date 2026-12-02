@@ -20,6 +20,12 @@ interface SidebarRowProps {
     onClick?: () => void
 }
 
+function allowPlaceDrag(event: React.MouseEvent<HTMLElement> | React.PointerEvent<HTMLElement>): void {
+    if (event.button === 0 && event.currentTarget.closest('[data-places-drag]')) {
+        event.stopPropagation()
+    }
+}
+
 export function SidebarRowIcon({ icon }: { icon: JSX.Element }): JSX.Element {
     return (
         <span
@@ -47,6 +53,8 @@ export function SidebarRow({
 }: SidebarRowProps): JSX.Element {
     return (
         <div
+            onMouseDownCapture={allowPlaceDrag}
+            onPointerDownCapture={allowPlaceDrag}
             className={cn(
                 'SidebarRow group/row relative flex min-w-0 items-center',
                 action && 'SidebarRow--hasAction',

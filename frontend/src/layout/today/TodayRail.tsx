@@ -15,6 +15,8 @@ import { writeTodayBootLayout } from './todayBootLayout'
 import { TodayMoreMenu } from './TodayMoreMenu'
 import { TodayPreviewCardProvider } from './TodayPreviewCardProvider'
 import type { TodayRailPreview } from './todayPreviewCards'
+import { TodayPlaceRail } from './places/TodayPlaceRail'
+import { todayPlacesLogic } from './places/todayPlacesLogic'
 import { TodayPreviewTrigger } from './TodayPreviewTrigger'
 import { TODAY_PANES } from './todayRailItems'
 import { TODAY_RAIL_FOOT_PANE } from './todayRailLayout'
@@ -77,6 +79,8 @@ export function TodayRail(): JSX.Element {
     const { height: paneListHeight } = useResizeObserver<HTMLDivElement>({ ref: paneListRef })
     const { windowSize } = useWindowSize()
     const { shownRailPanes: listPanes, footPaneShown, customizeOpen } = useValues(todayRailLayoutLogic)
+    const { placesEnabled, legacyPane } = useValues(todayPlacesLogic)
+    const { openLegacyPane } = useActions(todayPlacesLogic)
     const fitCount = railPanesThatFit(listPanes, paneListHeight, todayRailMetrics(windowSize.height))
     const visiblePanes = listPanes.slice(0, fitCount)
     const overflowPanes = listPanes.slice(fitCount)
@@ -102,9 +106,13 @@ export function TodayRail(): JSX.Element {
             <TodayRailTile
                 label={TODAY_PANES[pane].label}
                 icon={TODAY_PANES[pane].icon}
-                active={activePane === pane}
+                active={placesEnabled ? legacyPane === pane && sidebarVisible : activePane === pane}
                 to={railPaneHref(pane, effectivePhaiView, featureFlags)}
-                onClick={() => clickRailPane(pane)}
+                onClick={() =>
+                    placesEnabled && (pane === 'products' || pane === 'settings')
+                        ? openLegacyPane(pane)
+                        : clickRailPane(pane)
+                }
                 dataAttr={`today-rail-${pane}`}
                 onPointerEnter={pane === 'spaces' ? () => setChatsPreviewed(true) : undefined}
             />
@@ -130,7 +138,7 @@ export function TodayRail(): JSX.Element {
                 onPointerEnter={() => setPointerInRail(true)}
                 onPointerLeave={() => setPointerInRail(false)}
                 className={cn(
-                    'TodayShell__rail flex shrink-0 flex-col items-center gap-3 bg-[var(--chrome)] pt-3 pb-3',
+                    'TodayShell__rail group/rail flex shrink-0 flex-col items-center gap-3 bg-[var(--chrome)] pt-3 pb-3',
                     TODAY_RAIL_SHORT_STACK_CLASS,
                     TODAY_RAIL_SHORT_PADDING_CLASS
                 )}
@@ -139,6 +147,9 @@ export function TodayRail(): JSX.Element {
             >
                 {/* overflow-hidden clips the first tile's 2px focus ring at the top edge. The matched negative margin
                     and padding make room for the ring and keep the content height that the fit count measures. */}
+                {placesEnabled ? (
+                    <TodayPlaceRail />
+                ) : (
                 <div
                     ref={paneListRef}
                     className={cn(
@@ -152,7 +163,8 @@ export function TodayRail(): JSX.Element {
                         </div>
                     ))}
                 </div>
-                {footPaneShown && renderTile(TODAY_RAIL_FOOT_PANE)}
+                )}
+                {(footPaneShown || placesEnabled) && renderTile(TODAY_RAIL_FOOT_PANE)}
                 {wizardUiEnabled &&
                     currentProjectId !== null && (
                         // A local boundary keeps a failed wizard chunk from reaching the shell's
@@ -163,7 +175,7 @@ export function TodayRail(): JSX.Element {
                             </Suspense>
                         </PostHogErrorBoundary>
                     )}
-                <TodayMoreMenu overflowPanes={overflowPanes} />
+                <TodayMoreMenu overflowPanes={placesEnabled ? [] : overflowPanes} />
                 <TodayAccountMenu />
                 {chatsPreviewed && <TodaySpacesLogicMount />}
             </nav>
