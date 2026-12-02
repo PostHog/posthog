@@ -1,4 +1,7 @@
+from typing import Optional
+
 from posthog.hogql import ast
+from posthog.hogql.base import Expr
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.models import (
     DateTimeDatabaseField,
@@ -7,6 +10,7 @@ from posthog.hogql.database.models import (
     LazyTableToAdd,
     StringDatabaseField,
 )
+from posthog.hogql.database.schema.app_metrics2 import AppMetrics2Table
 from posthog.hogql.database.scoped_lazy_table import ScopedLazyTable
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property_access_types import RestrictedProperty
@@ -71,11 +75,30 @@ _USER_ID_FIELD_DESCRIPTION = (
 )
 
 
+class _UsageRowsTable(AppMetrics2Table):
+    """`app_metrics` with the usage rows that `AppMetrics2Table` leaves out, for the selects of this module only.
+
+    The Database does not register this table, so no query can name it. The two usage tables are its only readers,
+    and they apply the access rules of the definitions.
+    """
+
+    def get_predicates(self, context: Optional[HogQLContext] = None) -> list[Expr]:
+        return []
+
+
+def _usage_rows(select: str) -> ast.SelectQuery:
+    rows = parse_select(select)
+    assert isinstance(rows, ast.SelectQuery) and rows.select_from is not None and rows.where is not None
+    # The resolver reads the table from here and does not look `app_metrics` up in the Database.
+    rows.select_from.table_schema = _UsageRowsTable()
+    return rows
+
+
 class _EventDefinitionUsageTable(ScopedLazyTable):
     def lazy_select(
         self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
     ) -> ast.SelectQuery | ast.SelectSetQuery:
-        return parse_select(_EVENT_USAGE_SELECT)
+        return _usage_rows(_EVENT_USAGE_SELECT)
 
     def to_printed_clickhouse(self, context: HogQLContext) -> str:
         return "event_definition_usage"
@@ -123,8 +146,8 @@ class _PropertyDefinitionUsageTable(ScopedLazyTable):
     def lazy_select(
         self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
     ) -> ast.SelectQuery | ast.SelectSetQuery:
-        rows = parse_select(_PROPERTY_USAGE_SELECT)
-        assert isinstance(rows, ast.SelectQuery) and rows.where is not None
+        rows = _usage_rows(_PROPERTY_USAGE_SELECT)
+        assert rows.where is not None
         # `system.property_definitions` hides these properties, so their usage rows must not name them either.
         if context.restricted_properties:
             rows.where = ast.And(exprs=[rows.where, _readable_properties_filter(context.restricted_properties)])

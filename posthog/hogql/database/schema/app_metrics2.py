@@ -1,3 +1,8 @@
+from typing import Optional
+
+from posthog.hogql import ast
+from posthog.hogql.base import Expr
+from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.models import (
     DateTimeDatabaseField,
     FieldOrTable,
@@ -5,6 +10,12 @@ from posthog.hogql.database.models import (
     StringDatabaseField,
     Table,
 )
+
+# The app sources of the rows that record how often queries used each event and property. These rows name
+# definitions and users, so they are read through `system.event_definition_usage` and
+# `system.property_definition_usage`, which apply the access rules of the definitions. The values are the ones
+# `posthog/hogql_queries/utils/event_usage.py` writes.
+DEFINITION_USAGE_APP_SOURCES: tuple[str, ...] = ("event_usage", "property_usage")
 
 APP_METRICS2_FIELDS: dict[str, FieldOrTable] = {
     "team_id": IntegerDatabaseField(name="team_id", nullable=False),
@@ -41,10 +52,19 @@ APP_METRICS2_FIELDS: dict[str, FieldOrTable] = {
 class AppMetrics2Table(Table):
     description: str = (
         "Aggregated success/failure counts emitted by apps such as hog functions and plugins, bucketed by time. "
-        "It also holds how often queries used each event and property: read those through "
-        "`system.event_definition_usage` and `system.property_definition_usage`."
+        "The counts of how often queries used each event and property are not in this table: read "
+        "`system.event_definition_usage` and `system.property_definition_usage` for those."
     )
     fields: dict[str, FieldOrTable] = APP_METRICS2_FIELDS
+
+    def get_predicates(self, context: Optional[HogQLContext] = None) -> list[Expr]:
+        return [
+            ast.CompareOperation(
+                op=ast.CompareOperationOp.NotIn,
+                left=ast.Field(chain=["app_source"]),
+                right=ast.Tuple(exprs=[ast.Constant(value=source) for source in DEFINITION_USAGE_APP_SOURCES]),
+            )
+        ]
 
     def to_printed_clickhouse(self, context):
         return "app_metrics2"
