@@ -51860,6 +51860,420 @@
             "validators": []
         }
     },
+    "today-places-create": {
+        "name": "today-places-create",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/today/places/create/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "name",
+                    "key": "name"
+                },
+                {
+                    "param": "icon",
+                    "key": "icon"
+                },
+                {
+                    "param": "items",
+                    "key": "items"
+                },
+                {
+                    "param": "link",
+                    "key": "link"
+                },
+                {
+                    "param": "position",
+                    "key": "position"
+                },
+                {
+                    "param": "show_pinned",
+                    "key": "show_pinned"
+                },
+                {
+                    "param": "show_recents",
+                    "key": "show_recents"
+                },
+                {
+                    "param": "all_products",
+                    "key": "all_products"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "today-places-delete": {
+        "name": "today-places-delete",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "DELETE",
+            "path": "/api/projects/{project_id}/today/places/{place_id}/",
+            "pathParams": ["place_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "today-places-display-update": {
+        "name": "today-places-display-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PUT",
+            "path": "/api/projects/{project_id}/today/places/display/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "rail_display",
+                    "key": "rail_display"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "today-places-items-add": {
+        "name": "today-places-items-add",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/today/places/{place_id}/items/",
+            "pathParams": ["place_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "items",
+                    "key": "items"
+                },
+                {
+                    "param": "position",
+                    "key": "position"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "today-places-items-move": {
+        "name": "today-places-items-move",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/today/places/{place_id}/items/{item_id}/move/",
+            "pathParams": ["item_id", "place_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "to_place_id",
+                    "key": "to_place_id"
+                },
+                {
+                    "param": "position",
+                    "key": "position"
+                },
+                {
+                    "param": "copy",
+                    "key": "copy"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "today-places-items-remove": {
+        "name": "today-places-items-remove",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "DELETE",
+            "path": "/api/projects/{project_id}/today/places/{place_id}/items/{item_id}/",
+            "pathParams": ["item_id", "place_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "today-places-items-update": {
+        "name": "today-places-items-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/today/places/{place_id}/items/{item_id}/",
+            "pathParams": ["item_id", "place_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "label",
+                    "key": "label"
+                },
+                {
+                    "param": "icon",
+                    "key": "icon"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "today-places-list": {
+        "name": "today-places-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/today/places/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "today-places-reset": {
+        "name": "today-places-reset",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/today/places/reset/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "today-places-update": {
+        "name": "today-places-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/today/places/{place_id}/",
+            "pathParams": ["place_id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "name",
+                    "key": "name"
+                },
+                {
+                    "param": "icon",
+                    "key": "icon"
+                },
+                {
+                    "param": "show_pinned",
+                    "key": "show_pinned"
+                },
+                {
+                    "param": "show_recents",
+                    "key": "show_recents"
+                },
+                {
+                    "param": "all_products",
+                    "key": "all_products"
+                },
+                {
+                    "param": "position",
+                    "key": "position"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "ui-customization-describe": {
         "name": "ui-customization-describe",
         "kind": "http",

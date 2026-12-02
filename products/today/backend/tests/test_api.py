@@ -303,6 +303,8 @@ class TestTodayAPI(TodayTeamScopedTestMixin, APIBaseTest):
             ("pins with today read", "get", "pulse_pins", ["today:read"], status.HTTP_200_OK),
             ("saving pins with today read", "put", "pulse_pins", ["today:read"], status.HTTP_403_FORBIDDEN),
             ("saving pins with today write", "put", "pulse_pins", ["today:write"], status.HTTP_200_OK),
+            ("places with today read", "get", "places", ["today:read"], status.HTTP_200_OK),
+            ("saving places with today read", "put", "places", ["today:read"], status.HTTP_403_FORBIDDEN),
         ]
     )
     def test_a_scoped_key_reads_data_only_with_its_underlying_scope(
@@ -545,3 +547,118 @@ class TestTodayHighlightsAPI(TodayTeamScopedTestMixin, APIBaseTest):
             response = self.client.put(f"/api/projects/{self.team.id}/today/pulse_pins/", {"pins": pins}, format="json")
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+SEED_PLACES = [
+    {
+        "id": "analytics",
+        "name": "Analytics",
+        "icon": "analytics",
+        "builtin": "analytics",
+        "items": [{"id": "i1", "kind": "link", "label": "Product analytics", "href": "/insights"}],
+        "show_pinned": True,
+        "show_recents": True,
+        "all_products": False,
+    },
+    {
+        "id": "people",
+        "name": "People",
+        "icon": "people",
+        "items": [],
+        "show_pinned": True,
+        "show_recents": True,
+        "all_products": False,
+    },
+]
+
+
+class TestTodayPlacesAPI(TodayTeamScopedTestMixin, APIBaseTest):
+    def _url(self, path: str = "") -> str:
+        return f"/api/projects/{self.team.id}/today/places/{path}"
+
+    def _call(self, method: str, path: str = "", body: dict | None = None) -> "_MonkeyPatchedResponse":
+        with patch("products.today.backend.feature_flags.feature_enabled_or_false", return_value=True):
+            return getattr(self.client, method)(self._url(path), body, format="json")
+
+    def _seed(self) -> None:
+        response = self._call("put", body={"places": SEED_PLACES, "rail_display": "icons-labels", "base_version": 0})
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
+    def test_an_agent_builds_and_rearranges_a_place_that_the_next_read_returns(self) -> None:
+        assert self._call("post", "create/", {"name": "Growth"}).status_code == status.HTTP_400_BAD_REQUEST
+        self._seed()
+
+        created = self._call(
+            "post",
+            "create/",
+            {
+                "name": "Growth",
+                "icon": "rocket",
+                "position": 0,
+                "items": [
+                    {"kind": "link", "label": "Experiments", "href": "/experiments"},
+                    {"kind": "section", "label": "Flags"},
+                    {"kind": "link", "label": "Feature flags", "href": "/feature_flags"},
+                ],
+            },
+        )
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+        growth = created.json()
+        experiments, flags_section, _flags = growth["items"]
+
+        added = self._call(
+            "post",
+            f"{growth['id']}/items/",
+            {"items": [{"kind": "link", "label": "Surveys", "href": "/surveys"}], "position": 2},
+        )
+        assert [item["label"] for item in added.json()["items"]] == ["Experiments", "Flags", "Surveys", "Feature flags"]
+        renamed = self._call("patch", f"{growth['id']}/items/{flags_section['id']}/", {"label": "Rollouts"})
+        assert renamed.json()["items"][1]["label"] == "Rollouts"
+        moved = self._call(
+            "post", f"{growth['id']}/items/{experiments['id']}/move/", {"to_place_id": "people", "position": 0}
+        )
+        assert moved.status_code == status.HTTP_200_OK, moved.json()
+
+        rail = self._call("get").json()
+        assert [place["name"] for place in rail["places"]] == ["Growth", "Analytics", "People"]
+        assert [item["label"] for item in rail["places"][0]["items"]] == ["Rollouts", "Surveys", "Feature flags"]
+        assert [item["label"] for item in rail["places"][2]["items"]] == ["Experiments"]
+
+        assert self._call("put", "display/", {"rail_display": "icons"}).json()["rail_display"] == "icons"
+        reset = self._call("post", "reset/")
+        assert reset.status_code == status.HTTP_200_OK
+        assert reset.json()["places"] is None
+        assert reset.json()["rail_display"] == "icons"
+
+    def test_a_save_from_an_old_version_is_refused_with_the_current_rail(self) -> None:
+        self._seed()
+        self._call("post", "create/", {"name": "Growth"})
+
+        stale = self._call("put", body={"places": SEED_PLACES, "rail_display": "icons", "base_version": 1})
+
+        assert stale.status_code == status.HTTP_409_CONFLICT
+        assert [place["name"] for place in stale.json()["places"]] == ["Analytics", "People", "Growth"]
+
+    @parameterized.expand(
+        [
+            ("script", "javascript:alert(1)"),
+            ("other site", "//evil.example.com"),
+            ("full url", "https://evil.example.com"),
+        ]
+    )
+    def test_links_outside_posthog_are_refused(self, _name: str, href: str) -> None:
+        self._seed()
+
+        added = self._call("post", "people/items/", {"items": [{"kind": "link", "label": "Docs", "href": href}]})
+        replaced = self._call(
+            "put",
+            body={
+                "places": [{**SEED_PLACES[1], "items": [{"id": "x", "kind": "link", "label": "Docs", "href": href}]}],
+                "rail_display": "icons-labels",
+                "base_version": 1,
+            },
+        )
+
+        assert added.status_code == status.HTTP_400_BAD_REQUEST
+        assert replaced.status_code == status.HTTP_400_BAD_REQUEST
+        assert self._call("get").json()["places"][1]["items"] == []

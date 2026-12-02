@@ -14594,6 +14594,185 @@ export namespace Schemas {
       category_key?: string;
     }
 
+    /**
+     * * `link` - Link
+     * * `section` - Section
+     */
+    export type PlaceItemKindEnum = typeof PlaceItemKindEnum[keyof typeof PlaceItemKindEnum];
+
+
+    export const PlaceItemKindEnum = {
+      Link: 'link',
+      Section: 'section',
+    } as const;
+
+    /**
+     * * `home` - Home
+     * * `chats` - Chats
+     * * `analytics` - Analytics
+     * * `people` - People
+     * * `release` - Release
+     * * `monitor` - Monitor
+     * * `automate` - Automate
+     * * `data` - Data
+     * * `star` - Star
+     * * `bolt` - Bolt
+     * * `bug` - Bug
+     * * `flask` - Flask
+     * * `rocket` - Rocket
+     * * `heart` - Heart
+     * * `target` - Target
+     * * `book` - Book
+     * * `globe` - Globe
+     * * `letter` - Letter
+     * * `sparkles` - Sparkles
+     * * `folder` - Folder
+     * * `bell` - Bell
+     * * `code` - Code
+     * * `shield` - Shield
+     * * `stack` - Stack
+     * * `dashboard` - Dashboard
+     * * `list` - List
+     * * `graph` - Graph
+     * * `pulse` - Pulse
+     * * `bulb` - Light bulb
+     * * `calendar` - Calendar
+     * * `cake` - Cake
+     * * `megaphone` - Megaphone
+     * * `wrench` - Wrench
+     * * `testtube` - Test tube
+     * * `notebook` - Notebook
+     * * `piggy` - Piggy bank
+     * * `coffee` - Coffee
+     * * `puzzle` - Puzzle
+     * * `lock` - Lock
+     * * `headset` - Headset
+     */
+    export type PlaceIconEnum = typeof PlaceIconEnum[keyof typeof PlaceIconEnum];
+
+
+    export const PlaceIconEnum = {
+      Home: 'home',
+      Chats: 'chats',
+      Analytics: 'analytics',
+      People: 'people',
+      Release: 'release',
+      Monitor: 'monitor',
+      Automate: 'automate',
+      Data: 'data',
+      Star: 'star',
+      Bolt: 'bolt',
+      Bug: 'bug',
+      Flask: 'flask',
+      Rocket: 'rocket',
+      Heart: 'heart',
+      Target: 'target',
+      Book: 'book',
+      Globe: 'globe',
+      Letter: 'letter',
+      Sparkles: 'sparkles',
+      Folder: 'folder',
+      Bell: 'bell',
+      Code: 'code',
+      Shield: 'shield',
+      Stack: 'stack',
+      Dashboard: 'dashboard',
+      List: 'list',
+      Graph: 'graph',
+      Pulse: 'pulse',
+      Bulb: 'bulb',
+      Calendar: 'calendar',
+      Cake: 'cake',
+      Megaphone: 'megaphone',
+      Wrench: 'wrench',
+      Testtube: 'testtube',
+      Notebook: 'notebook',
+      Piggy: 'piggy',
+      Coffee: 'coffee',
+      Puzzle: 'puzzle',
+      Lock: 'lock',
+      Headset: 'headset',
+    } as const;
+
+    export interface PlaceItemDraft {
+      /** link: a row that opens a page. section: a heading that groups the links after it.
+       *
+       * * `link` - Link
+       * * `section` - Section */
+      kind: PlaceItemKindEnum;
+      /**
+         * Name of the page or the section.
+         * @maxLength 120
+         */
+      label: string;
+      /**
+         * Required for a link. Path of the page inside PostHog, starting with /, such as /insights or /dashboard/12. Leave out the /project/<id> prefix. Links to other sites are rejected.
+         * @maxLength 2000
+         * @nullable
+         */
+      href?: string | null;
+      /**
+         * Record type when the link opens one record, such as insight, dashboard, feature_flag or cohort. Leave out for a product page.
+         * @maxLength 100
+         * @nullable
+         */
+      type?: string | null;
+      /** Icon key. Leave out to show the icon of the product the link points to.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum | null;
+    }
+
+    export interface AddPlaceItems {
+      /** Links and section headings to add, in order. A section groups the links after it. */
+      items: PlaceItemDraft[];
+      /**
+         * Index in the place's item list where the new items go. Leave out to add them last.
+         * @minimum 0
+         * @nullable
+         */
+      position?: number | null;
+    }
+
     export type AddSnapshotsInputBaselineHashes = {[key: string]: string};
 
     export type SnapshotManifestItemMetadata = { [key: string]: unknown };
@@ -35269,6 +35448,105 @@ export namespace Schemas {
      */
     export interface CreateOutput {
       id: string;
+    }
+
+    export interface PlaceLinkTarget {
+      /**
+         * Path of the page inside PostHog, starting with /, such as /insights or /dashboard/12. Leave out the /project/<id> prefix. Links to other sites are rejected.
+         * @maxLength 2000
+         */
+      href: string;
+      /**
+         * Name of the page.
+         * @maxLength 200
+         */
+      label: string;
+      /**
+         * Record type, if any.
+         * @maxLength 100
+         * @nullable
+         */
+      type?: string | null;
+      /**
+         * Product icon the tile shows. Set by the app.
+         * @maxLength 100
+         * @nullable
+         */
+      icon_type?: string | null;
+      /**
+         * Colors of the product icon. Set by the app.
+         * @maxItems 2
+         * @nullable
+         * @items.maxLength 200
+         */
+      icon_color?: string[] | null;
+    }
+
+    export interface CreatePlace {
+      /**
+         * Name under the tile on the rail.
+         * @maxLength 120
+         */
+      name: string;
+      /** Icon of the tile. Defaults to star, or to the page's icon for a link tile.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum | null;
+      /** Links and section headings to fill the place with, in order. A section groups the links after it. */
+      items?: PlaceItemDraft[];
+      /** Makes a link tile instead of a place: the tile opens this page with no sidebar, and items are ignored. */
+      link?: PlaceLinkTarget | null;
+      /**
+         * Index on the rail, 0 for the top. Leave out to add it last.
+         * @minimum 0
+         * @nullable
+         */
+      position?: number | null;
+      /** Whether the sidebar shows pinned pages. */
+      show_pinned?: boolean;
+      /** Whether the sidebar shows recent pages. */
+      show_recents?: boolean;
+      /** Whether Pinned and Recents list pages from every product. */
+      all_products?: boolean;
     }
 
     export interface CreateRepoInput {
@@ -80302,6 +80580,22 @@ export namespace Schemas {
       pricing: UsagePricing;
     }
 
+    export interface MovePlaceItem {
+      /**
+         * Id of the place to move the item to. Leave out to reorder it inside its place.
+         * @nullable
+         */
+      to_place_id?: string | null;
+      /**
+         * Index in the target place's item list. Leave out to put it last.
+         * @minimum 0
+         * @nullable
+         */
+      position?: number | null;
+      /** Keep the item in its place and add a copy to the target. */
+      copy?: boolean;
+    }
+
     export interface MoveTileTile {
       /** Dashboard tile ID to move. */
       id: number;
@@ -104697,6 +104991,120 @@ export namespace Schemas {
       disabled?: boolean;
     }
 
+    export interface PatchedUpdatePlace {
+      /**
+         * New name under the tile.
+         * @maxLength 120
+         */
+      name?: string;
+      /** New icon of the tile.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum;
+      /** Whether the sidebar shows pinned pages. */
+      show_pinned?: boolean;
+      /** Whether the sidebar shows recent pages. */
+      show_recents?: boolean;
+      /** Whether Pinned and Recents list pages from every product. */
+      all_products?: boolean;
+      /**
+         * New index on the rail, 0 for the top.
+         * @minimum 0
+         * @nullable
+         */
+      position?: number | null;
+    }
+
+    export interface PatchedUpdatePlaceItem {
+      /**
+         * New name. For a link, the name shown in this place; for a section, its heading.
+         * @maxLength 120
+         */
+      label?: string;
+      /** New icon of a link. Null shows the page's own icon.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum | null;
+    }
+
     export interface PatchedUpdateRelease {
       /**
          * Name of the release.
@@ -106267,6 +106675,120 @@ export namespace Schemas {
       materialized_rows_in_billing_period: number;
       /** Rows synced in the billing period, keyed by source id. */
       breakdown_of_rows_by_source: PipelineRowsStatsResponseBreakdownOfRowsBySource;
+    }
+
+    export interface PlaceItem {
+      /** Id of the item, unique inside its place. */
+      id: string;
+      /** link: a row that opens a page. section: a heading that groups the links after it, up to the next section.
+       *
+       * * `link` - Link
+       * * `section` - Section */
+      kind: PlaceItemKindEnum;
+      /**
+         * Name of the page or the section.
+         * @maxLength 200
+         */
+      label: string;
+      /**
+         * Path of the page inside PostHog, starting with /, such as /insights or /dashboard/12. Leave out the /project/<id> prefix. Links to other sites are rejected.
+         * @maxLength 2000
+         * @nullable
+         */
+      href?: string | null;
+      /**
+         * Record type when the link opens one record, such as insight, dashboard or feature_flag. Empty for a product page.
+         * @maxLength 100
+         * @nullable
+         */
+      type?: string | null;
+      /**
+         * Product icon the link shows. Set by the app.
+         * @maxLength 100
+         * @nullable
+         */
+      icon_type?: string | null;
+      /**
+         * Colors of the product icon. Set by the app.
+         * @maxItems 2
+         * @nullable
+         * @items.maxLength 200
+         */
+      icon_color?: string[] | null;
+      /**
+         * Name the person gave the link in this place. Shown in place of label when set.
+         * @maxLength 200
+         * @nullable
+         */
+      name?: string | null;
+      /**
+         * Icon key. Leave out to show the icon of the product the link points to.
+         * @maxLength 40
+         * @nullable
+         */
+      icon?: string | null;
+    }
+
+    export interface Place {
+      /** Id of the place. */
+      id: string;
+      /**
+         * Name under the place's tile on the rail.
+         * @maxLength 200
+         */
+      name: string;
+      /**
+         * Icon key of the tile. Empty on a link tile shows the page's icon.
+         * @maxLength 40
+         */
+      icon: string;
+      /** Links and section headings in the place's sidebar, in order. Empty for a link tile. */
+      items: PlaceItem[];
+      /** Whether the sidebar shows the person's pinned pages. */
+      show_pinned: boolean;
+      /** Whether the sidebar shows the pages the person opened recently. */
+      show_recents: boolean;
+      /** Whether Pinned and Recents list pages from every product, not only the products in this place. */
+      all_products: boolean;
+      /**
+         * Key of the default place this one started from, if any.
+         * @nullable
+         */
+      builtin?: string | null;
+      /**
+         * Page the place opens when it is a default place.
+         * @nullable
+         */
+      home_href?: string | null;
+      /** Set for a link tile: the tile opens this page with no sidebar. */
+      link?: PlaceLinkTarget | null;
+    }
+
+    /**
+     * * `icons-labels` - Icons and labels
+     * * `icons` - Icons only
+     */
+    export type RailDisplayEnum = typeof RailDisplayEnum[keyof typeof RailDisplayEnum];
+
+
+    export const RailDisplayEnum = {
+      IconsLabels: 'icons-labels',
+      Icons: 'icons',
+    } as const;
+
+    export interface Places {
+      /**
+         * The person's rail, top to bottom. Null until the person opens the new navigation once, which saves the default places.
+         * @nullable
+         */
+      places: Place[] | null;
+      /** Whether the rail shows icons with labels or icons only.
+       *
+       * * `icons-labels` - Icons and labels
+       * * `icons` - Icons only */
+      rail_display: RailDisplayEnum;
+      /** Version of the stored places. Every change adds 1. */
+      version: number;
     }
 
     export interface PlainThreadSignalExtra {
@@ -114999,6 +115521,14 @@ export namespace Schemas {
       code_usage_billing_active: boolean;
     }
 
+    export interface RailDisplay {
+      /** icons-labels shows names under the icons. icons shows icons only, in a narrower rail.
+       *
+       * * `icons-labels` - Icons and labels
+       * * `icons` - Icons only */
+      rail_display: RailDisplayEnum;
+    }
+
     export interface RankingOutcomeInfo {
       /** Name of the outcome in the `ranking` field's predictions.
        *
@@ -115782,6 +116312,24 @@ export namespace Schemas {
        * * `three_column` - three_column
        * * `full_width` - full_width */
       layout?: LayoutEnum;
+    }
+
+    export interface ReplacePlaces {
+      /**
+         * The whole rail, top to bottom. Null resets to defaults.
+         * @nullable
+         */
+      places: Place[] | null;
+      /** Whether the rail shows icons with labels or icons only.
+       *
+       * * `icons-labels` - Icons and labels
+       * * `icons` - Icons only */
+      rail_display: RailDisplayEnum;
+      /**
+         * The version the change starts from. The call fails with 409 and the current places when another change came first.
+         * @minimum 0
+         */
+      base_version: number;
     }
 
     /**

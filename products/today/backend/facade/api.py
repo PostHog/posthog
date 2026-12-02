@@ -15,6 +15,7 @@ from ..logic import (
     code_excerpts,
     figure_sources,
     highlights,
+    places,
     pulse_pins,
     report_page as report_pages,
 )
@@ -26,6 +27,7 @@ from . import contracts
 def delete_highlights_for_teams(team_ids: list[int]) -> None:
     """Remove every highlights row of the given teams. Called from team deletion, which no foreign key covers."""
     highlights.delete_for_teams(team_ids)
+    places.delete_for_teams(team_ids)
 
 
 def _jev(team: Team, user: User, model: str | None = None) -> GatewayJev:
@@ -109,3 +111,16 @@ def reset_seasonal_progress(*, team: Team, user: User) -> bool:
     if not is_seasonal_checklist_enabled_for(user, team):
         return False
     return clear_progress(team, user, timezone.now())
+
+
+get_places = places.get_places
+replace_places = places.replace_places
+set_rail_display = places.set_rail_display
+reset_places = places.reset_places
+create_place = places.create_place
+update_place = places.update_place
+delete_place = places.delete_place
+add_place_items = places.add_items
+update_place_item = places.update_item
+remove_place_item = places.remove_item
+move_place_item = places.move_item

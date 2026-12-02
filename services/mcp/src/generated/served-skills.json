@@ -124,6 +124,10 @@
         "creating-surveys": {
             "audience": "customer"
         },
+        "customizing-the-navigation-rail": {
+            "audience": "customer",
+            "feature_flag": "today-rail-nav"
+        },
         "debugging-experiments": {
             "audience": "customer"
         },
