@@ -46,7 +46,7 @@ describe('SenderStep', () => {
             },
             post: {
                 '/api/projects/:team_id/messaging_templates/': async ({ request }) => {
-                    createdTemplates.push(await request.json())
+                    createdTemplates.push((await request.json()) as Record<string, any>)
                     return [201, { id: 'created-id' }]
                 },
                 '/api/projects/:team_id/messaging_templates/:id/make_transactional/': () => {
