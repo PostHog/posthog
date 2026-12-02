@@ -14,6 +14,7 @@ use crate::core::types::notification::{
     IssueSpiking, NotificationMeta, SeveritySource,
 };
 use crate::modes::processing::rules::assignment::{Assignee, Assignment};
+use crate::modes::processing::stages::linking::receipt::RECEIPT_INTERVAL;
 use crate::types::ProcessedExceptionProperties;
 use crate::{
     app_context::AppContext,
@@ -51,6 +52,7 @@ pub struct Issue {
     pub name: Option<String>,
     pub description: Option<String>,
     pub created_at: DateTime<Utc>,
+    pub receipt_age_ms: Option<i64>,
 }
 
 pub struct IssueWithFirstSeen {
@@ -62,6 +64,7 @@ pub struct IssueWithFirstSeen {
     pub description: Option<String>,
     pub created_at: DateTime<Utc>,
     pub fingerprint_first_seen: Option<DateTime<Utc>>,
+    pub receipt_age_ms: Option<i64>,
 }
 
 impl IssueWithFirstSeen {
@@ -75,6 +78,7 @@ impl IssueWithFirstSeen {
                 name: self.name,
                 description: self.description,
                 created_at: self.created_at,
+                receipt_age_ms: self.receipt_age_ms,
             },
             self.fingerprint_first_seen,
         )
@@ -148,7 +152,9 @@ impl Issue {
         let res = sqlx::query_as!(
             IssueWithFirstSeen,
             r#"
-            SELECT i.id, i.team_id, i.status, i.severity, i.name, i.description, i.created_at, f.first_seen as fingerprint_first_seen
+            SELECT i.id, i.team_id, i.status, i.severity, i.name, i.description, i.created_at,
+                f.first_seen AS fingerprint_first_seen,
+                ceil(extract(epoch FROM (clock_timestamp() - i.last_received_at)) * 1000)::bigint AS receipt_age_ms
             FROM posthog_errortrackingissue i
             JOIN posthog_errortrackingissuefingerprintv2 f ON i.id = f.issue_id
             WHERE f.team_id = $1 AND f.fingerprint = $2
@@ -173,7 +179,9 @@ impl Issue {
         let res = sqlx::query_as!(
             Issue,
             r#"
-            SELECT id, team_id, status, severity, name, description, created_at FROM posthog_errortrackingissue
+            SELECT id, team_id, status, severity, name, description, created_at,
+                ceil(extract(epoch FROM (clock_timestamp() - last_received_at)) * 1000)::bigint AS receipt_age_ms
+            FROM posthog_errortrackingissue
             WHERE team_id = $1 AND id = $2
             "#,
             team_id,
@@ -212,6 +220,7 @@ impl Issue {
             name: Some(name),
             description: Some(description),
             created_at: Utc::now(),
+            receipt_age_ms: None,
         };
 
         sqlx::query!(
@@ -248,6 +257,43 @@ impl Issue {
             .await?;
         self.severity = Some(severity);
         Ok(())
+    }
+
+    pub(crate) async fn record_receipt(
+        &mut self,
+        txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<bool, UnhandledError> {
+        // The sweep takes the same row lock. Sample the database clock after acquiring it
+        // and return the locked status even when another worker already recorded a receipt.
+        let (status, receipt_age_ms, updated): (String, i64, bool) = sqlx::query_as(
+            "WITH locked_issue AS MATERIALIZED (
+                 SELECT id, status, last_received_at FROM posthog_errortrackingissue
+                 WHERE team_id = $1 AND id = $2 FOR UPDATE
+             ), checked AS MATERIALIZED (
+                 SELECT *, clock_timestamp() AS checked_at FROM locked_issue
+             ), updated AS (
+                 UPDATE posthog_errortrackingissue AS issue SET last_received_at = checked.checked_at
+                 FROM checked WHERE issue.id = checked.id AND issue.team_id = $1
+                 AND (checked.last_received_at IS NULL
+                      OR checked.last_received_at <= checked.checked_at - make_interval(secs => $3))
+                 RETURNING issue.id
+             )
+             SELECT checked.status,
+                 CASE WHEN updated.id IS NOT NULL THEN 0 ELSE
+                     ceil(extract(epoch FROM (checked.checked_at - checked.last_received_at)) * 1000)::bigint
+                 END,
+                 updated.id IS NOT NULL
+             FROM checked LEFT JOIN updated USING (id)",
+        )
+        .bind(self.team_id)
+        .bind(self.id)
+        .bind(RECEIPT_INTERVAL.as_secs_f64())
+        .fetch_optional(&mut **txn)
+        .await?
+        .ok_or(UnhandledError::IssueDisappeared)?;
+        self.status = IssueStatus::from(status);
+        self.receipt_age_ms = Some(receipt_age_ms);
+        Ok(updated)
     }
 
     pub fn can_reopen(&self) -> bool {
@@ -410,6 +456,7 @@ mod tests {
             name: Some("Issue".to_string()),
             description: None,
             created_at: Utc::now(),
+            receipt_age_ms: None,
         };
 
         let state = FingerprintIssueState::new(&issue, "fingerprint", None, Utc::now());
@@ -848,6 +895,31 @@ mod test {
                 expected.map(str::to_string)
             );
         }
+    }
+
+    #[sqlx::test(migrations = "./tests/test_migrations")]
+    async fn two_workers_record_only_one_due_receipt(pool: sqlx::PgPool) {
+        let issue =
+            super::Issue::insert_new(1, "TypeError".to_string(), String::new(), None, &pool)
+                .await
+                .unwrap();
+        let mut first = issue.clone();
+        let mut second = issue.clone();
+
+        async fn record(pool: &sqlx::PgPool, issue: &mut super::Issue) -> bool {
+            let mut tx = pool.begin().await.unwrap();
+            let updated = issue.record_receipt(&mut tx).await.unwrap();
+            tx.commit().await.unwrap();
+            updated
+        }
+        let (first_updated, second_updated) =
+            tokio::join!(record(&pool, &mut first), record(&pool, &mut second));
+        assert_ne!(first_updated, second_updated);
+        let recorded = super::Issue::load(&pool, issue.team_id, issue.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(recorded.receipt_age_ms.unwrap() < super::RECEIPT_INTERVAL.as_millis() as i64);
     }
 
     #[sqlx::test(migrations = "./tests/test_migrations")]

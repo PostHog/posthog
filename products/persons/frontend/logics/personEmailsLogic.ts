@@ -90,9 +90,7 @@ export const personEmailsLogic = kea<personEmailsLogicType>([
     })),
     listeners(({ actions, values }) => ({
         openEmail: ({ asset }) => {
-            const sendPages =
-                !!values.featureFlags[FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_TIMELINE] &&
-                !!values.featureFlags[FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]
+            const sendPages = !!values.featureFlags[FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_TIMELINE]
             const url = sendPages && asset.in_transactional_email_log === true ? transactionalSendPageUrl(asset) : null
             if (url) {
                 router.actions.push(url)

@@ -1,5 +1,5 @@
+import type { InboxReportSortField } from "@posthog/core/inbox/reportFiltering";
 import type {
-  SignalReportOrderingField,
   SignalReportPriority,
   SourceProduct,
 } from "@posthog/shared/types";
@@ -8,12 +8,10 @@ import { persist } from "zustand/middleware";
 
 export type { SourceProduct };
 
-type SignalSortField = Extract<
-  SignalReportOrderingField,
-  "priority" | "created_at" | "total_weight"
->;
-
 type SignalSortDirection = "asc" | "desc";
+
+const DEFAULT_SORT_FIELD: InboxReportSortField = "recommended";
+const DEFAULT_SORT_DIRECTION: SignalSortDirection = "asc";
 
 /** Whether to show every report, only PR-backed ones, or only PR-less ones. */
 export type InboxPrFilter = "all" | "with_pr" | "without_pr";
@@ -30,7 +28,7 @@ export const DEFAULT_INBOX_REPORT_STATE_FILTER: InboxReportStateFilter[] = [
 ];
 
 interface InboxSignalsFilterState {
-  sortField: SignalSortField;
+  sortField: InboxReportSortField;
   sortDirection: SignalSortDirection;
   searchQuery: string;
   /** Empty array means "all sources" (no filter). */
@@ -42,7 +40,10 @@ interface InboxSignalsFilterState {
 }
 
 interface InboxSignalsFilterActions {
-  setSort: (field: SignalSortField, direction: SignalSortDirection) => void;
+  setSort: (
+    field: InboxReportSortField,
+    direction: SignalSortDirection,
+  ) => void;
   setSearchQuery: (query: string) => void;
   toggleSourceProduct: (source: SourceProduct) => void;
   setSourceProductFilter: (sources: SourceProduct[]) => void;
@@ -121,8 +122,8 @@ export function hasActiveReportsListFilters(
 export const useInboxSignalsFilterStore = create<InboxSignalsFilterStore>()(
   persist(
     (set) => ({
-      sortField: "created_at",
-      sortDirection: "desc",
+      sortField: DEFAULT_SORT_FIELD,
+      sortDirection: DEFAULT_SORT_DIRECTION,
       searchQuery: "",
       sourceProductFilter: [],
       priorityFilter: [],
@@ -173,22 +174,37 @@ export const useInboxSignalsFilterStore = create<InboxSignalsFilterStore>()(
     }),
     {
       name: "inbox-signals-filter-storage",
-      version: 3,
+      version: 4,
       migrate: (persisted, version) => {
         if (!persisted || typeof persisted !== "object") return persisted;
-        const next = persisted as Record<string, unknown>;
-        if (version >= 3) return next;
-        const {
-          statusFilter: _statusFilter,
-          suggestedReviewerFilter: _suggestedReviewerFilter,
-          hasInitializedSuggestedReviewerFilter:
-            _hasInitializedSuggestedReviewerFilter,
-          ...rest
-        } = next;
-        return {
-          ...rest,
-          reportStateFilter: DEFAULT_INBOX_REPORT_STATE_FILTER,
-        };
+        let next = persisted as Record<string, unknown>;
+        if (version < 3) {
+          const {
+            statusFilter: _statusFilter,
+            suggestedReviewerFilter: _suggestedReviewerFilter,
+            hasInitializedSuggestedReviewerFilter:
+              _hasInitializedSuggestedReviewerFilter,
+            ...rest
+          } = next;
+          next = {
+            ...rest,
+            reportStateFilter: DEFAULT_INBOX_REPORT_STATE_FILTER,
+          };
+        }
+        // Newest first was the old default, and the store never recorded whether
+        // a person picked it, so everyone on it moves to the new default once.
+        if (
+          version < 4 &&
+          next.sortField === "created_at" &&
+          next.sortDirection === "desc"
+        ) {
+          next = {
+            ...next,
+            sortField: DEFAULT_SORT_FIELD,
+            sortDirection: DEFAULT_SORT_DIRECTION,
+          };
+        }
+        return next;
       },
       partialize: (state) => ({
         sortField: state.sortField,
