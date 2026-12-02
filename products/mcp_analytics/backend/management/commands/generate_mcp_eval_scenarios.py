@@ -23,6 +23,7 @@ import anthropic
 from products.mcp_analytics.backend.agent_evals.scenario_generation import (
     DEFAULT_DRAFT_MODEL,
     CallSample,
+    ModelRejected,
     Outcome,
     QueryFailed,
     fetch_calls,
@@ -91,7 +92,10 @@ class Command(BaseCommand):
         drafter = make_drafter(
             anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY), cast(str, options["model"])
         )
-        result = asyncio.run(generate_scenarios(calls, drafter, cast(int, options["concurrency"])))
+        try:
+            result = asyncio.run(generate_scenarios(calls, drafter, cast(int, options["concurrency"])))
+        except ModelRejected as rejection:
+            raise CommandError(str(rejection)) from None
         if not result.scenarios:
             raise CommandError(f"no scenarios kept: {format_skipped(result.skipped)}")
 

@@ -307,7 +307,7 @@ class TestGenerateCommand(SimpleTestCase):
         assert message in str(raised.exception)
         assert API_KEY not in str(raised.exception)
 
-    def _run_with(self, draft: TaskDraft) -> str:
+    def _run_with(self, drafter: Drafter) -> str:
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"results": [["t", "Check it again", "{}", None]]})
 
@@ -315,13 +315,13 @@ class TestGenerateCommand(SimpleTestCase):
         with (
             mock.patch.dict("os.environ", {"POSTHOG_PERSONAL_API_KEY": API_KEY}),
             mock.patch.object(generate_mcp_eval_scenarios.httpx, "Client", lambda **kwargs: client),
-            mock.patch.object(generate_mcp_eval_scenarios, "make_drafter", lambda client, model: _fixed(draft)),
+            mock.patch.object(generate_mcp_eval_scenarios, "make_drafter", lambda client, model: drafter),
         ):
             return self._run()
 
     @override_settings(ANTHROPIC_API_KEY="sk-example")
     def test_a_run_writes_scenarios_the_runner_can_load(self) -> None:
-        printed = self._run_with(DRAFT)
+        printed = self._run_with(_fixed(DRAFT))
 
         [scenario] = load_scenarios(self.directory / "out.yaml").scenarios
         assert (scenario.id, scenario.intent, scenario.expected_tools) == ("t-ok-1", DRAFT.intent, ("t",))
@@ -330,7 +330,28 @@ class TestGenerateCommand(SimpleTestCase):
     @override_settings(ANTHROPIC_API_KEY="sk-example")
     def test_a_run_that_keeps_nothing_writes_nothing_and_says_why(self) -> None:
         with self.assertRaises(CommandError) as raised:
-            self._run_with(TaskDraft(usable=False, intent="", success_criteria=""))
+            self._run_with(_fixed(TaskDraft(usable=False, intent="", success_criteria="")))
 
         assert str(raised.exception) == "no scenarios kept: skipped 1 calls (unusable 1)"
+        assert not (self.directory / "out.yaml").exists()
+
+    @parameterized.expand(
+        [
+            ("a_rejected_key", anthropic.AuthenticationError, 401),
+            ("a_key_without_access", anthropic.PermissionDeniedError, 403),
+            ("an_unknown_model", anthropic.NotFoundError, 404),
+        ]
+    )
+    @override_settings(ANTHROPIC_API_KEY="sk-example")
+    def test_a_request_the_provider_rejects_stops_the_run_with_the_reason(
+        self, _name: str, error: type[anthropic.APIStatusError], status: int
+    ) -> None:
+        async def rejected(call: RecordedCall) -> TaskDraft:
+            response = httpx.Response(status, request=httpx.Request("POST", "https://example.com"))
+            raise error("rejected", response=response, body=None)
+
+        with self.assertRaises(CommandError) as raised:
+            self._run_with(rejected)
+
+        assert f"HTTP {status}" in str(raised.exception)
         assert not (self.directory / "out.yaml").exists()

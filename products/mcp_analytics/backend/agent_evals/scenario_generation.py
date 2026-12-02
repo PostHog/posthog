@@ -84,6 +84,9 @@ DRAFT_FORMAT: JSONOutputFormatParam = {
     },
 }
 
+# The provider answers every call of the run the same way for these, so no later draft can succeed.
+REJECTIONS = (anthropic.AuthenticationError, anthropic.PermissionDeniedError, anthropic.NotFoundError)
+
 Outcome = Literal["failed", "succeeded"]
 SkipReason = Literal["unusable", "invalid", "model_error"]
 
@@ -127,6 +130,10 @@ class GenerationResult:
 
 
 class QueryFailed(Exception):
+    pass
+
+
+class ModelRejected(Exception):
     pass
 
 
@@ -198,6 +205,10 @@ async def draft_scenario(call: RecordedCall, number: int, drafter: Drafter) -> S
         draft = await drafter(call)
     except ValidationError:
         return "invalid"
+    except REJECTIONS as rejection:
+        raise ModelRejected(
+            f"the model provider rejected the request (HTTP {rejection.status_code}); check the API key and --model"
+        ) from None
     except Exception:
         # One failed model call must not discard the drafts already paid for in the rest of the run.
         return "model_error"
