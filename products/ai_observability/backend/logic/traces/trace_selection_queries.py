@@ -408,7 +408,7 @@ def _page_source(team: Team, selection: TraceSelection, reviewed_trace_ids: froz
             "has_slow": trace_slow(EVENTS_COLUMNS, grouped),
             # Not named `needs_review`: the outer query's count alias of that name would shadow this column in ClickHouse.
             "has_issue": parse_expr(
-                "(has_error OR has_slow) AND NOT has({reviewed}, trace_id)",
+                "(has_error OR has_slow) AND trace_id NOT IN {reviewed}",
                 placeholders={"reviewed": ast.Constant(value=sorted(reviewed_trace_ids))},
             ),
         },
