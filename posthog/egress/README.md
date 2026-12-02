@@ -58,6 +58,8 @@ if not consume_github_installation_sync(installation_id, priority=Priority.BATCH
 `acquire` (async) and `consume_sync` (sync, for callers outside an event loop) both return `True` if the call fits the shared budget and `False` if it would exceed it.
 They are **non-blocking**: the caller decides what to do on `False`.
 Each domain wraps the key construction in a thin gate like the GitHub helper above.
+Hoglint's `core-package-surface` rule treats each domain's `limiter.py` as a public module, next to its `transport.py` and clients, so code outside egress imports the gate and pacing helpers from there without a ledger line.
+A domain's `observability.py` stays private.
 
 ### Pacing (for callers that can wait)
 
