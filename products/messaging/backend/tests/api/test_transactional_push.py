@@ -25,13 +25,14 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
 from posthog.models.utils import generate_random_token_personal, generate_random_token_secret
 from posthog.plugins.plugin_server_api import WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE
+from posthog.token_bucket import Budget
 
 from products.messaging.backend.models.message_category import MessageCategory, MessageCategoryType
 from products.messaging.backend.models.message_template import MessageTemplate
+from products.messaging.backend.presentation.views import message_templates
 from products.messaging.backend.presentation.views.message_templates import (
     TRANSACTIONAL_PUSH_API_FLAG,
     MessageTemplatesViewSet,
-    TransactionalEmailBurstThrottle,
 )
 from products.messaging.backend.presentation.views.push_throttles import (
     TransactionalPushBurstThrottle,
@@ -889,7 +890,7 @@ class TestTransactionalPushBatchSend(APIBaseTest):
         with (
             override_instance_config("RATE_LIMIT_ENABLED", True),
             patch.object(TransactionalPushBurstThrottle, "rate", "2/minute"),
-            patch.object(TransactionalEmailBurstThrottle, "rate", "2/minute"),
+            patch.object(message_templates, "TRANSACTIONAL_EMAIL_SEND_FLOOR", Budget(burst=2, per_hour=2)),
         ):
             pushes = [answer(route) for route in ("push_batch", "push", "push_batch")]
             emails = [answer("email") for _ in range(3)]
