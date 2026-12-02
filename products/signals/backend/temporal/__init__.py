@@ -85,6 +85,7 @@ from products.signals.backend.temporal.buffer import (
     submit_signal_to_buffer_activity,
 )
 from products.signals.backend.temporal.buffer_backlog import (
+    can_replay_signal_backlog_activity,
     check_signal_backlog_activity,
     delete_signal_backlog_activity,
     enabled_backlog_signals_activity,
@@ -250,6 +251,7 @@ ACTIVITIES: list[ActivityDefinition] = [
     emit_eval_signal_activity,
     fetch_report_contexts_activity,
     flush_signals_to_s3_activity,
+    can_replay_signal_backlog_activity,
     check_signal_backlog_activity,
     enabled_backlog_signals_activity,
     store_signal_backlog_activity,
