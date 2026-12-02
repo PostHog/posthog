@@ -153,7 +153,11 @@ describe('sourceConnectSceneLogic', () => {
         expect(sourceConnectSceneLogic.values.sourceConfig?.name).toEqual(expectedName)
     })
 
-    it('hands the saved credential back to the index when the index opened the form', async () => {
+    it.each([
+        ['creates the source and returns to the index', 201, /\/data-warehouse\/connect$/],
+        ['stays on the form when PostHog cannot create the source', 400, /\/data-warehouse\/connect\/Postgres$/],
+    ])('opened from the index, %s', async (_name, setupStatus, expectedPath) => {
+        const setupBodies: unknown[] = []
         useMocks({
             post: {
                 '/api/projects/:team_id/external_data_sources/store_credentials/': () => [
@@ -165,6 +169,12 @@ describe('sourceConnectSceneLogic', () => {
                         expires_at: '2026-06-11T00:00:00Z',
                     },
                 ],
+                '/api/projects/:team_id/external_data_sources/setup/': async ({ request }) => {
+                    setupBodies.push(await request.json())
+                    return setupStatus === 201
+                        ? [201, { id: 'new-source' }]
+                        : [400, { message: 'Could not reach the database.', code: 'credential_validation_failed' }]
+                },
             },
         })
         router.actions.push('/data-warehouse/connect/Postgres?return_to=index')
@@ -174,12 +184,25 @@ describe('sourceConnectSceneLogic', () => {
             sourceConnectSceneLogic.actions.submitCredentialsForm()
         }).toFinishAllListeners()
 
-        expect(router.values.location.pathname).toMatch(/\/data-warehouse\/connect$/)
-        expect(router.values.searchParams).toEqual({
-            credential_id: 'ba07775f-8eaf-4d09-aa6f-50e37f17f243',
-            source_type: 'Postgres',
-        })
-        expect(sourceConnectSceneLogic.values.kind).toBeNull()
+        expect(setupBodies).toEqual([
+            {
+                source_type: 'Postgres',
+                payload: { credential_id: 'ba07775f-8eaf-4d09-aa6f-50e37f17f243' },
+                created_via: 'web',
+            },
+        ])
+        expect(router.values.location.pathname).toMatch(expectedPath)
+        expect(router.values.searchParams).not.toHaveProperty('credential_id')
+    })
+
+    it.each([
+        ['Hubspot', 'oauth'],
+        ['Postgres', 'credentials'],
+        ['Stripe', 'both'],
+    ])('tells the person how to connect %s: %s', (kind, expected) => {
+        router.actions.push(`/data-warehouse/connect/${kind}`)
+
+        expect(sourceConnectSceneLogic.values.sourceConnectMethod).toEqual(expected)
     })
 
     it('returns no source config for an unknown or missing kind', () => {

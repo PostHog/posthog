@@ -20,3 +20,4 @@ class Tool:
 class ToolClassification:
     warehouse_source_type: str | None
     alternative_to: tuple[str, ...]
+    superseded_by: tuple[str, ...]

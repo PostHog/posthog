@@ -76,7 +76,7 @@ function mocks(detectedSources: MockSignature, connected: string[] = ['Hubspot']
     })
 }
 
-const FOUND = [detected('Stripe'), detected('Supabase'), detected('Postgres'), detected('Hubspot')]
+const FOUND = [detected('Stripe'), detected('Supabase'), detected('Hubspot')]
 
 const meta: Meta<typeof SourceConnectScene> = {
     title: 'Scenes-App/Data Warehouse/Connect sources',
@@ -117,7 +117,7 @@ Loading.parameters = { testOptions: { waitForLoadersToDisappear: false, snapshot
 export const SourceFormFromIndex = Template.bind({})
 SourceFormFromIndex.decorators = [mocks(FOUND)]
 SourceFormFromIndex.parameters = {
-    pageUrl: combineUrl(urls.dataWarehouseSourceConnect('Postgres'), { return_to: 'index' }).url,
+    pageUrl: combineUrl(urls.dataWarehouseSourceConnect('Supabase'), { return_to: 'index' }).url,
 }
 
 export const SourceFormFromAgentLink = Template.bind({})

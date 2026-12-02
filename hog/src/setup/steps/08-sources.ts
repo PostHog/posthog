@@ -71,7 +71,7 @@ async function connectLinks(
             Promise.all(
                 sourceTypes.map((sourceType) =>
                     api.get(
-                        `/api/projects/${projectId}/external_data_sources/connect_link/?source_type=${encodeURIComponent(sourceType)}`,
+                        `/api/projects/${projectId}/external_data_sources/connect_link/?source_type=${encodeURIComponent(sourceType)}&return_to=index`,
                         ConnectLinkSchema,
                         { timeoutMs: SCAN_TIMEOUT_MS }
                     )
@@ -82,16 +82,9 @@ async function connectLinks(
     if (!links?.[0]) {
         return undefined
     }
-    // A form opened from here returns to the index, which creates the source, so a person who opens the
-    // link after the agent has stopped still ends with a source.
-    const withReturn = (connectUrl: string): string => {
-        const url = new URL(connectUrl)
-        url.searchParams.set('return_to', 'index')
-        return url.toString()
-    }
     return {
         index: links[0].index_url,
-        bySource: new Map(links.map((link, i) => [sourceTypes[i] ?? '', withReturn(link.connect_url)])),
+        bySource: new Map(links.map((link, i) => [sourceTypes[i] ?? '', link.connect_url])),
     }
 }
 

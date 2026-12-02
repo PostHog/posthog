@@ -33,6 +33,9 @@ from products.warehouse_sources.backend.presentation.views.external_data_source.
 from . import base
 from .setup_errors import SourceSetupErrorCode, setup_error_response
 
+# pinned: the connect page reads this value of its return_to query parameter.
+CONNECT_RETURN_TO_INDEX = "index"
+
 
 class SourceConnectLinkSerializer(serializers.Serializer):
     source_type = serializers.CharField(help_text="The source type the link is for.")
@@ -388,6 +391,17 @@ class ExternalDataSourceCredentialStoreMixin(base.ExternalDataSourceViewSetBase)
                     "from the vendor, so the user only enters the secret."
                 ),
             ),
+            OpenApiParameter(
+                name="return_to",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                enum=[CONNECT_RETURN_TO_INDEX],
+                description=(
+                    "Optional. 'index' makes the connect page create the source when the user saves, then return "
+                    "them to index_url. Can't be combined with migration_item_id."
+                ),
+            ),
         ],
         responses=SourceConnectLinkSerializer,
     )
@@ -439,6 +453,12 @@ class ExternalDataSourceCredentialStoreMixin(base.ExternalDataSourceViewSetBase)
                 status=status.HTTP_400_BAD_REQUEST,
                 data={"message": "Importing from Fivetran is not available to this project."},
             )
+        return_to_index = request.query_params.get("return_to") == CONNECT_RETURN_TO_INDEX
+        if return_to_index and migration_item_id:
+            return Response(
+                status=status.HTTP_400_BAD_REQUEST,
+                data={"message": "return_to can't be combined with migration_item_id."},
+            )
         if migration_item_id:
             try:
                 item = migrations.find_migration_item(self.team_id, uuid.UUID(migration_item_id))
@@ -469,4 +489,11 @@ class ExternalDataSourceCredentialStoreMixin(base.ExternalDataSourceViewSetBase)
                 "who entered them — so the page must be filled by the same user this session authenticates as."
             ),
         }
+        if return_to_index:
+            data["connect_url"] += f"&return_to={CONNECT_RETURN_TO_INDEX}"
+            data["instructions"] = (
+                f"Share this link with the user. They {action_phrase} directly in PostHog, and never paste "
+                "credentials or tokens into the chat. The page creates the source when they save, then returns "
+                "them to index_url."
+            )
         return Response(status=status.HTTP_200_OK, data=SourceConnectLinkSerializer(data).data)

@@ -173,13 +173,15 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                     }
                 }
                 const connectLink =
-                    /\/api\/projects\/42\/external_data_sources\/connect_link\/\?source_type=(\w+)$/.exec(url)
+                    /\/api\/projects\/42\/external_data_sources\/connect_link\/\?source_type=(\w+)(&return_to=index)?$/.exec(
+                        url
+                    )
                 if (connectLink && state.connectLinks) {
                     const page = `${origin}/project/42/data-warehouse/connect`
                     return {
                         status: 200,
                         body: {
-                            connect_url: `${page}/${connectLink[1]}?utm_source=api`,
+                            connect_url: `${page}/${connectLink[1]}?utm_source=api${connectLink[2] ?? ''}`,
                             index_url: `${page}?utm_source=api`,
                         },
                     }

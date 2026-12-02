@@ -7,18 +7,13 @@ import { urls } from 'scenes/urls'
 import { sourceConnectIndexLogic } from './sourceConnectIndexLogic'
 
 export function SourceConnectIndexActions(): JSX.Element {
-    const { selectedSourceTypes, creatingSourceType, nextRow, startDisabledReason } = useValues(sourceConnectIndexLogic)
+    const { selectedSourceTypes, nextRow, startDisabledReason } = useValues(sourceConnectIndexLogic)
     const { startConnecting, connectNext, stopConnecting } = useActions(sourceConnectIndexLogic)
 
     if (nextRow) {
         return (
             <div className="flex flex-wrap items-center gap-2">
-                <LemonButton
-                    type="primary"
-                    onClick={connectNext}
-                    disabledReason={creatingSourceType ? 'Creating the last source…' : undefined}
-                    data-attr="warehouse-connect-index-next"
-                >
+                <LemonButton type="primary" onClick={connectNext} data-attr="warehouse-connect-index-next">
                     Connect {nextRow.label}
                 </LemonButton>
                 <LemonButton type="secondary" onClick={stopConnecting} data-attr="warehouse-connect-index-stop">

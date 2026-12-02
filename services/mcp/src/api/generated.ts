@@ -153026,10 +153026,21 @@ export namespace Schemas {
      */
     migration_item_id?: string;
     /**
+     * Optional. 'index' makes the connect page create the source when the user saves, then return them to index_url. Can't be combined with migration_item_id.
+     */
+    return_to?: ExternalDataSourcesConnectLinkRetrieveReturnTo;
+    /**
      * The source type to generate a connect link for (e.g. 'Stripe', 'Postgres', 'Hubspot').
      */
     source_type: string;
     };
+
+    export type ExternalDataSourcesConnectLinkRetrieveReturnTo = typeof ExternalDataSourcesConnectLinkRetrieveReturnTo[keyof typeof ExternalDataSourcesConnectLinkRetrieveReturnTo];
+
+
+    export const ExternalDataSourcesConnectLinkRetrieveReturnTo = {
+      Index: 'index',
+    } as const;
 
     export type ExternalDataSourcesOauthAccountsRetrieveParams = {
     /**

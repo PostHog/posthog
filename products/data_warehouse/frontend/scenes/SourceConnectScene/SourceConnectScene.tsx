@@ -14,7 +14,6 @@ import { urls } from 'scenes/urls'
 
 import { SourceFormComponent } from '../../shared/components/forms/SourceForm'
 import { MigrationPrefillConfirm } from '../../shared/components/MigrationPrefillConfirm'
-import { SourceIcon } from '../../shared/components/SourceIcon'
 import { SourceConnectIndex } from './SourceConnectIndex'
 import { sourceConnectSceneLogic } from './sourceConnectSceneLogic'
 
@@ -54,6 +53,7 @@ function SourceConnectForm(): JSX.Element {
         migrationPrefill,
         oauthRedirectUrl,
         submitDisabledReason,
+        sourceConnectMethod,
     } = useValues(sourceConnectSceneLogic)
     const { setCredentialsFormValue } = useActions(sourceConnectSceneLogic)
 
@@ -72,6 +72,11 @@ function SourceConnectForm(): JSX.Element {
     }
 
     const sourceLabel = sourceConfig.label ?? sourceConfig.name
+    const howToConnect = {
+        oauth: `Sign in to ${sourceLabel} to connect it.`,
+        credentials: `Enter the connection details for ${sourceLabel}.`,
+        both: `Sign in to ${sourceLabel} or enter its connection details.`,
+    }[sourceConnectMethod ?? 'credentials']
 
     return (
         <>
@@ -92,9 +97,10 @@ function SourceConnectForm(): JSX.Element {
                 <h1 className="text-xl font-semibold mb-1">Connect {sourceLabel}</h1>
                 {!storedCredential && (
                     <p className="text-secondary text-sm m-0">
+                        {howToConnect}{' '}
                         {returnToIndex
-                            ? `Connect your ${sourceLabel} account or enter its credentials. PostHog stores them encrypted and creates the source when you save.`
-                            : `Connect your ${sourceLabel} account or enter its credentials. Everything you submit is stored encrypted, kept only until the source is created (at most 24 hours), and never shared with anyone, including the assistant that sent you here.`}
+                            ? 'PostHog stores the connection encrypted and creates the source when you save.'
+                            : 'Everything you submit is stored encrypted, kept only until the source is created (at most 24 hours), and never shared with anyone, including the assistant that sent you here.'}
                     </p>
                 )}
             </div>
@@ -115,10 +121,6 @@ function SourceConnectForm(): JSX.Element {
                         enableFormOnSubmit
                         className="space-y-4"
                     >
-                        <div className="flex items-center gap-2">
-                            <SourceIcon type={sourceConfig.name} size="small" />
-                            <span className="font-semibold">{sourceLabel}</span>
-                        </div>
                         {(sourceConfig.permissionsCaption || sourceConfig.docsUrl) && (
                             <div className="flex flex-row items-center gap-1">
                                 {sourceConfig.permissionsCaption && (

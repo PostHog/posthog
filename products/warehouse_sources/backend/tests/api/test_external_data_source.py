@@ -14429,6 +14429,21 @@ class TestExternalDataSourceConnectLink(APIBaseTest):
         for url in (response.json()["connect_url"], response.json()["index_url"]):
             assert parse_qs(urlparse(url).query)["utm_source"] == [expected_source]
 
+    @parameterized.expand(
+        [
+            ("agent_link", "", None, True),
+            ("index_link", "&return_to=index", ["index"], False),
+        ]
+    )
+    def test_connect_link_return_to(self, _name, query, expected_return_to, agent_creates_source):
+        response = self._connect_link(f"Postgres{query}")
+
+        assert response.status_code == status.HTTP_200_OK
+        data = response.json()
+        assert parse_qs(urlparse(data["connect_url"]).query).get("return_to") == expected_return_to
+        assert "return_to" not in data["index_url"]
+        assert ("data-warehouse-source-setup" in data["instructions"]) is agent_creates_source
+
     def test_connect_link_missing_source_type(self):
         response = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/connect_link")
         assert response.status_code == status.HTTP_400_BAD_REQUEST

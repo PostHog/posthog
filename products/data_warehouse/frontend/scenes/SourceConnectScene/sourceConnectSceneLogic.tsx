@@ -19,10 +19,14 @@ import {
 } from 'products/data_warehouse/frontend/shared/sourceFieldFiles'
 import type { SourceFieldConfig } from 'products/data_warehouse/frontend/types'
 import {
+    externalDataSourcesSetupCreate,
     externalDataSourcesStoreCredentialsCreate,
     warehouseMigrationsItemsRetrieve,
 } from 'products/warehouse_sources/frontend/generated/api'
-import { SourceConfigResponseApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
+import {
+    SourceConfigResponseApi,
+    SourceFieldInputConfigTypeEnumApi,
+} from 'products/warehouse_sources/frontend/generated/api.schemas'
 import type {
     SourceCredentialApi,
     WarehouseMigrationCreatorApi,
@@ -72,6 +76,9 @@ const CONNECT_PAGE_VIEWED = 'warehouse source connect page viewed'
 const CONNECT_SUBMITTED = 'warehouse source connect submitted'
 const CONNECT_SAVED = 'warehouse source connection saved'
 const CONNECT_FAILED = 'warehouse source connect failed'
+// pinned: these feed the connect index funnel, so renaming breaks it.
+const INDEX_SOURCE_CREATED = 'warehouse source connect index source created'
+const INDEX_CREATE_FAILED = 'warehouse source connect index create failed'
 
 export type ConnectFailureClass = 'invalid_form' | 'file_unreadable' | 'rejected' | 'server_error' | 'network_error'
 
@@ -81,9 +88,6 @@ const LINK_SOURCE_PATTERN = /^[a-z_]{1,32}$/
 export const RETURN_TO_PARAM = 'return_to'
 export const RETURN_TO_INDEX = 'index'
 export const INDEX_LINK_SOURCE = 'connect_index'
-// The form hands a saved credential back to the index in these, and the index creates the source.
-export const CREDENTIAL_ID_PARAM = 'credential_id'
-export const SOURCE_TYPE_PARAM = 'source_type'
 
 /** Kinds and flags only: these events never carry what the user typed. */
 function connectEventProperties(
@@ -171,6 +175,30 @@ function withShownDefaults(fields: SourceFieldConfig[], payload: Record<string, 
     return filled
 }
 
+export type ConnectMethod = 'oauth' | 'credentials' | 'both'
+
+const CREDENTIAL_FIELD_TYPES = new Set<string>([
+    ...Object.values(SourceFieldInputConfigTypeEnumApi),
+    'file-upload',
+    'credential-account-select',
+])
+
+// The field types a person can fill in, including those behind a select's options. A switch group's fields are
+// optional settings, not a way to sign in, so they don't count.
+const fillableFieldTypes = (fields: SourceFieldConfig[]): string[] =>
+    fields.flatMap((field) =>
+        field.type === 'select'
+            ? field.options.flatMap((option) => fillableFieldTypes((option.fields ?? []) as SourceFieldConfig[]))
+            : [field.type]
+    )
+
+export function connectMethod(fields: SourceFieldConfig[]): ConnectMethod {
+    const types = fillableFieldTypes(fields)
+    const oauth = types.includes('oauth')
+    const credentials = types.some((type) => CREDENTIAL_FIELD_TYPES.has(type))
+    return oauth && credentials ? 'both' : oauth ? 'oauth' : 'credentials'
+}
+
 export interface MigrationParams {
     migrationId: string
     itemId: string
@@ -243,6 +271,7 @@ export interface sourceConnectSceneLogicValues {
     returnToIndex: boolean
     showCredentialsFormErrors: boolean
     sourceConfig: SourceConfigResponseApi | null
+    sourceConnectMethod: ConnectMethod | null
     storedCredential: SourceCredentialApi | null
     submitDisabledReason: string | undefined
 }
@@ -326,6 +355,7 @@ export interface sourceConnectSceneLogicMeta {
             migrationParams: MigrationParams | null,
             returnToIndex: boolean
         ) => string | undefined
+        sourceConnectMethod: (sourceConfig: SourceConfigResponseApi | null) => ConnectMethod | null
         submitDisabledReason: (
             isCredentialsFormSubmitting: boolean,
             migrationPrefill: Record<string, any> | null,
@@ -437,14 +467,30 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                     return
                 }
                 posthog.capture(CONNECT_SAVED, eventProperties)
-                if (values.returnToIndex) {
-                    router.actions.push(urls.dataWarehouseSourceConnect(), {
-                        [CREDENTIAL_ID_PARAM]: credential.credential_id,
-                        [SOURCE_TYPE_PARAM]: values.sourceConfig.name,
-                    })
+                if (!values.returnToIndex) {
+                    actions.setStoredCredential(credential)
                     return
                 }
-                actions.setStoredCredential(credential)
+                const sourceType = values.sourceConfig.name
+                try {
+                    await externalDataSourcesSetupCreate(String(ApiConfig.getCurrentTeamId()), {
+                        source_type: sourceType,
+                        payload: { credential_id: credential.credential_id },
+                        created_via: 'web',
+                    })
+                } catch (e: any) {
+                    if (e?.status >= 500) {
+                        posthog.captureException(e)
+                    }
+                    posthog.capture(INDEX_CREATE_FAILED, {
+                        source_type: sourceType,
+                        status_code: typeof e?.status === 'number' ? e.status : null,
+                    })
+                    lemonToast.error(resolveConnectErrorMessage(e))
+                    return
+                }
+                posthog.capture(INDEX_SOURCE_CREATED, { source_type: sourceType })
+                router.actions.push(urls.dataWarehouseSourceConnect())
             },
         },
     })),
@@ -505,7 +551,7 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
         ],
     }),
     selectors({
-        // Opened from the found-sources index, the form returns there and the index creates the source.
+        // Opened from the found-sources index, the form creates the source and returns there.
         returnToIndex: [
             () => [router.selectors.searchParams],
             (searchParams: Record<string, any>): boolean => searchParams[RETURN_TO_PARAM] === RETURN_TO_INDEX,
@@ -525,6 +571,11 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                           ...(returnToIndex ? { [RETURN_TO_PARAM]: RETURN_TO_INDEX } : {}),
                       }).url
                     : undefined,
+        ],
+        sourceConnectMethod: [
+            (s) => [s.sourceConfig],
+            (sourceConfig: SourceConfigResponseApi | null): ConnectMethod | null =>
+                sourceConfig ? connectMethod(sourceConfig.fields) : null,
         ],
         submitDisabledReason: [
             (s) => [s.isCredentialsFormSubmitting, s.migrationPrefill, s.prefillConfirmed],

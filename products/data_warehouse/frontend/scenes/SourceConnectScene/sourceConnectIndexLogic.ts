@@ -1,5 +1,5 @@
 import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, reducers, selectors } from 'kea'
-import { combineUrl, router, urlToAction } from 'kea-router'
+import { combineUrl, router } from 'kea-router'
 import posthog from 'posthog-js'
 
 import type { PaginatedResponse } from 'lib/api'
@@ -8,27 +8,17 @@ import { urls } from 'scenes/urls'
 
 import type { ExternalDataSource } from '~/types'
 
-import { externalDataSourcesSetupCreate } from 'products/warehouse_sources/frontend/generated/api'
 import type { SourceConfigResponseApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
 import type { WizardDetectedWarehouseSourceApi } from 'products/wizard/frontend/generated/api.schemas'
 import { wizardDetectedSourcesLogic } from 'products/wizard/frontend/logics/wizardDetectedSourcesLogic'
 
 import { sourcesDataLogic } from '../../shared/logics/sourcesDataLogic'
 import { availableSourcesLogic } from '../NewSourceScene/availableSourcesLogic'
-import { resolveConnectErrorMessage } from '../NewSourceScene/sourceWizardLogic'
-import {
-    CREDENTIAL_ID_PARAM,
-    INDEX_LINK_SOURCE,
-    RETURN_TO_INDEX,
-    RETURN_TO_PARAM,
-    SOURCE_TYPE_PARAM,
-} from './sourceConnectSceneLogic'
+import { INDEX_LINK_SOURCE, RETURN_TO_INDEX, RETURN_TO_PARAM } from './sourceConnectSceneLogic'
 
 // pinned: event names and properties feed the connect index funnel, so renaming breaks it.
 const INDEX_VIEWED = 'warehouse source connect index viewed'
 const INDEX_STARTED = 'warehouse source connect index started'
-const INDEX_SOURCE_CREATED = 'warehouse source connect index source created'
-const INDEX_CREATE_FAILED = 'warehouse source connect index create failed'
 
 export interface DetectedSourceRow {
     sourceType: string
@@ -37,8 +27,8 @@ export interface DetectedSourceRow {
     connected: boolean
 }
 
-// Builds the form link for a source picked here, so the form returns here and this page creates the source.
-export function indexFormUrl(sourceType: string): string {
+// Builds the form link for a source picked here, so the form creates the source and returns here.
+function indexFormUrl(sourceType: string): string {
     return combineUrl(urls.dataWarehouseSourceConnect(sourceType), {
         utm_source: INDEX_LINK_SOURCE,
         [RETURN_TO_PARAM]: RETURN_TO_INDEX,
@@ -56,9 +46,6 @@ export interface sourceConnectIndexLogicValues {
     detectedSourcesLoading: boolean // wizardDetectedSourcesLogic
     allConnected: boolean
     connectedSourceTypes: ReadonlySet<string>
-    createErrors: Record<string, string>
-    createdSourceTypes: string[]
-    creatingSourceType: string | null
     deselected: string[]
     detectedSourcesFailed: boolean
     loading: boolean
@@ -89,23 +76,6 @@ export interface sourceConnectIndexLogicActions {
     connectNext: () => {
         value: true
     }
-    createFromCredential: (
-        sourceType: string,
-        credentialId: string
-    ) => {
-        credentialId: string
-        sourceType: string
-    }
-    sourceCreateFailed: (
-        sourceType: string,
-        message: string
-    ) => {
-        message: string
-        sourceType: string
-    }
-    sourceCreated: (sourceType: string) => {
-        sourceType: string
-    }
     startConnecting: (sourceTypes: string[]) => {
         sourceTypes: string[]
     }
@@ -127,8 +97,7 @@ export interface sourceConnectIndexLogicMeta {
             dataWarehouseSourcesLoading: boolean
         ) => boolean
         connectedSourceTypes: (
-            dataWarehouseSources: PaginatedResponse<ExternalDataSource> | null,
-            createdSourceTypes: string[]
+            dataWarehouseSources: PaginatedResponse<ExternalDataSource> | null
         ) => ReadonlySet<string>
         rows: (
             detectedSources: WizardDetectedWarehouseSourceApi[] | null,
@@ -136,10 +105,10 @@ export interface sourceConnectIndexLogicMeta {
             connectedSourceTypes: ReadonlySet<string>
         ) => DetectedSourceRow[]
         allConnected: (rows: DetectedSourceRow[]) => boolean
-        selectedSourceTypes: (deselected: any, rows: DetectedSourceRow[]) => string[]
+        selectedSourceTypes: (deselected: string[], rows: DetectedSourceRow[]) => string[]
         pendingSourceTypes: (queue: string[], rows: DetectedSourceRow[]) => string[]
         nextRow: (pendingSourceTypes: string[], rows: DetectedSourceRow[]) => DetectedSourceRow | null
-        startDisabledReason: (creatingSourceType: string | null, selectedSourceTypes: string[]) => string | undefined
+        startDisabledReason: (selectedSourceTypes: string[]) => string | undefined
     }
 }
 
@@ -176,9 +145,6 @@ export const sourceConnectIndexLogic = kea<sourceConnectIndexLogicType>([
         startConnecting: (sourceTypes: string[]) => ({ sourceTypes }),
         connectNext: true,
         stopConnecting: true,
-        createFromCredential: (sourceType: string, credentialId: string) => ({ sourceType, credentialId }),
-        sourceCreated: (sourceType: string) => ({ sourceType }),
-        sourceCreateFailed: (sourceType: string, message: string) => ({ sourceType, message }),
     }),
     reducers({
         detectedSourcesFailed: [
@@ -203,31 +169,6 @@ export const sourceConnectIndexLogic = kea<sourceConnectIndexLogicType>([
             {
                 startConnecting: (_, { sourceTypes }) => sourceTypes,
                 stopConnecting: () => [],
-                sourceCreateFailed: (state, { sourceType }) => state.filter((type) => type !== sourceType),
-            },
-        ],
-        createdSourceTypes: [
-            [] as string[],
-            {
-                sourceCreated: (state, { sourceType }) => [...state, sourceType],
-            },
-        ],
-        creatingSourceType: [
-            null as string | null,
-            {
-                createFromCredential: (_, { sourceType }) => sourceType,
-                sourceCreated: () => null,
-                sourceCreateFailed: () => null,
-            },
-        ],
-        createErrors: [
-            {} as Record<string, string>,
-            {
-                createFromCredential: (state, { sourceType }) => {
-                    const { [sourceType]: _, ...rest } = state
-                    return rest
-                },
-                sourceCreateFailed: (state, { sourceType, message }) => ({ ...state, [sourceType]: message }),
             },
         ],
     }),
@@ -250,15 +191,9 @@ export const sourceConnectIndexLogic = kea<sourceConnectIndexLogicType>([
                 (dataWarehouseSources === null && dataWarehouseSourcesLoading),
         ],
         connectedSourceTypes: [
-            (s) => [s.dataWarehouseSources, s.createdSourceTypes],
-            (
-                dataWarehouseSources: sourceConnectIndexLogicValues['dataWarehouseSources'],
-                createdSourceTypes: sourceConnectIndexLogicValues['createdSourceTypes']
-            ): ReadonlySet<string> =>
-                new Set([
-                    ...(dataWarehouseSources?.results ?? []).map((source) => String(source.source_type)),
-                    ...createdSourceTypes,
-                ]),
+            (s) => [s.dataWarehouseSources],
+            (dataWarehouseSources: sourceConnectIndexLogicValues['dataWarehouseSources']): ReadonlySet<string> =>
+                new Set((dataWarehouseSources?.results ?? []).map((source) => String(source.source_type))),
         ],
         rows: [
             (s) => [s.detectedSources, s.availableSources, s.connectedSourceTypes],
@@ -311,16 +246,9 @@ export const sourceConnectIndexLogic = kea<sourceConnectIndexLogicType>([
             ): DetectedSourceRow | null => rows.find((row) => row.sourceType === pendingSourceTypes[0]) ?? null,
         ],
         startDisabledReason: [
-            (s) => [s.creatingSourceType, s.selectedSourceTypes],
-            (
-                creatingSourceType: sourceConnectIndexLogicValues['creatingSourceType'],
-                selectedSourceTypes: sourceConnectIndexLogicValues['selectedSourceTypes']
-            ): string | undefined =>
-                creatingSourceType
-                    ? 'Creating the last source…'
-                    : selectedSourceTypes.length === 0
-                      ? 'Pick at least one source'
-                      : undefined,
+            (s) => [s.selectedSourceTypes],
+            (selectedSourceTypes: sourceConnectIndexLogicValues['selectedSourceTypes']): string | undefined =>
+                selectedSourceTypes.length === 0 ? 'Pick at least one source' : undefined,
         ],
     }),
     listeners(({ actions, values, cache }) => ({
@@ -338,40 +266,6 @@ export const sourceConnectIndexLogic = kea<sourceConnectIndexLogicType>([
             if (values.nextRow) {
                 router.actions.push(indexFormUrl(values.nextRow.sourceType))
             }
-        },
-        createFromCredential: async ({ sourceType, credentialId }) => {
-            if (values.currentProjectId === null) {
-                return
-            }
-            try {
-                await externalDataSourcesSetupCreate(String(values.currentProjectId), {
-                    source_type: sourceType,
-                    payload: { credential_id: credentialId },
-                    created_via: 'web',
-                })
-            } catch (error: any) {
-                posthog.capture(INDEX_CREATE_FAILED, {
-                    source_type: sourceType,
-                    status_code: typeof error?.status === 'number' ? error.status : null,
-                })
-                actions.sourceCreateFailed(sourceType, resolveConnectErrorMessage(error))
-                return
-            }
-            posthog.capture(INDEX_SOURCE_CREATED, { source_type: sourceType })
-            actions.sourceCreated(sourceType)
-            actions.loadSources()
-        },
-    })),
-    urlToAction(({ actions }) => ({
-        [urls.dataWarehouseSourceConnect()]: (_, searchParams) => {
-            const credentialId = searchParams[CREDENTIAL_ID_PARAM]
-            const sourceType = searchParams[SOURCE_TYPE_PARAM]
-            if (typeof credentialId !== 'string' || typeof sourceType !== 'string') {
-                return
-            }
-            // A reload must not create the source a second time.
-            router.actions.replace(urls.dataWarehouseSourceConnect())
-            actions.createFromCredential(sourceType, credentialId)
         },
     })),
     afterMount(({ actions, values }) => {
