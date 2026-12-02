@@ -1914,20 +1914,27 @@ describe('CI workflow run plans', () => {
     })
 
     it.each([
-        ['draft PR', pullRequest({ draft: true }), true],
-        ['ready PR', pullRequest(), true],
-        ['fork PR', pullRequest({ fork: true }), true],
-        ['merge queue', mergeQueue(), true],
-        ['master push', push(), false],
-        ['hourly schedule', schedule(), false],
-        ['draft PR labeled no-ci', pullRequest({ draft: true, labels: ['no-ci'] }), false],
-        ['merge queue labeled no-ci', mergeQueue({ labels: ['no-ci'] }), true],
-    ] as const)('Node quality checks on %s', (name, github, runs) => {
+        ['draft PR', pullRequest({ draft: true }), true, true],
+        ['ready PR', pullRequest(), true, true],
+        ['fork PR', pullRequest({ fork: true }), true, true],
+        ['merge queue', mergeQueue(), true, true],
+        ['master push', push(), false, true],
+        ['hourly schedule', schedule(), false, true],
+        ['draft PR labeled no-ci', pullRequest({ draft: true, labels: ['no-ci'] }), false, false],
+        ['merge queue labeled no-ci', mergeQueue({ labels: ['no-ci'] }), true, true],
+    ] as const)('Node quality checks on %s', (name, github, runs, detects) => {
         const wf = workflow('ci-nodejs.yml')
         const plan = planWorkflow(wf, { name, github, steps: allFiltersChanged(wf) })
         expect(plan.errors).toEqual([])
         expect(plan.jobs.lint?.result).toBe(runs ? 'success' : 'skipped')
-        // The required gate must pass a draft whose jobs were all skipped.
+        expect(plan.jobs.changes?.result).toBe(detects ? 'success' : 'skipped')
+        if (!detects) {
+            for (const job of ['build', 'tests', 'rust_ingestion_e2e']) {
+                expect(plan.jobs[job]?.result, job).toBe('skipped')
+            }
+        }
+        // The required gate is still scheduled, and passes a draft whose jobs were all skipped.
+        expect(plan.jobs.node_tests?.result).toBe('success')
         const needs = Object.fromEntries(
             ['changes', 'tests', 'rust_ingestion_e2e', 'build', 'lint'].map((job) => [
                 job,
@@ -2101,6 +2108,8 @@ ${script}
             String(workflow('ci-nodejs.yml').jobs.changes?.steps?.find((step) => step.id === 'filter')?.with?.filters)
         ) as Record<string, string[]>
         expect(filters.nodejs).toContain('nodejs/**')
+        // A `!` entry vetoes a match, so it could drop a CDP path from nodejs alone.
+        expect(filters.nodejs.filter((glob) => glob.startsWith('!'))).toEqual([])
         expect(filters.cdp_outside_e2e.filter((glob) => !glob.startsWith('nodejs/'))).toEqual([])
     })
 

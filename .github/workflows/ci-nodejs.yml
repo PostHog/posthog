@@ -131,6 +131,13 @@ jobs:
                   reuse-proof-checks: |
                       Node.js Build (depot-ubuntu-24.04)
                       Rust ingestion consumer Node API e2e (depot-ubuntu-24.04-4)
+                  # Every filter but all_files: a catch-all in scope makes every push a change.
+                  reuse-filters: |
+                      nodejs
+                      cdp_outside_e2e
+                      rust
+                      node_src
+                      node_full
                   reuse-blocking-labels: ci-no-reuse
                   reuse-disabled: ${{ vars.DISABLE_CI_REUSE }}
                   filters: |
@@ -195,10 +202,11 @@ jobs:
                         # The compose stack mounts this ClickHouse config; the Kafka engine settings
                         # in it set how long every ClickHouse-backed Jest test waits for a row.
                         - 'docker/clickhouse/**'
-                      # CDP code the Rust ingestion consumer e2e loads but never runs. Its worker
-                      # starts from src/index.ts, which imports all of CDP through ~/server, then
-                      # runs only IngestionApiServer. tests/server.serial.test.ts loads that same
-                      # graph, and --findRelatedTests selects it for any file here. A PR whose
+                      # CDP code the Rust ingestion consumer e2e never runs. Its worker starts
+                      # from src/index.ts, which imports most of CDP through ~/server, then runs
+                      # only IngestionApiServer. tests/server.serial.test.ts loads that same graph,
+                      # and --findRelatedTests selects it for each source file here that the graph
+                      # holds; the rest (tests, dev scripts) the worker never loads. A PR whose
                       # `nodejs` files all match here skips the e2e. The trees left out
                       # (hog-transformations, legacy-plugins, utils, managers, messaging,
                       # hogflows, the push template) are code IngestionApiServer runs. Every
