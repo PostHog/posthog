@@ -34,7 +34,7 @@ from products.notebooks.backend.sql_v2_state import (
 )
 from products.notebooks.backend.util import _parse_markdown_component_props, iter_markdown_blocks
 
-APP_OUTPUT_VERSION = 8
+APP_OUTPUT_VERSION = 9
 MAX_SHARED_CHART_SERIES = 200
 APP_VIEW_RECIPIENT_BUDGET = Budget(burst=60, per_hour=960)
 APP_VIEW_PROJECT_RECIPIENT_BUDGET = Budget(burst=15, per_hour=240)
@@ -87,7 +87,9 @@ def change_app_view_grant(
         if recipient_uuid:
             grants = grants.filter(recipient__uuid=recipient_uuid)
         else:
-            recipients = EmailLookupHandler.users_matching_email(email)
+            recipients = EmailLookupHandler.users_matching_email(
+                email, User.objects.filter(pk__in=grants.values("recipient_id"))
+            )
             if recipients.count() > 1:
                 raise serializers.ValidationError("Choose the member from the active recipients.")
             grants = grants.filter(recipient__in=recipients)
@@ -154,10 +156,15 @@ def change_app_view_grant(
     )
 
 
-def table_columns(viz: dict[str, Any], columns: list[str]) -> list[str]:
+def table_columns(viz: dict[str, Any], columns: list[str]) -> list[str] | None:
     table = viz.get("tableSettings")
     selected = table.get("columns") if isinstance(table, dict) else None
     if isinstance(selected, list) and selected:
+        if any(
+            isinstance(column, dict) and column.get("column") in columns and plain_chart_axis(column) is None
+            for column in selected
+        ):
+            return None
         return [c["column"] for c in selected if isinstance(c, dict) and c.get("column") in columns]
     return columns
 
@@ -346,12 +353,13 @@ def shared_display_columns(props: dict[str, Any], result: dict[str, Any]) -> tup
     viz = props.get("vizQuery", {})
     columns = result["columns"]
     if props.get("outputTab") == "results":
-        return "ActionsTable", table_columns(viz if isinstance(viz, dict) else {}, columns)
+        viz = viz if isinstance(viz, dict) else {}
     if not isinstance(viz, dict):
         return None
-    display = viz.get("display") or "Auto"
+    display = "ActionsTable" if props.get("outputTab") == "results" else viz.get("display") or "Auto"
     if display == "ActionsTable":
-        return display, table_columns(viz, columns)
+        displayed = table_columns(viz, columns)
+        return (display, displayed) if displayed is not None else None
     if display == "BoldNumber" or (display == "Auto" and len(columns) == 1):
         if display == "Auto" and numeric_scalar_column(result) is not True:
             return None
@@ -411,7 +419,7 @@ def app_output_tabs(release: NotebookAppRelease) -> list[AppOutputTab]:
             tab["blocks"].append(
                 {
                     "title": block.get("title"),
-                    "text": "Publish this chart as a table or single number to share its values.",
+                    "text": "Publish this chart as a table or single number without custom formatting to share its values.",
                 }
             )
             continue

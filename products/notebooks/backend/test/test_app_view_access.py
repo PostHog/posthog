@@ -242,6 +242,29 @@ class TestNotebookAppViewAccess(APIBaseTest):
         assert self.client.get(url).status_code == 404
         assert self.client.get(self.management + "active/").status_code == 403
 
+    def test_email_revocation_ignores_accounts_without_a_grant_for_this_notebook(self) -> None:
+        unrelated = User.objects.create_user("unrelated@example.com", None, "Unrelated")
+        duplicate = User.objects.create_user("another@example.com", None, "Another")
+        User.objects.filter(pk=duplicate.pk).update(email="UNRELATED@example.com")
+        for email in ("absent@example.com", unrelated.email):
+            response = self.client.post(self.management, {"email": email, "revoke": True}, format="json")
+            assert response.status_code == 404
+
+        url = self.grant()
+        User.objects.filter(pk=duplicate.pk).update(email=self.recipient.email.upper())
+        other_notebook = Notebook.objects.create(team=self.team)
+        other_release = NotebookAppRelease.objects.for_team(self.team.pk).create(
+            team=self.team, notebook=other_notebook, revision=1, layout=self.release.layout
+        )
+        other_grant = NotebookAppViewGrant.objects.for_team(self.team.pk).create(
+            team=self.team, release=other_release, recipient=duplicate, expires_at=timezone.now() + timedelta(days=1)
+        )
+        response = self.client.post(self.management, {"email": self.recipient.email, "revoke": True}, format="json")
+        assert response.status_code == 200
+        assert NotebookAppViewGrant.objects.for_team(self.team.pk).filter(pk=other_grant.pk).exists()
+        self.client.force_login(self.recipient)
+        assert self.client.get(url).status_code == 404
+
     def test_authorized_repeat_reads_reuse_the_pinned_projection(self) -> None:
         url = self.grant()
         self.client.force_login(self.recipient)
@@ -334,6 +357,25 @@ class TestNotebookAppViewAccess(APIBaseTest):
         self.assertContains(output, "<td>222</td>", html=True)
         self.assertNotContains(output, "Oct 12")
         self.assertNotContains(output, "<th>Week</th>", html=True)
+
+    @parameterized.expand([("results",), ("visualization",)])
+    def test_formatted_table_values_are_withheld_from_shared_output(self, output_tab: str) -> None:
+        run_id = next(key for key in self.release.sql_rows if not key.startswith("schema:"))
+        chart = {
+            "display": "ActionsTable",
+            "tableSettings": {"columns": [{"column": "Signups", "settings": {"formatting": {"decimalPlaces": 2}}}]},
+        }
+        self.release.markdown = (
+            f'<SQLV2 nodeId="totals" code="SELECT 1" runId="{run_id}" '
+            f'outputTab="{output_tab}" vizQuery={{{json.dumps(chart)}}} />'
+        )
+        self.release.sql_rows[run_id] = [["Oct 12", 12.3456789]]
+        self.release.save(update_fields=["markdown", "sql_rows"])
+        url = self.grant()
+        self.client.force_login(self.recipient)
+        output = self.client.get(url)
+        self.assertNotContains(output, "12.3456789")
+        self.assertContains(output, "without custom formatting")
 
     def test_chart_fallback_uses_pinned_rows_and_marks_an_incomplete_preview(self) -> None:
         self.release.markdown = '<SQLV2 nodeId="totals" code="SELECT 1" runId="published" vizQuery={{"display":"ActionsBar","chartSettings":{"xAxis":{"column":"period"},"yAxis":[{"column":"count"}]}}} result={{"columns":["period","count","private_note"],"first_page":[["Nov",1,"hidden"]],"row_count":2,"previewOnly":true}} />'
