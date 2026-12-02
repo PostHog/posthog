@@ -28,7 +28,9 @@ def _subtrees_to_ignore(targets: list[Path]) -> list[Path]:
     top_level_dags = [path for path in _PRODUCTS_DIR.glob("*/dags") if path.is_dir()]
     subtrees = [*(_PRODUCTS_DIR / subtree for subtree in _SUBTREES_RUN_ELSEWHERE), *top_level_dags]
     # pytest-split drops every duration under an --ignore path from its plan. A run that names a subtree,
-    # or a path inside it, must keep that subtree, or its shards plan from no durations at all.
+    # or a path inside it, must keep that subtree, or its shards plan from no durations at all. A run that
+    # names a parent directory still loses it, for example a whole-product target in
+    # .github/new-events-schema-targets.txt whose product has a dags/ folder.
     return [subtree for subtree in subtrees if not any(target.is_relative_to(subtree) for target in targets)]
 
 

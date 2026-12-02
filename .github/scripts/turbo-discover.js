@@ -2147,7 +2147,8 @@ function productShard(group, splits) {
     }
 }
 
-// The CI loop would run these matrices wrong without noticing, so the discover job fails loudly instead.
+// The CI loop would run a broken matrix wrong without noticing (a product that never runs, two legs writing one
+// report, a split product missing a shard, a leg with no argv, a cwd outside products/), so discover fails loudly.
 function checkMatrix(matrix, products, fileExists = fs.existsSync) {
     const legsByProduct = new Map()
     for (const entry of matrix) {
