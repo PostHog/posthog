@@ -169,6 +169,10 @@ from products.feature_flags.backend.facade.config import (
     require_v1_config,
 )
 from products.feature_flags.backend.facade.config_validation import ConfigValidationError, ValidationLimits
+from products.feature_flags.backend.facade.edits import (
+    normalized_bucketing_identifier,
+    normalized_experience_continuity,
+)
 from products.feature_flags.backend.facade.enums import VERSION_RESTORE_JOB_TYPE
 from products.feature_flags.backend.facade.references import InvalidIds, references
 from products.feature_flags.backend.filters_validation import collect_cross_field_violations, flatten_structural_errors
@@ -1371,9 +1375,21 @@ def _condition_group_key(group: Any, flag_aggregation: Any) -> str:
 
 
 # The evaluator hashes the flag key into every rollout and variant bucket. A new key moves people between buckets.
-_BUCKETING_FIELDS = ("key", "bucketing_identifier", "ensure_experience_continuity")
+_BUCKETING_FIELDS: dict[str, Callable[[Any], Any]] = {
+    "key": lambda key: key,
+    "bucketing_identifier": normalized_bucketing_identifier,
+    "ensure_experience_continuity": normalized_experience_continuity,
+}
 
 _NON_MATCHING_FILTER_KEYS = frozenset({"groups", "payloads"})
+_LABEL_VARIANT_KEYS = frozenset({"name", "description"})
+
+
+def _changes_bucketing(instance: FeatureFlag, values: Mapping[str, Any]) -> bool:
+    return any(
+        field in values and normalize(values[field]) != normalize(getattr(instance, field))
+        for field, normalize in _BUCKETING_FIELDS.items()
+    )
 
 
 def _filters_matching_key(filters: Mapping[str, Any]) -> str:
@@ -1384,6 +1400,10 @@ def _filters_matching_key(filters: Mapping[str, Any]) -> str:
     matching = {
         key: value for key, value in filters.items() if key not in _NON_MATCHING_FILTER_KEYS and value is not None
     }
+    multivariate = matching.get("multivariate")
+    if isinstance(multivariate, dict) and isinstance(multivariate.get("variants"), list):
+        variants = [_without_labels(variant, _LABEL_VARIANT_KEYS) for variant in multivariate["variants"]]
+        matching["multivariate"] = {**multivariate, "variants": variants}
     return json.dumps(matching, sort_keys=True, default=str)
 
 
@@ -1766,6 +1786,7 @@ class FeatureFlagSerializer(
 
     # :TRICKY: Needed for backwards compatibility
     filters = serializers.DictField(source="get_filters", required=False)
+    _checked_filter_references = False
     status = serializers.SerializerMethodField(
         help_text=(
             "Staleness classification: ACTIVE, STALE, ARCHIVED, DELETED or UNKNOWN. This is not the "
@@ -1915,7 +1936,7 @@ class FeatureFlagSerializer(
         """
         # A v2 document cannot be walked as v1; enabling one validates the stored document
         # strictly under the lock instead, and that validator admits no flag or cohort reference.
-        if self.instance is None or self.initial_data.get("filters") or self._v2_write:
+        if self.instance is None or self._checked_filter_references or self._v2_write:
             return
 
         enabling = attrs.get("active") is True and not self.instance.active
@@ -1925,9 +1946,7 @@ class FeatureFlagSerializer(
             attrs.get("deleted", self.instance.deleted) or attrs.get("archived", self.instance.archived)
         )
         restoring = self.instance.deleted and attrs.get("deleted") is False
-        rebucketing = any(
-            field in attrs and attrs[field] != getattr(self.instance, field) for field in _BUCKETING_FIELDS
-        )
+        rebucketing = _changes_bucketing(self.instance, attrs)
         if not (enabling or returning or restoring or rebucketing):
             return
 
@@ -2506,6 +2525,9 @@ class FeatureFlagSerializer(
                 # update() restores ciphertext for this sentinel without encrypting it again.
                 stored["payloads"] = dict.fromkeys(stored["payloads"], REDACTED_PAYLOAD_VALUE)
             return stored
+        # A form-encoded request parses any `filters` value as empty and returns above without the
+        # cohort checks. _validate_stored_references runs those checks unless this flag is set.
+        self._checked_filter_references = True
 
         # `filters` arrives as the raw request dict, so the structural tier runs once below,
         # on the merged state.
@@ -2786,10 +2808,8 @@ class FeatureFlagSerializer(
             return True
         if not instance.active and self._requested("active") is True:
             return True
-        return any(
-            (value := self._requested(field)) is not empty and value != getattr(instance, field)
-            for field in _BUCKETING_FIELDS
-        )
+        requested = {field: value for field in _BUCKETING_FIELDS if (value := self._requested(field)) is not empty}
+        return _changes_bucketing(instance, requested)
 
     def _keeps_stored_matching(self, merged: Mapping[str, Any], stored_filters: Mapping[str, Any]) -> bool:
         """Return whether `merged` matches the same people as the stored filters, with the same variants.

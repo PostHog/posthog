@@ -5427,7 +5427,12 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             ("change_key_resending_filters", "change_key_resending_filters", True, 400),
             ("toggle_continuity", "toggle_continuity", True, 400),
             ("toggle_continuity_resending_filters", "toggle_continuity_resending_filters", True, 400),
+            ("restore_form_encoded", "restore_form_encoded", True, 400),
+            ("enable_form_encoded", "enable_form_encoded", True, 400),
             ("edit_payloads", "edit_payloads", True, 200),
+            ("edit_variant_labels", "edit_variant_labels", True, 200),
+            ("send_default_bucketing", "send_default_bucketing", True, 200),
+            ("send_default_bucketing_resending_filters", "send_default_bucketing_resending_filters", True, 200),
             ("disable_resending_filters", "disable_resending_filters", True, 200),
             ("viewable_edit_other_group", "edit_other_group", False, 200),
             ("viewable_enable", "enable", False, 200),
@@ -5459,6 +5464,10 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             "rollout_percentage": 101 if save == "resend_legacy_repairing_other_group" else 50,
         }
         stored_filters: dict[str, Any] = {"groups": [cohort_group, other_group]}
+        if save == "edit_variant_labels":
+            stored_filters["multivariate"] = {
+                "variants": [{"key": "test", "name": "Test", "description": "Old", "rollout_percentage": 100}]
+            }
         encrypted = save == "resend_legacy_filters_with_encrypted_payloads"
         if encrypted:
             stored_filters["payloads"] = {"true": "not-a-valid-fernet-token"}
@@ -5474,6 +5483,9 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             archived=save == "restore_archived",
             active=save != "restore_archived" and not save.startswith("enable"),
         )
+        if save.startswith("send_default_bucketing"):
+            # Legacy rows store null, which the evaluator reads as distinct_id and no continuity.
+            FeatureFlag.objects.filter(pk=flag.pk).update(bucketing_identifier=None, ensure_experience_continuity=None)
         flag_url = f"{url}{flag.id}/"
 
         if save == "create":
@@ -5513,6 +5525,14 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             response = self.client.patch(flag_url, {"bucketing_identifier": "device_id"}, format="json")
         elif save == "change_key":
             response = self.client.patch(flag_url, {"key": "renamed-cohort-flag"}, format="json")
+        elif save in ("restore_form_encoded", "enable_form_encoded"):
+            field = "deleted=false" if save.startswith("restore") else "active=true"
+            response = self.client.patch(
+                flag_url, data=f"{field}&filters=ignored", content_type="application/x-www-form-urlencoded"
+            )
+        elif save == "send_default_bucketing":
+            data = {"bucketing_identifier": "distinct_id", "ensure_experience_continuity": False}
+            response = self.client.patch(flag_url, data, format="json")
         elif save == "toggle_continuity":
             response = self.client.patch(flag_url, {"ensure_experience_continuity": True}, format="json")
         elif save in (
@@ -5522,6 +5542,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             "change_key_resending_filters",
             "toggle_continuity_resending_filters",
             "edit_payloads",
+            "edit_variant_labels",
+            "send_default_bucketing_resending_filters",
             "disable_resending_filters",
         ):
             filters = self.client.get(flag_url).json()["filters"]
@@ -5538,6 +5560,10 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 data["ensure_experience_continuity"] = True
             elif save == "edit_payloads":
                 filters["payloads"] = {"true": '{"a": 1}'}
+            elif save == "edit_variant_labels":
+                filters["multivariate"]["variants"][0].update(name="Renamed", description="New")
+            elif save == "send_default_bucketing_resending_filters":
+                data.update(bucketing_identifier="distinct_id", ensure_experience_continuity=False)
             else:
                 data["active"] = False
             response = self.client.patch(flag_url, data, format="json")

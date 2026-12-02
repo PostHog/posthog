@@ -2521,6 +2521,8 @@ class ExperimentService:
         # scan, and never leaves a snapshot cohort behind.
         self._assert_flag_access(experiment.feature_flag)
         self._validate_freeze_exposure_state(experiment)
+        # The final flag save refuses a cohort the user can't view, so this check runs before the scan.
+        validate_flag_restorable(experiment.feature_flag.id, team_id=experiment.feature_flag.team_id, user=self.user)
         # Separate checkpoint so scan_ms measures only the ClickHouse scan — the guard above can
         # lazy-load the flag row, and folding that into scan_ms would misattribute it.
         scan_started_at = time.monotonic()
