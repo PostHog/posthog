@@ -245,10 +245,10 @@ tools:
             to change the model the training agent runs on; null returns a field to the autoresearch default, and
             effective_agent_model in the response shows what the next run uses. Use research_mode to choose what
             scheduled research runs: search (the agent's full search), refresh (only refit the current model on fresh
-            data, 1 iteration per run, much cheaper) or needs_attention (no scheduled research). A mode you set is
-            never changed by the agent's verdict or by PostHog; setting search hands it back to the agent's verdicts.
-            Scoring continues in every mode. target_event, target_definition,
-            horizon_days, training_lookback_days and the two populations cannot change once a model has been trained.
+            data, 1 iteration per run, much cheaper) or needs_attention (no scheduled research). A mode you set is never
+            changed by the agent's verdict or by PostHog; setting search hands it back to the agent's verdicts. Scoring
+            continues in every mode. target_event, target_definition, horizon_days, training_lookback_days and the two
+            populations cannot change once a model has been trained.
         exclude_params:
             - id
             - created_by
