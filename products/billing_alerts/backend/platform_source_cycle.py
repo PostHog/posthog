@@ -50,6 +50,7 @@ from products.alerts_platform.backend.facade.platform_metrics import (
     record_scheduler_lag,
     safe_record,
 )
+from products.billing_alerts.backend.facade.contracts import BillingAlertCheck
 from products.billing_alerts.backend.logic.evaluator import (
     BillingAlertEvaluationError,
     current_period_amount,
@@ -81,6 +82,27 @@ def _fetch(team_id: int) -> _BillingStatus:
     except Exception as error:
         logger.warning("Platform billing data fetch failed", team_id=team_id, error=str(error))
         return _BillingStatus(response=None)
+
+
+def check_alert_now(team_id: int, source_config: dict[str, Any]) -> BillingAlertCheck:
+    """Reads the organization's billing status and compares it with the alert's threshold, as a
+    scheduled check does. Records nothing and sends nothing.
+
+    Raises `BillingAlertEvaluationError` when billing has no usable amount, and
+    `pydantic.ValidationError` for a stored config the alert can no longer run.
+    """
+    config = BillingPlatformAlertConfig.model_validate(source_config)
+    organization = Organization.objects.get(team__id=team_id)
+    try:
+        response, _ = fetch_billing_status(organization)
+    except Exception as error:
+        logger.warning("Billing alert check-now fetch failed", team_id=team_id, error=str(error))
+        raise BillingAlertEvaluationError(FETCH_FAILED) from error
+    amount = current_period_amount(config.metric, response)
+    return BillingAlertCheck(
+        current_value=amount,
+        threshold_breached=amount is not None and amount >= config.condition.threshold_value,
+    )
 
 
 def evaluate_billing_batch(team_id: int, slot: str, cutoff: datetime) -> SourceBatchEvaluation:

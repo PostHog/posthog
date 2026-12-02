@@ -2281,6 +2281,7 @@ level:isolated	annotations	1
 level:isolated	apm	1
 level:isolated	authorization	1
 level:isolated	autoresearch	1
+level:isolated	billing_alerts	1
 level:isolated	canvas	1
 level:isolated	commands	1
 level:isolated	cross_project_dashboards	1
