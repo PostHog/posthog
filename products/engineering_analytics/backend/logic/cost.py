@@ -14,6 +14,8 @@ constants here, and a ClickHouse-backed parity test compares the two.
 from dataclasses import dataclass
 from enum import StrEnum
 
+from products.engineering_analytics.backend.facade.contracts import CIEngine
+
 # Depot list price for one billed minute at the 2-vCPU tier.
 REFERENCE_RATE_USD_PER_MIN = 0.004
 
@@ -138,7 +140,7 @@ def billed_elapsed_seconds(elapsed_seconds: float | None, provisioning_seconds: 
 
 
 def estimate_job_cost_usd(
-    labels: list[str], elapsed_seconds: float | None, *, is_rerun_copy: bool = False
+    labels: list[str], elapsed_seconds: float | None, *, ci_engine: CIEngine, is_rerun_copy: bool = False
 ) -> float | None:
     """The estimated Depot cost of one job in dollars. ``elapsed_seconds`` is ``billed_elapsed_seconds``.
 
@@ -155,6 +157,8 @@ def estimate_job_cost_usd(
         return None
     if elapsed_seconds <= 0:
         return 0.0
+    if ci_engine is CIEngine.DEPOT_CI:
+        return estimate_depot_ci_cost_usd(elapsed_seconds)
     return (elapsed_seconds / 60) * REFERENCE_RATE_USD_PER_MIN * billing_multiplier(tier)
 
 
@@ -288,9 +292,13 @@ def render_billable_seconds(provider_sql: str, os_sql: str, is_rerun_copy_sql: s
 
 
 def render_estimated_cost_usd(
-    provider_sql: str, os_sql: str, vcpu_sql: str, is_rerun_copy_sql: str, elapsed_sql: str
+    provider_sql: str, os_sql: str, vcpu_sql: str, is_rerun_copy_sql: str, elapsed_sql: str, ci_engine_sql: str
 ) -> str:
     """The SQL form of ``estimate_job_cost_usd``."""
     is_billable = render_is_billable_job(provider_sql, os_sql, is_rerun_copy_sql)
-    cost = f"({elapsed_sql} / 60) * {REFERENCE_RATE_USD_PER_MIN} * {render_multiplier(vcpu_sql)}"
-    return f"multiIf(NOT {is_billable}, NULL, {elapsed_sql} IS NULL, NULL, {elapsed_sql} <= 0, 0.0, {cost})"
+    runner_cost = f"({elapsed_sql} / 60) * {REFERENCE_RATE_USD_PER_MIN} * {render_multiplier(vcpu_sql)}"
+    depot_ci_cost = f"{elapsed_sql} * {_DEFAULT_DEPOT_VCPU} * {DEPOT_CI_RATE_USD_PER_VCPU_SECOND}"
+    return (
+        f"multiIf(NOT {is_billable}, NULL, {elapsed_sql} IS NULL, NULL, {elapsed_sql} <= 0, 0.0, "
+        f"{ci_engine_sql} = '{CIEngine.DEPOT_CI.value}', {depot_ci_cost}, {runner_cost})"
+    )

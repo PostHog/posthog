@@ -23,6 +23,7 @@ from products.replay_vision.backend.models.replay_scanner import (
     SweepPauseReason,
     initial_watermark,
 )
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.queries import excluded_sessions
 from products.replay_vision.backend.queries.filter_errors import (
     FILTER_ERROR_RECHECK,
@@ -352,7 +353,9 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
         # Marked on the first tick that had headroom to try, whatever the outcome: priming is
         # one-shot, and an empty or failed pass just means the regular sweep takes it from here.
         # A tick whose batches spent the whole in-flight budget defers priming to a later tick.
-        ReplayScanner.objects.filter(pk=scanner.pk, primed_at__isnull=True).update(primed_at=timezone.now())
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk, primed_at__isnull=True).update(
+            primed_at=timezone.now()
+        )
 
     # Sessions that repeatedly exhausted the rasterizer's whole retry envelope (the Class B
     # compositor wedge) get quarantined for the counter's TTL window; each dispatch would otherwise
@@ -373,7 +376,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
     # A full page counts even when every row was filtered out, because more matching recordings are waiting.
     found = bool(candidates or deep_candidates or priming_candidates or batch.saturated)
     if found:
-        ReplayScanner.objects.filter(pk=scanner.pk).update(last_found_candidates_at=timezone.now())
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(last_found_candidates_at=timezone.now())
     record_sweep_outcome(
         "candidates_found" if found else "no_candidates",
         candidates=len(candidates) + len(deep_candidates) + len(priming_candidates),
@@ -536,7 +539,7 @@ def _deep_sweep(
     )
     # Stamped before the query, so a pass that times out still counts against the cadence. Queryset
     # update rather than save(): `updated_at` means "the scanner was edited", which the skip above reads.
-    ReplayScanner.objects.filter(pk=scanner.id).update(deep_attempted_at=now)
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.id).update(deep_attempted_at=now)
     deep_candidates = deep_query.run()
 
     if len(deep_candidates) == limit:

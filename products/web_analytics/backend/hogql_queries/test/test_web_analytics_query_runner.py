@@ -19,13 +19,11 @@ from parameterized import parameterized
 
 from posthog.schema import (
     ActionConversionGoal,
-    CohortPropertyFilter,
     CompareFilter,
     CustomEventConversionGoal,
     DateRange,
     EventPropertyFilter,
     HogQLQueryModifiers,
-    InlineCohortCalculation,
     PersonPropertyFilter,
     PropertyOperator,
     SessionPropertyFilter,
@@ -44,7 +42,6 @@ from posthog.models.scoping import team_scope
 from posthog.models.utils import uuid7
 
 from products.actions.backend.facade.testing import create_action
-from products.cohorts.backend.models.cohort import Cohort
 from products.data_tools.backend.models.expression import DataWarehouseExpression
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
@@ -148,7 +145,7 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 False,
                 False,
                 HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True),
-                "stats_table_preaggregated_path_breakdown_query",
+                "stats_table_no_join_simple_breakdown_query",
             ),
             (
                 "preaggregated_entry_bounce",
@@ -156,7 +153,7 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 True,
                 False,
                 HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True),
-                "stats_table_preaggregated_entry_bounce_query",
+                "stats_table_entry_bounce_query",
             ),
             (
                 "preaggregated_generic",
@@ -164,7 +161,7 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 False,
                 False,
                 HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True),
-                "stats_table_preaggregated_query",
+                "stats_table_channel_type_query",
             ),
         ]
     )
@@ -186,10 +183,19 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
         )
         runner = WebStatsTableQueryRunner(team=self.team, query=query, modifiers=modifiers)
 
-        if modifiers and modifiers.useWebAnalyticsPreAggregatedTables:
-            self.team.web_analytics_pre_aggregated_tables_version = "v2"
-
         self.assertEqual(runner.clickhouse_query_type(), expected_query_type)
+
+    def test_team_with_legacy_pre_aggregated_setting_is_not_served_from_legacy_tables(self) -> None:
+        self.team.modifiers = {"useWebAnalyticsPreAggregatedTables": True}
+        self.team.save()
+        query = WebStatsTableQuery(
+            dateRange=DateRange(date_from="2023-12-08", date_to="2023-12-15"),
+            properties=[],
+            breakdownBy=WebStatsBreakdown.INITIAL_CHANNEL_TYPE,
+        )
+        runner = WebStatsTableQueryRunner(team=self.team, query=query)
+
+        self.assertEqual(runner.clickhouse_query_type(), "stats_table_channel_type_query")
 
     def test_bypass_run_does_not_share_cache_or_single_flight_with_user_run(self) -> None:
         query = WebOverviewQuery(dateRange=DateRange(date_from="2023-12-08", date_to="2023-12-15"), properties=[])
@@ -414,49 +420,6 @@ class TestWebAnalyticsDatabaseBuild(ClickhouseTestMixin, APIBaseTest):
 
         assert create_for.called == builds_full_database
 
-    @parameterized.expand(
-        [
-            (
-                "always_inline_on_flag_evaluations_only",
-                InlineCohortCalculation.ALWAYS,
-                FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
-                True,
-            ),
-            (
-                "auto_inline_with_flag_off",
-                InlineCohortCalculation.AUTO,
-                FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
-                False,
-            ),
-            ("inline_off", InlineCohortCalculation.OFF, FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY, False),
-            ("always_inline_on_events", InlineCohortCalculation.ALWAYS, FlagEvaluationsMode.EVENTS, False),
-        ]
-    )
-    def test_full_database_is_built_only_when_an_inline_cohort_can_read_flag_calls(
-        self, _name: str, inline: InlineCohortCalculation, mode: FlagEvaluationsMode, builds_full_database: bool
-    ) -> None:
-        OrganizationFeatureFlagsConfig.objects.update_or_create(
-            organization=self.organization, defaults={"flag_evaluations_mode": mode}
-        )
-        cohort = Cohort.objects.create(
-            team=self.team,
-            name="Test users",
-            groups=[{"properties": [{"key": "email", "value": "test@posthog.com", "type": "person"}]}],
-        )
-        runner = WebOverviewQueryRunner(
-            team=self.team,
-            query=WebOverviewQuery(
-                dateRange=DateRange(date_from="2024-01-01", date_to="2024-01-02"),
-                properties=[CohortPropertyFilter(key="id", value=cohort.id, type="cohort")],
-                modifiers=HogQLQueryModifiers(inlineCohortCalculation=inline),
-            ),
-        )
-
-        with mock.patch.object(Database, "create_for", wraps=Database.create_for) as create_for:
-            runner.calculate()
-
-        assert create_for.called == builds_full_database
-
 
 class TestFlagCallConversionGoalOnFlagEvaluationsOnly(ClickhouseTestMixin, APIBaseTest):
     @parameterized.expand(
@@ -507,6 +470,8 @@ class TestFlagCallConversionGoalOnFlagEvaluationsOnly(ClickhouseTestMixin, APIBa
             conversion_goal = CustomEventConversionGoal(customEventName="$feature_flag_called")
         date_range = DateRange(date_from="-7d")
 
+        # The fast database counts the flag_evaluations row, so the runner never falls back to the full build.
+        create_for = self.enterContext(mock.patch.object(Database, "create_for", wraps=Database.create_for))
         if kind in ("overview", "overview_joined"):
             # A session filter keeps the overview off the split conversion-goal path.
             properties = (
@@ -535,6 +500,8 @@ class TestFlagCallConversionGoalOnFlagEvaluationsOnly(ClickhouseTestMixin, APIBa
             total = row[stats.columns.index("context.columns.total_conversions")]
             unique = row[stats.columns.index("context.columns.unique_conversions")]
             assert (total[0], unique[0]) == (1, 1)
+
+        create_for.assert_not_called()
 
 
 class TestWebAnalyticsQueryExecutedEvent(ClickhouseTestMixin, APIBaseTest):

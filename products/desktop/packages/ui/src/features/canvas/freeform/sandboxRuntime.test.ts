@@ -3,19 +3,13 @@ import {
   CANVAS_SDK_SPECIFIER,
 } from "@posthog/shared";
 import { describe, expect, it, vi } from "vitest";
+import { runtime } from "../../../../../../../canvas/packages/canvas_builder/runtime.mjs";
 import {
   buildSandboxDocument,
   decodeJsxUnicodeEscapes,
   isInteractiveCanvasCommentTarget,
   resolveExternalAnchorUrl,
 } from "./sandboxRuntime";
-
-const builderSource = await import("node:fs/promises").then(({ readFile }) =>
-  readFile(
-    `${import.meta.dirname}/../../../../../../../canvas/packages/canvas_builder/build.mjs`,
-    "utf8",
-  ),
-);
 
 function clickTarget(html: string, selector: string): Element {
   const container = document.createElement("div");
@@ -134,8 +128,7 @@ function bootPublishedRuntime(): {
   requests: () => PostedMessage[];
   respond: (id: string, body: Record<string, unknown>) => void;
 } {
-  const source = builderSource.match(/const runtime = `([^`]*)`/)?.[1];
-  if (!source) throw new Error("Published runtime not found");
+  const source = runtime(false);
   const listeners = new Map<string, (event: unknown) => void>();
   const portListeners = new Map<string, (event: unknown) => void>();
   const posted: PostedMessage[] = [];

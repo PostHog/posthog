@@ -11,6 +11,8 @@ class PrintifyFanOut(StrEnum):
     PRODUCT_CATALOG_PAIR = "product_catalog_pair"
     # One request per product in each connected shop.
     PRODUCT = "product"
+    # One request per order in each connected shop.
+    ORDER = "order"
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,8 @@ class PrintifyEndpointConfig:
     # Child endpoints request one path per parent object; the path holds the parent's id placeholders.
     fan_out: PrintifyFanOut | None = None
     query_params: dict[str, str] = field(default_factory=dict)
+    # Fan-out child statuses that skip the parent instead of failing the sync.
+    skip_statuses: frozenset[int] = frozenset({404})
 
 
 # Printify REST API v1 list endpoints (https://developers.printify.com). All are full-refresh only:
@@ -102,6 +106,29 @@ PRINTIFY_ENDPOINTS: dict[str, PrintifyEndpointConfig] = {
         shop_scoped=True,
         fan_out=PrintifyFanOut.PRODUCT,
         primary_keys=["shop_id", "product_id"],
+    ),
+    # Empty size guides ({"sizes": [], "types": []}) produce no row.
+    "blueprint_size_guides": PrintifyEndpointConfig(
+        name="blueprint_size_guides",
+        path="/catalog/blueprints/{blueprint_id}/size_guide.json",
+        fan_out=PrintifyFanOut.BLUEPRINT,
+        primary_keys=["blueprint_id"],
+    ),
+    "product_personalization_options": PrintifyEndpointConfig(
+        name="product_personalization_options",
+        path="/shops/{shop_id}/products/{product_id}/personalization_options.json",
+        shop_scoped=True,
+        fan_out=PrintifyFanOut.PRODUCT,
+        # 422 means the options of this one product can't be resolved.
+        skip_statuses=frozenset({404, 422}),
+        primary_keys=["shop_id", "product_id", "field_id"],
+    ),
+    "order_support_requests": PrintifyEndpointConfig(
+        name="order_support_requests",
+        path="/shops/{shop_id}/orders/{order_id}/support-requests",
+        shop_scoped=True,
+        fan_out=PrintifyFanOut.ORDER,
+        primary_keys=["shop_id", "order_id", "id"],
     ),
 }
 
