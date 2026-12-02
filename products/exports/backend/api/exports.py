@@ -674,11 +674,11 @@ class ExportedAssetViewSet(
             return cached
         scopes = ["export:read"]
         pk = str(getattr(self, "kwargs", {}).get("pk", ""))
-        if not (pk.isascii() and pk.isdigit() and len(pk) <= 18):
+        if pk and not (pk.isascii() and pk.isdigit() and len(pk) <= 18):
             raise NotFound()
         user = getattr(request, "user", None)
-        source = get_export_source_authentication(request.successful_authenticator) or {}
-        if user is not None and user.is_authenticated and source.get("source_credential_id"):
+        source = get_export_source_authentication(getattr(request, "successful_authenticator", None)) or {}
+        if pk and user is not None and user.is_authenticated and source.get("source_credential_id"):
             # A read scope reads only the images its own credential rendered. Any other asset keeps the
             # default scope, and the scope error does not reveal what it holds.
             asset = (
