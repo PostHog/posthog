@@ -508,13 +508,13 @@ describe('GuidanceEngine', () => {
             })
         })
 
-        it('stamps a treated notice with blank text as not shown and reports no exposure', async () => {
+        it('stamps a treated notice with blank text as not shown and still reports the assignment', async () => {
             const notice = await new GuidanceEngine(makeGuidanceRedis(), [
                 { ...experimentRule, experiment: { ...experimentRule.experiment, text: () => '  ' } },
             ]).evaluate(experimentState('after_cohorts_create'), otherQuery)
 
             expect(notice).toEqual({ ruleId: 'placement-experiment', outcome: 'flag_off' })
-            expect(exposures).toEqual([])
+            expect(exposures).toEqual([areaFlag('mcp')])
         })
 
         it('withholds a consent-gated experiment without org consent and reports no exposure', async () => {

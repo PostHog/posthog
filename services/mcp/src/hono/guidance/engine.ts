@@ -370,12 +370,12 @@ function experimentNotice(rule: ExperimentGuidanceRule, state: ResolvedState): G
         }
         return { ruleId: rule.id, outcome: placement.reason === 'holdout' ? 'holdout' : 'flag_off' }
     }
+    reportExposure(rule.flag, state)
     const attemptId = randomUUID()
     const text = rule.experiment.text({ copy: placement.copy, attemptId })
     if (!text.trim()) {
         return { ruleId: rule.id, outcome: 'flag_off' }
     }
-    reportExposure(rule.flag, state)
     return { ruleId: rule.id, outcome: 'shown', text, attemptId }
 }
 
