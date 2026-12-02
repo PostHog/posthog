@@ -18,7 +18,7 @@ from pydantic import TypeAdapter
 
 from posthog.schema import AnyPropertyFilterDiscriminated
 
-from posthog.hogql.parser import parse_select
+from posthog.hogql.parser import parse_expr, parse_select
 
 from posthog.models import Organization, Team
 from posthog.models.ai_events.test_util import bulk_create_ai_events
@@ -52,6 +52,7 @@ from products.ai_observability.backend.logic.traces.trace_selection_queries impo
     load_rows_around,
     load_rows_before,
     period_membership,
+    period_membership_with_items,
 )
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.event_definitions.backend.models.property_definition import PropertyDefinition
@@ -223,6 +224,50 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
             ("flagged-now", True, False),
             ("flagged-before", False, True),
             ("flagged-before-span-now", True, True),
+        }
+
+    def test_period_membership_with_items_collects_matching_rows_of_each_trace(self) -> None:
+        self.team.test_account_filters = [
+            {"key": "deployment", "value": ["staging"], "operator": "is_not", "type": "event"}
+        ]
+        self.team.save()
+        seed(
+            self.team,
+            [
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "customer",
+                    "minutes": 10,
+                    "properties": {"$ai_is_error": True, "$ai_error": "boom"},
+                },
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "staging-error",
+                    "minutes": 20,
+                    "properties": {"$ai_is_error": True, "$ai_error": "boom", "deployment": "staging"},
+                },
+                {"event": "$ai_span", "trace_id": "staging-error", "minutes": 30},
+            ],
+        )
+        selection = to_selection(self.team, {"date_from": 0, "date_to": 120, "filter_test_accounts": True})
+        membership = parse_select(
+            "SELECT trace_id, in_current, items FROM {traces}",
+            {
+                "traces": period_membership_with_items(
+                    self.team,
+                    selection,
+                    None,
+                    holding=event_errored(EVENTS_COLUMNS),
+                    item=parse_expr("tuple(event, properties.$ai_error)"),
+                )
+            },
+        )
+
+        rows = execute_selection(self.team, self.user, selection, membership, "test")
+
+        assert {(trace_id, bool(in_current), tuple(items)) for trace_id, in_current, items in rows} == {
+            ("customer", True, (("$ai_generation", "boom"),)),
+            ("staging-error", True, ()),
         }
 
     def _page_through(self, limit: int, selection: TraceSelection | None = None) -> list[TracePosition]:

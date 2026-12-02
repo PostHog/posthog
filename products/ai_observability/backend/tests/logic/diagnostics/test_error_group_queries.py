@@ -286,6 +286,41 @@ class TestErrorGroupQueries(ClickhouseTestMixin, BaseTest):
 
         assert self._page().rows == ()
 
+    @parameterized.expand([("test_accounts_filtered", True, ()), ("test_accounts_kept", False, (TIMED_OUT,))])
+    def test_an_errored_event_outside_the_test_account_filters_never_counts_even_when_its_trace_does(
+        self, _name: str, filter_test_accounts: bool, expected: tuple[str, ...]
+    ) -> None:
+        self.team.test_account_filters = [
+            {"key": "deployment", "value": ["staging"], "operator": "is_not", "type": "event"}
+        ]
+        self.team.save()
+        seed(
+            self.team,
+            [
+                {"event": "$ai_generation", "trace_id": "mixed", "minutes": 10},
+                _flagged(TIMED_OUT, 20, "mixed", properties={"deployment": "staging"}),
+            ],
+        )
+
+        read = self._page(self._selection(filter_test_accounts=filter_test_accounts))
+
+        assert tuple(row.message for row in read.rows) == expected
+        assert [row.occurrences for row in read.rows] == [1] * len(expected)
+
+    def test_an_error_before_the_range_in_a_trace_counted_for_the_range_counts_for_neither_period(self) -> None:
+        seed(
+            self.team,
+            [
+                {"event": "$ai_span", "trace_id": "both", "minutes": -60},
+                _flagged(QUOTA, -50, "both"),
+                _flagged(TIMED_OUT, 40, "both"),
+            ],
+        )
+
+        read = self._page()
+
+        assert [(row.message, row.occurrences, row.previous_occurrences) for row in read.rows] == [(TIMED_OUT, 1, 0)]
+
     @parameterized.expand(
         [
             ("occurrences", [CONTEXT, UNKNOWN_TOOL, INVALID_JSON, TIMED_OUT, QUOTA]),

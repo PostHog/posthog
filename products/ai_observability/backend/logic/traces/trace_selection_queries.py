@@ -273,28 +273,15 @@ def _in_period(team: Team, selection: TraceSelection, window: TraceWindow, in_bo
     )
 
 
-def period_membership(
-    team: Team,
-    selection: TraceSelection,
-    previous: TraceWindow | None,
-    *,
-    holding: ast.Expr | None,
-    with_persons: bool = False,
-) -> ast.SelectQuery:
-    """One row per trace of the selection's window or of `previous`, with `trace_id`, `in_current` and
-    `in_previous`, under the traces list's rules for each window. With `holding`, only the traces with an event
-    `holding` matches, matched by a hash of the trace id, so a caller joins the rows back by the trace id itself.
-    `with_persons` adds `persons`: the identified persons with an event of the trace in the selection's window, the
-    persons the person scope holds the trace for.
-
-    The test account filters and the support rule drop events before anything else, as in the traces list, so only
-    the events the list keeps set a trace's span and match its filters. Leaves out the trace search."""
+def _membership_span(selection: TraceSelection, previous: TraceWindow | None) -> TraceWindow:
     window = selection.window
-    span = window if previous is None else TraceWindow(start=previous.start, end=window.end)
-    events = [_membership_events(team, selection, span)]
-    if holding is not None:
-        # A trace kept by a hash collision adds nothing, because its rows are joined back by the trace id itself.
-        events.append(_in_traces_holding(events[0], holding))
+    return window if previous is None else TraceWindow(start=previous.start, end=window.end)
+
+
+def _membership(
+    team: Team, selection: TraceSelection, previous: TraceWindow | None, events: ast.Expr, *, with_persons: bool
+) -> ast.SelectQuery:
+    window = selection.window
     after_current_start = parse_expr(
         "timestamp >= {start}", placeholders={"start": ast.Constant(value=window.read_bounds().start)}
     )
@@ -316,7 +303,7 @@ def period_membership(
                 previous,
                 parse_expr("timestamp <= {end}", placeholders={"end": ast.Constant(value=previous.read_bounds().end)}),
             ),
-            "events": _all(events),
+            "events": events,
         },
     )
     assert isinstance(query, ast.SelectQuery)
@@ -333,6 +320,66 @@ def period_membership(
                 ),
             )
         )
+    return query
+
+
+def period_membership(
+    team: Team,
+    selection: TraceSelection,
+    previous: TraceWindow | None,
+    *,
+    holding: ast.Expr | None,
+    with_persons: bool = False,
+) -> ast.SelectQuery:
+    """One row per trace of the selection's window or of `previous`, with `trace_id`, `in_current` and
+    `in_previous`, under the traces list's rules for each window. With `holding`, only the traces with an event
+    `holding` matches, matched by a hash of the trace id, so a caller joins the rows back by the trace id itself.
+    `with_persons` adds `persons`: the identified persons with an event of the trace in the selection's window, the
+    persons the person scope holds the trace for.
+
+    The test account filters and the support rule drop events before anything else, as in the traces list, so only
+    the events the list keeps set a trace's span and match its filters. Leaves out the trace search."""
+    events = [_membership_events(team, selection, _membership_span(selection, previous))]
+    if holding is not None:
+        # A trace kept by a hash collision adds nothing, because its rows are joined back by the trace id itself.
+        events.append(_in_traces_holding(events[0], holding))
+    return _membership(team, selection, previous, _all(events), with_persons=with_persons)
+
+
+def period_membership_with_items(
+    team: Team,
+    selection: TraceSelection,
+    previous: TraceWindow | None,
+    *,
+    holding: ast.Expr,
+    item: ast.Expr,
+    with_persons: bool = False,
+) -> ast.SelectQuery:
+    """`period_membership`'s rows for the traces with an event `holding` matches, plus `items`: `item` for each of
+    the trace's events that `holding` matches, among the events the test account filters and the support rule keep.
+
+    The rows cover each trace of either window with a `holding` event under the selection without the test account
+    filters. A trace whose only matching events the filters drop still has a row, with empty `items`, and a hash
+    collision can add a trace with no matching event at all. A caller counts from `items`, or joins the rows back by
+    the trace id itself, and never counts rows."""
+    span = _membership_span(selection, previous)
+    # The hash set skips the test account filters, so the read evaluates them in one scan only. This only widens the
+    # traces checked: a trace whose only match the filters drop still has its membership and items from its filtered
+    # events.
+    unfiltered = _membership_events(team, replace(selection, filter_test_accounts=False), span)
+    query = _membership(
+        team,
+        selection,
+        previous,
+        _all([_membership_events(team, selection, span), _in_traces_holding(unfiltered, holding)]),
+        with_persons=with_persons,
+    )
+    query.select.append(
+        ast.Alias(
+            alias="items",
+            expr=parse_expr("groupArrayIf({item}, {holding})", placeholders={"item": item, "holding": holding}),
+        )
+    )
     return query
 
 

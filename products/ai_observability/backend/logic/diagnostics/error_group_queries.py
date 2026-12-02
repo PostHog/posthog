@@ -1,5 +1,4 @@
 from collections.abc import Sequence
-from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -15,7 +14,7 @@ from ..traces.lookback import lookback_selection
 from ..traces.trace_expression_queries import EVENTS_COLUMNS, error_message, event_errored
 from ..traces.trace_metrics import BucketSize, bucket_size_for, bucket_starts, has_no_previous_window
 from ..traces.trace_selection import TraceSelection, TraceWindow
-from ..traces.trace_selection_queries import counted_events, execute_selection
+from ..traces.trace_selection_queries import execute_selection
 from .entity_keys import entity_key, keyed_in
 from .error_groups import DEFAULT_ERROR_ORDER, ErrorCountsRow, ErrorGroupRow, ErrorView
 from .group_page_queries import (
@@ -24,9 +23,9 @@ from .group_page_queries import (
     contains_search,
     fields,
     groups_to_sort,
+    items_in_periods,
     page_of,
     previous_period,
-    rows_in_periods,
     since_lookback,
 )
 from .trend_queries import trend_expression
@@ -91,56 +90,18 @@ def _keyed(keys: Sequence[str]) -> ast.Expr:
     return keyed_in(_message(), keys)
 
 
-def _counted_rows(
-    team: Team, selection: TraceSelection, previous: TraceWindow | None, match: ast.Expr
-) -> ast.SelectQuery | ast.SelectSetQuery:
-    current = parse_select(
-        """
-        SELECT
-            properties.$ai_trace_id AS trace_id,
-            {message} AS message,
-            timestamp,
-            ifNull(properties.$ai_model, '') AS model
-        FROM events
-        WHERE {counted} AND {errored}
-        """,
-        placeholders={
-            "message": _message(),
-            "counted": counted_events(team, selection),
-            "errored": _errored_matching(match),
-        },
-    )
-    assert isinstance(current, ast.SelectQuery)
-    if previous is None:
-        return current
-    # A row before the current read can only count for the previous window, which needs no model.
-    earlier = parse_select(
-        """
-        SELECT properties.$ai_trace_id AS trace_id, {message} AS message, timestamp, '' AS model
-        FROM events
-        WHERE {counted} AND timestamp < {current_read_start} AND {errored}
-        """,
-        placeholders={
-            "message": _message(),
-            "counted": counted_events(team, replace(selection, window=previous)),
-            "current_read_start": ast.Constant(value=selection.window.read_bounds().start),
-            "errored": _errored_matching(match),
-        },
-    )
-    assert isinstance(earlier, ast.SelectQuery)
-    return ast.SelectSetQuery.create_from_queries([current, earlier], "UNION ALL")
-
-
 def _errored_events(
     team: Team, selection: TraceSelection, previous: TraceWindow | None, match: ast.Expr, *, with_persons: bool = False
 ) -> ast.SelectQuery:
-    return rows_in_periods(
+    return items_in_periods(
         team,
         selection,
         previous,
-        _counted_rows(team, selection, previous, match),
-        ("message", "timestamp", "model"),
         holding=_errored_matching(match),
+        item=parse_expr(
+            "tuple({message}, timestamp, ifNull(properties.$ai_model, ''))", placeholders={"message": _message()}
+        ),
+        columns=("message", "timestamp", "model"),
         with_persons=with_persons,
     )
 
