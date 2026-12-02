@@ -232,3 +232,28 @@ class TestMCPGatewayToolPoliciesAPI(APIBaseTest):
             ]
 
         assert state == expected
+
+    def test_shared_installation_teammates_keep_owner_restrictions_without_live_tool_rows(self) -> None:
+        server, installation = self._server_with_tool("unsynced", legacy_state="approved")
+        installation.scope = "shared"
+        installation.save(update_fields=["scope"])
+        installation.tools.update(removed_at=timezone.now())
+        teammate = User.objects.create_and_join(self.organization, "mate@example.com", None)
+        for scope_user, state in ((teammate, "approved"), (self.user, "do_not_use")):
+            MCPToolPolicy.objects.for_team(self.team.id).create(
+                team=self.team,
+                gateway_server=server,
+                tool_name="search_items",
+                scope_type="member",
+                scope_user=scope_user,
+                state=state,
+            )
+
+        context = PolicyContext(
+            team_id=self.team.id,
+            caller=GatewayCaller(kind="member", user_id=teammate.id),
+            gateway_server=server,
+            installation=installation,
+        )
+
+        assert context.resolve("search_items").state == "do_not_use"

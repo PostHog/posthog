@@ -1261,6 +1261,16 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
             ("owner_non_string_method", True, {"method": ["resources/read"], "params": {}}, True, []),
             ("teammate_batch_with_a_non_object", False, ["resources/list"], False, [("invalid request", "blocked")]),
             (
+                "teammate_batch_with_a_tool_call",
+                False,
+                [
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "delete_issue"}},
+                    {"jsonrpc": "2.0", "id": 2, "method": "resources/list"},
+                ],
+                False,
+                [("delete_issue", "blocked"), ("resources/list", "blocked")],
+            ),
+            (
                 "owner_prompt",
                 True,
                 {"method": "prompts/get", "params": {"name": "summary"}},
@@ -1286,7 +1296,7 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
         body = rpc if isinstance(rpc, list) else {"jsonrpc": "2.0", "id": 1, **rpc}
         self.client.post(self._proxy_url(installation.id), data=body, format="json")
 
-        audited = list(MCPAuditEvent.objects.for_team(self.team.id).values_list("tool_name", "decision"))
+        audited = sorted(MCPAuditEvent.objects.for_team(self.team.id).values_list("tool_name", "decision"))
         assert (mock_client.send.called, audited) == (forwarded, audit)
 
     def test_proxy_rejects_get_and_other_http_methods(self):

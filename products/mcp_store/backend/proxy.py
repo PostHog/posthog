@@ -689,6 +689,7 @@ def proxy_mcp_request(
         # owner's credential. The audit trail still keeps each attempted call, as blocked.
         audit_entries = [(tool_name, "blocked") for tool_name in sorted(_requested_tool_names(data))]
     elif any(refused for _, refused in read_verdicts):
+        audit_entries = [(tool_name, "blocked") for tool_name in sorted(_requested_tool_names(data))]
         message = "Only the person who connected this server can read its resources and prompts"
         refusal = (
             [
