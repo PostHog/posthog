@@ -407,6 +407,7 @@ _FIRST_ARGUMENT_TYPE_AGGREGATES = frozenset(
 )
 _ARRAY_READ = "__hogql_array_read"
 _ARRAY_INDEX = "__hogql_array_index"
+_MAP_READ = "__hogql_map_read"
 _PRINTED_IDENTIFIER = re.compile(r'"[^"]*"(?:\."[^"]*")*')
 _RESOLVER_UNSAFE_ITEM_TYPES = (ast.IntegerType, ast.FloatType, ast.DecimalType, ast.BooleanType)
 _UNPROVEN_VALUE_TYPES = (ast.IntervalType, ast.DateType, ast.DateTimeType, ast.UnknownType)
@@ -460,6 +461,11 @@ def _type_shape(constant_type: ast.ConstantType) -> tuple[type, ...]:
     if isinstance(constant_type, ast.ArrayType):
         return (ast.ArrayType, *_type_shape(constant_type.item_type))
     return (type(constant_type),)
+
+
+def _defaulted_map_read(printed_map: str, printed_key: str, default: str) -> str:
+    missing = f"IF({printed_map} IS NULL OR {printed_key} IS NULL, NULL, {default})"
+    return f"coalesce(element_at({printed_map}, {printed_key}), {missing})"
 
 
 def _bounds_checked_read(array: str, index: str, default: str, *, literal_index: bool) -> str:
@@ -5099,7 +5105,7 @@ class TrinoPrinter(PostgresPrinter):
         printed_container = self.visit(container)
         printed_key = self.visit(key)
         if isinstance(container_type, ast.MapType):
-            return self._map_read(container, container_type, f"element_at({printed_container}, {printed_key})")
+            return self._map_read(container, key, container_type, printed_container, printed_key)
         if not isinstance(container_type, ast.ArrayType):
             return f"element_at({printed_container}, {printed_key})"
         is_literal_index = isinstance(key, ast.Constant) and isinstance(key.value, int)
@@ -5111,10 +5117,18 @@ class TrinoPrinter(PostgresPrinter):
             return f"element_at({printed_container}, {printed_key})"
         return self._array_read_with_default(printed_container, printed_key, default, literal_index=is_literal_index)
 
-    def _map_read(self, container: ast.Expr, container_type: ast.MapType, read: str) -> str:
+    def _map_read(
+        self, container: ast.Expr, key: ast.Expr, container_type: ast.MapType, printed_map: str, printed_key: str
+    ) -> str:
         value_type = self._read_item_type(container, container_type.value_type)
         default = _array_read_default(value_type) if value_type is not None else None
-        return read if default is None else f"coalesce({read}, {default})"
+        if default is None:
+            return f"element_at({printed_map}, {printed_key})"
+        key_prints_once = isinstance(key, ast.Constant) or _PRINTED_IDENTIFIER.fullmatch(printed_key)
+        if _PRINTED_IDENTIFIER.fullmatch(printed_map) and key_prints_once:
+            return _defaulted_map_read(printed_map, printed_key, default)
+        read = _defaulted_map_read(f"{_MAP_READ}[1]", f"{_MAP_READ}[2]", default)
+        return f"element_at(transform(ARRAY[ROW({printed_map}, {printed_key})], {_MAP_READ} -> {read}), 1)"
 
     def _read_item_type(self, container: ast.Expr, item_type: ast.ConstantType | None) -> ast.ConstantType | None:
         while isinstance(container, ast.Alias):
@@ -5128,6 +5142,7 @@ class TrinoPrinter(PostgresPrinter):
             values = container.args
         elif isinstance(container, ast.Call) and container.name.lower() == "map":
             values = container.args[1::2]
+            item_type = self._printed_values_type(values, item_type)
         elif isinstance(container, ast.Array):
             values = container.exprs
         if not isinstance(item_type, _RESOLVER_UNSAFE_ITEM_TYPES):
@@ -5135,6 +5150,18 @@ class TrinoPrinter(PostgresPrinter):
         if values is None or not all(self._prints_resolved_type(value) for value in values):
             return None
         return item_type
+
+    def _printed_values_type(
+        self, values: Sequence[ast.Expr], resolver_type: ast.ConstantType | None
+    ) -> ast.ConstantType | None:
+        value_types = [self._resolve_type(value) for value in values]
+        first_type = value_types[0] if value_types else None
+        if first_type is None or any(type(value_type) is not type(first_type) for value_type in value_types):
+            return None
+        nullable = (resolver_type is not None and resolver_type.nullable) or any(
+            value_type is not None and value_type.nullable for value_type in value_types
+        )
+        return replace(first_type, nullable=nullable)
 
     def _prints_resolved_type(self, node: ast.Expr) -> bool:
         cache: dict[int, tuple[ast.Expr, bool]] = self.__dict__.setdefault("_printed_type_proofs", {})
