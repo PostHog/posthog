@@ -12,10 +12,6 @@ from products.web_analytics.backend.hogql_queries.pre_aggregated.property_transf
     PreAggregatedPropertyTransformer,
 )
 
-# V1 tables have been removed - always use v2 tables
-get_stats_table = lambda use_v2: "web_pre_aggregated_stats"
-get_bounces_table = lambda use_v2: "web_pre_aggregated_bounces"
-
 
 @frozen
 class PeriodFilters:
@@ -30,11 +26,11 @@ class WebAnalyticsPreAggregatedQueryBuilder:
 
     @property
     def stats_table(self) -> str:
-        return get_stats_table(self.runner.use_v2_tables)
+        raise NotImplementedError
 
     @property
     def bounces_table(self) -> str:
-        return get_bounces_table(self.runner.use_v2_tables)
+        raise NotImplementedError
 
     def can_use_preaggregated_tables(self) -> bool:
         query = self.runner.query
