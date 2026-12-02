@@ -290,8 +290,8 @@ PostgresErrors = {
     # longer than 63 bytes, or not printable, which usually means a connection string was pasted
     # into one of those fields.
     "Invalid format for user or db_name": (
-        "Your connection pooler rejected the user or database name format. Enter the user as "
-        "postgres.<project-ref> and the database name, not a connection string or URL."
+        "Your connection pooler rejected the user or database name. Enter only the pooler user, such as "
+        "<role>.<project-ref>, and the database name, such as postgres."
     ),
     # Some multi-tenant Postgres providers route connections by TLS SNI and reject one that
     # carries none, naming the hostname to use instead: "FATAL: this server requires connecting

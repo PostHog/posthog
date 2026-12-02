@@ -5791,8 +5791,8 @@ class TestValidateCredentialsErrorMapping:
             (
                 'connection failed: connection to server at "203.0.113.20", port 5432 failed: FATAL:  '
                 '(EINVALIDUSERINFO) Authentication error, reason: "Invalid format for user or db_name"',
-                "Your connection pooler rejected the user or database name format. Enter the user as "
-                "postgres.<project-ref> and the database name, not a connection string or URL.",
+                "Your connection pooler rejected the user or database name. Enter only the pooler user, such as "
+                "<role>.<project-ref>, and the database name, such as postgres.",
             ),
             # Invalid SSL-negotiation response — the host/port isn't a Postgres server speaking SSL.
             (
