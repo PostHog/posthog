@@ -1095,7 +1095,7 @@ describe('ToolExecutor', () => {
             apiHost?: string
             projectName?: string
             ingestedEvent?: boolean
-            projectFreshness?: string
+            orgFreshness?: { team_id: number; freshness: string }[] | null
             liveReadFails?: boolean
             rendersApps?: boolean
         }): ResolvedState {
@@ -1126,9 +1126,10 @@ describe('ToolExecutor', () => {
                             }
                             return project
                         },
-                        getOrFetchOrgDataFreshness: async () => [
-                            { team_id: 7, freshness: options.projectFreshness ?? 'never' },
-                        ],
+                        getOrFetchOrgDataFreshness: async () =>
+                            options.orgFreshness === null
+                                ? undefined
+                                : (options.orgFreshness ?? [{ team_id: 7, freshness: 'never' }]),
                         getOrFetchIntegrationKinds: async () => [],
                     },
                 } as any,
@@ -1204,9 +1205,23 @@ describe('ToolExecutor', () => {
             {
                 caller: 'Claude Code on a project that only has LLM analytics or error tracking data',
                 vendorClient: 'ClaudeCode',
-                projectFreshness: 'live',
+                orgFreshness: [{ team_id: 7, freshness: 'live' }],
                 includes: ['received its first event'],
                 excludes: ['hog setup'],
+            },
+            {
+                caller: 'Claude Code when the data freshness read fails',
+                vendorClient: 'ClaudeCode',
+                orgFreshness: null,
+                includes: ['PostHog could not check whether project 7 has received data'],
+                excludes: ['has no events yet', 'hog setup', 'phc_example'],
+            },
+            {
+                caller: 'Claude Code on a project that the data freshness answer leaves out',
+                vendorClient: 'ClaudeCode',
+                orgFreshness: [{ team_id: 8, freshness: 'never' }],
+                includes: ['PostHog could not check whether project 7 has received data'],
+                excludes: ['has no events yet', 'hog setup', 'phc_example'],
             },
             {
                 caller: 'a member who lost access to the project since it was cached',
@@ -1239,7 +1254,7 @@ describe('ToolExecutor', () => {
                 apiHost,
                 projectName,
                 ingestedEvent,
-                projectFreshness,
+                orgFreshness,
                 liveReadFails,
                 variant,
                 includes,
@@ -1252,7 +1267,7 @@ describe('ToolExecutor', () => {
                     apiHost,
                     projectName,
                     ingestedEvent,
-                    projectFreshness,
+                    orgFreshness,
                     liveReadFails,
                     variant: variant ?? 'text',
                 })
@@ -1273,24 +1288,25 @@ describe('ToolExecutor', () => {
             { project: 'a project that received its first event', ingestedEvent: true, hasEvents: true },
             {
                 project: 'a project that only has LLM analytics or error tracking data',
-                projectFreshness: 'live',
+                orgFreshness: [{ team_id: 7, freshness: 'live' }],
                 hasEvents: true,
             },
+            { project: 'a project whose data check fails', orgFreshness: null, hasEvents: false },
         ])(
             'answers the card arm on $project with the text arm steps and the card data in app-only metadata',
-            async ({ ingestedEvent, projectFreshness, hasEvents }) => {
+            async ({ ingestedEvent, orgFreshness, hasEvents }) => {
                 const cardArm = getStartedState({
                     vendorClient: 'ClaudeAI',
                     variant: 'card',
                     ingestedEvent,
-                    projectFreshness,
+                    orgFreshness,
                     rendersApps: true,
                 })
                 const textArm = getStartedState({
                     vendorClient: 'ClaudeAI',
                     variant: 'text',
                     ingestedEvent,
-                    projectFreshness,
+                    orgFreshness,
                     rendersApps: true,
                 })
 
