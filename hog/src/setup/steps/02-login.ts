@@ -54,6 +54,9 @@ const AGENT_WAIT_MS = 90_000
 // How long an agent keeps calling `hog setup` for one link before it hands the turn back to the person.
 const KEEP_WAITING_MINUTES = 10
 
+const AGENT_WAIT_SECONDS = AGENT_WAIT_MS / 1000
+const AGENT_MAX_RUNS = Math.ceil((KEEP_WAITING_MINUTES * 60) / AGENT_WAIT_SECONDS)
+
 function waitingStop(pending: PendingResult, projectId: ProjectId | undefined, region: string): Stop {
     const { url, code, expiresAt, next } = pending
     const project = projectId === undefined ? '' : `Pick project ${projectId} on that page.`
@@ -69,8 +72,11 @@ function waitingStop(pending: PendingResult, projectId: ProjectId | undefined, r
             url,
             code,
             expiresAt,
+            waitSeconds: AGENT_WAIT_SECONDS,
+            pollAfterSeconds: 0,
+            maxRuns: AGENT_MAX_RUNS,
             message: userMessage(url, code, project, region),
-            instructions: `Send the user \`next.message\` as it is, with the full link, in a message they see now. Then run \`${SETUP_COMMAND}\` without waiting for a reply: it waits for the approval. While it returns this same link, run it again, for up to ${KEEP_WAITING_MINUTES} minutes. If they still haven't approved by then, end your turn and ask them to tell you once they have.${switchTo}`,
+            instructions: `Send the user \`next.message\` as it is, with the full link, in a message they see now. Then run \`${SETUP_COMMAND}\` at once, without waiting for the user to reply. Each run waits up to ${AGENT_WAIT_SECONDS} seconds for the approval, and goes on with setup as soon as the user approves. If a run returns this same link, the user hasn't approved yet. Run \`${SETUP_COMMAND}\` again right away. Don't sleep between runs. Run \`${SETUP_COMMAND}\` at most ${AGENT_MAX_RUNS} times for this link, about ${KEEP_WAITING_MINUTES} minutes in all. If the user still hasn't approved after that, end your turn with a message that asks them to tell you once they have approved.${switchTo}`,
         },
     }
 }

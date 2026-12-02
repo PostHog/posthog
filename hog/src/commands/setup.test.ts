@@ -228,8 +228,13 @@ describe('hog setup', () => {
                 command: 'hog setup',
                 url: `${EU}/device?code=BCDF-GHJK`,
                 code: 'BCDF-GHJK',
+                waitSeconds: 90,
+                pollAfterSeconds: 0,
+                maxRuns: 7,
                 message: expect.stringContaining(`approve the code BCDF-GHJK:\n${EU}/device?code=BCDF-GHJK\n`),
-                instructions: expect.stringContaining('Then run `hog setup` without waiting for a reply'),
+                instructions: expect.stringContaining(
+                    'Then run `hog setup` at once, without waiting for the user to reply. Each run waits up to 90 seconds for the approval'
+                ),
             },
         })
         expect(started.stdout).not.toContain('device-secret')
@@ -416,18 +421,30 @@ describe('hog setup', () => {
         })
     })
 
-    test('an agent waits for the approval for a while, then gets the same link back', async () => {
+    test('an agent gets the link at once, and each later run waits as long as it says before it returns the link again', async () => {
         const machine = world()
         machine.login = 'pending'
         const started = await machine.run(['setup', ...ANSWERS])
 
         const waited = await machine.run(['setup'])
 
+        const contract = { waitSeconds: 90, pollAfterSeconds: 0, maxRuns: 7 }
+        expect(started.elapsedMs).toBe(0)
+        expect(started.json()).toMatchObject({ next: contract })
         expect(waited.exitCode).toBe(EXIT_NEEDS_PERSON)
         expect(waited.json()).toMatchObject({
             step: 'login',
-            next: { kind: 'wait', code: 'BCDF-GHJK', url: (started.json() as any).next.url },
+            next: {
+                kind: 'wait',
+                code: 'BCDF-GHJK',
+                url: (started.json() as any).next.url,
+                ...contract,
+                instructions: expect.stringContaining(
+                    "If a run returns this same link, the user hasn't approved yet. Run `hog setup` again right away. Don't sleep between runs. Run `hog setup` at most 7 times for this link"
+                ),
+            },
         })
+        expect(waited.elapsedMs).toBe((waited.json() as any).next.waitSeconds * 1000)
     })
 
     test('a person sees how to answer at the terminal, not the instructions for an agent', async () => {

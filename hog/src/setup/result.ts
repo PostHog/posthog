@@ -27,6 +27,11 @@ export type NextAction =
           url: string
           code: string | null
           expiresAt: string
+          // `waitSeconds` is how long hog blocks inside one run, and `pollAfterSeconds` how long the agent
+          // pauses between runs. `maxRuns` counts every run for this link, not the runs left.
+          waitSeconds: number
+          pollAfterSeconds: number
+          maxRuns: number
           message: string
           instructions: string
       }
