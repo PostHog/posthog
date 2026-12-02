@@ -5293,6 +5293,11 @@ jobs:
                   uv run --script .github/scripts/report_test_timings.py \
                       --min-duration-seconds=0.5 \
                       ./junit-artifacts
+            - name: Throwaway, use the PR's test time scripts
+              if: steps.timing-reporter.outputs.available == 'true'
+              run: |
+                  git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+                  git checkout "$GITHUB_SHA" -- .github/scripts/check_test_time.py .github/scripts/post-test-time-section.mjs frontend/bin/ci-report/update-ci-report.mjs
             # Ready PRs only: a draft run skips the product test jobs, so most new tests have no time.
             # The checker and poster come from the base checkout, and the PR's code is only parsed.
             - name: Check for test time section
