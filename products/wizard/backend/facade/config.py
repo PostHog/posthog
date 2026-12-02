@@ -16,4 +16,4 @@ WIZARD_REASON_PATTERN = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 WIZARD_APP_SELECTION_WAIT = timedelta(seconds=300)
 WIZARD_APP_SELECTION_TEXT_MAX_LENGTH = 500
 # The first wizard release with `--discovery-only` and `--project`, the two halves of app discovery.
-WIZARD_APP_DISCOVERY_MIN_VERSION = (3, 1, 0)
+WIZARD_APP_DISCOVERY_MIN_VERSION = (3, 2, 0)
