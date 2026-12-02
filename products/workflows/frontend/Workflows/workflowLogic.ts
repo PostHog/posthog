@@ -4395,7 +4395,9 @@ export const workflowLogic = kea<workflowLogicType>([
                     state[actionId] === switchId
                         ? Object.fromEntries(Object.entries(state).filter(([id]) => id !== actionId))
                         : state,
+                loadWorkflow: () => ({}),
                 loadWorkflowSuccess: () => ({}),
+                confirmDiscardDraft: () => ({}),
                 discardChangesConfirmed: () => ({}),
             },
         ],

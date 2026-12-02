@@ -291,18 +291,28 @@ const slackStepMocks = ({
     slackSteps = [channelStep()],
     draftSlackSteps,
     teamMemberTemplateStatuses = [],
+    discardAnswered,
+    reloadAnswered,
 }: {
     slackSteps?: HogFlow['actions']
     draftSlackSteps?: HogFlow['actions']
     teamMemberTemplateStatuses?: (number | Promise<number>)[]
+    discardAnswered?: Promise<number>
+    reloadAnswered?: Promise<number>
 } = {}): Parameters<typeof useMocks>[0] => {
     servedWorkflow = slackStepWorkflow(slackSteps, draftSlackSteps)
     const saves: Record<string, unknown>[] = []
     savedWorkflows = saves
     let teamMemberTemplateRequests = 0
+    let workflowRequests = 0
     return {
         get: {
-            '/api/environments/:team_id/hog_flows/:id/': () => [200, servedWorkflow],
+            '/api/environments/:team_id/hog_flows/:id/': async () => {
+                if (workflowRequests++ > 0) {
+                    await reloadAnswered
+                }
+                return [200, servedWorkflow]
+            },
             '/api/projects/:team_id/hog_function_templates/': { results: [channelTemplate], count: 2 },
             '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': async () => {
                 const status = await (teamMemberTemplateStatuses[teamMemberTemplateRequests++] ?? 200)
@@ -330,7 +340,8 @@ const slackStepMocks = ({
             },
         },
         post: {
-            '/api/environments/:team_id/hog_flows/:id/discard_draft/': () => {
+            '/api/environments/:team_id/hog_flows/:id/discard_draft/': async () => {
+                await discardAnswered
                 servedWorkflow = { ...servedWorkflow, draft: null, draft_updated_at: null } as HogFlow
                 return [200, servedWorkflow]
             },
@@ -598,7 +609,9 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         fireEvent.click(screen.getByLabelText('More draft actions'))
         fireEvent.click(await waitFor(() => document.querySelector('[data-attr="workflow-discard-draft"]')!))
         fireEvent.click(within(await screen.findByRole('dialog')).getByText('Discard'))
-        await waitFor(() => expect(sendToOption('Team member')).not.toHaveAttribute('aria-disabled', 'true'))
+        await screen.findByText('Staged changes discarded')
+        await jest.advanceTimersByTimeAsync(100)
+        expect(sendToOption('Team member')).not.toHaveAttribute('aria-disabled', 'true')
 
         fireEvent.click(screen.getByText('Team member'))
         discardedSwitchTemplate.answer(200)
@@ -619,6 +632,56 @@ describe('HogFlowEditorPanelBuildDetail', () => {
                 },
             },
         ])
+    }, 20000)
+
+    it('drops a pending switch as soon as a discard starts, before the discard request answers', async () => {
+        const switchTemplate = gate()
+        const discard = gate()
+        useMocks(
+            slackStepMocks({
+                slackSteps: [channelStep()],
+                draftSlackSteps: [channelStep(undefined, 'C999', 'Draft message')],
+                teamMemberTemplateStatuses: [switchTemplate.answered],
+                discardAnswered: discard.answered,
+            })
+        )
+        await renderChannelStep()
+
+        fireEvent.click(screen.getByText('Team member'))
+        fireEvent.click(screen.getByLabelText('More draft actions'))
+        fireEvent.click(await waitFor(() => document.querySelector('[data-attr="workflow-discard-draft"]')!))
+        fireEvent.click(within(await screen.findByRole('dialog')).getByText('Discard'))
+        switchTemplate.answer(200)
+        await jest.advanceTimersByTimeAsync(3500)
+        expect(savedWorkflows).toEqual([])
+        expect(screen.getByText(/Channel to post to/)).toBeInTheDocument()
+
+        discard.answer(200)
+        await waitFor(() => expect(sendToOption('Team member')).not.toHaveAttribute('aria-disabled', 'true'))
+        await jest.advanceTimersByTimeAsync(3500)
+        expect(savedWorkflows).toEqual([])
+        expect(screen.getByText(/Channel to post to/)).toBeInTheDocument()
+    }, 20000)
+
+    it('drops a pending switch as soon as another editor triggers a reload', async () => {
+        const switchTemplate = gate()
+        const reload = gate()
+        useMocks(
+            slackStepMocks({ teamMemberTemplateStatuses: [switchTemplate.answered], reloadAnswered: reload.answered })
+        )
+        await renderChannelStep()
+
+        fireEvent.click(screen.getByText('Team member'))
+        act(() => workflowLogic({ id: SLACK_WORKFLOW_ID }).actions.loadWorkflow())
+        switchTemplate.answer(200)
+        await jest.advanceTimersByTimeAsync(3500)
+        expect(savedWorkflows).toEqual([])
+
+        reload.answer(200)
+        await jest.advanceTimersByTimeAsync(3500)
+        expect(savedWorkflows).toEqual([])
+        expect(screen.getByText(/Channel to post to/)).toBeInTheDocument()
+        expect(sendToOption('Team member')).not.toHaveAttribute('aria-disabled', 'true')
     }, 20000)
 
     it('saves the workflow without the step when the step is deleted while its switch loads', async () => {
