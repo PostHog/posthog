@@ -3,12 +3,12 @@ revision = 5
 requires-python = "==3.14.10"
 resolution-markers = [
     "platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'",
-    "(platform_python_implementation == 'PyPy' and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment') or (sys_platform == 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment')",
+    "(platform_python_implementation == 'PyPy' or sys_platform == 'emscripten') and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'",
     "platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
     "platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
-    "(platform_python_implementation == 'PyPy' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment') or (sys_platform == 'emscripten' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment')",
+    "(platform_python_implementation == 'PyPy' or sys_platform == 'emscripten') and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
     "platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
-    "(platform_python_implementation == 'PyPy' and extra != 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment') or (sys_platform == 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment')",
+    "(platform_python_implementation == 'PyPy' or sys_platform == 'emscripten') and extra != 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
 ]
 conflicts = [[
     { package = "posthog", group = "inbox-ranking" },
@@ -6304,7 +6304,7 @@ inbox-ranking = [
     { name = "onnx" },
     { name = "onnxruntime" },
     { name = "torch", version = "2.10.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'group-7-posthog-inbox-ranking') or (extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment')" },
-    { name = "torch", version = "2.10.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_python_implementation == 'PyPy' and extra == 'group-7-posthog-inbox-ranking') or (sys_platform != 'darwin' and extra == 'group-7-posthog-inbox-ranking') or (extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment')" },
+    { name = "torch", version = "2.10.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_python_implementation == 'PyPy' or sys_platform != 'darwin') and extra == 'group-7-posthog-inbox-ranking' or extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'" },
 ]
 proto-codegen = [
     { name = "grpcio-tools" },
@@ -6462,7 +6462,7 @@ requires-dist = [
     { name = "playwright", specifier = "~=1.60.0" },
     { name = "polars", specifier = "==1.44.2" },
     { name = "posthog-hogland", specifier = "==0.4.1" },
-    { name = "posthoganalytics", specifier = "==8.7.1" },
+    { name = "posthoganalytics", specifier = "==8.9.1" },
     { name = "protobuf", specifier = "~=6.33.6" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.2.13" },
     { name = "psycopg2-binary", specifier = "==2.9.13" },
@@ -6631,16 +6631,16 @@ wheels = [
 
 [[package]]
 name = "posthoganalytics"
-version = "8.7.1"
+version = "8.9.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "distro" },
     { name = "requests" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/29/a7/c444f1161a5ed41f4d50c0ea2f30803be4d2b7c916473b2a05d6d06c64a7/posthoganalytics-8.7.1.tar.gz", hash = "sha256:24837602a68349b804791218ef0758f973e15756b4542263d8208f4a0a11ceb5", size = 559594, upload-time = "2026-12-01T16:50:08.266Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3b/36/a94f7c2dc1b479e27383a49023e26219b49b06b0a81c6c30d9c554029763/posthoganalytics-8.9.1.tar.gz", hash = "sha256:d321d2842e06775ba3af5e23746cd5e92ef27d01212f3ed6f83a0ccbf58dd624", size = 570128, upload-time = "2026-12-02T13:31:23.409Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d8/62/a5e08f35353dcef972524b06d63d25d3f169fb53ba9fb93ed4a566cb3dfb/posthoganalytics-8.7.1-py3-none-any.whl", hash = "sha256:41feb571463ef0c2eaf12e660bddaa9615006194d9fe252ca3ae38d799e102c6", size = 642313, upload-time = "2026-12-01T16:50:06.277Z" },
+    { url = "https://files.pythonhosted.org/packages/52/d4/9cee60bf3c22c022fce7f97a8d77b662affd43c2a579f9e91b80352ad9c6/posthoganalytics-8.9.1-py3-none-any.whl", hash = "sha256:2c74f19a04cf4a7f58261342b45cf1c95f9ade295b7c812f7257157203e0e57c", size = 653945, upload-time = "2026-12-02T13:31:21.56Z" },
 ]
 
 [[package]]
@@ -9130,7 +9130,7 @@ version = "0.30.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
-    { name = "cffi", marker = "(implementation_name != 'pypy' and os_name == 'nt' and platform_python_implementation == 'PyPy') or (implementation_name != 'pypy' and os_name == 'nt' and sys_platform != 'darwin') or (implementation_name != 'pypy' and os_name == 'nt' and extra != 'group-7-posthog-inbox-ranking') or (extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment')" },
+    { name = "cffi", marker = "implementation_name != 'pypy' and os_name == 'nt'" },
     { name = "idna" },
     { name = "outcome" },
     { name = "sniffio" },
