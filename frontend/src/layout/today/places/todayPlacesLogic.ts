@@ -451,8 +451,10 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             }
             cache.saving = true
             try {
+                let savedEdits = cache.edits ?? 0
                 do {
                     cache.dirty = false
+                    savedEdits = cache.edits ?? 0
                     const saved = await todayPlacesUpdate(String(values.currentProjectId), {
                         places: values.places.map(placeToApi),
                         rail_display: values.railDisplay,
@@ -461,7 +463,9 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                     cache.serverDisplay = saved.rail_display
                     actions.setPlacesVersion(saved.version)
                 } while (cache.dirty)
-                cache.unsaved = false
+                if ((cache.edits ?? 0) === savedEdits) {
+                    cache.unsaved = false
+                }
                 cache.saveFailures = 0
                 cache.disposables.dispose('placesSaveRetry')
             } catch (error) {
