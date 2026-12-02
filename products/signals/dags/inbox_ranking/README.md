@@ -497,14 +497,14 @@ It changes nothing about serving, and no step reads the verdict yet.
 
 The bar is the set of constants at the top of `training/online_gate.py`, so a change to it is a reviewed change:
 
-| Condition | Rule |
-| --- | --- |
-| Read age | `open` 3 days, `action` 7 days, `fixed` 7 days |
-| Floors per head | 7 birth days, 300 graded teams, 500 positives |
-| Win | at least one head, at its read age, has an interval lower bound above zero and a delta of at least 0.015 |
+| Condition        | Rule                                                                                                                                                                               |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Read age         | `open` 3 days, `action` 7 days, `fixed` 7 days                                                                                                                                     |
+| Floors per head  | 7 birth days, 300 graded teams, 500 positives                                                                                                                                      |
+| Win              | at least one head, at its read age, has an interval lower bound above zero and a delta of at least 0.015                                                                           |
 | Practically flat | every head has a delta of at least -0.01 and an interval lower bound of at least -0.03; a head below the floors at its read age is checked on its 3-day read, and cannot win on it |
-| Calibration | no head's calibration error is more than 0.02 above the served recipe's, on the read the head was judged on |
-| Stable | the bar was met on 3 consecutive daily evaluations against the same served recipe |
+| Calibration      | no head's calibration error is more than 0.02 above the served recipe's, on the read the head was judged on                                                                        |
+| Stable           | the bar was met on 3 consecutive daily evaluations against the same served recipe                                                                                                  |
 
 A challenger has **not enough evidence** when a head is below the floors at both its read age and 3 days, or no head is readable at its read age.
 A challenger with no paired report lands here, not in an error.
