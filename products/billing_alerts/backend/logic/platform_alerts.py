@@ -13,6 +13,7 @@ from typing import Final
 from uuid import UUID
 
 from django.db import transaction
+from django.db.models import Case, When
 from django.utils import timezone
 
 from pydantic import ValidationError
@@ -44,6 +45,7 @@ from products.billing_alerts.backend.facade.contracts import (
     BillingAlertNotFound,
     BillingAlertPage,
     BillingAlertWrite,
+    threshold_of,
 )
 from products.billing_alerts.backend.logic.evaluator import BillingAlertEvaluationError
 from products.billing_alerts.backend.platform_source_cycle import check_alert_now
@@ -58,10 +60,12 @@ EVENTS_LOOKBACK: Final = timedelta(days=30)
 
 def _home_team_for_organization(organization_id: UUID, preferred_team_id: int | None) -> int:
     """The user's current project when it is in the organization, else the organization's oldest."""
-    teams = Team.objects.filter(organization_id=organization_id)
-    if preferred_team_id is not None and teams.filter(id=preferred_team_id).exists():
-        return preferred_team_id
-    team_id = teams.order_by("id").values_list("id", flat=True).first()
+    team_id = (
+        Team.objects.filter(organization_id=organization_id)
+        .order_by(Case(When(id=preferred_team_id, then=0), default=1), "id")
+        .values_list("id", flat=True)
+        .first()
+    )
     if team_id is None:
         raise BillingAlertHomeTeamUnavailable("This organization has no project to run billing alerts.")
     return team_id
@@ -73,16 +77,13 @@ def _source_config(metric: str, threshold_value: Decimal) -> dict:
 
 
 def _changed(current: OrganizationAlertSettings, write: BillingAlertWrite) -> OrganizationAlertSettings:
-    metric = write.metric if write.metric is not None else current.source_config["metric"]
-    threshold = (
-        write.threshold_value
-        if write.threshold_value is not None
-        else Decimal(str(current.source_config["condition"]["threshold_value"]))
-    )
     return OrganizationAlertSettings(
         name=write.name if write.name is not None else current.name,
         enabled=write.enabled if write.enabled is not None else current.enabled,
-        source_config=_source_config(metric, threshold),
+        source_config=_source_config(
+            write.metric if write.metric is not None else current.source_config["metric"],
+            write.threshold_value if write.threshold_value is not None else threshold_of(current.source_config),
+        ),
     )
 
 
@@ -95,7 +96,9 @@ def _destination_data(destination: BillingAlertNewDestination) -> AlertDestinati
     return data
 
 
-def _apply_destination_changes(team_id: int, configuration_id: UUID, changes: BillingAlertDestinationChanges) -> None:
+def _apply_destination_changes(
+    team_id: int, configuration_id: UUID, changes: BillingAlertDestinationChanges, *, new: bool = False
+) -> None:
     if changes.delete:
         platform_api.delete_alert_destinations(
             team_id=team_id, configuration_id=configuration_id, destination_ids=changes.delete
@@ -110,8 +113,10 @@ def _apply_destination_changes(team_id: int, configuration_id: UUID, changes: Bi
     ]
     if slack_ids and len(IntegrationManager.slack.oauth.get_many(team_id, slack_ids)) != len(set(slack_ids)):
         raise BillingAlertDestinationRefused("Pick a Slack workspace connected to the alert's project.")
-    existing = platform_api.list_alert_destinations(team_id=team_id, configuration_id=configuration_id)
-    if len(existing) + len(changes.create) > MAX_DESTINATIONS_PER_ALERT:
+    existing = (
+        0 if new else len(platform_api.list_alert_destinations(team_id=team_id, configuration_id=configuration_id))
+    )
+    if existing + len(changes.create) > MAX_DESTINATIONS_PER_ALERT:
         raise BillingAlertDestinationRefused(
             f"A billing alert can have up to {MAX_DESTINATIONS_PER_ALERT} destinations. Remove one to add another."
         )
@@ -150,9 +155,9 @@ def create_alert(
             created_by_id=created_by_id,
         )
         _apply_destination_changes(
-            home_team_id, configuration.id, BillingAlertDestinationChanges(create=tuple(destinations))
+            home_team_id, configuration.id, BillingAlertDestinationChanges(create=tuple(destinations)), new=True
         )
-    return get_alert(organization_id=organization_id, alert_id=configuration.id)
+    return _with_destination_types_of_team(home_team_id, configuration)
 
 
 def list_alerts(*, organization_id: UUID, limit: int, offset: int) -> BillingAlertPage:
@@ -163,13 +168,8 @@ def list_alerts(*, organization_id: UUID, limit: int, offset: int) -> BillingAle
 
 
 def get_alert(*, organization_id: UUID, alert_id: UUID) -> BillingAlert:
-    configuration = platform_api.get_organization_configuration(
-        organization_id=organization_id, source_kind=SOURCE_KIND, configuration_id=alert_id
-    )
-    if configuration is None:
-        raise BillingAlertNotFound()
-    (alert,) = _with_destination_types(organization_id, (configuration,))
-    return alert
+    home_team_id = _home_team_id(organization_id, alert_id)
+    return _with_destination_types_of_team(home_team_id, _configuration(home_team_id, alert_id))
 
 
 def update_alert(
@@ -191,16 +191,17 @@ def update_alert(
         if updated is None:
             raise BillingAlertNotFound()
         _apply_destination_changes(home_team_id, alert_id, destination_changes)
-    return get_alert(organization_id=organization_id, alert_id=alert_id)
+    return _with_destination_types_of_team(home_team_id, updated)
 
 
 def mute_alert(*, organization_id: UUID, alert_id: UUID, until: datetime | None) -> BillingAlert:
+    home_team_id = _home_team_id(organization_id, alert_id)
     muted = platform_api.mute_organization_configuration(
         organization_id=organization_id, source_kind=SOURCE_KIND, configuration_id=alert_id, until=until
     )
     if muted is None:
         raise BillingAlertNotFound()
-    return get_alert(organization_id=organization_id, alert_id=alert_id)
+    return _with_destination_types_of_team(home_team_id, muted)
 
 
 def delete_alert(*, organization_id: UUID, alert_id: UUID) -> None:
@@ -224,9 +225,9 @@ def alert_events(*, organization_id: UUID, alert_id: UUID, limit: int) -> Platfo
 
 def check_alert(*, organization_id: UUID, alert_id: UUID) -> BillingAlertCheck:
     """Reads the alert's billing total now and compares it with its threshold. Records nothing and sends nothing."""
-    alert = get_alert(organization_id=organization_id, alert_id=alert_id)
+    home_team_id = _home_team_id(organization_id, alert_id)
     try:
-        return check_alert_now(alert.home_team_id, alert.configuration.source_config)
+        return check_alert_now(home_team_id, _configuration(home_team_id, alert_id).source_config)
     except BillingAlertEvaluationError as error:
         raise BillingAlertCheckFailed(str(error)) from error
     except ValidationError as error:
@@ -258,6 +259,23 @@ def _home_team_id(organization_id: UUID, alert_id: UUID) -> int:
     if team_id is None:
         raise BillingAlertNotFound()
     return team_id
+
+
+def _configuration(home_team_id: int, alert_id: UUID) -> PlatformAlertConfigurationView:
+    # The home team came from an organization-scoped lookup, so a team-scoped read is safe here.
+    configuration = platform_api.get_configuration(
+        team_id=home_team_id, source_kinds=[SOURCE_KIND.value], configuration_id=alert_id
+    )
+    if configuration is None:
+        raise BillingAlertNotFound()
+    return configuration
+
+
+def _with_destination_types_of_team(home_team_id: int, configuration: PlatformAlertConfigurationView) -> BillingAlert:
+    types = platform_api.destination_types_by_configuration(team_id=home_team_id, configuration_ids=[configuration.id])
+    return BillingAlert(
+        configuration=configuration, home_team_id=home_team_id, destination_types=types.get(configuration.id, ())
+    )
 
 
 def _with_destination_types(

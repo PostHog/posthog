@@ -15,7 +15,7 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceConfigSpec,
 )
 
-# Usage reports settle about once a day, so a check more often than hourly reads the same total.
+# Billing totals change slowly, so an hourly check catches a crossing soon enough and keeps billing-service calls low.
 CHECK_INTERVAL_MINUTES: Final = 60
 
 BillingMetric = Literal["spend", "projected_spend"]

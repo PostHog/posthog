@@ -442,13 +442,13 @@ export interface BillingAlertDestinationCreateDataApi {
 }
 
 export interface BillingAlertDestinationChangesApi {
-    /** Destinations to add. */
-    create?: BillingAlertDestinationCreateDataApi[]
     /**
      * IDs of destinations to remove. An ID of another alert is ignored.
      * @maxItems 100
      */
     delete?: string[]
+    /** Destinations to add. */
+    create?: BillingAlertDestinationCreateDataApi[]
 }
 
 /**
@@ -1555,6 +1555,7 @@ export type BillingOrganizationListParams = {
 export type BillingAlertsListParams = {
     /**
      * Number of results to return per page.
+     * @maximum 1000
      */
     limit?: number
     /**

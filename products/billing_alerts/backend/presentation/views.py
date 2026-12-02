@@ -9,10 +9,10 @@ from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound, ValidationError
-from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.api.pagination import PrecountedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import report_user_action
 from posthog.exceptions import as_drf_validation_error
@@ -51,11 +51,6 @@ class ServiceUnavailable(APIException):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 
 
-class BillingAlertPagination(LimitOffsetPagination):
-    default_limit = 30
-    max_limit = 100
-
-
 def _write_errors(write: Callable[[], T]) -> T:
     """Runs a platform write, turning its refusals into the responses the page shows."""
     try:
@@ -81,7 +76,7 @@ class BillingAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "organization"
     lookup_field = "id"
     serializer_class = BillingAlertConfigurationSerializer
-    pagination_class = BillingAlertPagination
+    pagination_class = PrecountedLimitOffsetPagination
     # Server-side rollout boundary: the flag is a hard boundary, not just a UI toggle.
     posthog_feature_flag = "billing-alerts"
     permission_classes = [OrganizationAdminReadPermissions, PostHogFeatureFlagPermission]
@@ -97,12 +92,15 @@ class BillingAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         description="List the organization's billing alerts, newest first.",
     )
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        paginator = BillingAlertPagination()
-        limit = paginator.get_limit(request) or BillingAlertPagination.default_limit
-        offset = paginator.get_offset(request)
-        page = billing_alerts_api.list_alerts(organization_id=self.organization.id, limit=limit, offset=offset)
-        paginator.limit, paginator.offset, paginator.count, paginator.request = limit, offset, page.total, request
-        return paginator.get_paginated_response(BillingAlertConfigurationSerializer(page.alerts, many=True).data)
+        paginator = PrecountedLimitOffsetPagination()
+        limit = paginator.get_limit(request)
+        assert limit is not None
+        page = billing_alerts_api.list_alerts(
+            organization_id=self.organization.id, limit=limit, offset=paginator.get_offset(request)
+        )
+        paginator.set_count(page.total)
+        alerts = paginator.paginate_queryset(list(page.alerts), request) or []
+        return paginator.get_paginated_response(BillingAlertConfigurationSerializer(alerts, many=True).data)
 
     @extend_schema(responses={200: BillingAlertConfigurationSerializer}, description="Get one billing alert.")
     def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Response:
@@ -285,8 +283,4 @@ class BillingAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             lambda: billing_alerts_api.check_alert(organization_id=self.organization.id, alert_id=alert_id)
         )
         report_user_action(self._user(), "billing alert checked now", {"alert_id": str(alert_id)}, request=request)
-        return Response(
-            BillingAlertCheckNowResponseSerializer(
-                {"current_value": check.current_value, "threshold_breached": check.threshold_breached}
-            ).data
-        )
+        return Response(BillingAlertCheckNowResponseSerializer(check).data)

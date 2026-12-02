@@ -2,12 +2,18 @@
 
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 from posthog.dataclasses import frozen
 
 from products.alerts_platform.backend.facade.contracts import DestinationType, PlatformAlertConfigurationView
 from products.alerts_platform.backend.facade.enums import PlatformAlertCheckStatus, PlatformAlertState
+
+
+def threshold_of(source_config: dict[str, Any]) -> Decimal:
+    """The USD threshold a billing alert's `source_config` stores as a decimal string."""
+    return Decimal(str(source_config["condition"]["threshold_value"]))
 
 
 class BillingAlertHomeTeamUnavailable(Exception):
@@ -79,7 +85,7 @@ class BillingAlert:
 
     @property
     def threshold_value(self) -> Decimal:
-        return Decimal(str(self.configuration.source_config["condition"]["threshold_value"]))
+        return threshold_of(self.configuration.source_config)
 
     @property
     def state(self) -> str:

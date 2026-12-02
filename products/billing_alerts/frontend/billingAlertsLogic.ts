@@ -58,10 +58,7 @@ export function openBillingAlertCheckNowConfirmation(onConfirm: () => void): voi
     })
 }
 
-export function checkNowMessage(
-    alert: BillingAlertConfigurationApi,
-    result: Pick<BillingAlertCheckNowResponseApi, 'current_value' | 'threshold_breached'>
-): string {
+function checkNowMessage(alert: BillingAlertConfigurationApi, result: BillingAlertCheckNowResponseApi): string {
     if (result.current_value === null) {
         return `${metricLabel(alert.metric)} isn't available yet. Billing data can take up to a day to arrive.`
     }

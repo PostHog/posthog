@@ -13,6 +13,7 @@ its condition, and `enabled` and the mute on the row itself.
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from functools import cache, partial
 from typing import Any
 
@@ -92,17 +93,15 @@ def check_alert_now(team_id: int, source_config: dict[str, Any]) -> BillingAlert
     `pydantic.ValidationError` for a stored config the alert can no longer run.
     """
     config = BillingPlatformAlertConfig.model_validate(source_config)
-    organization = Organization.objects.get(team__id=team_id)
-    try:
-        response, _ = fetch_billing_status(organization)
-    except Exception as error:
-        logger.warning("Billing alert check-now fetch failed", team_id=team_id, error=str(error))
-        raise BillingAlertEvaluationError(FETCH_FAILED) from error
-    amount = current_period_amount(config.metric, response)
-    return BillingAlertCheck(
-        current_value=amount,
-        threshold_breached=amount is not None and amount >= config.condition.threshold_value,
-    )
+    billing = _fetch(team_id)
+    if billing.response is None:
+        raise BillingAlertEvaluationError(FETCH_FAILED)
+    amount = current_period_amount(config.metric, billing.response)
+    return BillingAlertCheck(current_value=amount, threshold_breached=_breaches(config, amount))
+
+
+def _breaches(config: BillingPlatformAlertConfig, amount: Decimal | None) -> bool:
+    return amount is not None and amount >= config.condition.threshold_value
 
 
 def evaluate_billing_batch(team_id: int, slot: str, cutoff: datetime) -> SourceBatchEvaluation:
@@ -193,7 +192,7 @@ def _decide(
     return _verdict(
         check,
         snapshot,
-        CheckInput(threshold_breached=amount >= config.condition.threshold_value),
+        CheckInput(threshold_breached=_breaches(config, amount)),
         now=now,
         value=float(amount),
         query_duration_ms=billing.duration_ms,

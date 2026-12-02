@@ -170,6 +170,11 @@ export const BillingAlertsCreateBody = /* @__PURE__ */ zod
             .describe('Amount in USD. The alert fires when the billing-period total reaches it.'),
         destination_changes: zod
             .object({
+                delete: zod
+                    .array(zod.uuid())
+                    .max(billingAlertsCreateBodyDestinationChangesOneDeleteMax)
+                    .optional()
+                    .describe('IDs of destinations to remove. An ID of another alert is ignored.'),
                 create: zod
                     .array(
                         zod.object({
@@ -196,11 +201,6 @@ export const BillingAlertsCreateBody = /* @__PURE__ */ zod
                     )
                     .optional()
                     .describe('Destinations to add.'),
-                delete: zod
-                    .array(zod.uuid())
-                    .max(billingAlertsCreateBodyDestinationChangesOneDeleteMax)
-                    .optional()
-                    .describe('IDs of destinations to remove. An ID of another alert is ignored.'),
             })
             .optional()
             .describe('Destinations to add or remove in the same transaction as this write.'),
@@ -240,6 +240,11 @@ export const BillingAlertsPartialUpdateBody = /* @__PURE__ */ zod
             .describe('Amount in USD. The alert fires when the billing-period total reaches it.'),
         destination_changes: zod
             .object({
+                delete: zod
+                    .array(zod.uuid())
+                    .max(billingAlertsPartialUpdateBodyDestinationChangesOneDeleteMax)
+                    .optional()
+                    .describe('IDs of destinations to remove. An ID of another alert is ignored.'),
                 create: zod
                     .array(
                         zod.object({
@@ -266,11 +271,6 @@ export const BillingAlertsPartialUpdateBody = /* @__PURE__ */ zod
                     )
                     .optional()
                     .describe('Destinations to add.'),
-                delete: zod
-                    .array(zod.uuid())
-                    .max(billingAlertsPartialUpdateBodyDestinationChangesOneDeleteMax)
-                    .optional()
-                    .describe('IDs of destinations to remove. An ID of another alert is ignored.'),
             })
             .optional()
             .describe('Destinations to add or remove in the same transaction as this write.'),

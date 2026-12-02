@@ -23045,13 +23045,13 @@ export namespace Schemas {
     }
 
     export interface BillingAlertDestinationChanges {
-      /** Destinations to add. */
-      create?: BillingAlertDestinationCreateData[];
       /**
          * IDs of destinations to remove. An ID of another alert is ignored.
          * @maxItems 100
          */
       delete?: string[];
+      /** Destinations to add. */
+      create?: BillingAlertDestinationCreateData[];
     }
 
     /**
@@ -141766,6 +141766,7 @@ export namespace Schemas {
     export type BillingAlertsListParams = {
     /**
      * Number of results to return per page.
+     * @maximum 1000
      */
     limit?: number;
     /**

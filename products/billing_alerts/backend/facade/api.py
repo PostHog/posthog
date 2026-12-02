@@ -300,6 +300,15 @@ __all__ = [
     "soft_delete_destinations_for_alerts",
     "validate_threshold_configuration",
     "visible_events_for_alert",
+    "alert_events",
+    "check_alert",
+    "create_alert",
+    "delete_alert",
+    "get_alert",
+    "list_alert_destinations",
+    "list_alerts",
+    "mute_alert",
+    "update_alert",
 ]
 
 
