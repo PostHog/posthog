@@ -6,6 +6,8 @@ import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.test import SimpleTestCase
+
 from parameterized import parameterized
 from rest_framework import status
 
@@ -40,6 +42,9 @@ from products.alerts_platform.backend.facade.contracts import (
 )
 from products.alerts_platform.backend.facade.delivery import delivery_test_destination_ids
 from products.alerts_platform.backend.models import PlatformAlertConfiguration
+from products.alerts_platform.backend.presentation.views.platform_alert_destinations import (
+    PlatformAlertCreateDestinationSerializer,
+)
 from products.cdp.backend.facade.models import HogFunction
 
 _ROUTING_KEY = "0123456789abcdef0123456789abcdef"
@@ -164,6 +169,7 @@ class TestPlatformAlertDestinations(APIBaseTest):
             ("short_pagerduty_key", {"type": "pagerduty", "pagerduty_routing_key": "abc"}, "pagerduty_routing_key"),
             ("email_unavailable_for_metrics", {"type": "email", "email_user_ids": [1]}, "type"),
             ("in_app_unavailable_for_metrics", {"type": "in_app", "in_app_user_ids": [1]}, "type"),
+            ("in_app_roles_unavailable_for_metrics", {"type": "in_app", "in_app_role_ids": [str(UUID(int=1))]}, "type"),
             ("slack_without_workspace", {"type": "slack", "slack_channel_id": "C123"}, "slack_workspace_id"),
         ]
     )
@@ -304,12 +310,19 @@ class TestErrorTrackingPlatformAlertDestinations(APIBaseTest):
         )
         self.url = f"/api/projects/{self.team.id}/platform_alerts/{self.configuration.id}/destinations/"
 
-    def test_email_resolves_current_role_members_and_deduplicates_direct_members(self) -> None:
+    @parameterized.expand([("email",), ("in_app",)])
+    def test_resolves_current_role_members_and_deduplicates_direct_members(self, destination_type: str) -> None:
+        user_field = f"{destination_type}_user_ids"
+        role_field = f"{destination_type}_role_ids"
         role_id = create_role(organization_id=self.organization.id, name="On call")
         add_role_member(role_id=role_id, user_id=self.user.id)
         response = self.client.post(
             self.url,
-            {"type": "email", "email_user_ids": [self.user.id, self.user.id], "email_role_ids": [str(role_id)]},
+            {
+                "type": destination_type,
+                user_field: [self.user.id, self.user.id],
+                role_field: [str(role_id), str(role_id)],
+            },
             format="json",
         )
 
@@ -317,11 +330,11 @@ class TestErrorTrackingPlatformAlertDestinations(APIBaseTest):
         assert self.client.get(self.url).json() == [
             {
                 "id": response.json()["id"],
-                "type": "email",
+                "type": destination_type,
                 "enabled": True,
                 "event_kinds": ["firing", "resolved", "errored", "broken"],
-                "email_user_ids": [self.user.id],
-                "email_role_ids": [str(role_id)],
+                user_field: [self.user.id],
+                role_field: [str(role_id)],
             }
         ]
         (stored,) = list_alert_destinations(team_id=self.team.id, configuration_id=self.configuration.id)
@@ -329,23 +342,30 @@ class TestErrorTrackingPlatformAlertDestinations(APIBaseTest):
         membership_id = add_role_member(role_id=role_id, user_id=recipient.id)
         assert subscribers.resolve(
             SourceKind.ERROR_TRACKING, team=self.team, configuration_id=self.configuration.id, data=stored.data
-        ) == {
-            "type": "email",
-            "email_addresses": sorted([self.user.email, recipient.email]),
-        }
+        ) == (
+            {"type": "email", "email_addresses": sorted([self.user.email, recipient.email])}
+            if destination_type == "email"
+            else {"type": "in_app", "in_app_user_ids": sorted([self.user.id, recipient.id])}
+        )
         remove_role_member(organization_id=self.organization.id, role_membership_id=membership_id)
         assert subscribers.resolve(
             SourceKind.ERROR_TRACKING, team=self.team, configuration_id=self.configuration.id, data=stored.data
-        ) == {"type": "email", "email_addresses": [self.user.email]}
+        ) == (
+            {"type": "email", "email_addresses": [self.user.email]}
+            if destination_type == "email"
+            else {"type": "in_app", "in_app_user_ids": [self.user.id]}
+        )
 
-    def test_email_rejects_a_role_from_another_organization(self) -> None:
+    @parameterized.expand([("email",), ("in_app",)])
+    def test_rejects_a_role_from_another_organization(self, destination_type: str) -> None:
         organization = Organization.objects.create(name="Another organization")
         role_id = create_role(organization_id=organization.id, name="On call")
+        role_field = f"{destination_type}_role_ids"
 
-        response = self.client.post(self.url, {"type": "email", "email_role_ids": [str(role_id)]}, format="json")
+        response = self.client.post(self.url, {"type": destination_type, role_field: [str(role_id)]}, format="json")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert response.json()["attr"] == "email_role_ids"
+        assert response.json()["attr"] == role_field
 
     def test_a_saved_address_only_email_destination_no_longer_sends(self) -> None:
         with team_scope(self.team.id):
@@ -402,20 +422,32 @@ class TestErrorTrackingPlatformAlertDestinations(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("project", "in_app", "in_app_user_ids"),
-            ("error_tracking", "in_app", "in_app_user_ids"),
-            ("project", "email", "email_user_ids"),
-            ("error_tracking", "email", "email_user_ids"),
+            ("user_project_in_app", "project", "in_app", "in_app_user_ids"),
+            ("user_error_tracking_in_app", "error_tracking", "in_app", "in_app_user_ids"),
+            ("role_project", "project", "in_app", "in_app_role_ids"),
+            ("role_error_tracking", "error_tracking", "in_app", "in_app_role_ids"),
+            ("user_project_email", "project", "email", "email_user_ids"),
+            ("user_error_tracking_email", "error_tracking", "email", "email_user_ids"),
         ]
     )
     @pytest.mark.ee
-    def test_rechecks_access_for_saved_recipients(self, resource: str, destination_type: str, field: str) -> None:
+    def test_rechecks_access_for_saved_recipients(
+        self, _name: str, resource: str, destination_type: str, field: str
+    ) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save()
         recipient = User.objects.create_and_join(self.organization, "recipient@example.com", None)
-        body = {"type": destination_type, field: [recipient.id]}
+        by_role = field == "in_app_role_ids"
+        selected_ids: list[int] | list[str]
+        if by_role:
+            role_id = create_role(organization_id=self.organization.id, name="On call")
+            add_role_member(role_id=role_id, user_id=recipient.id)
+            selected_ids = [str(role_id)]
+        else:
+            selected_ids = [recipient.id]
+        body = {"type": destination_type, field: selected_ids}
         created = self.client.post(self.url, body, format="json")
         assert created.status_code == status.HTTP_201_CREATED, created.json()
         assert self.client.get(self.url).json() == [
@@ -424,13 +456,17 @@ class TestErrorTrackingPlatformAlertDestinations(APIBaseTest):
                 "type": destination_type,
                 "enabled": True,
                 "event_kinds": ["firing", "resolved", "errored", "broken"],
-                field: [recipient.id],
+                field: selected_ids,
             }
         ]
         (stored,) = list_alert_destinations(team_id=self.team.id, configuration_id=self.configuration.id)
         assert subscribers.resolve(
             SourceKind.ERROR_TRACKING, team=self.team, configuration_id=self.configuration.id, data=stored.data
-        ) == ({"type": "email", "email_addresses": [recipient.email]} if destination_type == "email" else stored.data)
+        ) == (
+            {"type": "email", "email_addresses": [recipient.email]}
+            if destination_type == "email"
+            else {"type": "in_app", "in_app_user_ids": [recipient.id]}
+        )
 
         membership = OrganizationMembership.objects.get(organization=self.organization, user=recipient)
         create_access_control(
@@ -447,6 +483,30 @@ class TestErrorTrackingPlatformAlertDestinations(APIBaseTest):
             )
             is None
         )
-        refused = self.client.post(self.url, body, format="json")
-        assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
-        assert refused.json()["attr"] == field
+        if not by_role:
+            refused = self.client.post(self.url, body, format="json")
+            assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
+            assert refused.json()["attr"] == field
+
+
+class TestPlatformAlertInAppRecipientValidation(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("malformed_role", {"in_app_role_ids": ["not-a-uuid"]}, "in_app_role_ids"),
+            (
+                "too_many_roles",
+                {"in_app_role_ids": [str(UUID(int=i)) for i in range(1, 22)]},
+                "in_app_role_ids",
+            ),
+            (
+                "too_many_members_and_roles",
+                {"in_app_user_ids": list(range(1, 21)), "in_app_role_ids": [str(UUID(int=1))]},
+                "in_app_user_ids",
+            ),
+        ]
+    )
+    def test_invalid_in_app_role_selection(self, _name: str, recipients: dict[str, object], field: str) -> None:
+        serializer = PlatformAlertCreateDestinationSerializer(data={"type": "in_app", **recipients})
+
+        assert not serializer.is_valid()
+        assert field in serializer.errors

@@ -37,22 +37,41 @@ def resolve(
     """
     if data["type"] == DestinationType.EMAIL:
         if "email_user_ids" in data or "email_role_ids" in data:
-            user_ids = set(data.get("email_user_ids", ()))
-            if role_ids := data.get("email_role_ids"):
-                user_ids.update(
-                    organization_role_member_user_ids(organization_id=team.organization_id, role_ids=role_ids)
-                )
-            users = _users_with_access(source, team=team, configuration_id=configuration_id, user_ids=user_ids)
+            users = _selected_users_with_access(
+                source,
+                team=team,
+                configuration_id=configuration_id,
+                user_ids=data.get("email_user_ids", []),
+                role_ids=data.get("email_role_ids", []),
+            )
             addresses = sorted({email for _, email in users if email})
             return {"type": DestinationType.EMAIL, "email_addresses": addresses} if addresses else None
         if source == SourceKind.ERROR_TRACKING:
             return None
     if data["type"] == DestinationType.IN_APP:
-        user_ids = eligible_subscriber_user_ids(
-            source, team=team, configuration_id=configuration_id, user_ids=data.get("in_app_user_ids", [])
+        users = _selected_users_with_access(
+            source,
+            team=team,
+            configuration_id=configuration_id,
+            user_ids=data.get("in_app_user_ids", []),
+            role_ids=data.get("in_app_role_ids", []) if source == SourceKind.ERROR_TRACKING else [],
         )
-        return {**data, "in_app_user_ids": user_ids} if user_ids else None
+        if not users:
+            return None
+        target = data.copy()
+        target["in_app_user_ids"] = sorted(user_id for user_id, _ in users)
+        target.pop("in_app_role_ids", None)
+        return target
     return data
+
+
+def _selected_users_with_access(
+    source: SourceKind, *, team: Team, configuration_id: UUID, user_ids: list[int], role_ids: list[str]
+) -> list[tuple[int, str]]:
+    selected = set(user_ids)
+    if role_ids:
+        selected.update(organization_role_member_user_ids(organization_id=team.organization_id, role_ids=role_ids))
+    return _users_with_access(source, team=team, configuration_id=configuration_id, user_ids=selected)
 
 
 def eligible_subscriber_user_ids(
