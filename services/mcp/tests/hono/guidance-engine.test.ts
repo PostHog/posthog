@@ -524,8 +524,9 @@ describe('GuidanceEngine', () => {
             const state = experimentState('after_cohorts_create', {
                 guidanceFlagPayloads: { [areaFlag('mcp')]: { label: 'Send these people an email' } },
             })
-            const notice = await new GuidanceEngine(makeGuidanceRedis(), [experimentRule]).evaluate(state, otherQuery)
-            const next = await new GuidanceEngine(makeGuidanceRedis(), [experimentRule]).evaluate(state, otherQuery)
+            const engine = new GuidanceEngine(makeGuidanceRedis(), [experimentRule])
+            const notice = await engine.evaluate(state, otherQuery)
+            const next = await engine.evaluate({ ...state, distinctId: 'another-caller' }, otherQuery)
 
             expect(notice?.attemptId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
             expect(next).toMatchObject({ outcome: 'shown', attemptId: expect.any(String) })
