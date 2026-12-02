@@ -104,11 +104,23 @@ def _sender_set_at_send(action: Mapping[str, Any]) -> bool:
     # Liquid renders the extend key as an ordinary field.
     if (email.get("templating") or "hog") != "hog":
         return False
-    value = _mapping(email.get("value"))
+    value = email.get("value")
+    # A Hog template string renders to whatever object the send reads.
+    if isinstance(value, str):
+        return True
+    value = _mapping(value)
     if "from" not in value:
         return _EXTEND_OBJECT_KEY in value
-    sender = _mapping(value.get("from"))
-    return _EXTEND_OBJECT_KEY in sender and not {"integrationId", "integrationIds"} <= sender.keys()
+    sender = value.get("from")
+    if isinstance(sender, str):
+        return True
+    sender = _mapping(sender)
+    if _EXTEND_OBJECT_KEY not in sender:
+        return False
+    # Stored fields win over the merged object, so a stored integrationId that isn't a number fails every send.
+    if "integrationId" in sender and not _is_json_number(sender["integrationId"]):
+        return False
+    return not {"integrationId", "integrationIds"} <= sender.keys()
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:

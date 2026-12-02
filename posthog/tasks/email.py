@@ -1044,8 +1044,11 @@ def send_workflow_email_sender_unusable(
         return
     broken = [
         sorted(str(sender_id) for sender_id in sender_ids),
-        # A sender the queue refuses reads as one unnamed sender, so the step ids tell two such steps apart.
-        sorted(str(step.get("id")) for step in steps if step.get("no_sender") or step.get("missing")),
+        # A sender the queue refuses reads as one unnamed sender, so each step's own failures tell such steps apart.
+        sorted(
+            [str(step.get("id")), bool(step.get("no_sender")), bool(step.get("missing")), bool(step.get("unverified"))]
+            for step in steps
+        ),
     ]
     senders_digest = hashlib.sha256(json.dumps(broken).encode()).hexdigest()
     workflow_label = _without_links(single_line(hog_flow_name or "an unnamed workflow"))

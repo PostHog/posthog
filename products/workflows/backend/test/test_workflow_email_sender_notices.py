@@ -115,6 +115,18 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             step_sending_as(
                 "runtime_from", "Runtime sender email", {"from": {"$$_extend_object": "{event.properties.sender}"}}
             ),
+            {
+                **step_sending_as("templated_from", "Templated sender email", {}),
+                "config": {
+                    "template_id": "template-email",
+                    "inputs": {"email": {"value": {"from": "{event.properties.sender}"}}},
+                },
+            },
+            step_sending_as(
+                "null_next_to_extend",
+                "Null sender next to merged email",
+                {"from": {"$$_extend_object": "{event.properties.sender}", "integrationId": None}},
+            ),
             step_sending_as(
                 "stored_from",
                 "Stored sender email",
@@ -161,6 +173,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             "Boolean rotation email : A sender can't be found. "
             "Null rotation email : A sender can't be found. "
             "Long rotation email : A sender can't be found. "
+            "Null sender next to merged email : It has no sender. Choose a verified sender. "
             "Stored sender email : It has no sender. Choose a verified sender. "
             "Liquid email : It has no sender. Choose a verified sender. How to fix it"
         ) in text
@@ -168,6 +181,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         assert "Fraction rotation email" not in text
         assert "Runtime email" not in text
         assert "Runtime sender email" not in text
+        assert "Templated sender email" not in text
         assert "Wait a day" not in text
         assert "evil.com" not in body + message.subject
         assert f"/project/{self.team.id}/workflows/{broken.id}/workflow" in body
@@ -188,6 +202,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             ("a_second_step_without_a_sender_joins", "none"),
             ("two_steps_without_a_sender_replace_one", "none"),
             ("a_second_step_the_queue_refuses_joins", "text_id"),
+            ("two_broken_steps_swap_their_failures", "none"),
         ]
     )
     def test_emails_again_when_the_steps_senders_break_differently(self, change: str, first_sender: str) -> None:
@@ -201,19 +216,22 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
                 "text_id": {"from": {"integrationId": str(self.verified)}},
             }[first_sender],
         )
-        flow = self.workflow("Onboarding", first)
+        refused = step_sending_as("follow_up", "Follow-up email", {"from": {"integrationId": str(self.unverified)}})
+        swap = change == "two_broken_steps_swap_their_failures"
+        flow = self.workflow("Onboarding", first, *([refused] if swap else []))
         notify_unusable_workflow_email_senders()
-        trigger, welcome = flow.actions
+        trigger, welcome = flow.actions[:2]
         senderless = step_sending_as("follow_up", "Follow-up email", {})
         flow.actions = {
             "the_sender_becomes_unverified": [trigger, email_step("welcome", "Welcome email", self.unverified)],
             "a_step_without_a_sender_joins": [trigger, welcome, senderless],
             "a_second_step_without_a_sender_joins": [trigger, welcome, senderless],
-            "a_second_step_the_queue_refuses_joins": [
+            "two_broken_steps_swap_their_failures": [
                 trigger,
-                welcome,
-                step_sending_as("follow_up", "Follow-up email", {"from": {"integrationId": str(self.unverified)}}),
+                step_sending_as("welcome", "Welcome email", {"from": {"integrationId": str(self.verified)}}),
+                step_sending_as("follow_up", "Follow-up email", {}),
             ],
+            "a_second_step_the_queue_refuses_joins": [trigger, welcome, refused],
             "two_steps_without_a_sender_replace_one": [
                 trigger,
                 step_sending_as("a", "Welcome email", {}),
