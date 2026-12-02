@@ -193,7 +193,10 @@ describe('agentTranscriptSceneLogic', () => {
             initKeaTests(false)
             useMocks({
                 get: {
-                    [SUBMISSION_URL]: () => [200, NOT_STARTED],
+                    [SUBMISSION_URL.replace(':organization_id', MOCK_DEFAULT_ORGANIZATION.id)]: () => [
+                        200,
+                        NOT_STARTED,
+                    ],
                     '/api/organizations/@current/': async () => {
                         await organizationResponse
                         return [200, MOCK_DEFAULT_ORGANIZATION]
