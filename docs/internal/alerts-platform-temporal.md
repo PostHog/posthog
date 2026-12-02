@@ -607,6 +607,8 @@ Only a comparison builds them, so keep `alerts-series-values-precompute` on wher
 A served check is not compared.
 It records the outcome `served` on the comparison event.
 A check that was not served although serving is on records the reason in `not_served_reason`.
+A check answered from the serving cache records the outcome of the check that filled the cache.
+The comparison event is recorded when either flag is on for the project.
 When a served read fails, the check runs again on events, unless the query was cancelled or refused for load.
 Served results are cached apart from results on events, so turning the flag off returns checks to the events path at once.
 A served check reads a stored day as it was last built.

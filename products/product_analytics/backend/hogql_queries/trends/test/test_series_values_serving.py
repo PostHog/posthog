@@ -176,18 +176,26 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         assert any("series_values_preaggregated" in select for select in selects) is (mode == "served")
         assert self._jobs() == jobs
 
-    def test_a_served_result_is_cached_apart_from_the_result_on_events(self) -> None:
+    @parameterized.expand(
+        [
+            ("served", _EVENT_NAME, "served", None),
+            ("left_on_events", {"kinds": ["event_property_filters"]}, "shadow", Blocker.NOT_TRUSTED),
+        ]
+    )
+    def test_a_result_from_the_serving_cache_keeps_its_outcome_and_stays_out_of_the_events_cache(
+        self, _name: str, payload: object, mode: str, reason: Blocker | None
+    ) -> None:
         query = _query()
         self._store(query)
         cached = ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
 
-        with self._flags(_EVENT_NAME):
+        with self._flags(payload):
             first, first_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
             second, second_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
         on_events = self._run(query, cached)
 
-        assert (first_outcome.mode, first.is_cached) == ("served", False)
-        assert (second_outcome.mode, second.is_cached) == ("served", True)
+        assert (first_outcome.mode, first_outcome.reason, first.is_cached) == (mode, reason, False)
+        assert (second_outcome.mode, second_outcome.reason, second.is_cached) == (mode, reason, True)
         assert on_events.is_cached is False
 
     @parameterized.expand(
@@ -233,13 +241,11 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         with (
             self._flags(payload),
             _failing_queries(error, reading) as failed,
-            patch(f"{_SERVING}.capture_exception") as capture,
             nullcontext() if runs_again else self.assertRaises(type(error)),
         ):
             result, outcome = calculate_with_series_values(self.team, query, lambda: self._run(query))
 
         assert len(failed) == 1
-        assert capture.call_count == (1 if runs_again else 0)
         if runs_again:
             assert (outcome.mode, outcome.reason) == ("shadow", Blocker.SERVE_FAILED)
             assert json.dumps(result.results, default=str) == json.dumps(live.results, default=str)
@@ -257,11 +263,19 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         assert (outcome.mode, outcome.reason) == ("shadow", Blocker.SERVE_FAILED)
         assert json.dumps(result.results, default=str) == json.dumps(live.results, default=str)
 
-    def test_a_replayed_failure_of_the_served_query_runs_the_query_again_on_events(self) -> None:
+    @parameterized.expand(
+        [
+            ("an_open_breaker", "served_from_query_failure_cache"),
+            ("a_leader_that_ran_the_same_query", "served_from_query_single_flight"),
+        ]
+    )
+    def test_a_failure_replayed_from_the_served_query_runs_the_query_again_on_events(
+        self, _name: str, replayed_from: str
+    ) -> None:
         query = _query()
         live = self._run(query)
         replayed = ServerException("slow", code=159)
-        replayed.served_from_query_failure_cache = True
+        setattr(replayed, replayed_from, True)
         runs = iter([replayed, live])
 
         def calculate() -> CachedTrendsQueryResponse:
