@@ -1,7 +1,5 @@
 import { Meta, StoryFn } from '@storybook/react'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-
 import { useStorybookMocks } from '~/mocks/browser'
 
 import type { TeamEmailReputationResponseApi } from 'products/workflows/frontend/generated/api.schemas'
@@ -142,7 +140,6 @@ const meta: Meta<typeof WorkflowsReputation> = {
         // Pinned before the Nov 3, 2026 email metrics incident so its banner stays out of the snapshots.
         mockDate: '2026-09-04 12:00:00',
         testOptions: { waitForLoadersToDisappear: true },
-        featureFlags: [FEATURE_FLAGS.WORKFLOWS_SENDING_TIER_REQUESTS],
     },
     decorators: [
         // The scene root is a size container, so it adds no width of its own. The padded layout

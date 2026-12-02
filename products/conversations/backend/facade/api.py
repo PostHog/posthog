@@ -57,6 +57,7 @@ from products.conversations.backend.models import (
     EmailThreadParticipant,
     EmailThreadParticipantKind,
     Status,
+    TeamConversationsSlackConfig,
     Ticket,
 )
 from products.conversations.backend.models.constants import WORKFLOW_AUTHOR_TYPE, Channel
@@ -299,6 +300,26 @@ def sync_google_account_email_backfill_batch(
     except GmailSyncError as error:
         raise GoogleAccountEmailSyncError(str(error)) from error
     return GoogleAccountEmailBackfillBatch(next_page_token=next_page_token, fetched=fetched)
+
+
+def slack_thread_is_ticket_thread(
+    *, organization_id: str, slack_workspace_id: str, slack_channel_id: str, slack_thread_ts: str
+) -> bool:
+    """Whether a support ticket owns this Slack thread, a deleted one included.
+
+    Looks in the organization's projects and in the project whose support bot is on the Slack workspace,
+    since two organizations can share one workspace. Callers that post internal content into a thread use
+    this to keep it away from the customer the ticket talks to.
+    """
+    team_ids = {
+        *Team.objects.filter(organization_id=organization_id).values_list("id", flat=True),
+        *TeamConversationsSlackConfig.objects.filter(slack_team_id=slack_workspace_id).values_list(
+            "team_id", flat=True
+        ),
+    }
+    return Ticket.all_objects.filter(
+        team_id__in=team_ids, slack_channel_id=slack_channel_id, slack_thread_ts=slack_thread_ts
+    ).exists()
 
 
 def list_support_bot_channels(team_id: int, *, members_only: bool = False) -> list[SupportChannel]:
