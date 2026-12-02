@@ -79,6 +79,20 @@ def _stop(reason: str, **meta: Any) -> dict[str, Any]:
     return _notification(None, id=2, result={"stopReason": reason, **({"_meta": meta} if meta else {})})
 
 
+def _pi(event_type: str, **fields: Any) -> dict[str, Any]:
+    return {"type": "pi_event", "event": {"type": event_type, "timestamp": 1, **fields}}
+
+
+PI_PONG_LOG = [
+    _pi("user_message", id="m-1", content=[{"type": "text", "text": PROMPT}]),
+    _pi(
+        "tool_call_started", toolCall={"id": "t-1", "title": "bash", "status": "pending", "rawInput": {"command": "ls"}}
+    ),
+    _pi("tool_call_updated", toolCall={"id": "t-1", "status": "completed"}),
+    *[_pi("assistant_message_chunk", content={"type": "text", "text": text}) for text in ("PONG", " Hedge", "box")],
+    _pi("turn_completed", stopReason="stop"),
+]
+
 PONG_LOG = [
     _progress("Setting up sandbox", "in_progress"),
     _progress("Sandbox ready", "completed"),
@@ -143,6 +157,11 @@ class TestRunLogView(SimpleTestCase):
                     ("error", "agent_error: model unavailable"),
                     ("error", "turn stopped: cancelled (budget_exhausted)"),
                 ],
+            ),
+            (
+                "pi_run",
+                PI_PONG_LOG,
+                [("user", PROMPT), ("tool", "bash ls"), ("agent", "PONG Hedgebox"), ("turn", "turn ended")],
             ),
             (
                 "errno_and_mcp_on_different_console_lines",

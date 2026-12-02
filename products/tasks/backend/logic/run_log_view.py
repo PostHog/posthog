@@ -13,6 +13,8 @@ from products.tasks.backend.logic.services.custom_prompt_internals import (
 )
 
 END_TURN = "end_turn"
+PI_END_TURN = "stop"
+PI_TOOL_EVENTS = frozenset({"tool_call_started", "tool_call_updated"})
 AGENT_MESSAGE_UPDATES = frozenset({"agent_message", "agent_message_chunk"})
 WARNING_LEVELS = frozenset({"warn", "warning", "error"})
 TOOL_DONE_STATUSES = frozenset({"completed", "failed"})
@@ -26,9 +28,13 @@ def view_of(entries: Iterable[dict[str, Any]], *, final: bool) -> list[dict[str,
     view = _View()
     for entry in entries:
         notification = entry.get("notification")
+        pi_event = entry.get("event")
         if entry.get("type") == "notification" and isinstance(notification, dict):
             view.add_notification(notification, entry.get("timestamp"))
+        elif entry.get("type") == "pi_event" and isinstance(pi_event, dict):
+            view.add_pi_event(pi_event)
     if final:
+        view.flush_pi_reply()
         for summary in view.tool_summaries.values():
             view.add("tool", summary, None, status="pending")
     return view.items
@@ -41,9 +47,51 @@ class _View:
         self.tool_summaries: dict[str, str] = {}
         self.tools_done: set[str] = set()
         self.diagnosed: set[str] = set()
+        self.pi_reply: list[str] = []
+        self.pi_reply_timestamp: object = None
 
     def add(self, kind: str, text: str, timestamp: object, **extra: Any) -> None:
+        self.flush_pi_reply()
         self.items.append({"kind": kind, "text": text, "timestamp": timestamp, **extra})
+
+    def add_pi_event(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        timestamp = event.get("timestamp")
+        if kind == "assistant_message_chunk":
+            self.add_pi_chunk(event.get("content"), timestamp)
+            return
+        self.flush_pi_reply()
+        if kind == "user_message":
+            content = event.get("content")
+            blocks = content if isinstance(content, list) else []
+            text = " ".join(_extract_text({"content": block}) or "" for block in blocks)
+            if text.strip():
+                self.add("user", _clip(text, TEXT_LIMIT), timestamp)
+        elif kind in PI_TOOL_EVENTS and isinstance(event.get("toolCall"), dict):
+            tool_call = event["toolCall"]
+            self.add_tool_update({**tool_call, "toolCallId": tool_call.get("id")}, timestamp)
+        elif kind == "turn_completed":
+            stop_reason = event.get("stopReason")
+            self.add_stop({"stopReason": END_TURN if stop_reason in (None, PI_END_TURN) else stop_reason}, timestamp)
+        elif kind == "runtime_error" and isinstance(event.get("message"), str):
+            self.add("error", _clip(event["message"], TEXT_LIMIT), timestamp)
+        elif kind == "progress":
+            self.add_progress(event, timestamp)
+
+    def add_pi_chunk(self, content: object, timestamp: object) -> None:
+        text = content.get("text") if isinstance(content, dict) else None
+        if not isinstance(text, str) or not text:
+            return
+        if not self.pi_reply:
+            self.pi_reply_timestamp = timestamp
+        self.pi_reply.append(text)
+
+    def flush_pi_reply(self) -> None:
+        text = "".join(self.pi_reply).strip()
+        self.pi_reply = []
+        if text:
+            self.add("agent", text, self.pi_reply_timestamp)
+            self.diagnose(text, self.pi_reply_timestamp)
 
     def add_notification(self, notification: dict[str, Any], timestamp: object) -> None:
         method = notification.get("method")
