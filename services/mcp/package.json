@@ -81,7 +81,7 @@
         "zod": "^4.3.6"
     },
     "devDependencies": {
-        "@cloudflare/vitest-pool-workers": "^0.16.13",
+        "@cloudflare/vitest-plugin": "^1.9.2",
         "@cloudflare/workers-types": "^5.20261102.1",
         "@modelcontextprotocol/client": "2.4.0",
         "@posthog/openapi-codegen": "workspace:*",

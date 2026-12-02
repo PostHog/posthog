@@ -8,9 +8,8 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Case, Exists, IntegerField, OuterRef, Q, QuerySet, Value, When
-from django.db.models.fields.json import KeyTextTransform, KeyTransform
-from django.db.models.functions import Cast
+from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db.models.fields.json import KeyTextTransform
 from django.http.response import HttpResponseBase
 from django.utils.timezone import now
 
@@ -72,7 +71,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
     annotate_output_number,
     hydrate_for_serialization,
-    jsonb_typeof,
+    snapshot_version,
 )
 from products.replay_vision.backend.models.replay_observation_feed_dismissal import (
     FeedDismissalReason,
@@ -701,17 +700,7 @@ class _ObservationOrderByFilter(OrderByFilter):
                 annotate_output_number(qs, "confidence", "_order_confidence"), "_order_confidence", descending
             )
         if key == "scanner_version":
-            version_jsonb = KeyTransform("scanner_version", "scanner_snapshot")
-            version_text = KeyTextTransform("scanner_version", "scanner_snapshot")
-            qs = qs.annotate(
-                _version_type=jsonb_typeof(version_jsonb),
-                _order_version=Case(
-                    When(_version_type="number", then=Cast(version_text, IntegerField())),
-                    default=Value(None),
-                    output_field=IntegerField(),
-                ),
-            )
-            return self._order_nulls_last(qs, "_order_version", descending)
+            return self._order_nulls_last(qs.annotate(_order_version=snapshot_version()), "_order_version", descending)
         qs = qs.annotate(
             _order_verdict=KeyTextTransform("verdict", KeyTextTransform("model_output", "scanner_result")),
         )

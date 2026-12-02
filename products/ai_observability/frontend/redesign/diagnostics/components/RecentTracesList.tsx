@@ -4,7 +4,7 @@ import { TZLabel } from 'lib/components/TZLabel'
 
 import type { TraceListItemApi, TracePreviewApi } from '../../../generated/api.schemas'
 import { ListErrorState } from '../../lists/components/ListErrorState'
-import type { CellLoads, TraceCellLoad } from '../../shared/cellLoads'
+import { type CellLoads, type TraceCellLoad, statusOf, valueOf } from '../../shared/cellLoads'
 import { TraceCellValue } from '../../traces/components/TraceCellValue'
 import { MISSING_REASON_LABELS } from '../../traces/components/TracePreviewCell'
 
@@ -32,7 +32,7 @@ export interface RecentTracesListProps {
 // The input is the customer's own prompt. ph-no-capture keeps it out of autocapture, copied text included, which
 // ph-sensitive does not cover, and ph-mask masks it in session replay. A click on the text is not autocaptured.
 function inputOf(preview: TraceCellLoad<TracePreviewApi> | undefined): JSX.Element | null {
-    const value = preview?.status === 'ready' ? preview.value : null
+    const value = valueOf(preview)
     if (value?.input) {
         return <span className="ph-no-capture ph-mask min-w-0 truncate">{value.input}</span>
     }
@@ -103,7 +103,7 @@ export function RecentTracesList({
                     >
                         <span className="flex w-full min-w-0 items-center justify-between gap-3 font-normal">
                             <TraceCellValue
-                                status={previews.get(trace.id)?.status ?? 'loading'}
+                                status={statusOf(previews.get(trace.id))}
                                 skeletonWidth="w-32"
                                 failedMessage={inputFailedMessage}
                             >
