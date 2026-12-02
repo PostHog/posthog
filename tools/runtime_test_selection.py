@@ -1,10 +1,3 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.12"
-# dependencies = [
-#     "numpy>=2",
-# ]
-# ///
 """Select backend test files for a diff from a runtime test map.
 
 The selector diffs each changed Python file by AST and finds the changed units:
@@ -23,8 +16,8 @@ top-level functions, methods, class bodies and module bodies.
 
 Print the selection in the shape `tools/test_selection_verdict.py` reads:
 
-    uv run tools/runtime_test_selection.py --map map.json.gz --base-ref origin/master \\
-        --snob-selection selection.json > runtime-selection.json
+    uv run --no-project --with numpy python -m tools.runtime_test_selection --map map.json.gz \\
+        --base-ref origin/master --snob-selection selection.json > runtime-selection.json
 """
 
 from __future__ import annotations
@@ -44,9 +37,7 @@ from typing import Any
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from tools.runtime_test_map import LISTDIR_UNIT, MODULE_UNIT, READ_UNIT, read_record, records_reads  # noqa: E402
+from tools.runtime_test_map import LISTDIR_UNIT, MODULE_UNIT, READ_UNIT, read_record, records_reads
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_ROOTS = ("posthog", "ee", "products", "common", "dags")

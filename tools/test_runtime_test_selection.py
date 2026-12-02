@@ -8,11 +8,9 @@ import pytest
 
 from parameterized import parameterized
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from tools.runtime_test_map import FORMAT_VERSION  # noqa: E402
-from tools.runtime_test_map_plugin import RuntimeTestMapRecorder  # noqa: E402
-from tools.runtime_test_selection import (  # noqa: E402
+from tools.runtime_test_map import FORMAT_VERSION
+from tools.runtime_test_map_plugin import RuntimeTestMapRecorder
+from tools.runtime_test_selection import (
     ChangedPath,
     ImportGraph,
     RuntimeSelector,

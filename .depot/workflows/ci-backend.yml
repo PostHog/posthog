@@ -5280,7 +5280,7 @@ jobs:
               run: |
                   set -euo pipefail
                   mkdir -p /tmp/verdict/runtime
-                  uv run tools/runtime_test_selection.py \
+                  uv run --no-project --with numpy python -m tools.runtime_test_selection \
                       --map /tmp/runtime-test-map/map.json.gz \
                       --base-ref "$DIFF_BASE" \
                       --snob-selection /tmp/verdict/selection.json \
