@@ -58,7 +58,7 @@ const baseColumns: LemonTableColumns<HumanizedActivityLogItem> = [
                         first_name: logItem.isSystem ? 'PostHog' : logItem.name,
                         email: logItem.email ?? undefined,
                     }}
-                    type={logItem.isSystem ? 'system' : 'person'}
+                    type={logItem.isSystem ? 'system' : logItem.isServiceAccount ? 'bot' : 'person'}
                     size="md"
                 />
                 {logItem.unprocessed?.client && <ActivityClientTag client={logItem.unprocessed.client} />}

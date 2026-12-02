@@ -166,9 +166,7 @@ function RowActor({ logItem }: { logItem: HumanizedActivityLogItem }): JSX.Eleme
     // Tooltip merges the trigger props onto its child element, and ProfilePicture drops props
     // it does not declare, so the trigger must land on the span instead of the avatar.
     return (
-        <Tooltip
-            title={logItem.emailToReveal ? <span className="ph-no-capture">{logItem.emailToReveal}</span> : undefined}
-        >
+        <Tooltip title={logItem.actorHint ? <span className="ph-no-capture">{logItem.actorHint}</span> : undefined}>
             <span className="flex shrink-0 self-start">
                 <ProfilePicture
                     showName={false}
@@ -177,7 +175,13 @@ function RowActor({ logItem }: { logItem: HumanizedActivityLogItem }): JSX.Eleme
                             logItem.isSystem || logItem.wasImpersonated || !logItem.email ? logItem.name : undefined,
                         email: logItem.email ?? undefined,
                     }}
-                    type={logItem.isSystem || logItem.wasImpersonated ? 'system' : 'person'}
+                    type={
+                        logItem.isSystem || logItem.wasImpersonated
+                            ? 'system'
+                            : logItem.isServiceAccount
+                              ? 'bot'
+                              : 'person'
+                    }
                     size="lg"
                 />
             </span>
