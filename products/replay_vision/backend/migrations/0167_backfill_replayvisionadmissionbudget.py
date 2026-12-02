@@ -5,6 +5,7 @@ from django.db import OperationalError, migrations, transaction
 # Small enough that an uncontended batch holds its scanner locks for milliseconds.
 _BATCH_SIZE = 100
 _ATTEMPTS = 5
+_BATCH_SECONDS = 1.5
 _RETRYABLE = {"40P01", "55P03", "57014"}  # deadlock_detected, lock_not_available, query_canceled
 
 # FOR SHARE is the weakest lock that blocks an admission's scanner UPDATE, so no admission can commit newer cache
@@ -76,25 +77,38 @@ def backfill_admission_budget(apps, schema_editor):
         _copy_batch(connection, ids)
 
 
+class _BatchOutOfTime(Exception):
+    pass
+
+
+def _execute_before(cursor, deadline, sql, params):
+    remaining_ms = int((deadline - time.monotonic()) * 1000)
+    if remaining_ms <= 0:
+        raise _BatchOutOfTime
+    # Each statement gets only what is left, because Postgres restarts statement_timeout for every statement.
+    cursor.execute("SELECT set_config('statement_timeout', %s, true)", [f"{remaining_ms}ms"])
+    cursor.execute(sql, params)
+
+
 def _copy_batch(connection, ids):
     for attempt in range(_ATTEMPTS):
         try:
             # Each batch commits alone, so its scanner locks are released before the next batch takes any.
             with transaction.atomic(using=connection.alias), connection.cursor() as cursor:
-                # The lock statement takes its row locks one at a time, so the statement limit bounds the whole batch's wait below an admission's 2s lock_timeout.
+                # One deadline covers the lock statement and both writes, so the batch releases its scanner locks before an admission's 2s lock_timeout runs out.
+                deadline = time.monotonic() + _BATCH_SECONDS
                 cursor.execute("SET LOCAL lock_timeout = '1s'")
-                cursor.execute("SET LOCAL statement_timeout = '1500ms'")
-                cursor.execute(_LOCK_REFRESHED, [ids])
+                _execute_before(cursor, deadline, _LOCK_REFRESHED, [ids])
                 locked = [row[0] for row in cursor.fetchall()]
                 if locked:
                     # Writes only the locked scanners, because a scanner first refreshed after the lock statement is
                     # unlocked, so a later admission could commit newer values than the ones this batch would copy.
-                    cursor.execute(_CORRECT_EXISTING, [locked])
-                    cursor.execute(_INSERT_MISSING, [locked])
+                    _execute_before(cursor, deadline, _CORRECT_EXISTING, [locked])
+                    _execute_before(cursor, deadline, _INSERT_MISSING, [locked])
             return
-        except OperationalError as error:
+        except (OperationalError, _BatchOutOfTime) as error:
             # A failed batch rolls back whole, and every write is derived from the locked scanner row, so it is safe to run again.
-            retryable = getattr(error.__cause__, "sqlstate", None) in _RETRYABLE
+            retryable = isinstance(error, _BatchOutOfTime) or getattr(error.__cause__, "sqlstate", None) in _RETRYABLE
             if not retryable or attempt == _ATTEMPTS - 1:
                 raise
             time.sleep(1 + attempt)
