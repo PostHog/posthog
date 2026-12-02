@@ -33,6 +33,8 @@ _CONFIGURED = (
 class Sandbox:
     root: Path
     op_installed: bool = True
+    op_accounts: str = '[{"url": "posthog.1password.com"}]'
+    op_calls: list[dict[str, Any]] = field(default_factory=list)
     token_expires_in: timedelta = timedelta(days=5)
     terminal: bool = False
     minted: list[int | None] = field(default_factory=list)
@@ -55,8 +57,10 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
     box = Sandbox(root=tmp_path)
     box.write(".env.example", _EXAMPLE)
 
-    def no_subprocess(command: list[str], **_kwargs: Any) -> Any:
-        raise AssertionError(f"tasks:setup must not run a subprocess: {command}")
+    def op_account_list(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert command == ["op", "account", "list", "--format", "json"], f"unexpected subprocess: {command}"
+        box.op_calls.append(kwargs)
+        return subprocess.CompletedProcess(command, 0, box.op_accounts, "")
 
     def token_status(_host: str, token: str) -> dict[str, Any]:
         expires = datetime.now(UTC) + (timedelta(days=7) if token == _NEW_TOKEN else box.token_expires_in)
@@ -68,7 +72,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
 
     monkeypatch.setattr(setup, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(setup.shutil, "which", lambda name: "/bin/op" if name == "op" and box.op_installed else None)
-    monkeypatch.setattr(subprocess, "run", no_subprocess)
+    monkeypatch.setattr(subprocess, "run", op_account_list)
     monkeypatch.setattr(_shared.gateway, "token_status", token_status)
     monkeypatch.setattr(_shared.gateway, "mint_token", mint_token)
     monkeypatch.setattr(setup.coder, "tailscale_self_dns", lambda: _DNS)
@@ -91,7 +95,9 @@ def _build(
     products: str | None = None,
 ) -> setup.Plan:
     texts = {name: sandbox.read(name) for name in (".env", ".env.local")}
-    return setup.build_plan(texts, _EXAMPLE, environ or {}, funnel_host, False, False, products=products)
+    return setup.build_plan(
+        texts, _EXAMPLE, environ or {}, funnel_host, False, False, products=products, op_ready=sandbox.op_installed
+    )
 
 
 def _plan(sandbox: Sandbox, *, funnel_host: str | None = None) -> dict[tuple[str, str], setup.Row]:
@@ -508,3 +514,21 @@ def test_json_reports_the_plan_checks_and_steps_with_secrets_masked(sandbox: San
     assert [step["topic"] for step in report["remaining"]] == ["token"]
     assert report["restart"] == _shared.RESTART_COMMAND
     assert not [secret for secret in _SECRETS if secret in result.stdout]
+
+
+def test_op_without_an_account_leaves_a_manual_step_and_never_prompts(sandbox: Sandbox) -> None:
+    sandbox.op_accounts = "[]"
+
+    result = sandbox.run("--yes")
+
+    assert result.exit_code == 0, result.output
+    assert setup.MODAL_STEP in _flat(result.stdout)
+    assert "MODAL_TOKEN_ID" not in env_file.values(sandbox.read(".env.local"))
+    assert [(call["start_new_session"], call["stdin"]) for call in sandbox.op_calls] == [(True, subprocess.DEVNULL)]
+
+
+def test_dry_run_never_runs_op(sandbox: Sandbox) -> None:
+    result = sandbox.run("--dry-run")
+
+    assert result.exit_code == 0, result.output
+    assert sandbox.op_calls == []

@@ -5,6 +5,7 @@ import re
 import sys
 import json
 import shutil
+import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,6 +50,7 @@ SECRET_KEYS = frozenset({*MODAL_KEYS, TOKEN_KEY})
 MODAL_REASON = "shared dev token"
 ALL_PRODUCTS_REASON = "all products (DEBUG)"
 OP_MARKER = "op://"
+OP_TIMEOUT_SECONDS = 5
 MODAL_OP_ITEM = f"{OP_MARKER}General/7gahz6lcjsaegkuiii4vy4o5hi"
 
 MODAL_STEP = "Modal token: install the 1Password CLI and re-run, or copy 'Modal Development Token' (General)"
@@ -203,6 +205,7 @@ def tasks_setup(
         refresh_token,
         unattended,
         products=products,
+        op_ready=shutil.which("op") is not None and (dry_run or _op_has_account()),
     )
     if not as_json:
         _print_plan(plan, verbose=verbose)
@@ -244,13 +247,14 @@ def build_plan(
     refresh_token: bool,
     non_interactive: bool,
     products: str | None = None,
+    op_ready: bool = True,
 ) -> Plan:
     parsed = parsed_env(texts)
     current = {key: effective(parsed, key) for key in (*MODAL_KEYS, TOKEN_KEY, "SANDBOX_AI_GATEWAY_PRODUCTS")}
     remaining: dict[str, str] = {}
 
     desired: dict[str, Desired] = {"SANDBOX_PROVIDER": Desired(PROVIDER, "like production")}
-    desired.update(_modal_desired(current, remaining))
+    desired.update(_modal_desired(current, remaining, op_ready))
     desired["SANDBOX_AI_GATEWAY_URL"] = Desired(GATEWAY_URL, "AI gateway")
     desired["SANDBOX_AI_GATEWAY_PRODUCTS"] = _products_desired(current["SANDBOX_AI_GATEWAY_PRODUCTS"], products)
     token = _token_desired(current[TOKEN_KEY], refresh_token, non_interactive, remaining)
@@ -320,16 +324,33 @@ def _disable_rows(parsed: Mapping[str, Mapping[str, list[str]]]) -> list[Row]:
     return rows
 
 
-def _modal_desired(current: Mapping[str, str | None], remaining: dict[str, str]) -> dict[str, Desired]:
+def _modal_desired(current: Mapping[str, str | None], remaining: dict[str, str], op_ready: bool) -> dict[str, Desired]:
     if all(current[key] for key in MODAL_KEYS):
         return {key: Desired(current[key], MODAL_REASON) for key in MODAL_KEYS}
-    if not any(current[key] for key in MODAL_KEYS) and shutil.which("op") is not None:
+    if not any(current[key] for key in MODAL_KEYS) and op_ready:
         return {key: Desired(f"{MODAL_OP_ITEM}/{key}", "1Password ref", file=ENV_LOCAL) for key in MODAL_KEYS}
     remaining["modal"] = MODAL_STEP
     return {
         key: Desired(current[key], MODAL_REASON) if current[key] else Desired(None, "missing", manual=True)
         for key in MODAL_KEYS
     }
+
+
+def _op_has_account() -> bool:
+    try:
+        completed = subprocess.run(
+            ["op", "account", "list", "--format", "json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=OP_TIMEOUT_SECONDS,
+            check=False,
+            start_new_session=True,
+        )
+        accounts = json.loads(completed.stdout) if completed.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return False
+    return isinstance(accounts, list) and len(accounts) > 0
 
 
 def _products_desired(current: str | None, products: str | None) -> Desired:
