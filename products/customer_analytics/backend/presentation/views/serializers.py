@@ -2092,6 +2092,14 @@ class CustomPropertyDefinitionSerializer(DataclassSerializer):
         max_length=400,
         help_text="Human-readable name of the custom property. Unique within the team.",
     )
+    key = serializers.CharField(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "Snake-cased name, set once on create and kept on rename. SQL queries reference the property "
+            "by it. Null only for properties created before keys existed and not yet backfilled."
+        ),
+    )
     description = serializers.CharField(
         required=False,
         allow_null=True,
@@ -2184,6 +2192,7 @@ class CustomPropertyDefinitionSerializer(DataclassSerializer):
         fields = [
             "id",
             "name",
+            "key",
             "description",
             "display_type",
             "target_type",
