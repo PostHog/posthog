@@ -209,9 +209,14 @@ fn second_word_end(text: &str, start: usize) -> usize {
     let rest = &text[start..];
     let word_start = start + rest.len() - rest.trim_start_matches([' ', '\t']).len();
     let end = value_end(text, word_start);
-    let assigns_credential = ASSIGNMENT_AT
-        .captures(&text[word_start..])
-        .is_some_and(|found| is_credential_name(&found["name"]));
+    let word = &text[word_start..end];
+    let is_scheme = ["bearer", "basic", "token", "digest"]
+        .iter()
+        .any(|scheme| word.eq_ignore_ascii_case(scheme));
+    let assigns_credential = is_scheme
+        || ASSIGNMENT_AT
+            .captures(&text[word_start..])
+            .is_some_and(|found| is_credential_name(&found["name"]));
     match word_start > start && end > word_start && !assigns_credential {
         true => end,
         false => start,
