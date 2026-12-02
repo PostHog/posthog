@@ -68,6 +68,7 @@ class AdapterVerdict:
 class Adapter(Protocol):
     source: ClassVar[DocsRequestSource]
     instructions: ClassVar[str]
+    evidence_instructions: ClassVar[str]
 
 
 @dataclass(frozen=True, config={"extra": "forbid"})
@@ -95,6 +96,12 @@ class DocsCommandRequest:
     note: str
     requested_by: str
     requested_by_user_id: int
+
+
+@dataclass(frozen=True, config={"extra": "forbid"})
+class DocsReport:
+    page_url: Annotated[str, Field(pattern=r"^https://posthog\.com/docs(/[a-z0-9._-]+)+$")]
+    comment: Annotated[str, Field(min_length=1, max_length=1000, pattern=r"^[^\x00]*$")]
 
 
 IntakeStatus = Literal[

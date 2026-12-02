@@ -1,5 +1,6 @@
 from typing import TYPE_CHECKING
 
+from .docs_report_workflow import DocsReportWorkflow, check_docs_report_activity
 from .merge_workflow import MergeCheckWorkflow, run_merge_check_activity, tell_docs_check_waiters_activity
 from .publish_workflow import (
     PublishWorkflow,
@@ -20,6 +21,7 @@ WORKFLOWS = [
     MergeReconcileWorkflow,
     WriterPullRequestWorkflow,
     StartHeldRequestsWorkflow,
+    DocsReportWorkflow,
 ]
 ACTIVITIES: list[ActivityDefinition] = [
     publish_docs_pull_request_activity,
@@ -29,4 +31,5 @@ ACTIVITIES: list[ActivityDefinition] = [
     reconcile_merged_pull_requests_activity,
     settle_pull_request_activity,
     start_held_requests_activity,
+    check_docs_report_activity,
 ]

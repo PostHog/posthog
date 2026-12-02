@@ -11,6 +11,8 @@ An internal tool for now: it opens posthog.com docs pull requests for changes me
 The knowledge writer is not a security check.
 It assumes what it reads, merged pull requests and their discussion, has already been through a review that would have caught obvious problems.
 So every input that arrives through GitHub is a merged pull request, never an open one.
+The one input that is not is a docs report: text anyone can send from a page on posthog.com, so nothing in it is reviewed.
+A report starts a run only after a judge finds it names something on the page and quotes a sentence that is there, its text is marked untrusted, its run and pull requests are held to half of the caps, and its pull request is always a draft.
 It still takes basic measures: a read-only docs token in the sandbox, a commit only the server makes, the path check below, and prompt markers around untrusted text.
 It does not claim to detect or stop a bad actor, and it never runs or validates the code in a page it writes.
 Whether a docs page is safe to build is the docs repository's call.
@@ -46,7 +48,12 @@ Stages, in order:
 
 1. Shadow. Turn on [`knowledge-writer`](https://us.posthog.com/project/2/feature-flags/1036127), the kill switch, and keep [`knowledge-writer-agent-launch`](https://us.posthog.com/project/2/feature-flags/1036128) off. Every `master` merge gets a `knowledge_writer verdict` event, and intake returns `shadow` for each `needs_docs` one instead of starting a run. Before stage 2, check that verdicts arrive for each merge, that `reason: merge_check_failed` is rare, and that `needs_docs` verdicts name the right pages.
 2. Launch. Turn on `knowledge-writer-agent-launch` and keep `knowledge-writer-open-prs` off. A `needs_docs` verdict starts a writer run whose finished draft is captured as a `knowledge_writer draft` event (outcome `logged`) with no pull request. No branch is created, and the event's `files` carry each changed file's patch. Read those drafts before stage 3.
-3. Open pull requests. Create `knowledge-writer-open-prs-authors` before turning on `knowledge-writer-open-prs`, since a missing flag reads as unreadable and logs every draft with `author_flag_unreadable`. It is a person flag: add an author by adding their lowercased GitHub login to its `github_login` release condition. A finished run opens a draft pull request only for a listed author, and logs the draft with `author_not_opted_in` for everyone else. Widen that condition to grow the rollout. Pull requests open on `KNOWLEDGE_WRITER_DOCS_REPOSITORY`, held to `DAILY_RUN_CAP` and `OPEN_PULL_REQUEST_CAP` in `backend/logic/caps.py`. Check that finished runs upload a `writer-change.json` artifact and get a draft pull request, that no task carries a `knowledge_writer_pull_request_failure` state entry other than `author_not_opted_in`, and which `WriterCapReached` alerts error tracking shows.
+3. Open pull requests. Create `knowledge-writer-open-prs-authors` before turning on `knowledge-writer-open-prs`, since a missing flag reads as unreadable and logs every draft with `author_flag_unreadable`. It is a person flag: add an author by adding their lowercased GitHub login to its `github_login` release condition. A finished run opens a draft pull request only for a listed author, and logs the draft with `author_not_opted_in` for everyone else. Widen that condition to grow the rollout. Pull requests open on `KNOWLEDGE_WRITER_DOCS_REPOSITORY`, held to `DAILY_RUN_CAP` and `OPEN_PULL_REQUEST_CAP` in `backend/logic/caps.py`. Check that finished runs upload a `writer-change.json` artifact and get a draft pull request, that no task carries a `knowledge_writer_pull_request_failure` state entry other than `author_not_opted_in` or `page_left_unchanged`, and which `WriterCapReached` alerts error tracking shows.
 
 To back out, turn off `knowledge-writer-open-prs` to stop opening pull requests, or `knowledge-writer-agent-launch` to stop new runs, which still lets runs already going publish.
 Turn off `knowledge-writer` to stop everything, publishing included.
+
+## Docs reports
+
+`DOCS_REPORT_WEBHOOK_SECRET` signs the reports posthog.com sends to `/webhooks/knowledge_writer/docs-reports`, and the team flag `knowledge-writer-docs-reports` starts their checks. With the flag off, a report is dropped with the reason `docs_reports_off`.
+A report run opens its draft under `knowledge-writer-open-prs` alone, since it has no source author to opt in. A run that finds the page right is captured with the outcome `left`.

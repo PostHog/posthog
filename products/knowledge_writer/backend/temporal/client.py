@@ -14,9 +14,11 @@ from temporalio.service import RPCError, RPCStatusCode
 from posthog.temporal.common.client import async_connect
 
 from ...merge_check.sources import LandedChange
+from ..adapters.docs_report import docs_report_dedupe_id
 from ..adapters.repo_merge import pull_request_key
-from ..facade.contracts import DocsCommandRequest
+from ..facade.contracts import DocsCommandRequest, DocsReport
 from ..facade.enums import DocsRequestSource
+from .docs_report_workflow import DocsReportInputs, DocsReportWorkflow
 from .merge_workflow import ADD_DOCS_CHECK_WAITER_SIGNAL, MergeCheckInputs, MergeCheckWorkflow
 from .publish_workflow import PublishInputs, PublishWorkflow
 from .pull_request_workflow import WriterPullRequestWorkflow, pull_request_workflow_id
@@ -131,6 +133,23 @@ async def start_command_check_workflow(command: DocsCommandRequest, *, team_id: 
         pull_request_number=command.pull_request_number,
         team_id=team_id,
     )
+
+
+def start_docs_report_check(report: DocsReport, *, team_id: int) -> None:
+    run_with_start_timeout(start_docs_report_check_workflow(report, team_id=team_id))
+
+
+async def start_docs_report_check_workflow(report: DocsReport, *, team_id: int) -> None:
+    temporal = await async_connect()
+    await temporal.start_workflow(
+        DocsReportWorkflow.run,
+        DocsReportInputs(page_url=report.page_url, comment=report.comment, team_id=team_id),
+        id=docs_report_dedupe_id(report),
+        task_queue=settings.VIDEO_EXPORT_TASK_QUEUE,
+        id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+        id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+    )
+    logger.info("knowledge_writer_docs_report_check_requested", page_url=report.page_url, team_id=team_id)
 
 
 def signal_pull_request_closed(repository: str, pull_request_number: int) -> None:

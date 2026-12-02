@@ -1,16 +1,21 @@
 from collections.abc import Mapping
+from types import ModuleType
 from typing import Any
 
 import structlog
+from pydantic import ValidationError
 
 from posthog.github.installations import installation_id
+from posthog.token_bucket import BucketUnavailable, Budget, consume
 
 from ...merge_check.sources import LandedChange, merged_pull_request_change
 from ..logic.launch import HEAD_BRANCH_PREFIX
 from ..settings import configured_writer_team_id, docs_source, source_repositories, writer_settings
-from .contracts import DocsCommandRequest
+from .contracts import DocsCommandRequest, DocsReport
 
 logger = structlog.get_logger(__name__)
+
+DOCS_REPORT_BUDGET = Budget(burst=20, per_hour=20)
 
 
 def writer_team_id() -> int | None:
@@ -18,10 +23,34 @@ def writer_team_id() -> int | None:
     return writer.team_id if writer else None
 
 
-def request_docs_for_pull_request(command: DocsCommandRequest, *, team_id: int, waiter_id: str | None) -> None:
-    from ..temporal.client import start_command_check  # noqa: PLC0415 — keeps temporalio off the facade import path
+def temporal_client() -> ModuleType:
+    from ..temporal import client  # noqa: PLC0415 — keeps temporalio off the facade import path
 
-    start_command_check(command, team_id=team_id, waiter_id=waiter_id)
+    return client
+
+
+def request_docs_for_pull_request(command: DocsCommandRequest, *, team_id: int, waiter_id: str | None) -> None:
+    temporal_client().start_command_check(command, team_id=team_id, waiter_id=waiter_id)
+
+
+def record_docs_report(payload: Mapping[str, Any]) -> None:
+    team_id = configured_writer_team_id()
+    try:
+        report = DocsReport(page_url=payload.get("page_url"), comment=payload.get("comment"))
+    except ValidationError:
+        logger.info("knowledge_writer_docs_report_skipped", reason="invalid_report")
+        return
+    if team_id is None:
+        logger.info("knowledge_writer_docs_report_skipped", reason="no_writer_team")
+        return
+    decision = consume(f"knowledge_writer:docs_report_budget:{team_id}", DOCS_REPORT_BUDGET)
+    if isinstance(decision, BucketUnavailable):
+        logger.warning("knowledge_writer_docs_report_skipped", reason="report_budget_unavailable")
+        return
+    if not decision.allowed:
+        logger.info("knowledge_writer_docs_report_skipped", reason="report_capped")
+        return
+    temporal_client().start_docs_report_check(report, team_id=team_id)
 
 
 def record_pull_request_event(payload: Mapping[str, Any]) -> None:
