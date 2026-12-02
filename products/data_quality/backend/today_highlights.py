@@ -25,11 +25,20 @@ FAILING_CHECKS_URL = "/models?tab=data-quality&status=failing"
 METRIC_CHECKS_URL = "/data-catalog/metrics/{name}?tab=data-quality"
 METRICS_URL = "/data-catalog?tab=metrics"
 FAMILY = "data_quality"
+HIGHLIGHT_KEY = "data_quality_failing"
 OWNER_RELEVANCE = 1.0
 TEAM_RELEVANCE = 0.6
 ONE_DETAIL = "Review it in Data quality"
 MANY_DETAIL = "Review them in Data quality"
 CATALOG_DETAIL = "Review them in the data catalog"
+ONE_FAILING_TITLE = "Data quality check on ‘{subject}’ is failing"
+MANY_FAILING_TITLE = "{count} data quality checks are failing"
+ONE_WARNING_TITLE = "Data quality check on ‘{subject}’ has a warning"
+MANY_WARNINGS_TITLE = "{count} data quality checks have warnings"
+ONE_MORE_WARNING = "1 more has a warning."
+MORE_WARNINGS = "{count} more have warnings."
+ERROR_IMPORTANCE = 0.7
+WARNING_IMPORTANCE = 0.35
 
 
 @frozen
@@ -56,38 +65,13 @@ HIGHLIGHT_FIELDS = (
 )
 
 
-@frozen
-class SeverityRow:
-    importance: float
-    one_title: str
-    many_title: str
-
-
-SEVERITY_ROWS: dict[CheckSeverity, SeverityRow] = {
-    CheckSeverity.ERROR: SeverityRow(
-        importance=0.7,
-        one_title="Data quality check on ‘{subject}’ is failing",
-        many_title="{count} data quality checks are failing",
-    ),
-    CheckSeverity.WARN: SeverityRow(
-        importance=0.35,
-        one_title="Data quality check on ‘{subject}’ has a warning",
-        many_title="{count} data quality checks have warnings",
-    ),
-}
-
-
 def find_failing_checks(context: HighlightContext) -> HighlightFindings:
     if not _failing_checks(context.team.id).exists():
         return HighlightFindings()
     viewer = context.guard(VISIBILITY_GUARD, lambda: _visible_to_viewer(context), NO_CHECKS)
-    return HighlightFindings(
-        items=tuple(
-            _candidate(context, severity, row, checks, viewer.opens_data_quality)
-            for severity, row in SEVERITY_ROWS.items()
-            if (checks := [check for check in viewer.checks if check.severity == severity])
-        )
-    )
+    if not viewer.checks:
+        return HighlightFindings()
+    return HighlightFindings(items=(_candidate(context, viewer.checks, viewer.opens_data_quality),))
 
 
 def _failing_checks(team_id: int) -> QuerySet[DataQualityCheck]:
@@ -126,25 +110,40 @@ def _destination(checks: Sequence[DataQualityCheck], opens_data_quality: bool) -
 
 
 def _candidate(
-    context: HighlightContext,
-    severity: CheckSeverity,
-    row: SeverityRow,
-    checks: Sequence[DataQualityCheck],
-    opens_data_quality: bool,
+    context: HighlightContext, checks: Sequence[DataQualityCheck], opens_data_quality: bool
 ) -> HighlightCandidate:
+    errors = [check for check in checks if check.severity == CheckSeverity.ERROR]
+    warnings = [check for check in checks if check.severity == CheckSeverity.WARN]
     url = _destination(checks, opens_data_quality)
     owns_one = any((check.owner_id or check.created_by_id) == context.user.id for check in checks)
     return HighlightCandidate(
-        key=f"data_quality_failing:{severity}",
+        key=HIGHLIGHT_KEY,
         label=HighlightLabel.RISK,
         family=FAMILY,
-        importance=row.importance,
+        importance=ERROR_IMPORTANCE if errors else WARNING_IMPORTANCE,
         relevance=OWNER_RELEVANCE if owns_one else TEAM_RELEVANCE,
         title=(
-            row.one_title.format(subject=short(checks[0].subject_name))
-            if len(checks) == 1
-            else row.many_title.format(count=len(checks))
+            _count_title(errors, ONE_FAILING_TITLE, MANY_FAILING_TITLE)
+            if errors
+            else _count_title(warnings, ONE_WARNING_TITLE, MANY_WARNINGS_TITLE)
         ),
-        detail=CATALOG_DETAIL if url == METRICS_URL else ONE_DETAIL if len(checks) == 1 else MANY_DETAIL,
+        detail=_detail(checks, errors, warnings, url),
         url=url,
     )
+
+
+def _count_title(checks: Sequence[DataQualityCheck], one: str, many: str) -> str:
+    return one.format(subject=short(checks[0].subject_name)) if len(checks) == 1 else many.format(count=len(checks))
+
+
+def _detail(
+    checks: Sequence[DataQualityCheck],
+    errors: Sequence[DataQualityCheck],
+    warnings: Sequence[DataQualityCheck],
+    url: str,
+) -> str:
+    review = CATALOG_DETAIL if url == METRICS_URL else ONE_DETAIL if len(checks) == 1 else MANY_DETAIL
+    if not errors or not warnings:
+        return review
+    more = ONE_MORE_WARNING if len(warnings) == 1 else MORE_WARNINGS.format(count=len(warnings))
+    return f"{more} {review}"

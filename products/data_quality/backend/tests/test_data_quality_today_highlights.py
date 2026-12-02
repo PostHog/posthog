@@ -73,10 +73,10 @@ class TestDataQualityTodayHighlights(BaseTest):
         create_access_control(team_id=self.team.id, resource="warehouse_objects", access_level="none")
         cache.clear()
 
-    def _find(self) -> list[tuple[str, str, str, str | None]]:
+    def _find(self) -> list[tuple[str, str, str, str | None, float]]:
         source = next(s for s in HIGHLIGHT_SOURCES if s.name == "data_quality_failing_checks")
         found = source.find(highlight_context(team=self.team, user=self.user, today=date(2026, 11, 30)))
-        return [(c.key, c.title, c.detail, c.url) for c in found.items]
+        return [(c.key, c.title, c.detail, c.url, c.importance) for c in found.items]
 
     def _deny_view(self, view: DataWarehouseSavedQuery) -> None:
         self.organization.available_product_features = [
@@ -98,31 +98,54 @@ class TestDataQualityTodayHighlights(BaseTest):
         self.addCleanup(warehouse_ac.stop)
         cache.clear()
 
-    def test_failing_checks_are_counted_by_severity(self) -> None:
-        self._check(self.orders, severity=CheckSeverity.ERROR)
-        self._check(self.orders, severity=CheckSeverity.WARN, column_name="amount")
-        self._check(self.refunds, severity=CheckSeverity.WARN)
-        self._check(self.refunds, severity=CheckSeverity.ERROR, column_name="amount", last_status=CheckRunStatus.PASSED)
-        self._check(self.refunds, severity=CheckSeverity.ERROR, column_name="id", enabled=False)
-        self._check(self.refunds, severity=CheckSeverity.ERROR, column_name="sku", deleted=True)
+    @parameterized.expand(
+        [
+            (
+                "errors_and_warnings",
+                [
+                    ("orders", CheckSeverity.ERROR, "customer_id"),
+                    ("orders", CheckSeverity.WARN, "amount"),
+                    ("refunds", CheckSeverity.WARN, "customer_id"),
+                ],
+                "Data quality check on ‘orders’ is failing",
+                "2 more have warnings. Review them in Data quality",
+                0.7,
+            ),
+            (
+                "errors_and_one_warning",
+                [
+                    ("orders", CheckSeverity.ERROR, "customer_id"),
+                    ("refunds", CheckSeverity.ERROR, "customer_id"),
+                    ("refunds", CheckSeverity.WARN, "amount"),
+                ],
+                "2 data quality checks are failing",
+                "1 more has a warning. Review them in Data quality",
+                0.7,
+            ),
+            (
+                "warnings_only",
+                [("orders", CheckSeverity.WARN, "customer_id"), ("refunds", CheckSeverity.WARN, "customer_id")],
+                "2 data quality checks have warnings",
+                "Review them in Data quality",
+                0.35,
+            ),
+        ]
+    )
+    def test_failing_checks_make_one_row_ranked_by_their_worst_severity(
+        self,
+        _name: str,
+        failing: list[tuple[str, CheckSeverity, str]],
+        title: str,
+        detail: str,
+        importance: float,
+    ) -> None:
+        for view_name, severity, column in failing:
+            self._check(getattr(self, view_name), severity=severity, column_name=column)
+        self._check(self.refunds, severity=CheckSeverity.ERROR, column_name="passed", last_status=CheckRunStatus.PASSED)
+        self._check(self.refunds, severity=CheckSeverity.ERROR, column_name="disabled", enabled=False)
+        self._check(self.refunds, severity=CheckSeverity.ERROR, column_name="deleted", deleted=True)
 
-        self.assertEqual(
-            self._find(),
-            [
-                (
-                    "data_quality_failing:error",
-                    "Data quality check on ‘orders’ is failing",
-                    "Review it in Data quality",
-                    FAILING_URL,
-                ),
-                (
-                    "data_quality_failing:warn",
-                    "2 data quality checks have warnings",
-                    "Review them in Data quality",
-                    FAILING_URL,
-                ),
-            ],
-        )
+        self.assertEqual(self._find(), [("data_quality_failing", title, detail, FAILING_URL, importance)])
 
     def test_checks_on_a_view_the_viewer_cannot_read_are_not_counted(self) -> None:
         self._check(self.orders, severity=CheckSeverity.ERROR)
@@ -156,4 +179,4 @@ class TestDataQualityTodayHighlights(BaseTest):
             self._metric_check(name)
         self._deny_warehouse()
 
-        self.assertEqual(self._find(), [("data_quality_failing:error", title, detail, url)])
+        self.assertEqual(self._find(), [("data_quality_failing", title, detail, url, 0.7)])

@@ -124,14 +124,14 @@ A project that has no models and no saved views gets the first-view text instead
 
 ## For you today
 
-Failing checks appear in "For you today" on the homepage as at most two rows: one for error checks and one for warn checks.
-A row counts the enabled, failing checks on live subjects that the viewer can see, by the same visibility rules as the check list.
+Failing checks appear in "For you today" on the homepage as one row.
+The row counts the enabled, failing checks on live subjects that the viewer can see, by the same visibility rules as the check list.
 The viewer needs query access, and a scoped key also needs `query:read`.
-An error row ranks as P2, below a firing insight alert.
-A warning row has the same priority but a lower score, so it is the first to drop when the list is full.
+When an error check fails, the row names the error checks and ranks as P2, below a firing insight alert. Its detail adds the number of warn checks.
+When only warn checks fail, the row names them and has a lower score, so it is the first to drop when the list is full.
 A check whose query could not run (`errored`) does not appear.
-Both rows open the Data quality tab with the failing filter selected (`/models?tab=data-quality&status=failing`).
-A viewer without warehouse viewer access cannot open that tab, so their rows count only metric checks.
+The row opens the Data quality tab with the failing filter selected (`/models?tab=data-quality&status=failing`).
+A viewer without warehouse viewer access cannot open that tab, so their row counts only metric checks.
 One metric links to its own Data quality tab, and several metrics link to the catalog's metrics section.
 
 ## Model detail
