@@ -128,6 +128,16 @@ def parse_direct_statements(sql: str, *, dialect: str) -> list[Statement]:
     lexed = _single_statement_tokens(sql, dialect)
     tokens: list[Token] = []
     for index, token in enumerate(lexed):
+        # SQLGlot splits PostgreSQL Unicode-escaped identifiers into three tokens and leaves the name encoded.
+        if (
+            dialect == "postgres"
+            and token.token_type == TokenType.IDENTIFIER
+            and index >= 2
+            and sql[lexed[index - 2].start : token.start].upper() == "U&"
+        ):
+            raise ExposedHogQLError(
+                "Use the identifier's literal characters in double quotes for this PostgreSQL query."
+            )
         is_call = index + 1 < len(lexed) and lexed[index + 1].token_type == TokenType.L_PAREN
         is_qualified = (index > 0 and lexed[index - 1].token_type == TokenType.DOT) or (
             index + 1 < len(lexed) and lexed[index + 1].token_type == TokenType.DOT

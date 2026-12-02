@@ -3,6 +3,8 @@ import { parseSelectAst } from 'lib/monaco/hogqlParser'
 import { DataTableNode, DataVisualizationNode, HogQLQuery, NodeKind } from '~/queries/schema/schema-general'
 import { ChartDisplayType } from '~/types'
 
+import { connectionSelectorLogic } from 'products/data_warehouse/frontend/shared/logics/connectionSelectorLogic'
+
 import { CUSTOMER_ANALYTICS_DEFAULT_QUERY_TAGS } from '../../constants'
 import { getTileRecord, getTileString, type AccountViewTileConfig } from './accountViewTileConfig'
 
@@ -46,6 +48,24 @@ export function getAccountSqlQuery(config: AccountViewTileConfig | undefined): s
     return getTileString(config, 'query')
 }
 
+export function getAccountSqlQueryConnectionEngine(config: AccountViewTileConfig): string {
+    if (!config.connectionId) {
+        return 'posthog_warehouse'
+    }
+    return (
+        connectionSelectorLogic.findMounted()?.values.connectionOptions?.find(({ id }) => id === config.connectionId)
+            ?.engine ?? 'unknown'
+    )
+}
+
+export function getAccountSqlQueryConnectionError(connectionId: unknown): string | undefined {
+    return connectionId === undefined ||
+        (typeof connectionId === 'string' &&
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(connectionId))
+        ? undefined
+        : 'This SQL query has an invalid connection. Edit the tile and choose a connection again.'
+}
+
 export function getAccountSqlVisualizationConfig(query: DataVisualizationNode): AccountViewTileConfig {
     return {
         display: query.display ?? ChartDisplayType.ActionsTable,
@@ -86,6 +106,10 @@ async function hasAccountSqlQueryPlaceholder(query: string): Promise<boolean> {
 }
 
 export async function getAccountSqlQueryConfigError(config: AccountViewTileConfig): Promise<string | undefined> {
+    const connectionError = getAccountSqlQueryConnectionError(config.connectionId)
+    if (connectionError) {
+        return connectionError
+    }
     const query = getAccountSqlQuery(config)
     if (!query.trim()) {
         return 'Enter a SQL query'
@@ -95,8 +119,12 @@ export async function getAccountSqlQueryConfigError(config: AccountViewTileConfi
         : `Enter a valid SQL query that uses ${ACCOUNT_SQL_QUERY_PLACEHOLDER} to filter results to the current account. Other placeholders, table functions, and query tags are not supported.`
 }
 
-export async function createAccountSqlQueryNode(query: string, externalId: string): Promise<DataTableNode | null> {
-    if (!query.trim() || !externalId.trim()) {
+export async function createAccountSqlQueryNode(
+    query: string,
+    externalId: string,
+    connectionId?: unknown
+): Promise<DataTableNode | null> {
+    if (!query.trim() || !externalId.trim() || getAccountSqlQueryConnectionError(connectionId)) {
         return null
     }
     if (!(await hasAccountSqlQueryPlaceholder(query))) {
@@ -107,6 +135,7 @@ export async function createAccountSqlQueryNode(query: string, externalId: strin
         source: {
             kind: NodeKind.HogQLQuery,
             query,
+            ...(typeof connectionId === 'string' ? { connectionId } : {}),
             values: { [ACCOUNT_SQL_QUERY_PLACEHOLDER_NAME]: externalId },
             tags: CUSTOMER_ANALYTICS_DEFAULT_QUERY_TAGS,
         },

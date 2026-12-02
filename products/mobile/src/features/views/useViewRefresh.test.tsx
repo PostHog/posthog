@@ -1,9 +1,10 @@
 import { focusManager } from '@tanstack/react-query'
 import { act, renderHook } from '@testing-library/react-native'
 
+import * as analytics from '@/lib/analytics'
 import type { Freshness } from '@/model/views'
 
-import { READ_FLOOR_MS, REFRESH_MIN_MS } from './freshness'
+import { HINT_MS, READ_FLOOR_MS, REFRESH_MIN_MS } from './freshness'
 import type { ReadResult, RefreshMode } from './refreshQueue'
 import { viewsQueue } from './refreshQueue'
 import { type RefreshContainer, type RefreshItem, useViewRefresh, type ViewRefreshOptions } from './useViewRefresh'
@@ -589,6 +590,7 @@ describe('useViewRefresh on a dashboard', () => {
         '$screen $trigger refresh reads immediately with a $window server window',
         async ({ screen, trigger, window }) => {
             jest.useFakeTimers()
+            const track = jest.spyOn(analytics, 'track')
             try {
                 const modes: RefreshMode[] = []
                 let snapshot: Freshness = {
@@ -655,14 +657,68 @@ describe('useViewRefresh on a dashboard', () => {
                     screen === 'dashboard' ? (trigger === 'pull' ? ['dashboard', 'dashboard'] : ['dashboard']) : []
                 )
                 expect(result.current.busy).toBe(false)
-                expect(result.current.hint).toBeNull()
+                const showsHint = screen === 'dashboard' && trigger === 'pull' && window !== 'allowed'
+                expect(result.current.hint).toBe(
+                    !showsHint
+                        ? null
+                        : window === 'unknown'
+                          ? 'Showing the latest available data.'
+                          : `You can refresh again in ${window === 'dashboard_floor' ? 5 : 2} min.`
+                )
+                if (trigger === 'pull') {
+                    expect(track).toHaveBeenCalledWith(
+                        'mobile_views_refreshed',
+                        expect.objectContaining({ screen, trigger, hint_shown: showsHint })
+                    )
+                }
                 expect(result.current.pulling).toBe(false)
+                await act(async () => jest.advanceTimersByTimeAsync(HINT_MS))
+                expect(result.current.hint).toBeNull()
                 unmount()
             } finally {
+                track.mockRestore()
                 jest.useRealTimers()
             }
         }
     )
+
+    test.each(['read failure', 'tile error', 'blur'])('a dashboard pull shows no hint after %s', async (scenario) => {
+        const track = jest.spyOn(analytics, 'track')
+        let snapshot = {
+            ...oldValue(),
+            cacheTargetAge: new Date(Date.now() + 3_600_000).toISOString(),
+            nextAllowedRefreshAt: new Date(Date.now() + 60_000).toISOString(),
+        }
+        const items = tiles('7d', 1, false).map((tile) => ({ ...tile, snapshot: () => snapshot }))
+        const props = options('7d', scenario === 'tile error' ? items : [])
+        props.container = {
+            ...dashboard('7d'),
+            readAt: () => Date.now(),
+            read: async () => {
+                await read('dashboard', true)()
+                snapshot = { ...snapshot, readAt: Date.now(), refreshFailed: scenario === 'tile error' }
+                return { status: scenario === 'read failure' ? 'failed' : 'ok', computed: false }
+            },
+        }
+        const { result, rerender, unmount } = renderHook(() => useViewRefresh(props))
+        try {
+            act(() => result.current.onPull())
+            await flush()
+            if (scenario === 'blur') {
+                mockFocused = false
+                rerender(undefined)
+            }
+            await settle('dashboard')
+            expect(result.current.hint).toBeNull()
+            expect(track).toHaveBeenCalledWith(
+                'mobile_views_refreshed',
+                expect.objectContaining({ trigger: 'pull', hint_shown: false })
+            )
+        } finally {
+            unmount()
+            track.mockRestore()
+        }
+    })
 
     test('a new range drops the queued reads of the range left, and its own reads go next', async () => {
         const { rerender, unmount } = renderHook((props: ViewRefreshOptions) => useViewRefresh(props), {

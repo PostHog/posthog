@@ -15,6 +15,7 @@ from uuid import UUID
 from pydantic import JsonValue
 from pydantic.dataclasses import dataclass
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
@@ -294,6 +295,7 @@ class DashboardTemplateWriteRejected(ValueError):
 class DashboardTemplateCreator:
     """The user fields a template response shows for its creator."""
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None
@@ -468,17 +470,19 @@ class QueryBatchTarget:
 
 @frozen
 class QueryBatchInput:
-    """One query of a batch. `date_from` and `date_to` are expressions like `now-7d` and `now`."""
+    """One query of a batch. `date_from` and `date_to` are expressions like `now-7d` and `now`. Without them, a query
+    node keeps its own saved range and SQL runs with no date filter; PromQL and LogQL use `TELEMETRY_DEFAULT_RANGE`."""
 
     target: QueryBatchTarget
-    date_from: str
-    date_to: str
+    date_from: str | None = None
+    date_to: str | None = None
     variables: dict[str, Any] | None = None
     interval: str | None = None
     swr: bool = False
     cache_only: bool = False
     max_data_points: int | None = None
     tile: str | None = None
+    properties: list[dict[str, Any]] | None = None
 
 
 @frozen

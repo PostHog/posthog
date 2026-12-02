@@ -58,7 +58,12 @@ from products.replay_vision.backend.scanner_config import MAX_PROMPT_LENGTH
 from products.replay_vision.backend.scanning import MAX_SESSIONS_PER_SCAN
 from products.replay_vision.backend.tags import slugify_tag
 from products.replay_vision.backend.temporal.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
-from products.replay_vision.backend.tests.helpers import create_experiment, seed_scanner_spend, snapshot_for
+from products.replay_vision.backend.tests.helpers import (
+    create_experiment,
+    make_scanner,
+    seed_scanner_spend,
+    snapshot_for,
+)
 from products.replay_vision.backend.variant_analysis import VariantAnalysisDifference, VariantAnalysisLine
 
 from ee.hogai.tool import ApprovalResumePayload, MaxTool
@@ -1375,7 +1380,7 @@ class TestUpdateReplayVisionScannerTool(BaseTest):
             "estimated_at": timezone.now(),
         }
         defaults.update(overrides)
-        return ReplayScanner.objects.create(**defaults)
+        return make_scanner(**defaults)
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
@@ -1602,7 +1607,7 @@ class TestReplayVisionLifecycleTools(BaseTest):
             "model": ScannerModel.GEMINI_3_8_FLASH,
         }
         defaults.update(overrides)
-        return ReplayScanner.objects.create(**defaults)
+        return make_scanner(**defaults)
 
     @pytest.mark.django_db
     @pytest.mark.asyncio

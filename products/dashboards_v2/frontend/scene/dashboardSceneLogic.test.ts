@@ -96,6 +96,24 @@ describe('dashboardSceneLogic', () => {
 
         expect(logic.values.activeTabId).toBeNull()
     })
+    it('keeps filters and the time range in the URL, beside the tab', () => {
+        router.actions.push(urls.dashboardV2(), {
+            tab: 'web-analytics',
+            filters: { $time: { from: 'now-30d', to: 'now' } },
+        })
+        expect(logic.values.filterValues).toEqual({ $time: { from: 'now-30d', to: 'now' } })
+
+        logic.actions.setFilterValue('browser', ['Chrome'])
+        expect(router.values.searchParams).toEqual({
+            tab: 'web-analytics',
+            filters: { $time: { from: 'now-30d', to: 'now' }, browser: ['Chrome'] },
+        })
+
+        logic.actions.setFilterValue('$time', undefined)
+        logic.actions.setFilterValue('browser', undefined)
+        expect(router.values.searchParams).toEqual({ tab: 'web-analytics' })
+    })
+
     it('creates one board from the edited document and opens it through the saved board loader', async () => {
         const stored: Record<string, unknown>[] = []
         const postedProjectIds: string[] = []

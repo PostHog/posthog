@@ -10,6 +10,7 @@ from celery.schedules import crontab
 from posthog.caching.warming import schedule_warming_for_teams_task
 from posthog.clickhouse.client.execute_async import QueryStatusManager
 from posthog.cloud_utils import is_hobby
+from posthog.integrations.mirror.reconcile import reconcile_enrolled_integration_kinds
 from posthog.models.async_deletion.celery_fallback import celery_sweeps_enabled
 from posthog.tasks.ai_observability_usage_report import send_ai_observability_usage_reports
 from posthog.tasks.auth_token_cache_verification import verify_and_fix_auth_token_cache_task
@@ -129,7 +130,10 @@ from products.feature_flags.backend.tasks import (
 )
 from products.legal_documents.backend.facade.tasks import reconcile_pending_legal_documents
 from products.logs.backend.facade.tasks import logs_alert_events_cleanup_task
-from products.managed_warehouse.backend.facade.tasks import push_all_warehouse_member_teams
+from products.managed_warehouse.backend.facade.tasks import (
+    check_managed_warehouse_budgets,
+    push_all_warehouse_member_teams,
+)
 from products.messaging.backend.facade.tasks import close_stale_provider_import_runs
 from products.metrics.backend.facade.tasks import schedule_metrics_precompute_fills
 from products.notebooks.backend.facade.tasks import cleanup_widget_snapshots
@@ -1400,6 +1404,14 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         expires=3000,
     )
 
+    # Emails org admins once per 50, 80 and 100 percent of the monthly warehouse budget.
+    sender.add_periodic_task(
+        crontab(minute="11"),
+        check_managed_warehouse_budgets.s(),
+        name="check managed warehouse budgets",
+        expires=3000,
+    )
+
     # Every 30 minutes, send decide request counts to the main posthog instance
     sender.add_periodic_task(
         crontab(minute="*/30"),
@@ -1523,4 +1535,12 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         start_pending_aeo_passes_task.s(),
         name="AEO pending passes",
         expires_seconds=9 * 60,
+    )
+    # Counts only. A repair runs from `reconcile_integrations_with_service --repair`.
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="29"),
+        reconcile_enrolled_integration_kinds.s(),
+        name="reconcile integrations with the credentials service",
+        expires_seconds=50 * 60,
     )

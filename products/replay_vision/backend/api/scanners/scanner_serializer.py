@@ -29,15 +29,18 @@ from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.billing import observation_credits_for_model, projected_monthly_credits
 from products.replay_vision.backend.consent import require_ai_consent
+from products.replay_vision.backend.core.scanners.stored_config import parse_experiment_config
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
     ScannerDisabledReason,
     ScannerModel,
     ScannerProvider,
     ScannerType,
-    config_experiment_scope,
 )
-from products.replay_vision.backend.models.replay_scanner_sweep_state import load_sweep_state_or_default
+from products.replay_vision.backend.models.replay_scanner_sweep_state import (
+    ReplayScannerSweepState,
+    load_sweep_state_or_default,
+)
 from products.replay_vision.backend.models.vision_alert import VisionAlertConfiguration
 from products.replay_vision.backend.prompt_questions import question_fields_for_save, scanner_question
 from products.replay_vision.backend.queries import ESTIMATE_STALE_AFTER, MIN_SAMPLING_RATE
@@ -1004,7 +1007,10 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         team = self.context["get_team"]()
         config = attrs.get("scanner_config", getattr(self.instance, "scanner_config", None)) or {}
         enabled = attrs.get("enabled", self.instance.enabled if self.instance is not None else True)
-        if self.instance is not None and config_experiment_scope(config) == self.instance.experiment_scope():
+        if (
+            self.instance is not None
+            and parse_experiment_config(config).experiment_scope() == self.instance.experiment_scope()
+        ):
             # Unchanged scope (the restore already required experiment access on updates): the
             # linkage was checked when the scope was written. Only the launch can have moved since.
             experiment_id = config.get("experiment_id")
@@ -1288,9 +1294,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 self._reraise_unique_name_violation(e)
         if limit_changed:
             # A changed limit starts a fresh notification cycle: reaching the new limit is news.
-            # Targeted update because the model save deliberately never writes this sweep-owned column.
-            ReplayScanner.objects.filter(pk=scanner.pk).update(limit_notified_period_start=None)
-            scanner.limit_notified_period_start = None
+            ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(limit_notified_period_start=None)
         # Model save clears `estimated_at` when volume inputs change. Re-enables only refresh inline when
         # the background refresher has fallen behind, so a stale number never enters the quota sum.
         estimated_at = scanner.sweep_state.estimated_at

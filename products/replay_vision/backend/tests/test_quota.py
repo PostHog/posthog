@@ -22,6 +22,7 @@ from products.replay_vision.backend.models.replay_observation import (
 )
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.quota import (
     BillingPeriod,
     ScannerBudget,
@@ -849,7 +850,7 @@ class TestProjectedMonthlyObservations(_VisionQuotaTestCase):
             free_only=free_only,
         )
         if estimate is not None:
-            ReplayScanner.objects.filter(pk=scanner.pk).update(
+            ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
                 estimated_monthly_observations=estimate, estimated_at=timezone.now()
             )
 
@@ -965,7 +966,7 @@ class TestVisionQuotaEndpoint(_VisionQuotaTestCase):
         assert "period_end" in body
 
     def test_returns_fleet_projection(self) -> None:
-        ReplayScanner.objects.filter(pk=self.scanner.pk).update(
+        ReplayScannerSweepState.objects.unscoped().filter(pk=self.scanner.pk).update(
             estimated_monthly_observations=120, estimated_at=timezone.now()
         )
         resp = self.client.get(self.quota_url)

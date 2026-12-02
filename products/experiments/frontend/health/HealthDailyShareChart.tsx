@@ -5,10 +5,11 @@ import { type Series, TimeSeriesLineChart, type TimeSeriesLineChartConfig } from
 
 import { useChartConfig, useChartTheme } from 'lib/charts/hooks'
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
-import { getExperimentVariants } from 'scenes/experiments/utils'
 import { teamLogic } from 'scenes/teamLogic'
 
 import type { ExperimentExposureQueryResponse } from '~/queries/schema/schema-general'
+
+import { getExperimentVariants } from 'products/experiments/frontend/utils'
 
 import { HEALTH_CHART_MARKER_MARGIN, type HealthChartDayMarker, HealthChartDayMarkers } from './HealthChartDayMarkers'
 import { formatHealthPercentage, healthExposureSplit } from './healthCheckValues'
