@@ -27,7 +27,7 @@ export function TransactionalPushApiExample({
                 <li>
                     Authenticate with a{' '}
                     <Link to={urls.settings('environment-secret-api-keys')}>project secret API key</Link> that has the{' '}
-                    <code>transactional_push:write</code> scope. Keep it on your server in{' '}
+                    <code>messaging:write</code> scope. Keep it on your server in{' '}
                     <code>POSTHOG_PROJECT_SECRET_API_KEY</code>.
                 </li>
                 <li>
