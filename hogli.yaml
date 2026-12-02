@@ -293,6 +293,12 @@ tasks:
     tasks:doctor:
         click: hogli_commands.tasks.doctor:tasks_doctor
         description: Check local setup
+    tasks:run:
+        click: hogli_commands.tasks.run:tasks_run
+        description: Start a Tasks cloud run on your local stack (--wait to follow it, --smoke for the PONG check, --json for agents)
+    tasks:logs:
+        click: hogli_commands.tasks.run:tasks_logs
+        description: Print a Tasks run's conversation with tool calls and errors highlighted (--follow, --json for agents)
 devenv:
     dev:setup:
         click: hogli_commands.devenv.cli:dev_setup
@@ -1300,12 +1306,6 @@ environment:
     sandbox:
         bin_script: sandbox
         description: Manage isolated dev sandboxes
-    tasks:run:
-        click: hogli_commands.tasks.run:tasks_run
-        description: Start a Tasks cloud run on your local stack (--wait to follow it, --smoke for the PONG check, --json for agents)
-    tasks:logs:
-        click: hogli_commands.tasks.run:tasks_logs
-        description: Print a Tasks run's conversation with tool calls and errors highlighted (--follow, --json for agents)
     start:stripe:mock:
         bin_script: start-stripe-mock
         description: 'Start the local Stripe mock API server'
