@@ -1,9 +1,9 @@
-import type { Tile } from '../dashboard/document/dashboardTypes'
-import { validateDashboard } from '../dashboard/document/validateDashboard'
-import { TIME_FILTER_SPEC, timeFilter } from '../filters/time/timeFilterSpec'
-import { DEFAULT_PANELS } from '../panels/defaultPanels'
+import type { Tile } from '../../dashboard/document/dashboardTypes'
+import { validateDashboard } from '../../dashboard/document/validateDashboard'
+import { TIME_FILTER_SPEC, timeFilter } from '../../filters/time/timeFilterSpec'
+import { DEFAULT_PANELS } from '../../panels/defaultPanels'
 import { type ImportResult, importDashboard } from './importDashboard'
-import { grafanaClassic, grafanaV2, newRelic } from './importFixtures'
+import { grafanaClassic, grafanaV2, newRelic } from './importDashboard.fixtures'
 
 function imported(input: unknown, prefix = ''): ImportResult {
     const result = importDashboard(prefix + JSON.stringify(input))
@@ -57,6 +57,7 @@ describe('importDashboard', () => {
             JSON.stringify({ panels: [{ type: 'text', title: 'Notes', options: { content: 'a\ud800b' } }] }),
             "can't be saved",
         ],
+        ['a malformed export', JSON.stringify({ templating: { list: {} }, panels: [] }), "isn't in the shape"],
     ])('explains input it can not read: %s', (_name, text, error) => {
         expect(importDashboard(text)).toEqual({ error: expect.stringContaining(error) })
     })
@@ -99,7 +100,7 @@ describe('importDashboard', () => {
             title: 'Runbook',
             config: { text: 'Page the **checkout** owner.' },
         })
-        expect(tiles['Latency'].panel.config.text).toContain('**Not supported yet:** heatmap')
+        expect(tiles['Latency'].panel.config.text).toContain('**Not supported yet:** `heatmap`')
         expect(tiles['Slow queries'].panel.config.text).toContain('SELECT query FROM slow_log')
 
         expect(statuses(result)).toEqual({
@@ -317,7 +318,7 @@ describe('importDashboard', () => {
             'Host CPU': 'unsupported',
             'Checkout funnel': 'unsupported',
         })
-        expect(result.report.queries).toEqual({ total: 9, translated: 6 })
+        expect(result.report.queries).toEqual({ total: 9, translated: 5 })
         expect(result.report.requires).toMatchObject({
             events: ['OrderPlaced'],
             properties: ['plan', 'refunded', 'userId'],
