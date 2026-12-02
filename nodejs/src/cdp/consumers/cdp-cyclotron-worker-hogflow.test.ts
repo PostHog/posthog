@@ -866,5 +866,39 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             expect(results).toMatchObject([{ finished: true, canceled: true }])
             expect((await deactivatedWorkCount()) - countBefore).toEqual(0)
         })
+
+        it('counts a run once in shadow mode when its batch fails to load and is retried', async () => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            const missingFlow = new FixtureHogFlowBuilder()
+                .withTeamId(team.id)
+                .withStatus('active')
+                .withSimpleWorkflow()
+                .build()
+            const batch = [hogFlows[0], missingFlow].map((flow) =>
+                createSerializedHogFlowInvocation(flow, {
+                    event: { distinct_id: 'distinct_A_1', properties: { foo: 'bar' } } as any,
+                })
+            )
+            const countBefore = await deactivatedWorkCount()
+            const worker = new CdpCyclotronWorkerHogFlow(
+                { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
+                createCdpConsumerDeps(hub),
+                jobQueue
+            )
+            jest.mocked(jobQueue.dequeueInvocations).mockRejectedValueOnce(new Error('dequeue failed'))
+
+            await expect(worker.processInvocations(batch)).rejects.toThrow('dequeue failed')
+            const countedAfterFailure = (await deactivatedWorkCount()) - countBefore
+            const results = await worker.processInvocations(batch)
+
+            expect(countedAfterFailure).toEqual(0)
+            expect(results).toMatchObject([{ finished: true }])
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
+        })
     })
 })

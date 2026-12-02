@@ -92,16 +92,18 @@ export class OrganizationAdmission {
     }
 
     public count<T>(items: T[], teamIdOf: (item: T) => number, stage: AdmissionStage): void {
-        if (this.mode === 'off' || !items.length) {
+        if (this.mode === 'off') {
+            return
+        }
+        const teamIds = items.map(teamIdOf).filter(isValidTeamId)
+        if (!teamIds.length) {
             return
         }
         if (this.inFlight.has(stage)) {
-            deactivatedOrganizationCountSkipped.labels({ stage }).inc(items.length)
+            deactivatedOrganizationCountSkipped.labels({ stage }).inc(teamIds.length)
             return
         }
-        const counting = this.countLoaded(items.map(teamIdOf).filter(isValidTeamId), stage).finally(() =>
-            this.inFlight.delete(stage)
-        )
+        const counting = this.countLoaded(teamIds, stage).finally(() => this.inFlight.delete(stage))
         this.inFlight.set(stage, counting)
     }
 

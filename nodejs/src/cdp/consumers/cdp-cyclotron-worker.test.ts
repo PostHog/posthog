@@ -717,11 +717,12 @@ describe('CdpCyclotronWorker', () => {
             expect((await deactivatedWorkCount()) - countBefore).toEqual(2)
         })
 
-        it('counts the valid team ids of a batch that also holds an out-of-range one', async () => {
+        it('counts the valid team ids of a batch that also holds an out-of-range one, right after a batch of only out-of-range ones', async () => {
             await setOrganizationActive(false)
             const admission = createOrganizationAdmission('shadow', hub.postgres)
             const countBefore = await deactivatedWorkCount()
 
+            admission.count([2_147_483_648], (teamId) => teamId, 'hog_function_dispatch')
             admission.count([2_147_483_648, team.id], (teamId) => teamId, 'hog_function_dispatch')
             await admission.settled()
 

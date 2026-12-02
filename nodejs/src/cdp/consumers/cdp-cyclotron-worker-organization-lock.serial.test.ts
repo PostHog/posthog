@@ -139,7 +139,7 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
                 releasedByDeadline = true
                 lookup.release()
                 resolve()
-            }, 60_000)
+            }, 30_000)
         })
         try {
             results.push(...(await worker.processInvocations([queuedFor(fn)])))
@@ -167,7 +167,7 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         ])
         expect((await skippedCount()) - skippedBefore).toEqual(2)
         expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
-    }, 30_000)
+    }, 60_000)
 
     it('ends a team query of the count that waits on the lock while the lock is still held, and counts again later', async () => {
         const admission = createOrganizationAdmission('shadow', hub.postgres, 60_000)
@@ -217,7 +217,7 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         const proxy = await startPostgresProxy(hub.DATABASE_URL)
         const router = new PostgresRouter({ DATABASE_URL: proxy.url, POSTGRES_CONNECTION_POOL_SIZE: 1 })
         const admission = new OrganizationAdmission('shadow', router, 60_000)
-        const lookup = proxy.hold(ORGANIZATION_ACTIVE_QUERY_TAG)
+        const lookup = proxy.hold('posthog_organization')
         const countBefore = await deactivatedWorkCount()
 
         let answeredWhileWithheld = false

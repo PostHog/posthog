@@ -8,7 +8,7 @@ import {
 import { applyPendingWake } from '~/cdp/services/hogflows/pending-wake'
 import { instrumented } from '~/common/tracing/tracing-utils'
 import { logger } from '~/common/utils/logger'
-import { PluginsServerConfig } from '~/types'
+import { PluginsServerConfig, Team } from '~/types'
 
 import { JobQueue } from '../services/job-queue/job-queue.interface'
 import { FrequencyCapLine } from '../services/messaging/recipient-preferences.service'
@@ -92,6 +92,7 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
     protected async loadHogFlows(invocations: CyclotronJobInvocation[]): Promise<LoadHogFlowsResult> {
         const failedInvocations: CyclotronJobInvocation[] = []
         const canceledResults: CyclotronJobInvocationResult[] = []
+        const dispatchedTeams: Team[] = []
         const hogFlows = await this.hogFlowsFor(invocations.filter((item) => !item.cancelRequestedAt))
 
         const loadedOrSkipped = await Promise.all(
@@ -221,7 +222,7 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
                     filterGlobals,
                 }
                 if (this.countsDispatch(loaded)) {
-                    this.organizationAdmission.countTeam(team, 'hog_flow_dispatch')
+                    dispatchedTeams.push(team)
                 }
 
                 if (personLookup) {
@@ -250,6 +251,7 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
         )
 
         await this.cyclotronJobQueue.dequeueInvocations(failedInvocations)
+        dispatchedTeams.forEach((team) => this.organizationAdmission.countTeam(team, 'hog_flow_dispatch'))
 
         const loadedInvocations = loadedOrSkipped.filter((item) => item !== undefined)
         return { loadedInvocations, canceledResults }
