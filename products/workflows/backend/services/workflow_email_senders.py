@@ -57,13 +57,17 @@ def email_step_sender_ids(action: Any) -> list[str | None]:
         return []
     inputs = _mapping(_mapping(action.get("config")).get("inputs"))
     sender = _mapping(_mapping(_mapping(inputs.get("email")).get("value")).get("from"))
-    primary = _whole_number(sender.get("integrationId"))
-    rotation = sender.get("integrationIds")
-    if not isinstance(rotation, list) or not rotation:
-        return [] if primary in (None, "") else [_loadable_sender_id(primary)]
-    # The send path picks from the rotation alone, but its queue schema still needs integrationId to be a JSON number.
-    rotated = [_loadable_sender_id(_whole_number(value)) for value in rotation if value not in (None, "")]
-    return rotated if _is_json_number(primary) else [*rotated, None]
+    primary = sender.get("integrationId")
+    rotation = sender.get("integrationIds", [])
+    if primary in (None, "") and rotation in ([], None):
+        return []
+    # The send path picks from a non-empty rotation, else the primary. Its queue schema rejects every send
+    # unless integrationId is a JSON number and integrationIds, when set, is a list of JSON numbers.
+    picked = rotation if isinstance(rotation, list) and rotation else [primary]
+    sender_ids = [_loadable_sender_id(_whole_number(value)) for value in picked]
+    if not _is_json_number(primary) or not isinstance(rotation, list):
+        sender_ids.append(None)
+    return list(dict.fromkeys(sender_ids))
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:

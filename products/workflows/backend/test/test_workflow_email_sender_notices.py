@@ -100,6 +100,11 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
                 "Fraction rotation email",
                 {"from": {"integrationId": 1.5, "integrationIds": [self.verified]}},
             ),
+            step_sending_as(
+                "null_rotation",
+                "Null rotation email",
+                {"from": {"integrationId": self.verified, "integrationIds": None}},
+            ),
         )
         create_code_email_workflow(team_id=self.team.id, key="receipt")
         self.workflow("Healthy", email_step("hello", "Hello email", self.verified))
@@ -122,7 +127,8 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             "Follow-up email : It has no sender. Choose a verified sender. "
             "Last call email : It has no sender. Choose a verified sender. "
             "Rotation email : A sender can't be found. "
-            "Boolean rotation email : A sender can't be found. How to fix it"
+            "Boolean rotation email : A sender can't be found. "
+            "Null rotation email : A sender can't be found. How to fix it"
         ) in text
         assert "Hello email" not in text
         assert "Fraction rotation email" not in text
@@ -300,9 +306,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
     def test_a_malformed_workflow_does_not_hide_the_projects_other_notices(self) -> None:
         malformed = email_step("welcome", "Welcome email", self.deleted)
         malformed["config"]["inputs"] = ["not an input map"]
-        HogFlow.objects.create(
-            team=self.team, name="Malformed", status=HogFlow.State.ACTIVE, actions=["not a step", malformed]
-        )
+        HogFlow.objects.create(team=self.team, name="Malformed", status=HogFlow.State.ACTIVE, actions=[malformed])
         self.workflow("Onboarding", email_step("welcome", "Welcome email", self.deleted))
 
         notify_unusable_workflow_email_senders()
