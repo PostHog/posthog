@@ -4482,6 +4482,8 @@ export namespace Schemas {
       readonly message_count: number;
       /** Participants included in the email thread. */
       readonly participants: readonly AccountEmailThreadParticipant[];
+      /** Participants who sent at least one captured message in the thread. */
+      readonly senders: readonly AccountEmailThreadParticipant[];
     }
 
     export interface AccountEmailThreadAddress {
