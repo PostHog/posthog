@@ -184,17 +184,32 @@ export const PLAN_CHANGE_POLL_ATTEMPTS = 15
 export const isPendingPlanChange = (response: unknown): boolean =>
     typeof response === 'object' && response !== null && (response as { status?: unknown }).status === 'pending'
 
-export const showsSubscribedProducts = (billing: BillingType | null, productKeys: string[]): boolean => {
-    const subscribed = new Set(
-        (billing?.products ?? [])
-            .flatMap((product): (BillingProductV2Type | BillingProductV2AddonType)[] => [
-                product,
-                ...(product.addons ?? []),
-            ])
-            .filter((product) => product.subscribed)
-            .map((product) => product.type)
+/** A plan change billing accepted but hasn't applied yet, and what billing shows once it has. */
+export interface PlanChangeTarget {
+    organizationId: string
+    plans: { productKey: string; planKey?: string }[]
+    // Activation creates the organization's subscription.
+    activatesSubscription?: boolean
+}
+
+export const showsPlanChange = (
+    billing: BillingType | null,
+    { plans, activatesSubscription }: Pick<PlanChangeTarget, 'plans' | 'activatesSubscription'>
+): boolean => {
+    if (!billing || (activatesSubscription && !billing.has_active_subscription)) {
+        return false
+    }
+    const products = (billing.products ?? []).flatMap(
+        (product): (BillingProductV2Type | BillingProductV2AddonType)[] => [product, ...(product.addons ?? [])]
     )
-    return productKeys.every((key) => subscribed.has(key))
+    return plans.every(({ productKey, planKey }) => {
+        const product = products.find((candidate) => candidate.type === productKey)
+        if (!product?.subscribed) {
+            return false
+        }
+        // A subscribed product can still be on its old plan, such as a free plan before an upgrade.
+        return !planKey || (product.plans ?? []).some((plan) => !!plan.current_plan && plan.plan_key === planKey)
+    })
 }
 
 export type SwitchPlanPayload = {
@@ -750,8 +765,8 @@ export interface billingLogicActions {
             [key: string]: number | null
         }
     }
-    waitForPlanChange: (productKeys: string[]) => {
-        productKeys: string[]
+    waitForPlanChange: (target: PlanChangeTarget) => {
+        target: PlanChangeTarget
     }
 }
 
@@ -891,7 +906,7 @@ export const billingLogic = kea<billingLogicType>([
         setRegisteredCustomLimitKeys: (keys: string[]) => ({ keys }),
         scrollToProduct: (productType: string) => ({ productType }),
         setSwitchPlanLoading: (productKey: string | null) => ({ productKey }),
-        waitForPlanChange: (productKeys: string[]) => ({ productKeys }),
+        waitForPlanChange: (target: PlanChangeTarget) => ({ target }),
     }),
     connect(() => ({
         values: [
@@ -1150,14 +1165,15 @@ export const billingLogic = kea<billingLogicType>([
                 },
                 switchFlatrateSubscriptionPlan: async (data: SwitchPlanPayload, breakpoint) => {
                     try {
-                        const response = await billingOrganizationSubscriptionSwitchPlanCreate(
-                            billingOrganizationId(values.currentOrganization),
-                            data
-                        )
+                        const organizationId = billingOrganizationId(values.currentOrganization)
+                        const response = await billingOrganizationSubscriptionSwitchPlanCreate(organizationId, data)
 
                         if (isPendingPlanChange(response)) {
                             actions.setSwitchPlanLoading(null)
-                            actions.waitForPlanChange([data.to_product_key])
+                            actions.waitForPlanChange({
+                                organizationId,
+                                plans: [{ productKey: data.to_product_key, planKey: data.to_plan_key }],
+                            })
                             return values.billing as BillingType
                         }
 
@@ -1775,17 +1791,38 @@ export const billingLogic = kea<billingLogicType>([
             }),
         },
     })),
-    listeners(({ actions, asyncActions, values, cache }) => ({
-        waitForPlanChange: async ({ productKeys }, breakpoint) => {
-            lemonToast.info('Your plan change is processing. This page updates once it applies.')
-            for (let attempt = 0; attempt < PLAN_CHANGE_POLL_ATTEMPTS; attempt++) {
-                await breakpoint(PLAN_CHANGE_POLL_INTERVAL_MS)
-                await asyncActions.loadBilling()
-                if (showsSubscribedProducts(values.billing, productKeys)) {
-                    lemonToast.success('Your plan change has been applied')
-                    break
-                }
+    listeners(({ actions, values, cache }) => ({
+        waitForPlanChange: async ({ target }, breakpoint) => {
+            const { organizationId } = target
+            // Polling reads the originating organization's billing, so it stops if another one is selected.
+            const stillSelected = (): boolean => values.currentOrganization?.id === organizationId
+            if (!stillSelected()) {
+                return
             }
+            lemonToast.info('Your plan change is processing. This page updates once it applies.')
+            let applied = false
+            for (let attempt = 0; attempt < PLAN_CHANGE_POLL_ATTEMPTS && !applied; attempt++) {
+                await breakpoint(PLAN_CHANGE_POLL_INTERVAL_MS)
+                if (!stillSelected()) {
+                    return
+                }
+                // Forecasting is slow and polling doesn't show it, so the full overview loads once at the end.
+                const billing = await fetchBilling(organizationId, true).catch(() => null)
+                breakpoint()
+                if (!stillSelected()) {
+                    return
+                }
+                applied = showsPlanChange(billing, target)
+            }
+            if (applied) {
+                lemonToast.success('Your plan change has been applied')
+            } else {
+                lemonToast.warning(
+                    "We couldn't confirm your plan change yet. It may still be processing, so refresh the page in a minute.",
+                    { button: { label: 'Refresh', action: () => window.location.reload() } }
+                )
+            }
+            actions.loadBilling()
             // The organization's available features change with the plan.
             actions.loadUser()
             actions.loadCurrentOrganization()

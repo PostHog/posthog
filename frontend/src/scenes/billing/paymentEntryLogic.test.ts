@@ -10,7 +10,7 @@ import posthog from 'posthog-js'
 // calls at runtime. `jest.mock('@posthog/lemon-ui', ...)` did not propagate through the
 // barrel's re-export chain — spying on the shared object avoids that issue.
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
-import { billingLogic } from 'lib/logic/billing/billingLogic'
+import { billingLogic, showsPlanChange } from 'lib/logic/billing/billingLogic'
 import { paymentEntryLogic } from 'scenes/billing/paymentEntryLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { userLogic } from 'scenes/userLogic'
@@ -222,12 +222,45 @@ describe('paymentEntryLogic', () => {
                 logic.actions.upgradeProducts('boost:boost-20250124', '/project/1/replay/home')
             ).toFinishAllListeners()
 
-            expect(waitForPlanChange).toHaveBeenCalledWith(['boost'])
+            expect(waitForPlanChange).toHaveBeenCalledWith({
+                organizationId: organizationLogic.values.currentOrganization!.id,
+                plans: [{ productKey: 'boost', planKey: 'boost-20250124' }],
+                activatesSubscription: true,
+            })
             expect(pushSpy).toHaveBeenCalledWith(
                 '/project/1/replay/home',
                 expect.objectContaining({ upgraded: 'true', products: 'boost:boost-20250124' })
             )
             expect(toastErrorSpy).not.toHaveBeenCalled()
+        })
+
+        it('waits for the paid subscription after an all-products activation', async () => {
+            useMocks({
+                post: {
+                    '/api/organizations/:organization_id/billing/activate': () => [
+                        202,
+                        { success: true, status: 'pending' },
+                    ],
+                },
+            })
+            const waitForPlanChange = jest
+                .spyOn(billingLogic.actions, 'waitForPlanChange')
+                .mockImplementation(() => undefined as any)
+            logic = paymentEntryLogic()
+            logic.mount()
+
+            await expectLogic(logic, () => logic.actions.startPaymentEntryFlow()).toFinishAllListeners()
+
+            const target = {
+                organizationId: organizationLogic.values.currentOrganization!.id,
+                plans: [],
+                activatesSubscription: true,
+            }
+            expect(waitForPlanChange).toHaveBeenCalledWith(target)
+            expect(showsPlanChange(billingLogic.values.billing, target)).toBe(false)
+            expect(showsPlanChange({ ...billingLogic.values.billing!, has_active_subscription: true }, target)).toBe(
+                true
+            )
         })
 
         it('shows the message from billing when an earlier plan change is still processing', async () => {

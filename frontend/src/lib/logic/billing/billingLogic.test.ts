@@ -1176,11 +1176,27 @@ describe('billingLogic', () => {
             from_product_key: 'boost',
             from_plan_key: 'boost-20250124',
             to_product_key: 'scale',
-            to_plan_key: 'scale-20250124',
+            to_plan_key: 'scale-addon-20250429',
         }
-        let billingReads: number
+        // The fixture subscribes the addon without marking its plan current, like a product still on its old plan.
+        const onScalePlan = (): BillingType => {
+            const billing = makeBillingWithPlatformAddons(billingJson, 'on-scale')
+            return {
+                ...billing,
+                products: billing.products.map((product) => ({
+                    ...product,
+                    addons: product.addons.map((addon) =>
+                        addon.type === 'scale'
+                            ? { ...addon, plans: addon.plans.map((plan) => ({ ...plan, current_plan: true })) }
+                            : addon
+                    ),
+                })),
+            }
+        }
+        let billingReads: { forecasting: boolean }[]
         let toastInfoSpy: jest.SpyInstance
         let toastSuccessSpy: jest.SpyInstance
+        let toastWarningSpy: jest.SpyInstance
         let toastErrorSpy: jest.SpyInstance
 
         const answerSwitchWith = (answer: [number, unknown]): void => {
@@ -1189,25 +1205,35 @@ describe('billingLogic', () => {
             })
         }
 
+        const startPendingSwitch = async (): Promise<void> => {
+            answerSwitchWith([202, { status: 'pending' }])
+            jest.useFakeTimers()
+            await expectLogic(billingLogic, () =>
+                billingLogic.actions.switchFlatrateSubscriptionPlan(SWITCH_TO_SCALE)
+            ).toDispatchActions(['waitForPlanChange', 'switchFlatrateSubscriptionPlanSuccess'])
+        }
+
         beforeEach(async () => {
             billingState = makeBillingWithPlatformAddons(billingJson, 'trial-used')
             useMocks({
                 get: {
-                    '/api/organizations/:organization_id/billing/': () => {
-                        billingReads++
+                    '/api/organizations/:organization_id/billing/': ({ request }) => {
+                        const forecasting = new URL(request.url).searchParams.get('include_forecasting') !== 'false'
+                        billingReads.push({ forecasting })
                         return [200, billingState]
                     },
                 },
             })
             toastInfoSpy = jest.spyOn(lemonToast, 'info').mockImplementation(() => ({ id: 'x' }) as any)
             toastSuccessSpy = jest.spyOn(lemonToast, 'success').mockImplementation(() => ({ id: 'x' }) as any)
+            toastWarningSpy = jest.spyOn(lemonToast, 'warning').mockImplementation(() => ({ id: 'x' }) as any)
             toastErrorSpy = jest.spyOn(lemonToast, 'error').mockImplementation(() => ({ id: 'x' }) as any)
             billingLogic.mount()
             // Reading `billing` the first time starts the lazy loader's own load, so let it finish first.
             expect(billingLogic.values.billing).toBeNull()
             await new Promise((resolve) => setTimeout(resolve, 0))
             await expectLogic(billingLogic).toFinishAllListeners()
-            billingReads = 0
+            billingReads = []
         })
 
         afterEach(() => {
@@ -1215,13 +1241,8 @@ describe('billingLogic', () => {
             jest.restoreAllMocks()
         })
 
-        it('shows the change as processing and reloads billing until the new plan shows', async () => {
-            answerSwitchWith([202, { status: 'pending' }])
-            jest.useFakeTimers()
-
-            await expectLogic(billingLogic, () =>
-                billingLogic.actions.switchFlatrateSubscriptionPlan(SWITCH_TO_SCALE)
-            ).toDispatchActions(['waitForPlanChange', 'switchFlatrateSubscriptionPlanSuccess'])
+        it('polls without forecasting until the new plan shows, then loads the full overview once', async () => {
+            await startPendingSwitch()
             expect(toastInfoSpy).toHaveBeenCalledWith(
                 'Your plan change is processing. This page updates once it applies.'
             )
@@ -1229,30 +1250,55 @@ describe('billingLogic', () => {
             expect(billingLogic.values.switchPlanLoading).toBeNull()
 
             await jest.advanceTimersByTimeAsync(PLAN_CHANGE_POLL_INTERVAL_MS)
-            expect(billingReads).toBe(1)
+            expect(billingReads).toEqual([{ forecasting: false }])
             expect(toastSuccessSpy).not.toHaveBeenCalled()
 
-            billingState = makeBillingWithPlatformAddons(billingJson, 'on-scale')
+            billingState = onScalePlan()
             await jest.advanceTimersByTimeAsync(PLAN_CHANGE_POLL_INTERVAL_MS)
-            expect(billingReads).toBe(2)
-            expect(billingLogic.values.currentPlatformAddon?.type).toBe('scale')
             expect(toastSuccessSpy).toHaveBeenCalledWith('Your plan change has been applied')
+            expect(billingReads).toEqual([{ forecasting: false }, { forecasting: false }, { forecasting: true }])
+            expect(billingLogic.values.currentPlatformAddon?.type).toBe('scale')
 
             await jest.advanceTimersByTimeAsync(PLAN_CHANGE_POLL_INTERVAL_MS * 5)
-            expect(billingReads).toBe(2)
+            expect(billingReads).toHaveLength(3)
         })
 
-        it('stops reloading billing after the last attempt when the plan never shows', async () => {
-            answerSwitchWith([202, { status: 'pending' }])
-            jest.useFakeTimers()
+        it('keeps polling while the product is subscribed but still on its old plan', async () => {
+            billingState = makeBillingWithPlatformAddons(billingJson, 'on-scale')
+            await startPendingSwitch()
 
-            await expectLogic(billingLogic, () =>
-                billingLogic.actions.switchFlatrateSubscriptionPlan(SWITCH_TO_SCALE)
-            ).toDispatchActions(['waitForPlanChange'])
+            await jest.advanceTimersByTimeAsync(PLAN_CHANGE_POLL_INTERVAL_MS * 3)
+            expect(billingReads).toHaveLength(3)
+            expect(toastSuccessSpy).not.toHaveBeenCalled()
+        })
+
+        it('says the change is unconfirmed and offers a refresh when the plan never shows', async () => {
+            await startPendingSwitch()
             await jest.advanceTimersByTimeAsync(PLAN_CHANGE_POLL_INTERVAL_MS * (PLAN_CHANGE_POLL_ATTEMPTS + 5))
 
-            expect(billingReads).toBe(PLAN_CHANGE_POLL_ATTEMPTS)
+            expect(billingReads.filter(({ forecasting }) => !forecasting)).toHaveLength(PLAN_CHANGE_POLL_ATTEMPTS)
             expect(toastSuccessSpy).not.toHaveBeenCalled()
+            expect(toastWarningSpy).toHaveBeenCalledWith(
+                expect.stringContaining("We couldn't confirm your plan change yet"),
+                expect.objectContaining({ button: expect.objectContaining({ label: 'Refresh' }) })
+            )
+        })
+
+        it('stops polling when another organization is selected', async () => {
+            await startPendingSwitch()
+            await jest.advanceTimersByTimeAsync(PLAN_CHANGE_POLL_INTERVAL_MS)
+            expect(billingReads).toHaveLength(1)
+
+            organizationLogic.actions.loadCurrentOrganizationSuccess({
+                ...organizationLogic.values.currentOrganization!,
+                id: 'another-organization',
+            })
+            billingState = onScalePlan()
+            await jest.advanceTimersByTimeAsync(PLAN_CHANGE_POLL_INTERVAL_MS * (PLAN_CHANGE_POLL_ATTEMPTS + 5))
+
+            expect(billingReads.filter(({ forecasting }) => !forecasting)).toHaveLength(1)
+            expect(toastSuccessSpy).not.toHaveBeenCalled()
+            expect(toastWarningSpy).not.toHaveBeenCalled()
         })
 
         it('shows the message from billing when an earlier plan change is still processing', async () => {
@@ -1267,7 +1313,7 @@ describe('billingLogic', () => {
             expect(toastErrorSpy).toHaveBeenCalledWith(message)
             expect(captureException).not.toHaveBeenCalled()
             expect(toastInfoSpy).not.toHaveBeenCalled()
-            expect(billingReads).toBe(0)
+            expect(billingReads).toHaveLength(0)
         })
     })
 })
