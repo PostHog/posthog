@@ -198,7 +198,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "worklogs": {
-        "description": "Time logged against work items, from every project in the workspace that has time tracking on.",
+        "description": "Time logged against work items, from every project in the workspace that has time tracking on. Reading it needs an API key from a workspace owner or admin.",
         "docs_url": f"{_DOCS}/work-item-worklogs/overview",
         "columns": {
             "id": "Unique identifier of the worklog.",

@@ -153,7 +153,7 @@ ENDPOINTS: dict[str, PlaneEndpointConfig] = {
     "worklogs": PlaneEndpointConfig(
         name="worklogs",
         path="/workspaces/{slug}/worklogs/",
-        description="Time logged against work items across the workspace, in minutes.",
+        description="Time logged against work items across the workspace, in minutes. Needs an API key from a workspace owner or admin.",
         params=dict(_CURSOR),
     ),
     "initiatives": PlaneEndpointConfig(

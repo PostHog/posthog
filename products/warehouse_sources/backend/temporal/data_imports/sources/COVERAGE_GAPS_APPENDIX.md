@@ -11738,7 +11738,7 @@ Note: Plain is GraphQL-only; I enumerated every \*Connection field on type Query
 
 ## Plane — gaps
 
-Today (11): `cycles`, `estimates`, `labels`, `members`, `modules`, `projects`, `states`, `work_item_activities`, `work_item_comments`, `work_item_types`, `work_items`
+Today (15): `cycles`, `estimates`, `initiatives`, `labels`, `members`, `milestones`, `modules`, `projects`, `releases`, `states`, `work_item_activities`, `work_item_comments`, `work_item_types`, `work_items`, `worklogs`
 
 Diffed against: <https://developers.plane.so/llms.txt>
 
