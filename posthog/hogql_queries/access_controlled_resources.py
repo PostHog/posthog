@@ -303,7 +303,10 @@ def queried_access_controlled_resources(
     later path to it adds nothing, and views that reference each other end."""
 
     # Deferred to break the query_runner -> this module -> hogql import cycle.
-    from posthog.hogql.database.database import access_controlled_posthog_tables  # noqa: PLC0415
+    from posthog.hogql.database.database import (  # noqa: PLC0415
+        access_controlled_posthog_tables,
+        system_table_reads_under,
+    )
     from posthog.hogql.database.schema.system import access_controlled_system_tables  # noqa: PLC0415
     from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
     from posthog.hogql.metadata import TableCollector  # noqa: PLC0415
@@ -376,9 +379,13 @@ def queried_access_controlled_resources(
             for field in GetFieldsTraverser(select).fields
         ):
             scopes.add("ticket")
+            # The lazy fields join the ticket tables unnamed, so a stored result of them holds their rows.
+            catalog.system_read_names |= system_table_reads_under({"ticket"})
 
         for name in collector.table_names:
-            scopes |= _TRANSITIVE_SYSTEM_TABLE_SCOPES.get(name, frozenset())
+            transitive = _TRANSITIVE_SYSTEM_TABLE_SCOPES.get(name, frozenset())
+            scopes |= transitive
+            catalog.system_read_names |= system_table_reads_under(transitive)
 
         # The catalog-enriched information_schema tables aren't PostgresTables, so they're absent from
         # `access_controlled_system_tables()`; gate them explicitly on `data_catalog` read access.

@@ -339,6 +339,17 @@ class TestQueriedAccessControlledResources(BaseTest):
             # The view's definition may have changed since the entry was computed, so it can't vouch for it.
             ("saved_view", "select * from legacy_view", ["tracing"]),
             ("unparseable", "select from from", ["tracing"]),
+            # The lazy field joins the ticket tables, though the query names only the accounts.
+            (
+                "lazy_ticket_field",
+                "select name, support_tickets from system.accounts",
+                [
+                    "system._account_email_thread_links",
+                    "system._account_email_threads",
+                    "system.accounts",
+                    "system.support_tickets",
+                ],
+            ),
         ]
     )
     def test_legacy_result_read_scopes(self, _name, sql, expected):
