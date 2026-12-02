@@ -623,6 +623,15 @@ _POOLER_AUTH_CIRCUIT_BREAKER_EXHAUSTED_MESSAGE = (
     "next schedule."
 )
 
+# Scaleway's serverless databases put the database UUID in the host name, and its proxy refuses the
+# connect with this when it cannot resolve that UUID. The proxy has refused existing databases this
+# way for a day and then served them again, so the refusal does not prove the database is gone.
+_DATABASE_UUID_NOT_FOUND_ERROR = "No database with this UUID"
+_DATABASE_UUID_NOT_FOUND_EXHAUSTED_MESSAGE = (
+    "Your database provider couldn't find the database in your host name on any retry. Check that "
+    "the database exists and the host is correct; the next sync runs on schedule."
+)
+
 
 @SourceRegistry.register
 class PostgresSource(
@@ -1886,8 +1895,9 @@ class PostgresSource(
         # retry gives up opening the port forward to the database behind the bastion. See its
         # definition above for why that stays retryable rather than disabling the schema.
         #
-        # `_CONNECT_TIMEOUT_ERROR` and `_POOLER_AUTH_CIRCUIT_BREAKER_ERROR` are temporary refusals at
-        # connect time. See their definitions above for why neither one disables the schema.
+        # `_CONNECT_TIMEOUT_ERROR`, `_POOLER_AUTH_CIRCUIT_BREAKER_ERROR` and
+        # `_DATABASE_UUID_NOT_FOUND_ERROR` are temporary refusals at connect time. See their
+        # definitions above for why none of them disables the schema.
         #
         # "TransactionRetryWithProtoRefreshError" is CockroachDB's serialization-conflict wrapper
         # (its wire protocol is Postgres-compatible, so customers configure it as a plain Postgres
@@ -1946,6 +1956,7 @@ class PostgresSource(
             _SSH_FORWARD_FAILED_ERROR,
             _CONNECT_TIMEOUT_ERROR,
             _POOLER_AUTH_CIRCUIT_BREAKER_ERROR,
+            _DATABASE_UUID_NOT_FOUND_ERROR,
             _FOREIGN_SERVER_UNREACHABLE_ERROR,
         }
 
@@ -1976,6 +1987,7 @@ class PostgresSource(
             _SSH_FORWARD_FAILED_ERROR: _SSH_FORWARD_FAILED_EXHAUSTED_MESSAGE,
             _CONNECT_TIMEOUT_ERROR: _CONNECT_TIMEOUT_EXHAUSTED_MESSAGE,
             _POOLER_AUTH_CIRCUIT_BREAKER_ERROR: _POOLER_AUTH_CIRCUIT_BREAKER_EXHAUSTED_MESSAGE,
+            _DATABASE_UUID_NOT_FOUND_ERROR: _DATABASE_UUID_NOT_FOUND_EXHAUSTED_MESSAGE,
             _FOREIGN_SERVER_UNREACHABLE_ERROR: _FOREIGN_SERVER_UNREACHABLE_EXHAUSTED_MESSAGE,
         }
 
