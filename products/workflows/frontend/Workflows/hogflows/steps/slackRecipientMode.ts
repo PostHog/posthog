@@ -28,13 +28,13 @@ type SlackStep = {
     config: { template_id: string; inputs?: SlackStepInputs }
 }
 
+const hasValue = (value: unknown): boolean =>
+    value !== undefined && value !== null && (typeof value !== 'string' || value.trim() !== '')
+
 export function switchSlackStep<T extends SlackStep>(step: T, mode: SlackRecipientMode): T {
     const inputs = step.config.inputs
     const kept = Object.fromEntries(
-        SHARED_INPUT_KEYS.filter((key) => ![undefined, null, ''].includes(inputs?.[key]?.value)).map((key) => [
-            key,
-            inputs![key],
-        ])
+        SHARED_INPUT_KEYS.filter((key) => hasValue(inputs?.[key]?.value)).map((key) => [key, inputs![key]])
     )
     return {
         ...step,
