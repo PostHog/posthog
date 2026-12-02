@@ -126,7 +126,7 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                 {saveError && <LemonBanner type="error">{saveError}</LemonBanner>}
                 {view === 'overview' && (
                     <fieldset disabled={saving} className="flex flex-col gap-4 border-0 p-0 m-0 min-w-0">
-                        <LemonField name="name" label="Name" labelClassName="pb-1">
+                        <LemonField name="name" label="Name" className="gap-3">
                             <LemonInput
                                 maxLength={MAX_ALERT_NAME_LENGTH}
                                 placeholder="e.g. Production issue changes"
@@ -142,7 +142,7 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                             <LemonField.Pure
                                 key={section}
                                 label={ALERT_EDITOR_PAGE_TITLES[section]}
-                                labelClassName="pb-1"
+                                className="gap-3"
                                 htmlFor={`${formId}-${section}`}
                                 error={error}
                             >
@@ -159,7 +159,11 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                                 </LemonButton>
                             </LemonField.Pure>
                         ))}
-                        <section aria-label="Destinations" className="space-y-2" {...(saving ? { inert: '' } : {})}>
+                        <section
+                            aria-label="Destinations"
+                            className="flex flex-col gap-3"
+                            {...(saving ? { inert: '' } : {})}
+                        >
                             <h3 className="text-sm font-semibold mb-0">Destinations</h3>
                             <PlatformAlertNotifications {...notificationProps} section="list" />
                             <LemonButton

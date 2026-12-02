@@ -116,10 +116,8 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                         )}
                         {view === 'overview' && (
                             <FieldSet disabled={saving} className="min-w-0 gap-4">
-                                <Field data-invalid={!!errors.name}>
-                                    <FieldLabel htmlFor={`${formId}-name`} className="pb-2">
-                                        Name
-                                    </FieldLabel>
+                                <Field data-invalid={!!errors.name} className="gap-y-3">
+                                    <FieldLabel htmlFor={`${formId}-name`}>Name</FieldLabel>
                                     <Input
                                         id={`${formId}-name`}
                                         value={alertForm.name}
@@ -141,8 +139,8 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                         ],
                                     ] as const
                                 ).map(([section, summary, error]) => (
-                                    <Field key={section} data-invalid={!!error}>
-                                        <FieldLabel htmlFor={`${formId}-${section}`} className="pb-2">
+                                    <Field key={section} data-invalid={!!error} className="gap-y-3">
+                                        <FieldLabel htmlFor={`${formId}-${section}`}>
                                             {ALERT_EDITOR_PAGE_TITLES[section]}
                                         </FieldLabel>
                                         <Button
@@ -163,7 +161,7 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                 ))}
                                 <section
                                     aria-label="Destinations"
-                                    className="space-y-2"
+                                    className="flex flex-col gap-3"
                                     {...(saving ? { inert: '' } : {})}
                                 >
                                     <Text size="sm" weight="semibold" render={<h3 className="mb-0" />}>
