@@ -16,14 +16,15 @@ export function DataTableCount({ nouns }: { nouns?: [string, string] }): JSX.Ele
         return <span className="text-muted-alt text-xs">Loading count...</span>
     }
 
-    if (totalCount === null) {
+    // The persons total is an estimate, see PERSONS_COUNT_QUERY in dataNodeLogic. An estimate of zero can come from a
+    // person who was deleted and recreated, so it does not prove the project is empty and is not shown.
+    if (totalCount === null || (isActorsQuery(query) && totalCount <= 0)) {
         return null
     }
 
     const entityType = nouns ? { singular: nouns[0], plural: nouns[1] } : getEntityType(query)
     const displayFilteredCount = filteredCount !== null ? filteredCount : 0
-    // The persons total is an estimate, see PERSONS_COUNT_QUERY in dataNodeLogic. An empty project gets no label.
-    const approximately = isActorsQuery(query) && totalCount > 0 ? 'about ' : ''
+    const approximately = isActorsQuery(query) ? 'about ' : ''
 
     const text = hasActiveFilters
         ? `${pluralize(displayFilteredCount, entityType.singular, entityType.plural)} matched out of ${approximately}${totalCount.toLocaleString()}`
