@@ -428,15 +428,16 @@ class Pipeline:
 
     @property
     def _admitted_bot_attestations(self) -> tuple[str, ...]:
-        """The attestation names the admitted bot's policy entry limits it to, empty when it sets no limit."""
-        if not self.admitted_bot:
+        """The attestation names a policy entry limits this PR's bot author to, empty when it sets no limit.
+
+        The match reads the PR author rather than `admitted_bot`, because reviewer routing builds a
+        context without admission. A limit only narrows what counts, so applying it without
+        admission widens nothing.
+        """
+        if not self.pr.author_is_bot:
             return ()
         return next(
-            (
-                bot.attestations
-                for bot in POLICY.bot_authors
-                if bot.login == self.admitted_bot and bot.id == self.pr.author_id
-            ),
+            (bot.attestations for bot in POLICY.bot_authors if bot.login == self.pr.author and bot.id == self.pr.author_id),
             (),
         )
 
