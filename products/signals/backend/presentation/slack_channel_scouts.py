@@ -24,6 +24,8 @@ from products.signals.backend.facade.slack_channel_scouts import (
     SLACK_SCOUT_SOURCE_PRODUCT,
     SLACK_SCOUT_STEER_MAX_LENGTH,
     SlackChannelSelectionError,
+    SlackScoutFocusError,
+    SlackScoutGoal,
     list_slack_channel_sources,
     plan_slack_channel_scout,
 )
@@ -72,13 +74,24 @@ class SlackChannelScoutCreateSerializer(serializers.Serializer):
             "synced its message table."
         ),
     )
+    goal = serializers.ChoiceField(
+        choices=SlackScoutGoal.choices,
+        default=SlackScoutGoal.PROBLEMS,
+        help_text=(
+            "What the scout reports. 'problems': bug reports, repeated requests, and complaints. 'highlights': "
+            "announcements, decisions, and changes people should know about, where one message can be a report. "
+            "'unanswered_questions': questions with no reply after 24 hours, grouped by topic. 'custom': only what "
+            "`steer` describes, so `steer` is required."
+        ),
+    )
     steer = serializers.CharField(
         required=False,
         allow_blank=True,
         max_length=SLACK_SCOUT_STEER_MAX_LENGTH,
         help_text=(
-            "What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, "
-            "repeated requests, and complaints. Ignored when `instructions` is set."
+            "What the scout looks for in the messages, in plain words. With a preset goal it narrows the goal, and "
+            "blank uses the goal's default focus. Required when `goal` is 'custom' and `instructions` is blank. "
+            "Ignored when `instructions` is set."
         ),
     )
     instructions = serializers.CharField(
@@ -110,6 +123,15 @@ class SlackChannelScoutCreateSerializer(serializers.Serializer):
             "Occurrences must be at least 30 minutes apart. Omit for the daily default."
         ),
     )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if (
+            attrs.get("goal") == SlackScoutGoal.CUSTOM
+            and not attrs.get("steer", "").strip()
+            and not attrs.get("instructions", "").strip()
+        ):
+            raise serializers.ValidationError({"steer": "Describe what the scout should look for."})
+        return attrs
 
 
 class SlackChannelScoutCreateResponseSerializer(serializers.Serializer):
@@ -166,9 +188,9 @@ class SlackChannelScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         summary="Create a Slack channel scout",
         description=(
             "Create a scout that reads the messages of the given Slack channels from the data warehouse and files "
-            "inbox reports about them. By default it reports the problems and requests people raise there; pass "
-            "`instructions` to set what it reports instead. The scout records the Slack source as its owner, and a "
-            "scheduled run is skipped when none of the channels has a new message."
+            "inbox reports about what its goal asks for: problems and requests by default, highlights, unanswered "
+            "questions, or a custom focus. Pass `instructions` to set what it reports instead. The scout records the "
+            "Slack source as its owner, and a scheduled run is skipped when none of the channels has a new message."
         ),
     )
     def create(self, request: ValidatedRequest, **kwargs: Any) -> Response:
@@ -184,11 +206,14 @@ class SlackChannelScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 source_id=source_id,
                 channel_ids=validated["channel_ids"],
                 steer=validated.get("steer", ""),
+                goal=SlackScoutGoal(validated["goal"]),
                 instructions=validated.get("instructions", ""),
                 description=validated.get("description", ""),
             )
         except SlackChannelSelectionError as error:
             raise exceptions.ValidationError({"channel_ids": str(error)})
+        except SlackScoutFocusError as error:
+            raise exceptions.ValidationError({"steer": str(error)})
         config_options: dict[str, Any] = {"precheck_query": definition.precheck_query}
         if validated.get("run_cron_schedule"):
             config_options["run_cron_schedule"] = validated["run_cron_schedule"]
@@ -210,6 +235,7 @@ class SlackChannelScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             user,
             "inbox_slack_channel_scout_created",
             {
+                "goal": validated["goal"],
                 "channel_count": len(dict.fromkeys(validated["channel_ids"])),
                 "has_steer": bool(validated.get("steer", "").strip()),
                 # Drafted instructions come from the authoring chat, so this tells the two creation paths apart.

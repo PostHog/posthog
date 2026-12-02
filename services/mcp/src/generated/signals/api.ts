@@ -5995,7 +5995,7 @@ export const SignalsScoutScratchpadForgetBody = () => zod
     .describe('Request body for `forget`.')
 
 /**
- * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about them. By default it reports the problems and requests people raise there; pass `instructions` to set what it reports instead. The scout records the Slack source as its owner, and a scheduled run is skipped when none of the channels has a new message.
+ * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about what its goal asks for: problems and requests by default, highlights, unanswered questions, or a custom focus. Pass `instructions` to set what it reports instead. The scout records the Slack source as its owner, and a scheduled run is skipped when none of the channels has a new message.
  * @summary Create a Slack channel scout
  */
 export const SignalsSlackChannelScoutsCreateParams = () => zod.object({
@@ -6012,6 +6012,7 @@ export const signalsSlackChannelScoutsCreateBodyChannelIdsItemMax = 64
 
 export const signalsSlackChannelScoutsCreateBodyChannelIdsMax = 20
 
+export const signalsSlackChannelScoutsCreateBodyGoalDefault = `problems`
 export const signalsSlackChannelScoutsCreateBodySteerMax = 4000
 
 export const signalsSlackChannelScoutsCreateBodyInstructionsMax = 20000
@@ -6031,12 +6032,21 @@ export const SignalsSlackChannelScoutsCreateBody = () => zod.object({
         .min(1)
         .max(signalsSlackChannelScoutsCreateBodyChannelIdsMax)
         .describe('Ids of the channels to read, at most 20. Every channel must already have synced its message table.'),
+    goal: zod
+        .enum(['problems', 'highlights', 'unanswered_questions', 'custom'])
+        .describe(
+            '\* `problems` - Problems and requests\n\* `highlights` - Highlights and announcements\n\* `unanswered_questions` - Unanswered questions\n\* `custom` - Custom'
+        )
+        .default(signalsSlackChannelScoutsCreateBodyGoalDefault)
+        .describe(
+            "What the scout reports. 'problems': bug reports, repeated requests, and complaints. 'highlights': announcements, decisions, and changes people should know about, where one message can be a report. 'unanswered_questions': questions with no reply after 24 hours, grouped by topic. 'custom': only what `steer` describes, so `steer` is required.\n\n\* `problems` - Problems and requests\n\* `highlights` - Highlights and announcements\n\* `unanswered_questions` - Unanswered questions\n\* `custom` - Custom"
+        ),
     steer: zod
         .string()
         .max(signalsSlackChannelScoutsCreateBodySteerMax)
         .optional()
         .describe(
-            'What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints. Ignored when `instructions` is set.'
+            "What the scout looks for in the messages, in plain words. With a preset goal it narrows the goal, and blank uses the goal's default focus. Required when `goal` is 'custom' and `instructions` is blank. Ignored when `instructions` is set."
         ),
     instructions: zod
         .string()

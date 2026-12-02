@@ -3336,6 +3336,9 @@ const scoutSlackChannelCreate = (): ToolBase<
         if (params.channel_ids !== undefined) {
             body['channel_ids'] = params.channel_ids
         }
+        if (params.goal !== undefined) {
+            body['goal'] = params.goal
+        }
         if (params.steer !== undefined) {
             body['steer'] = params.steer
         }

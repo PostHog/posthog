@@ -1,13 +1,30 @@
+from typing import Any
+
 from products.mcp_store.backend.facade.api import slack_mcp_user_scopes
+from products.slack_app.backend.analytics import capture_slack_event
 from products.slack_app.backend.feature_flags import (
     is_slack_app_daily_work_focus_enabled,
     is_slack_app_link_search_scopes_enabled,
     is_slack_app_oauth_enabled,
     is_slack_app_slack_mcp_enabled,
 )
-from products.slack_app.backend.logic.onboarding.step import OnboardingContext, OnboardingStep, OnboardingStepKey
+from products.slack_app.backend.logic.onboarding.actions import (
+    INVITE_REQUEST_ACTION_ID,
+    LINK_ACCOUNT_ACTION_ID,
+    LINK_AGAIN_ACTION_ID,
+    link_button,
+)
+from products.slack_app.backend.logic.onboarding.invite_request import link_again_reply, request_invite
+from products.slack_app.backend.logic.onboarding.step import (
+    OnboardingContext,
+    OnboardingStep,
+    OnboardingStepKey,
+    StepClick,
+)
 from products.slack_app.backend.services.slack_messages import section_block
-from products.slack_app.backend.services.slack_user_oauth import build_invite_url
+
+# pinned: analytics event name, renaming breaks dashboards
+LINK_CLICKED_EVENT = "slack app link account clicked"
 
 
 class LinkAccountStep(OnboardingStep):
@@ -15,6 +32,8 @@ class LinkAccountStep(OnboardingStep):
     title = "Link your PostHog account"
     done_text = "PostHog account linked"
     skippable = False
+    # The org mismatch DM carries both buttons too, so its clicks come here as well.
+    action_ids = frozenset({LINK_ACCOUNT_ACTION_ID, LINK_AGAIN_ACTION_ID, INVITE_REQUEST_ACTION_ID})
 
     def applies(self, ctx: OnboardingContext) -> bool:
         return is_slack_app_oauth_enabled(ctx.integration)
@@ -23,13 +42,6 @@ class LinkAccountStep(OnboardingStep):
         return ctx.posthog_user is not None
 
     def render(self, ctx: OnboardingContext) -> list[dict]:
-        link_url = build_invite_url(
-            slack_user_id=ctx.slack_user_id,
-            slack_team_id=ctx.integration.integration_id,
-            posthog_team_id=ctx.integration.team_id,
-            channel=None,
-            thread_ts=None,
-        )
         user = ctx.posthog_user
         distinct_id = user.distinct_id if user else None
         text = "*Link your PostHog account*\nPostHog answers you in Slack from your projects, with the access you have in PostHog."
@@ -52,15 +64,15 @@ class LinkAccountStep(OnboardingStep):
                 text += "Slack lets you choose which kinds of conversations I can search."
         return [
             section_block(text),
-            {
-                "type": "actions",
-                "elements": [
-                    {
-                        "type": "button",
-                        "text": {"type": "plain_text", "text": "Link account"},
-                        "style": "primary",
-                        "url": link_url,
-                    }
-                ],
-            },
+            {"type": "actions", "elements": [link_button(ctx, "Link account", source="setup_card", primary=True)]},
         ]
+
+    def apply_action(self, ctx: OnboardingContext, action_id: str, value: dict[str, Any]) -> StepClick:
+        if action_id == INVITE_REQUEST_ACTION_ID:
+            return StepClick(message=request_invite(ctx, value.get("request")), refresh=False)
+        capture_slack_event(
+            ctx.integration, LINK_CLICKED_EVENT, slack_user_id=ctx.slack_user_id, source=value.get("source")
+        )
+        if action_id == LINK_AGAIN_ACTION_ID:
+            return StepClick(message=link_again_reply(ctx), refresh=False)
+        return StepClick(refresh=False)

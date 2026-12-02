@@ -78125,6 +78125,8 @@ export namespace Schemas {
      * * `recording` - Session recording
      * * `subscription` - Subscription
      * * `alert` - Alert
+     * * `mcp_shared_connection` - Shared MCP connection
+     * * `mcp_agent_grant` - MCP connection shared with an agent
      */
     export type MemberOffboardingResourceKindEnum = typeof MemberOffboardingResourceKindEnum[keyof typeof MemberOffboardingResourceKindEnum];
 
@@ -78136,6 +78138,8 @@ export namespace Schemas {
       Recording: 'recording',
       Subscription: 'subscription',
       Alert: 'alert',
+      McpSharedConnection: 'mcp_shared_connection',
+      McpAgentGrant: 'mcp_agent_grant',
     } as const;
 
     export interface MemberOffboardingResource {
@@ -78143,14 +78147,16 @@ export namespace Schemas {
       id: string;
       /** Identifier accepted by the resource’s own API. */
       resource_id: string;
-      /** The kind of public object or automated delivery.
+      /** The kind of public object, automated delivery, or MCP connection others rely on.
        *
        * * `dashboard` - Dashboard
        * * `insight` - Insight
        * * `notebook` - Notebook
        * * `recording` - Session recording
        * * `subscription` - Subscription
-       * * `alert` - Alert */
+       * * `alert` - Alert
+       * * `mcp_shared_connection` - Shared MCP connection
+       * * `mcp_agent_grant` - MCP connection shared with an agent */
       kind: MemberOffboardingResourceKindEnum;
       /** The resource's display name. */
       name: string;
@@ -78173,6 +78179,21 @@ export namespace Schemas {
          * @nullable
          */
       destination?: string | null;
+      /**
+         * Name of the agent that uses this MCP connection. Set only for MCP agent grants.
+         * @nullable
+         */
+      agent_name?: string | null;
+      /**
+         * URL of the MCP server. Set only for MCP connections.
+         * @nullable
+         */
+      server_url?: string | null;
+      /**
+         * Brand domain for the MCP server's logo. Empty for custom servers. Set only for MCP connections.
+         * @nullable
+         */
+      icon_domain?: string | null;
       /** Whether all active public links require a password. */
       password_protected: boolean;
       /**
@@ -78369,6 +78390,25 @@ export namespace Schemas {
     export interface MemberProjectAccessResponse {
       /** One entry per visible organization member. */
       results: MemberProjectAccess[];
+    }
+
+    export interface MemberScopedApiKey {
+      /** The key's label. */
+      name: string;
+      /**
+         * When the key was last used. Null when it has never been used.
+         * @nullable
+         */
+      last_used_at: string | null;
+    }
+
+    export interface MemberScopedApiKeys {
+      /** Whether the member has personal API keys that can reach this organization. */
+      has_keys: boolean;
+      /** Whether any of those keys was used in the last 7 days. */
+      has_keys_active_last_week: boolean;
+      /** The member's personal API keys that are scoped to this organization, one of its projects, or everything. */
+      keys: MemberScopedApiKey[];
     }
 
     export interface MergeReleases {
@@ -125607,6 +125647,11 @@ export namespace Schemas {
       note: string;
     }
 
+    export interface SignalReportForYouCount {
+      /** Reports in the requesting person's own inbox: the total a list request with `view=for_you` returns. Cached for a few minutes, so it can trail the list. */
+      count: number;
+    }
+
     export interface SignalReportLeaveReviewers {
       /** Why the user steps off. 'wrong_area': the work should not be on them, for example they moved off the area or left the team. 'already_covered': someone else is on it. 'unavailable': they do not have bandwidth right now. 'other': explain in removal_note. Research reads the reason when it picks reviewers for later reports.
        *
@@ -127266,6 +127311,22 @@ export namespace Schemas {
       is_private_without_access: boolean;
     }
 
+    /**
+     * * `problems` - Problems and requests
+     * * `highlights` - Highlights and announcements
+     * * `unanswered_questions` - Unanswered questions
+     * * `custom` - Custom
+     */
+    export type SlackScoutGoalEnum = typeof SlackScoutGoalEnum[keyof typeof SlackScoutGoalEnum];
+
+
+    export const SlackScoutGoalEnum = {
+      Problems: 'problems',
+      Highlights: 'highlights',
+      UnansweredQuestions: 'unanswered_questions',
+      Custom: 'custom',
+    } as const;
+
     export interface SlackChannelScoutCreate {
       /**
          * Name shown wherever people identify this scout. The scout's skill name is generated from it.
@@ -127281,8 +127342,15 @@ export namespace Schemas {
          * @items.maxLength 64
          */
       channel_ids: string[];
+      /** What the scout reports. 'problems': bug reports, repeated requests, and complaints. 'highlights': announcements, decisions, and changes people should know about, where one message can be a report. 'unanswered_questions': questions with no reply after 24 hours, grouped by topic. 'custom': only what `steer` describes, so `steer` is required.
+       *
+       * * `problems` - Problems and requests
+       * * `highlights` - Highlights and announcements
+       * * `unanswered_questions` - Unanswered questions
+       * * `custom` - Custom */
+      goal?: SlackScoutGoalEnum;
       /**
-         * What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints. Ignored when `instructions` is set.
+         * What the scout looks for in the messages, in plain words. With a preset goal it narrows the goal, and blank uses the goal's default focus. Required when `goal` is 'custom' and `instructions` is blank. Ignored when `instructions` is set.
          * @maxLength 4000
          */
       steer?: string;
