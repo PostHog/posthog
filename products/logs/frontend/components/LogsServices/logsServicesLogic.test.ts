@@ -95,13 +95,14 @@ describe('logsServicesLogic', () => {
             })),
             total_services: 0,
         }))
-        const tallScreen = Array.from({ length: 40 }, (_, i) => `tall-${i + 1}`)
+        // Names that match Object.prototype members must load like any other.
+        const tallScreen = [...Array.from({ length: 38 }, (_, i) => `tall-${i + 1}`), 'toString', 'constructor']
 
         await expectLogic(logic, () => {
             logic.actions.ensureSparklines(tallScreen)
         }).toFinishAllListeners()
 
-        expect(tallScreen.filter((name) => !logic.values.sparklineByService[name])).toEqual([])
+        expect(tallScreen.filter((name) => !logic.values.sparklineByService[name]?.values)).toEqual([])
     })
 
     it('search reloads aggregates with the term and resets to page 1', async () => {

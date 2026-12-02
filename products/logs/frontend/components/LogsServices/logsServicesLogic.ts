@@ -255,7 +255,7 @@ export const logsServicesLogic = kea<logsServicesLogicType>([
         sparklineByService: [
             (s) => [s.sparklinePoints],
             (points: _LogsServicesSparklineBucketApi[]): Record<string, ServiceSparklineData> => {
-                const byService: Record<string, Map<string, number>> = {}
+                const byService = new Map<string, Map<string, number>>()
                 const allTimes = new Set<string>()
 
                 for (const point of points) {
@@ -263,16 +263,17 @@ export const logsServicesLogic = kea<logsServicesLogicType>([
                     // The backend substitutes NO_SERVICE_LABEL for empty names
                     // before serializing, so point names match row names as-is.
                     const name = point.service_name
-                    if (!byService[name]) {
-                        byService[name] = new Map()
+                    if (!byService.has(name)) {
+                        byService.set(name, new Map())
                     }
-                    byService[name].set(point.time, point.count)
+                    byService.get(name)!.set(point.time, point.count)
                 }
 
                 const sortedTimes = Array.from(allTimes).sort()
-                const result: Record<string, ServiceSparklineData> = {}
+                // No prototype, so a service named `toString` or `constructor` looks up its own data, not an inherited member.
+                const result: Record<string, ServiceSparklineData> = Object.create(null)
 
-                for (const [serviceName, timeMap] of Object.entries(byService)) {
+                for (const [serviceName, timeMap] of byService) {
                     result[serviceName] = {
                         values: sortedTimes.map((t) => timeMap.get(t) ?? 0),
                         labels: sortedTimes,
@@ -310,7 +311,7 @@ export const logsServicesLogic = kea<logsServicesLogicType>([
             // Scrolling fires this for every visible-range change; only the range the user stops on loads.
             await breakpoint(150)
             const missing = serviceNames.filter(
-                (name) => !values.sparklineByService[name] && !values.sparklineRequested[name]
+                (name) => !values.sparklineByService[name] && !Object.hasOwn(values.sparklineRequested, name)
             )
             const teamId = values.currentTeamId
             if (missing.length === 0 || !teamId) {
