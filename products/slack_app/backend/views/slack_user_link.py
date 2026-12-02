@@ -52,6 +52,7 @@ from products.slack_app.backend.feature_flags import (
     is_slack_app_slack_mcp_enabled,
 )
 from products.slack_app.backend.logic.onboarding.dispatch import request_onboarding
+from products.slack_app.backend.logic.onboarding.invite_request import post_org_mismatch_message
 from products.slack_app.backend.logic.onboarding.step import OnboardingContext
 from products.slack_app.backend.logic.onboarding.work_focus import start_work_focus
 from products.slack_app.backend.services.slack_user_oauth import (
@@ -262,6 +263,7 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
             posthog_team_id=workspace_integration.team_id,
             organization_id=workspace_integration.team.organization_id,
         )
+        post_org_mismatch_message(workspace_integration, identity.slack_user_id, posthog_user)
         return _link_failed(
             workspace_integration, "org_mismatch", slack_user_id=identity.slack_user_id, posthog_user=posthog_user
         )
