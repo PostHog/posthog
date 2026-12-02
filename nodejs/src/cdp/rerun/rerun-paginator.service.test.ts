@@ -28,6 +28,7 @@ import {
     HogInvocationResultsService,
 } from '../services/monitoring/hog-invocation-results.service'
 import { CyclotronJobInvocationHogFunction, HogFunctionInvocationGlobals, HogFunctionType } from '../types'
+import { createClickHouseAuthProvider } from './clickhouse-auth'
 import { RERUN_MAX_CONSECUTIVE_PAGE_ERRORS, RERUN_PAGE_SIZE, RerunJobState } from './rerun-job.types'
 import { RerunPaginatorService } from './rerun-paginator.service'
 
@@ -47,6 +48,11 @@ const ActualKafkaProducerWrapper = jest.requireActual('~/common/kafka/producer')
  * collapse query all line up.
  */
 describe('RerunPaginatorService integration', () => {
+    const testAuth = createClickHouseAuthProvider({
+        CLICKHOUSE_USER: process.env.CLICKHOUSE_USER ?? 'default',
+        CLICKHOUSE_PASSWORD: process.env.CLICKHOUSE_PASSWORD,
+        CLICKHOUSE_PASSWORD_FILE: '',
+    })
     jest.setTimeout(180_000)
 
     let hub: Hub
@@ -273,7 +279,7 @@ describe('RerunPaginatorService integration', () => {
         } as unknown as jest.Mocked<HogFunctionMonitoringService>
 
         paginator = new RerunPaginatorService(
-            chClient,
+            { client: chClient, auth: testAuth },
             hogFunctionManager,
             hogFlowManager,
             paginatorLifecycleService,
@@ -914,13 +920,41 @@ describe('RerunPaginatorService integration', () => {
         })
     })
 
+    describe('clickhouse credential', () => {
+        it('sends the credential it reads for each query', async () => {
+            const query = jest.fn().mockResolvedValue({ json: () => Promise.resolve([]) })
+            const auth = jest
+                .fn()
+                .mockResolvedValueOnce({ username: 'cdp', password: 'token-1' })
+                .mockResolvedValueOnce({ username: 'cdp', password: 'token-2' })
+            const credentialPaginator = new RerunPaginatorService(
+                { client: { query } as unknown as ClickHouseClient, auth },
+                hogFunctionManager,
+                hogFlowManager,
+                paginatorLifecycleService,
+                { hog_function: hogQueue, hog_flow: hogflowQueue },
+                paginatorMonitoringService,
+                10000
+            )
+            const context = { jobId: 'test-rerun-job', createdAt: DateTime.now() }
+
+            await credentialPaginator.processPage(team.id, buildState(), context)
+            await credentialPaginator.processPage(team.id, buildState(), context)
+
+            expect(query.mock.calls.map(([params]) => params.auth)).toEqual([
+                { username: 'cdp', password: 'token-1' },
+                { username: 'cdp', password: 'token-2' },
+            ])
+        })
+    })
+
     describe('error handling', () => {
         const buildBrokenPaginator = (): RerunPaginatorService => {
             const brokenChClient = {
                 query: jest.fn().mockRejectedValue(new Error('clickhouse boom')),
             } as unknown as ClickHouseClient
             return new RerunPaginatorService(
-                brokenChClient,
+                { client: brokenChClient, auth: testAuth },
                 hogFunctionManager,
                 hogFlowManager,
                 paginatorLifecycleService,

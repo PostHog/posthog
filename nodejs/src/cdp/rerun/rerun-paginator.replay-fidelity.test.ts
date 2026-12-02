@@ -23,6 +23,7 @@ import { RerunPaginatorService } from './rerun-paginator.service'
 describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
     const teamId = 42
     const functionId = 'flow-1'
+    const auth = { username: 'cdp', password: 'token-1' }
 
     function fakeClickhouse(rows: Array<Record<string, unknown>>): ClickHouseClient {
         return {
@@ -58,7 +59,7 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
             dropQueuedRowsFor: jest.fn(),
         } as unknown as jest.Mocked<HogInvocationResultsService>
         return new RerunPaginatorService(
-            clickhouse,
+            { client: clickhouse, auth: () => Promise.resolve(auth) },
             hogFunctionManager,
             hogFlowManager,
             lifecycle,

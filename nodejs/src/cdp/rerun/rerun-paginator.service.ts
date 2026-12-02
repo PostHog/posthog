@@ -26,6 +26,7 @@ import {
     RERUNNABLE_HOG_FUNCTION_TYPES,
 } from '../types'
 import { convertToHogFunctionFilterGlobal } from '../utils/hog-function-filtering'
+import { ClickHouseAuthProvider } from './clickhouse-auth'
 import {
     RERUN_MAX_CONSECUTIVE_PAGE_ERRORS,
     RERUN_PAGE_SIZE,
@@ -139,7 +140,7 @@ export interface RerunJobContext {
  */
 export class RerunPaginatorService {
     constructor(
-        private clickhouse: ClickHouseClient,
+        private clickhouse: { client: ClickHouseClient; auth: ClickHouseAuthProvider },
         private hogFunctionManager: HogFunctionManagerService,
         private hogFlowManager: HogFlowManagerService,
         private invocationResultsRowsService: HogInvocationResultsService,
@@ -513,7 +514,7 @@ export class RerunPaginatorService {
         if (invocationIds.length === 0) {
             return new Set()
         }
-        const result = await this.clickhouse.query({
+        const result = await this.clickhouse.client.query({
             query: `/* team_id:${teamId} query_type:hog_invocation_rerun_inflight */
                 SELECT invocation_id
                 FROM hog_invocation_results
@@ -531,6 +532,7 @@ export class RerunPaginatorService {
                 invocation_ids: invocationIds,
             },
             format: 'JSONEachRow',
+            auth: await this.clickhouse.auth(),
         })
         const rows = (await result.json()) as { invocation_id: string }[]
         return new Set(rows.map((r) => r.invocation_id))
@@ -557,7 +559,7 @@ export class RerunPaginatorService {
         if (invocationIds.length === 0) {
             return new Set()
         }
-        const result = await this.clickhouse.query({
+        const result = await this.clickhouse.client.query({
             query: `/* team_id:${teamId} query_type:hog_invocation_rerun_stale_status */
                 SELECT invocation_id
                 FROM hog_invocation_results
@@ -576,6 +578,7 @@ export class RerunPaginatorService {
                 requested_status: requestedStatus,
             },
             format: 'JSONEachRow',
+            auth: await this.clickhouse.auth(),
         })
         const rows = (await result.json()) as { invocation_id: string }[]
         return new Set(rows.map((r) => r.invocation_id))
@@ -625,7 +628,7 @@ export class RerunPaginatorService {
         const invocationIds = idsForPage ?? filter.invocation_ids ?? []
         const invocationIdsClause = invocationIds.length ? 'AND invocation_id IN {invocation_ids:Array(String)}' : ''
 
-        const result = await this.clickhouse.query({
+        const result = await this.clickhouse.client.query({
             query: `/* team_id:${teamId} query_type:hog_invocation_rerun_page */
                 SELECT
                     invocation_id,
@@ -672,6 +675,7 @@ export class RerunPaginatorService {
                 limit: RERUN_PAGE_SIZE,
             },
             format: 'JSONEachRow',
+            auth: await this.clickhouse.auth(),
         })
 
         return (await result.json()) as InvocationRow[]

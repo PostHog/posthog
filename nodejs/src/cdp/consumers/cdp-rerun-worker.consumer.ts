@@ -7,6 +7,7 @@ import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
 
 import { HealthCheckResult, HealthCheckResultError, HealthCheckResultOk, PluginsServerConfig } from '../../types'
+import { createClickHouseAuthProvider } from '../rerun/clickhouse-auth'
 import { RERUN_PAGE_ERROR_BACKOFF_MAX_MS, RERUN_QUEUE_NAME, RerunJobState } from '../rerun/rerun-job.types'
 import { RerunJobQueues, RerunPaginatorService } from '../rerun/rerun-paginator.service'
 import { CyclotronV2Worker } from '../services/cyclotron-v2'
@@ -84,8 +85,6 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
         const chPort = this.config.CLICKHOUSE_SECURE ? 8443 : 8123
         this.clickhouseClient = createClickHouseClient({
             url: `${chScheme}://${this.config.CLICKHOUSE_HOST}:${chPort}`,
-            username: this.config.CLICKHOUSE_USER,
-            password: this.config.CLICKHOUSE_PASSWORD || undefined,
             database: this.config.CLICKHOUSE_DATABASE,
             request_timeout: 60_000,
             max_open_connections: 10,
@@ -97,7 +96,7 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
         })
 
         this.paginator = new RerunPaginatorService(
-            this.clickhouseClient,
+            { client: this.clickhouseClient, auth: createClickHouseAuthProvider(this.config) },
             this.hogFunctionManager,
             this.hogFlowManager,
             this.invocationResultsService.invocationResultsRowsService,
