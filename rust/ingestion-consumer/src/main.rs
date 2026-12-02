@@ -6,7 +6,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use common_kafka_consumer::AssignmentEpoch;
-use common_log_redaction::ScrubbingMakeWriter;
+use common_log_redaction::{ScrubbingFields, ScrubbingMakeWriter};
 use envconfig::Envconfig;
 use futures::future::ready;
 use futures::StreamExt;
@@ -80,7 +80,7 @@ async fn async_main(config: Config) -> Result<()> {
 
     let log_layer = if is_debug {
         fmt::layer()
-            .with_writer(ScrubbingMakeWriter::new(std::io::stdout))
+            .fmt_fields(ScrubbingFields)
             .with_target(true)
             .with_level(true)
             .with_ansi(true)

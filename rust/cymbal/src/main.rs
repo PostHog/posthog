@@ -1,4 +1,4 @@
-use common_log_redaction::ScrubbingMakeWriter;
+use common_log_redaction::ScrubbingFields;
 use cymbal::modes::notifications::NotificationsConfig;
 use cymbal::modes::processing::ProcessingConfig;
 use cymbal::modes::resolution::ResolutionConfig;
@@ -19,9 +19,7 @@ fn setup_tracing() {
         .add_directive("rdkafka=warn".parse().unwrap());
     tracing_subscriber::registry()
         .with(filter)
-        .with(
-            tracing_subscriber::fmt::layer().with_writer(ScrubbingMakeWriter::new(std::io::stdout)),
-        )
+        .with(tracing_subscriber::fmt::layer().fmt_fields(ScrubbingFields))
         .init();
 }
 

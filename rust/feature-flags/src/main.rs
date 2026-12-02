@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use common_log_redaction::ScrubbingMakeWriter;
+use common_log_redaction::{ScrubbingFields, ScrubbingMakeWriter};
 use envconfig::Envconfig;
 use opentelemetry::{KeyValue, Value};
 use opentelemetry_otlp::WithExportConfig;
@@ -60,7 +60,6 @@ async fn async_main(mut config: Config, rayon_dispatcher: RayonDispatcher) {
 
     let log_layer = {
         let base_layer = fmt::layer()
-            .with_writer(ScrubbingMakeWriter::new(std::io::stdout))
             .with_target(true)
             .with_thread_ids(true)
             .with_level(true);
@@ -68,6 +67,7 @@ async fn async_main(mut config: Config, rayon_dispatcher: RayonDispatcher) {
         if debug {
             // Development: Pretty colored output (like Django's ConsoleRenderer(colors=DEBUG))
             base_layer
+                .fmt_fields(ScrubbingFields)
                 .with_span_events(
                     FmtSpan::NEW
                         | FmtSpan::CLOSE
@@ -86,6 +86,7 @@ async fn async_main(mut config: Config, rayon_dispatcher: RayonDispatcher) {
         } else {
             // Production: JSON format (like Django's JSONRenderer())
             base_layer
+                .with_writer(ScrubbingMakeWriter::new(std::io::stdout))
                 .json()
                 .with_span_list(false)
                 .with_filter(

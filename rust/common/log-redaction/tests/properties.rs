@@ -107,20 +107,15 @@ fn safe_url() -> impl Strategy<Value = String> {
         })
 }
 
-static QUOTED_USER_WITH_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
-    let span = r#"[^\s"<>`]*"#;
-    Regex::new(&format!(
-        r":[/\\]{{2}}(?:{span}'{span}:|{span}:{span}'){span}@"
-    ))
-    .unwrap()
-});
+static URL_JOINED_TO_AN_EMAIL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"://[^\s/?#]*@").unwrap());
 
 fn safe_text() -> impl Strategy<Value = String> {
     let part = prop_oneof![4 => select(SAFE_WORDS).prop_map(str::to_owned), 1 => safe_url()];
     (proptest::collection::vec(part, 1..12), select(SEPARATORS))
         .prop_map(|(parts, separator)| parts.join(separator))
-        .prop_filter("a quoted user name with a password is user info", |text| {
-            !QUOTED_USER_WITH_PASSWORD.is_match(text)
+        .prop_filter("a url joined to an email reads as user info", |text| {
+            !URL_JOINED_TO_AN_EMAIL.is_match(text)
         })
 }
 
@@ -154,7 +149,7 @@ proptest! {
 
     #[test]
     fn is_stable_on_random_noise(text in chaos_text()) {
-        let once = scrub_log_text(&text).into_owned();
+        let once = scrub_log_text(&text);
         prop_assert_eq!(scrub_log_text(&once), once.as_str());
         let has_url_or_key_prefix =
             Regex::new(r"(?i):[/\\]{2}|ph[sxarhe]_|gh[pousr]_|github_pat_|sk-|xox[bpa]-|xapp-|bearer[\s+%]")
