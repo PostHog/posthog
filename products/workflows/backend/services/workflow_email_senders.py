@@ -32,6 +32,9 @@ sender_unusable_notice_failures_total = Counter(
 
 _FUNCTION_STEP_TYPES = ("function", "function_email", "function_sms")
 
+# The send path merges the object this key's template returns over the stored fields, so a sender can come from it.
+_EXTEND_OBJECT_KEY = "$$_extend_object"
+
 _HAS_EMAIL_STEP = Q(actions__contains=[{"type": "function_email"}]) | Q(
     actions__contains=[{"config": {"template_id": "template-email"}}]
 )
@@ -63,7 +66,11 @@ def email_step_sender_ids(action: Mapping[str, Any]) -> list[str | None]:
     return [_loadable_sender_id(_whole_number(value)) for value in configured if value not in (None, "")]
 
 
-def _queued_sender_ids(action: Mapping[str, Any]) -> list[str | None]:
+def _queued_sender_ids(action: Mapping[str, Any]) -> list[str | None] | None:
+    """`None` when the sender is only known at send time, so the stored step can't show whether it sends."""
+    email = _mapping(_mapping(_mapping(_mapping(action.get("config")).get("inputs")).get("email")).get("value"))
+    if _EXTEND_OBJECT_KEY in email or _EXTEND_OBJECT_KEY in _mapping(email.get("from")):
+        return None
     sender_ids = email_step_sender_ids(action)
     if not sender_ids:
         return []
@@ -192,13 +199,17 @@ def _notify_team(team_id: int, queue_notice: Callable[[int, str], None]) -> _Tea
 
 
 def _unusable_steps(
-    actions: Any, verification: Mapping[str, bool], read_sender_ids: Callable[[Mapping[str, Any]], list[str | None]]
+    actions: Any,
+    verification: Mapping[str, bool],
+    read_sender_ids: Callable[[Mapping[str, Any]], list[str | None] | None],
 ) -> list[UnusableEmailStep]:
     steps = []
     for action in actions if isinstance(actions, list) else []:
         if not _is_email_step(action):
             continue
         sender_ids = read_sender_ids(action)
+        if sender_ids is None:
+            continue
         senders = tuple(
             UnusableEmailSender(sender_id=sender_id, unverified=sender_id in verification)
             for sender_id in sender_ids

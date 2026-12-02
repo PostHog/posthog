@@ -108,6 +108,12 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
                 "Null rotation email",
                 {"from": {"integrationId": self.verified, "integrationIds": None}},
             ),
+            step_sending_as(
+                "runtime_email", "Runtime email", {"$$_extend_object": "{event.properties.email}", "subject": "Hi"}
+            ),
+            step_sending_as(
+                "runtime_from", "Runtime sender email", {"from": {"$$_extend_object": "{event.properties.sender}"}}
+            ),
         )
         broken.actions.append(
             {"id": "wait", "name": "Wait a day", "type": "delay", "config": {"template_id": "template-email"}}
@@ -139,6 +145,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         ) in text
         assert "Hello email" not in text
         assert "Fraction rotation email" not in text
+        assert "Runtime" not in text
         assert "Wait a day" not in text
         assert "evil.com" not in body + message.subject
         assert f"/project/{self.team.id}/workflows/{broken.id}/workflow" in body
@@ -154,18 +161,23 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
 
     @parameterized.expand(
         [
-            ("the_sender_becomes_unverified", True),
-            ("a_step_without_a_sender_joins", True),
-            ("a_second_step_without_a_sender_joins", False),
-            ("two_steps_without_a_sender_replace_one", False),
+            ("the_sender_becomes_unverified", "deleted"),
+            ("a_step_without_a_sender_joins", "deleted"),
+            ("a_second_step_without_a_sender_joins", "none"),
+            ("two_steps_without_a_sender_replace_one", "none"),
+            ("a_second_step_the_queue_refuses_joins", "text_id"),
         ]
     )
-    def test_emails_again_when_the_steps_senders_break_differently(self, change: str, first_has_sender: bool) -> None:
+    def test_emails_again_when_the_steps_senders_break_differently(self, change: str, first_sender: str) -> None:
         first_id = "a|no_sender:b" if change == "two_steps_without_a_sender_replace_one" else "welcome"
-        first = (
-            email_step(first_id, "Welcome email", self.deleted)
-            if first_has_sender
-            else step_sending_as(first_id, "Welcome email", {})
+        first = step_sending_as(
+            first_id,
+            "Welcome email",
+            {
+                "deleted": {"from": {"integrationId": self.deleted}},
+                "none": {},
+                "text_id": {"from": {"integrationId": str(self.verified)}},
+            }[first_sender],
         )
         flow = self.workflow("Onboarding", first)
         notify_unusable_workflow_email_senders()
@@ -175,6 +187,11 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             "the_sender_becomes_unverified": [trigger, email_step("welcome", "Welcome email", self.unverified)],
             "a_step_without_a_sender_joins": [trigger, welcome, senderless],
             "a_second_step_without_a_sender_joins": [trigger, welcome, senderless],
+            "a_second_step_the_queue_refuses_joins": [
+                trigger,
+                welcome,
+                step_sending_as("follow_up", "Follow-up email", {"from": {"integrationId": str(self.unverified)}}),
+            ],
             "two_steps_without_a_sender_replace_one": [
                 trigger,
                 step_sending_as("a", "Welcome email", {}),
