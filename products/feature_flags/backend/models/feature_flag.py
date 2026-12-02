@@ -280,8 +280,8 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
     )
 
     # Set on a replica: the flag in another project that this flag replicates. Flag evaluation never reads it,
-    # so the flags cache and the local evaluation payload leave it out. db_index=False: the replication state lives
-    # in FeatureFlagReplica, so nothing looks flags up by this column, and an index build would lock the table.
+    # so the flags cache and the local evaluation payload leave it out. db_index=False: the partial index in Meta
+    # serves the SET_NULL update that a hard delete of a source runs, and a full index build would lock the table.
     # db_constraint=False keeps the migration off the locks on this table.
     replica_of = models.ForeignKey(
         "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="+", db_constraint=False, db_index=False
@@ -308,6 +308,11 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
                 fields=["team"],
                 name="featureflag_live_v2_team_idx",
                 condition=Q(**v2_config_lookup()) & ~Q(deleted=True),
+            ),
+            models.Index(
+                fields=["replica_of"],
+                name="featureflag_replica_of_idx",
+                condition=Q(replica_of__isnull=False),
             ),
         ]
         db_table = "posthog_featureflag"
