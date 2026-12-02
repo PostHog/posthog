@@ -1519,7 +1519,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
                 instance,
                 validated_assignee,
                 self.organization,
-                request.user,
+                cast("User", request.user),
                 self.team_id,
                 is_impersonated(request),
             )
