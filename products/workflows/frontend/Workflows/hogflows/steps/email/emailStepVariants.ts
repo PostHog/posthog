@@ -89,7 +89,7 @@ export function toSandboxAction(action: OwnEmailAction): SandboxEmailAction {
         type: 'email_sandbox',
         config: {
             ...categoryOf(config),
-            inputs: { email: { templating: ownTemplatingOf(email), value: contentOf(email.value ?? {}) } },
+            inputs: { email: { templating: templatingOf(email), value: contentOf(email.value ?? {}) } },
         },
     } as SandboxEmailAction
 }
@@ -105,7 +105,7 @@ export function toOwnEmailAction(action: SandboxEmailAction, integrationId: numb
             ...categoryOf(config),
             inputs: {
                 email: {
-                    templating: sandboxTemplatingOf(email),
+                    templating: templatingOf(email),
                     value: { ...contentOf(email.value), from: { integrationId } },
                 },
             },
@@ -148,11 +148,8 @@ function categoryOf(config: EmailValue): EmailValue {
     }
 }
 
-function ownTemplatingOf(email: EmailValue): Templating {
-    return email.templating === 'hog' ? 'hog' : 'liquid'
-}
-
-function sandboxTemplatingOf(email: EmailValue): Templating {
+// A saved email input without templating runs as Hog, so the step it turns into keeps Hog.
+function templatingOf(email: EmailValue): Templating {
     return email.templating === 'liquid' ? 'liquid' : 'hog'
 }
 

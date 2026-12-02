@@ -63,16 +63,6 @@ describe('email step variants', () => {
         })
     })
 
-    it.each<[string, 'hog' | undefined, 'hog' | 'liquid']>([
-        ['runs as Liquid without templating', undefined, 'liquid'],
-        ['keeps explicit Hog templating', 'hog', 'hog'],
-    ])('builds a sandbox step from an own step that %s', (_name, templating, expected) => {
-        const own = ownAction()
-        own.config.inputs.email = { value: own.config.inputs.email.value, ...(templating ? { templating } : {}) }
-
-        expect(toSandboxAction(own).config.inputs.email.templating).toEqual(expected)
-    })
-
     it('builds an own email step with the chosen sender and the same content', () => {
         const sandbox = toSandboxAction(ownAction())
 
