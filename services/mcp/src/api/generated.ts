@@ -4514,6 +4514,18 @@ export namespace Schemas {
     }
 
     /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
+
+
+    export const UserTypeEnum = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
+
+    /**
      * * `engineering` - Engineering
      * * `data` - Data
      * * `product` - Product Management
@@ -4559,6 +4571,11 @@ export namespace Schemas {
          * @nullable
          */
       distinct_id?: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -40417,10 +40434,10 @@ export namespace Schemas {
       use_as_profile: boolean;
     }
 
-    export type Type = typeof Type[keyof typeof Type];
+    export type UserTypeEnumApi = typeof UserTypeEnumApi[keyof typeof UserTypeEnumApi];
 
 
-    export const Type = {
+    export const UserTypeEnumApi = {
       Human: 'human',
       ServiceAccount: 'service_account',
     } as const;
@@ -40434,7 +40451,7 @@ export namespace Schemas {
       is_email_verified?: unknown;
       last_name?: string | null;
       role_at_organization?: string | null;
-      type?: Type | null;
+      type?: UserTypeEnumApi | null;
       uuid: string;
     }
 
@@ -69301,6 +69318,11 @@ export namespace Schemas {
       title: string;
       /** Project-specific evidence for this suggestion, in prose. */
       why_here: string;
+      /**
+         * One plain sentence saying what the scout would do. Blank on batches stored before the field existed, so a client falls back to `description`, then to the first sentence of `why_here`.
+         * @maxLength 200
+         */
+      goal?: string;
       /** Custom only: the one-line description the scout would be created with. */
       description: string;
       /** Custom only: the complete skill body the scout would be created with. */
@@ -91881,6 +91903,11 @@ export namespace Schemas {
       readonly uuid: string;
       /** @nullable */
       readonly distinct_id: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -104705,6 +104732,11 @@ export namespace Schemas {
       readonly uuid?: string;
       /** @nullable */
       readonly distinct_id?: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type?: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */

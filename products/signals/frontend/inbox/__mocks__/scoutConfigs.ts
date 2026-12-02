@@ -18,6 +18,7 @@ function makeMockOwner(id: number, firstName: string, lastName: string): UserBas
         last_name: lastName,
         email: `${firstName.toLowerCase()}@example.com`,
         is_email_verified: true,
+        type: 'human',
         hedgehog_config: null,
     }
 }
@@ -272,7 +273,12 @@ function makeMockSuggestion(
 }
 
 export const mockScoutSuggestions: ScoutSuggestionItemApi[] = [
-    makeMockSuggestion({ id: 'suggestion-web-vitals', gap: true, confidence: 'high' }),
+    makeMockSuggestion({
+        id: 'suggestion-web-vitals',
+        goal: 'Checks each day whether the pricing page is getting slower, and tells you which metric moved.',
+        gap: true,
+        confidence: 'high',
+    }),
     makeMockSuggestion({
         id: 'suggestion-signup-drop-off',
         kind: 'custom',
