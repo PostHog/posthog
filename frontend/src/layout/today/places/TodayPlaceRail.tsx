@@ -1,5 +1,5 @@
 import { useActions, useValues } from 'kea'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { IconCopy, IconPencil, IconPlus, IconTrash } from '@posthog/icons'
 import {
@@ -10,6 +10,9 @@ import {
     ContextMenuLabel,
     ContextMenuSeparator,
     ContextMenuTrigger,
+    Tooltip,
+    TooltipContent,
+    TooltipTrigger,
     cn,
 } from '@posthog/quill'
 
@@ -25,6 +28,24 @@ import {
 import { todayPlacesLogic } from './todayPlacesLogic'
 
 const SPRING_OPEN_MS = 650
+const TILE_HEIGHT = 56
+const TILE_GAP = 12
+const LIST_PADDING = 32
+
+function useRailHeight(): number | null {
+    const [height, setHeight] = useState<number | null>(null)
+    useEffect(() => {
+        const element = document.querySelector<HTMLElement>('.TodayPlaceRail')
+        if (!element) {
+            return
+        }
+        const observer = new ResizeObserver(() => setHeight(element.clientHeight))
+        observer.observe(element)
+        setHeight(element.clientHeight)
+        return () => observer.disconnect()
+    }, [])
+    return height
+}
 
 function overNewTile(event: React.DragEvent): boolean {
     return !!(event.target as HTMLElement).closest('[data-attr="today-rail-new-place"]')
@@ -69,6 +90,9 @@ export function TodayPlaceRail(): JSX.Element {
     const [newTileHover, setNewTileHover] = useState(false)
     const [railDragActive, setRailDragActive] = useState(false)
     const springRef = useRef<{ placeId: string; timer: number } | null>(null)
+    const railHeight = useRailHeight()
+    const compact =
+        railHeight !== null && places.length * (TILE_HEIGHT + TILE_GAP) - TILE_GAP + LIST_PADDING > railHeight
 
     const clearSpring = (): void => {
         if (springRef.current) {
@@ -200,6 +224,7 @@ export function TodayPlaceRail(): JSX.Element {
     const menuPlace = places.find((place) => place.id === menuPlaceId) ?? null
 
     return (
+        <>
         <ContextMenu
             onOpenChange={(open) => {
                 setMenuOpen(open)
@@ -211,7 +236,7 @@ export function TodayPlaceRail(): JSX.Element {
             <ContextMenuTrigger
                 render={
                     <div
-                        className="TodayPlaceRail relative -my-4 flex min-h-0 w-full flex-1 flex-col items-center gap-3 overflow-y-auto overflow-x-hidden py-4 [scrollbar-width:none] [mask-image:linear-gradient(to_bottom,transparent,black_24px,black_calc(100%-24px),transparent)]"
+                        className={cn('TodayPlaceRail relative -my-4 flex min-h-0 w-full flex-1 flex-col items-center overflow-y-auto overflow-x-hidden py-4 [scrollbar-width:none] [mask-image:linear-gradient(to_bottom,transparent,black_16px,black_calc(100%-16px),transparent)]', compact ? 'gap-1' : 'gap-3')}
                         onContextMenuCapture={(event) => {
                             const tile = (event.target as HTMLElement).closest<HTMLElement>('[data-place-tile]')
                             setMenuPlaceId(tile?.dataset.placeTile ?? null)
@@ -245,6 +270,7 @@ export function TodayPlaceRail(): JSX.Element {
                             onDragEnd={resetDrag}
                             className={cn(
                                 'relative flex w-full justify-center transition-opacity duration-150',
+                                compact && '[&_[data-today-rail-hover]>span:last-child]:hidden',
                                 draggingId === place.id && 'opacity-30',
                                 menuOpen &&
                                     menuPlaceId === place.id &&
@@ -253,46 +279,26 @@ export function TodayPlaceRail(): JSX.Element {
                                     '[&_[data-today-rail-hover]>span:first-child]:bg-[var(--fill-selected)] [&_[data-today-rail-hover]>span:first-child]:ring-2 [&_[data-today-rail-hover]>span:first-child]:ring-[var(--primary)]'
                             )}
                         >
-                            <TodayRailTile
-                                label={place.name}
-                                icon={<TodayPlaceIcon icon={place.icon} />}
-                                active={active}
-                                draggable={false}
-                                onClick={() => openPlace(place.id)}
-                                dataAttr={`today-rail-place-${place.builtin ?? 'custom'}`}
-                            />
+                            <Tooltip disabled={!compact}>
+                                <TooltipTrigger
+                                    delay={150}
+                                    render={
+                                        <TodayRailTile
+                                            label={place.name}
+                                            icon={<TodayPlaceIcon icon={place.icon} />}
+                                            active={active}
+                                            draggable={false}
+                                            onClick={() => openPlace(place.id)}
+                                            dataAttr={`today-rail-place-${place.builtin ?? 'custom'}`}
+                                        />
+                                    }
+                                />
+                                <TooltipContent side="right">{place.name}</TooltipContent>
+                            </Tooltip>
                             <TodayPlaceEditPopover placeId={place.id} />
                         </div>
                     )
                 })}
-                <button
-                    type="button"
-                    aria-label="New place"
-                    title="New place. Drop anything here to make a place from it."
-                    data-attr="today-rail-new-place"
-                    onClick={() => createPlace(null)}
-                    className="group/new flex w-full shrink-0 cursor-pointer flex-col items-center gap-1 outline-none"
-                >
-                    <span
-                        className={cn(
-                            'flex size-10 items-center justify-center rounded-md border border-dashed text-muted-foreground transition-colors duration-150 [&_svg]:size-4',
-                            'border-transparent group-hover/new:border-[var(--border)] group-hover/new:text-foreground group-hover/rail:border-[var(--border)]',
-                            'group-focus-visible/new:ring-2 group-focus-visible/new:ring-[var(--ring)]',
-                            railDragActive && 'border-[var(--border)] text-foreground',
-                            newTileHover && 'border-[var(--primary)] bg-[var(--fill-selected)] text-foreground'
-                        )}
-                    >
-                        <IconPlus />
-                    </span>
-                    <span
-                        className={cn(
-                            'text-[10px] leading-3 font-medium transition-opacity duration-150',
-                            railDragActive || newTileHover ? 'text-foreground opacity-100' : 'opacity-0'
-                        )}
-                    >
-                        New place
-                    </span>
-                </button>
                 {slot && (
                     <div
                         aria-hidden
@@ -354,5 +360,49 @@ export function TodayPlaceRail(): JSX.Element {
                 )}
             </ContextMenuContent>
         </ContextMenu>
+            <button
+                type="button"
+                aria-label="New place"
+                title="New place. Drop anything here to make a place from it."
+                data-attr="today-rail-new-place"
+                onClick={() => createPlace(null)}
+                onDragOver={(event) => {
+                    if (isPlaceDrag(event) && !isPlaceReorder(event)) {
+                        event.preventDefault()
+                        event.dataTransfer.dropEffect = 'copy'
+                        clearSpring()
+                        setDropTargetPlaceId(null)
+                        setNewTileHover(true)
+                    }
+                }}
+                onDragLeave={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node)) {
+                        setNewTileHover(false)
+                    }
+                }}
+                onDrop={onNewTileDrop}
+                className="group/new -mt-1 flex w-full shrink-0 cursor-pointer flex-col items-center gap-1 outline-none"
+            >
+                <span
+                    className={cn(
+                        'flex size-10 items-center justify-center rounded-md border border-dashed text-muted-foreground transition-colors duration-150 [&_svg]:size-4',
+                        'border-transparent group-hover/new:border-[var(--border)] group-hover/new:text-foreground group-hover/rail:border-[var(--border)]',
+                        'group-focus-visible/new:ring-2 group-focus-visible/new:ring-[var(--ring)]',
+                        railDragActive && 'border-[var(--border)] text-foreground',
+                        newTileHover && 'border-[var(--primary)] bg-[var(--fill-selected)] text-foreground'
+                    )}
+                >
+                    <IconPlus />
+                </span>
+                <span
+                    className={cn(
+                        'text-[10px] leading-3 font-medium transition-opacity duration-150',
+                        railDragActive || newTileHover ? 'text-foreground opacity-100' : 'opacity-0'
+                    )}
+                >
+                    New place
+                </span>
+            </button>
+        </>
     )
 }

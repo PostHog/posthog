@@ -1,4 +1,4 @@
-import { MakeLogicType, actions, connect, kea, listeners, path, reducers, selectors } from 'kea'
+import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, reducers, selectors } from 'kea'
 import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
@@ -80,6 +80,7 @@ export interface todayPlacesLogicActions {
     setEditMode: (editMode: boolean) => { editMode: boolean }
     toggleCollapsed: (key: string) => { key: string }
     setDropTargetPlaceId: (placeId: string | null) => { placeId: string | null }
+    syncToPath: (pathname: string) => { pathname: string }
 }
 
 export type todayPlacesLogicType = MakeLogicType<todayPlacesLogicValues, todayPlacesLogicActions>
@@ -137,6 +138,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
         setEditMode: (editMode: boolean) => ({ editMode }),
         toggleCollapsed: (key: string) => ({ key }),
         setDropTargetPlaceId: (placeId: string | null) => ({ placeId }),
+        syncToPath: (pathname: string) => ({ pathname }),
     }),
     reducers({
         storedPlaces: [
@@ -388,9 +390,11 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             })
         },
         locationChanged: ({ pathname }) => {
-            if (!values.placesEnabled) {
-                return
+            if (values.placesEnabled) {
+                actions.syncToPath(pathname)
             }
+        },
+        syncToPath: ({ pathname }) => {
             const routePane = railPaneForPath(pathname, values.featureFlags)
             if (routePane === 'settings') {
                 actions.setLegacyPane('settings')
@@ -414,4 +418,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             }
         },
     })),
+    afterMount(({ actions }) => {
+        actions.syncToPath(router.values.location.pathname)
+    }),
 ])
