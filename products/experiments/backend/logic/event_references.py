@@ -1,6 +1,6 @@
 """The experiments and shared metrics that use an event, matched in Postgres."""
 
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 
 from posthog.models.jsonb_path import jsonb_path_exists
 from posthog.resource_references.contracts import REFERENCING_RESOURCE_FIELDS, EventMatch, ReferencingResource
@@ -13,20 +13,23 @@ _METRIC_JSONPATH = (
     '$.** ? ((@.kind == "EventsNode" && @.event == $event)'
     ' || (@.kind == "ActionsNode" && (@.id == $action_ids[*] || @.id == $action_id_strs[*])))'
 )
-# A custom exposure event. An action as the exposure is an ActionsNode, which `_METRIC_JSONPATH` finds.
-_EXPOSURE_EVENT_JSONPATH = "$.exposure_config ? (@.event == $event)"
+# A custom exposure event, or the activation event. An action in either place is an ActionsNode, which
+# `_METRIC_JSONPATH` finds.
+_EXPOSURE_EVENT_JSONPATH = "$ ? (@.exposure_config.event == $event || @.activation_config.event == $event)"
 
 
 def metrics_use_event(match: EventMatch) -> Q:
     """Experiments whose inline, secondary or shared metrics use the event."""
     variables = match.jsonpath_vars()
+    # Correlated to the outer experiment, so the check reads only that experiment's links and never
+    # scans the shared metrics of other projects.
     shared = ExperimentToSavedMetric.objects.filter(
-        jsonb_path_exists("saved_metric__query", _METRIC_JSONPATH, variables)
-    ).values("experiment_id")
+        jsonb_path_exists("saved_metric__query", _METRIC_JSONPATH, variables), experiment_id=OuterRef("pk")
+    )
     return (
         Q(jsonb_path_exists("metrics", _METRIC_JSONPATH, variables))
         | Q(jsonb_path_exists("metrics_secondary", _METRIC_JSONPATH, variables))
-        | Q(pk__in=shared)
+        | Q(Exists(shared))
     )
 
 

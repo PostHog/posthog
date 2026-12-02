@@ -1,7 +1,7 @@
 """The resources of every product that use an event, read through those products' facades on request."""
 
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import TypeVar
 
 import posthoganalytics
@@ -37,40 +37,64 @@ T = TypeVar("T")
 class _ReferenceKind:
     type: ResourceReferenceType
     access_type: ResourceType
+    read_scope: str
     url: Callable[[str], str]
 
 
 # In the order the response lists them.
 _KINDS: tuple[_ReferenceKind, ...] = (
     _ReferenceKind(
-        type=ResourceReferenceType.INSIGHT, access_type=ResourceType.INSIGHT, url=lambda id: f"/insights/{id}"
+        type=ResourceReferenceType.INSIGHT,
+        access_type=ResourceType.INSIGHT,
+        read_scope="insight:read",
+        url=lambda id: f"/insights/{id}",
     ),
     _ReferenceKind(
-        type=ResourceReferenceType.EXPERIMENT, access_type=ResourceType.EXPERIMENT, url=lambda id: f"/experiments/{id}"
+        type=ResourceReferenceType.EXPERIMENT,
+        access_type=ResourceType.EXPERIMENT,
+        read_scope="experiment:read",
+        url=lambda id: f"/experiments/{id}",
     ),
     _ReferenceKind(
         type=ResourceReferenceType.SHARED_METRIC,
         access_type=ResourceType.EXPERIMENT_SAVED_METRIC,
+        read_scope="experiment_saved_metric:read",
         url=lambda id: f"/experiments/shared-metrics/{id}",
     ),
     _ReferenceKind(
         type=ResourceReferenceType.ACTION,
         access_type=ResourceType.ACTION,
+        read_scope="action:read",
         url=lambda id: f"/data-management/actions/{id}",
     ),
-    _ReferenceKind(type=ResourceReferenceType.COHORT, access_type=ResourceType.COHORT, url=lambda id: f"/cohorts/{id}"),
+    _ReferenceKind(
+        type=ResourceReferenceType.COHORT,
+        access_type=ResourceType.COHORT,
+        read_scope="cohort:read",
+        url=lambda id: f"/cohorts/{id}",
+    ),
     _ReferenceKind(
         type=ResourceReferenceType.HOG_FUNCTION,
         access_type=ResourceType.HOG_FUNCTION,
+        read_scope="hog_function:read",
         url=lambda id: f"/functions/{id}",
     ),
     _ReferenceKind(
         type=ResourceReferenceType.WORKFLOW,
         access_type=ResourceType.HOG_FLOW,
+        read_scope="hog_flow:read",
         url=lambda id: f"/workflows/{id}/workflow",
     ),
-    _ReferenceKind(type=ResourceReferenceType.SURVEY, access_type=ResourceType.SURVEY, url=lambda id: f"/surveys/{id}"),
+    _ReferenceKind(
+        type=ResourceReferenceType.SURVEY,
+        access_type=ResourceType.SURVEY,
+        read_scope="survey:read",
+        url=lambda id: f"/surveys/{id}",
+    ),
 )
+
+# The API scope a token needs to see each type, the scope that type's own endpoints require.
+REFERENCE_READ_SCOPES: Mapping[ResourceReferenceType, str] = {kind.type: kind.read_scope for kind in _KINDS}
 
 
 def take_round_robin(groups: Sequence[Sequence[T]], cap: int) -> list[list[T]]:
@@ -121,7 +145,9 @@ def _timed(
         _record_lookup_duration(reference_type, (time.perf_counter() - start) * 1000)
 
 
-def _lookup_all(team: Team, event: str) -> Mapping[ResourceReferenceType, list[ReferencingResource]]:
+def _lookup_all(
+    team: Team, event: str, types: Collection[ResourceReferenceType]
+) -> Mapping[ResourceReferenceType, list[ReferencingResource]]:
     project_id = team.project_id
     # The event's actions, found once and passed to every product, so no product repeats the lookup.
     actions = _timed(
@@ -152,8 +178,13 @@ def _lookup_all(team: Team, event: str) -> Mapping[ResourceReferenceType, list[R
             project_id=project_id, match=match, limit=REFERENCE_CAP
         ),
     }
-    found = {reference_type: _timed(reference_type, lookup) for reference_type, lookup in lookups.items()}
-    found[ResourceReferenceType.ACTION] = actions
+    found = {
+        reference_type: _timed(reference_type, lookup) if reference_type in types else []
+        for reference_type, lookup in lookups.items()
+    }
+    # Every action feeds the match, but only as many as the other types fetch are listed, so the
+    # access check stays bounded when an event has thousands of actions.
+    found[ResourceReferenceType.ACTION] = actions[:REFERENCE_CAP] if ResourceReferenceType.ACTION in types else []
     return found
 
 
@@ -177,13 +208,15 @@ def _visible(found: Mapping[ResourceReferenceType, list[ReferencingResource]]) -
     return [[resource for resource in found[kind.type] if next(allowed)] for kind in _KINDS]
 
 
-def find_event_references(*, team: Team, event: str) -> list[ResourceReference]:
+def find_event_references(
+    *, team: Team, event: str, types: Collection[ResourceReferenceType] = frozenset(ResourceReferenceType)
+) -> list[ResourceReference]:
     """The resources that use the event, directly or through one of its actions, 50 at most.
 
-    Deleted and archived resources are left out, and so are the ones the viewer cannot see. When more than
-    50 match, each type keeps a share of the 50.
+    Deleted and archived resources are left out, and so are the ones the viewer cannot see. Only `types` are
+    looked up. When more than 50 match, each type keeps a share of the 50.
     """
-    found = _lookup_all(team, event)
+    found = _lookup_all(team, event, types)
     picked = take_round_robin(_visible(found), REFERENCE_CAP)
     creators = resource_creators(
         {resource.created_by_id for group in picked for resource in group if resource.created_by_id is not None}

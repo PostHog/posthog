@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from django.db import connection, router
+from django.db.models import Q
 
 from posthog.dataclasses import frozen
 from posthog.models.jsonb_path import jsonb_path_exists
@@ -222,16 +223,25 @@ _EVENT_CONDITION_JSONPATH = (
     ' || (@.seq_event_type == "events" && @.seq_event == $event)'
     ' || (@.seq_event_type == "actions" && (@.seq_event == $action_ids[*] || @.seq_event == $action_id_strs[*])))'
 )
+# A deprecated group names the event or the action directly.
+_LEGACY_GROUP_JSONPATH = (
+    "$[*] ? (@.event_id == $event || @.action_id == $action_ids[*] || @.action_id == $action_id_strs[*])"
+)
 
 
 def cohorts_referencing_event(*, project_id: int, match: EventMatch, limit: int) -> list[ReferencingResource]:
     """Up to `limit` live cohorts of the project with a behavioral or a sequence condition on the event, newest first.
 
-    A condition on an action of `match` counts too.
+    A condition on an action of `match` counts too, and so does a deprecated group that names either.
     """
+    variables = match.jsonpath_vars()
+    # `Cohort.properties` still turns the deprecated `groups` into conditions when `filters` is empty.
+    in_legacy_groups = (Q(filters__isnull=True) | Q(filters={})) & Q(
+        jsonb_path_exists("groups", _LEGACY_GROUP_JSONPATH, variables)
+    )
     rows = (
         Cohort.objects.filter(team__project_id=project_id, deleted=False)
-        .filter(jsonb_path_exists("filters", _EVENT_CONDITION_JSONPATH, match.jsonpath_vars()))
+        .filter(Q(jsonb_path_exists("filters", _EVENT_CONDITION_JSONPATH, variables)) | in_legacy_groups)
         .order_by("-created_at", "id")
         .values(*REFERENCING_RESOURCE_FIELDS)
     )
