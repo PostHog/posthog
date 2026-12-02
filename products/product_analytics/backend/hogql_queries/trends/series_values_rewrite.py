@@ -383,6 +383,7 @@ class SeriesValuesRewrite:
     deadline: float | None = None
     settled_until: datetime = field(default_factory=lambda: _settled_until(datetime.now(UTC)))
     trusted: frozenset[Feature] | None = None
+    settled_seconds: float | None = None
     build_on_miss: bool = True
     features: set[Feature] = field(default_factory=set)
     declined: list[Blocker] = field(default_factory=list)
@@ -528,6 +529,9 @@ class _Rewriter(CloningVisitor):
         # read as zero.
         if not result.ready or not result.job_ids or not _covers(result.served_windows, jobs):
             return Blocker.NOT_READY
+        settled_seconds = self.request.settled_seconds
+        if settled_seconds is not None and not _settled(result.served_windows, settled_seconds):
+            return Blocker.NOT_SETTLED
         self.count_queries += 1
         self.request.features.update(query.features)
         self.request.built.append(result.freshly_built)
@@ -540,11 +544,14 @@ def rewriting_series_values(
     *,
     wait_timeout_seconds: float | None = None,
     trusted: frozenset[Feature] | None = None,
+    settled_seconds: float | None = None,
     build_on_miss: bool = True,
 ) -> Iterator[SeriesValuesRewrite]:
     # One deadline for every build the caller's queries start, so together they cannot outlast its budget.
     deadline = None if wait_timeout_seconds is None else time.monotonic() + wait_timeout_seconds
-    request = SeriesValuesRewrite(mode=mode, deadline=deadline, trusted=trusted, build_on_miss=build_on_miss)
+    request = SeriesValuesRewrite(
+        mode=mode, deadline=deadline, trusted=trusted, settled_seconds=settled_seconds, build_on_miss=build_on_miss
+    )
     token = hogql_select_rewrite.set(request.rewrite)
     try:
         yield request
@@ -658,6 +665,13 @@ def _covers(windows: tuple[ServedWindow, ...], jobs: _JobRange) -> bool:
             return False
         covered_until = max(covered_until, window.end)
     return covered_until >= jobs.end
+
+
+def _settled(windows: tuple[ServedWindow, ...], seconds: float) -> bool:
+    return all(
+        window.computed_at is not None and window.computed_at >= window.end + timedelta(seconds=seconds)
+        for window in windows
+    )
 
 
 def _insert_database(team: Team) -> Database:

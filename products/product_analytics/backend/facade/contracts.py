@@ -102,6 +102,8 @@ class SeriesValuesBlocker(StrEnum):
     NOT_READY = "not_ready"
     CAPACITY = "capacity"
     NOT_TRUSTED = "not_trusted"
+    NOT_SETTLED = "not_settled"
+    UNKNOWN_OUTCOME = "unknown_outcome"
     MODIFIERS = "modifiers"
     SERVE_FAILED = "serve_failed"
 

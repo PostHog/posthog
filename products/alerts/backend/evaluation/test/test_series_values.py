@@ -158,7 +158,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
     @contextmanager
     def _enrolled(self, *, shadow: bool = True, serving: tuple[str, ...] = ()) -> Iterator[None]:
         serve = FeatureFlagResult.from_value_and_payload(
-            "series-values-serve", "trusted" if serving else False, {"kinds": list(serving)}
+            "series-values-serve", "trusted" if serving else False, {"kinds": list(serving), "settled_hours": 1}
         )
         with (
             patch(f"{_SERVING}.posthoganalytics.feature_enabled", return_value=shadow),

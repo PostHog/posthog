@@ -45,8 +45,9 @@ _SERVING = "products.product_analytics.backend.hogql_queries.trends.series_value
 
 _PRO = EventPropertyFilter(key="plan", value="pro", operator=PropertyOperator.EXACT)
 _COUNT = EventsNode(event="signed_up", math="total")
-_EVENT_NAME = {"kinds": ["event_name"]}
-_BOTH_KINDS = {"kinds": ["event_name", "event_property_filters"]}
+_EVENT_NAME = {"kinds": ["event_name"], "settled_hours": 1}
+_BOTH_KINDS = {"kinds": ["event_name", "event_property_filters"], "settled_hours": 1}
+_FILTERS_ONLY = {"kinds": ["event_property_filters"], "settled_hours": 1}
 
 
 def _query(**overrides: Any) -> TrendsQuery:
@@ -149,7 +150,25 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
                 Blocker.MULTIPLE_SERIES,
             ),
             ("no_payload", None, {}, True, True, "shadow", None),
-            ("unknown_kind", {"kinds": ["event_name", "event_names"]}, {}, True, True, "shadow", None),
+            (
+                "unknown_kind",
+                {"kinds": ["event_name", "event_names"], "settled_hours": 1},
+                {},
+                True,
+                True,
+                "shadow",
+                None,
+            ),
+            ("no_settled_hours", {"kinds": ["event_name"]}, {}, True, True, "shadow", None),
+            (
+                "built_too_soon_after_the_day_ended",
+                {"kinds": ["event_name"], "settled_hours": 24},
+                {},
+                True,
+                True,
+                "shadow",
+                Blocker.NOT_SETTLED,
+            ),
             ("no_kinds_and_no_shadow", None, {}, True, False, "live", None),
         ]
     )
@@ -180,7 +199,7 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
     @parameterized.expand(
         [
             ("served", _EVENT_NAME, "served", None),
-            ("left_on_events", {"kinds": ["event_property_filters"]}, "shadow", Blocker.NOT_TRUSTED),
+            ("left_on_events", _FILTERS_ONLY, "shadow", Blocker.NOT_TRUSTED),
         ]
     )
     def test_a_result_from_the_serving_cache_keeps_its_outcome_and_stays_out_of_the_events_cache(
@@ -225,7 +244,7 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
             ),
             (
                 "events_read_that_serving_left_alone",
-                {"kinds": ["event_property_filters"]},
+                _FILTERS_ONLY,
                 "events",
                 ServerException("gone", code=60),
                 False,
@@ -276,7 +295,7 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
             second, second_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
 
         assert (first_outcome.mode, first.is_cached) == ("served", False)
-        assert (second_outcome.mode, second.is_cached) == ("served", True)
+        assert (second_outcome.mode, second_outcome.reason, second.is_cached) == ("live", Blocker.UNKNOWN_OUTCOME, True)
         assert json.dumps(second.results, default=str) == json.dumps(first.results, default=str)
 
     def test_a_follower_whose_leader_left_nothing_to_share_does_not_run_again(self) -> None:

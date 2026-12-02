@@ -11,6 +11,7 @@ from temporalio.exceptions import CancelledError
 
 from posthog.schema import TrendsQuery
 
+from posthog.dataclasses import frozen
 from posthog.errors import QueryErrorCategory, classify_query_error
 from posthog.exceptions_capture import capture_exception
 from posthog.hogql_queries.apply_dashboard_filters import apply_dashboard_filters, dashboard_filter_from_dict
@@ -43,6 +44,12 @@ class _Cacheable(Protocol):
     def cache_key(self) -> str | None: ...
 
 
+@frozen
+class _Trust:
+    kinds: frozenset[Feature]
+    settled_hours: float
+
+
 def _stops_the_caller(err: Exception) -> bool:
     return isinstance(err, CancelledError) or classify_query_error(err) in (
         QueryErrorCategory.CANCELLED,
@@ -70,18 +77,21 @@ def _flag[T](team: Team, key: str, read: Callable[..., T]) -> T | None:
         return None
 
 
-def _trusted_kinds(team: Team) -> frozenset[Feature]:
+def _trust(team: Team) -> _Trust | None:
     flag = _flag(team, SERIES_VALUES_SERVE_FLAG, posthoganalytics.get_feature_flag_result)
     if flag is None or not flag.enabled:
-        return frozenset()
-    kinds = flag.payload.get("kinds") if isinstance(flag.payload, dict) else None
+        return None
+    payload = flag.payload if isinstance(flag.payload, dict) else {}
+    kinds, settled_hours = payload.get("kinds"), payload.get("settled_hours")
     try:
-        if not isinstance(kinds, list):
+        if not isinstance(kinds, list) or not kinds:
             raise TypeError("the payload does not list kinds")
-        return frozenset(Feature(kind) for kind in kinds)
+        if isinstance(settled_hours, bool) or not isinstance(settled_hours, int | float) or settled_hours <= 0:
+            raise TypeError("the payload does not give settled_hours")
+        return _Trust(kinds=frozenset(Feature(kind) for kind in kinds), settled_hours=settled_hours)
     except (TypeError, ValueError):
         logger.warning("series_values_serve_payload_invalid", team_id=team.pk, payload=flag.payload)
-        return frozenset()
+        return None
 
 
 def _effective_query(team: Team, query: TrendsQuery, filters_override: dict[str, Any] | None) -> TrendsQuery:
@@ -91,10 +101,12 @@ def _effective_query(team: Team, query: TrendsQuery, filters_override: dict[str,
 
 
 @contextmanager
-def _serving(trusted: frozenset[Feature]) -> Iterator[SeriesValuesRewrite]:
-    variant = series_values_cache_variant.set(f":series_values:{','.join(sorted(trusted))}")
+def _serving(trust: _Trust) -> Iterator[SeriesValuesRewrite]:
+    variant = series_values_cache_variant.set(f":series_values:{','.join(sorted(trust.kinds))}:{trust.settled_hours:g}")
     try:
-        with rewriting_series_values("serve", trusted=trusted, build_on_miss=False) as request:
+        with rewriting_series_values(
+            "serve", trusted=trust.kinds, settled_seconds=trust.settled_hours * 3600, build_on_miss=False
+        ) as request:
             yield request
     finally:
         series_values_cache_variant.reset(variant)
@@ -125,7 +137,10 @@ def _remembered_outcome(team: Team, result: _Cacheable, unserved: SeriesValuesMo
         if _stops_the_caller(err):
             raise
         capture_exception(err, {"feature": "series_values", "phase": "remembered_outcome", "team_id": team.pk})
-    return SeriesValuesOutcome(mode="served")
+        remembered = None
+    if remembered == "served":
+        return SeriesValuesOutcome(mode="served")
+    return SeriesValuesOutcome(mode="live", reason=Blocker.UNKNOWN_OUTCOME)
 
 
 def _replayed(err: Exception) -> bool:
@@ -135,9 +150,9 @@ def _replayed(err: Exception) -> bool:
 
 
 def _serve[R: _Cacheable](
-    team: Team, trusted: frozenset[Feature], calculate: Callable[[], R], unserved: SeriesValuesMode
+    team: Team, trust: _Trust, calculate: Callable[[], R], unserved: SeriesValuesMode
 ) -> tuple[R, SeriesValuesOutcome]:
-    with _serving(trusted) as request:
+    with _serving(trust) as request:
         try:
             result = calculate()
         except Exception as err:
@@ -158,7 +173,7 @@ def _serve[R: _Cacheable](
     if not _replayed(failure):
         capture_exception(
             failure,
-            {"feature": "series_values", "phase": "serve", "team_id": team.pk, "trusted_kinds": sorted(trusted)},
+            {"feature": "series_values", "phase": "serve", "team_id": team.pk, "trusted_kinds": sorted(trust.kinds)},
         )
     return calculate(), SeriesValuesOutcome(mode=unserved, reason=Blocker.SERVE_FAILED)
 
@@ -174,9 +189,9 @@ def calculate_with_series_values[R: _Cacheable](
     *,
     filters_override: dict[str, Any] | None = None,
 ) -> tuple[R, SeriesValuesOutcome]:
-    trusted = _trusted_kinds(team)
+    trust = _trust(team)
     shadow = series_values_shadow_enabled(team)
-    if not trusted and not shadow:
+    if trust is None and not shadow:
         return calculate(), SeriesValuesOutcome(mode="live")
     try:
         blocker = series_values_blocker(_effective_query(team, query, filters_override))
@@ -188,8 +203,8 @@ def calculate_with_series_values[R: _Cacheable](
     if blocker is not None:
         return calculate(), SeriesValuesOutcome(mode="live", reason=blocker)
     unserved: SeriesValuesMode = "shadow" if shadow else "live"
-    if not trusted:
+    if trust is None:
         return calculate(), SeriesValuesOutcome(mode=unserved)
     if query.modifiers:
         return calculate(), SeriesValuesOutcome(mode=unserved, reason=Blocker.MODIFIERS)
-    return _serve(team, trusted, calculate, unserved)
+    return _serve(team, trust, calculate, unserved)

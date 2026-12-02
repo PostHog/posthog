@@ -600,19 +600,23 @@ Watch the evaluation workers' activity slots when the flag widens.
 Serving stored series values to checks is a separate rollout, behind the `series-values-serve` flag.
 Product analytics owns both flags and decides for each check whether it is served, compared or run on events only.
 The alert code does what that decision says.
-A check is served only when the flag is on for its project and the flag's payload lists every filter kind its query uses, for example `{"kinds": ["event_name"]}`.
-A missing or unreadable payload serves nothing.
+A check is served only when the flag is on for its project and the flag's payload lists every filter kind its query uses.
+The payload also gives `settled_hours`, for example `{"kinds": ["event_name"], "settled_hours": 24}`.
+A stored day is read only when it was built at least that many hours after it ended.
+A check whose range holds a day built sooner runs on events, with the reason `not_settled`.
+A payload without `kinds` or without `settled_hours` serves nothing.
 Serving never builds stored values.
 Only a comparison builds them, so keep `alerts-series-values-precompute` on wherever serving is on.
 A served check is not compared.
 It records the outcome `served` on the comparison event.
 A check that was not served although serving is on records the reason in `not_served_reason`.
 A check answered from the serving cache records the outcome of the check that filled the cache.
+When that outcome cannot be read, the check records `unknown_outcome` and is not compared.
 The comparison event is recorded when either flag is on for the project.
 When a served read fails, the check runs again on events, unless the query was cancelled or refused for load.
 Served results are cached apart from results on events, so turning the flag off returns checks to the events path at once.
 A served check reads a stored day as it was last built.
-Events that arrive after that build are missing from the check until the day is rebuilt.
+Events that arrive after that build, and events deleted after it, stay in the count until the day is rebuilt, so choose `settled_hours` from how late events arrive.
 
 1. Copy one internal team with `--team-id`, then a small sample with `--sample-percent`, for example 5. The sample is chosen by alert id, so a rerun copies the same alerts and a larger percentage only adds alerts.
 2. Watch the parallel run's ClickHouse cost in `query_log`: its `client_query_id` starts with `alerts-platform-insight:`.
