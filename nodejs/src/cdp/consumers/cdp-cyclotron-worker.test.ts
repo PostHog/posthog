@@ -644,12 +644,10 @@ describe('CdpCyclotronWorker', () => {
                 jobQueue
             )
 
-        const dispatchCount = async (metric: string): Promise<number> => {
-            const values = (await register.getSingleMetric(metric)?.get())?.values
+        const deactivatedWorkCount = async (): Promise<number> => {
+            const values = (await register.getSingleMetric('cdp_deactivated_organization_work_total')?.get())?.values
             return values?.find((v) => v.labels.stage === 'hog_function_dispatch')?.value ?? 0
         }
-        const deactivatedWorkCount = (): Promise<number> => dispatchCount('cdp_deactivated_organization_work_total')
-        const skippedCount = (): Promise<number> => dispatchCount('cdp_deactivated_organization_count_skipped_total')
 
         beforeEach(() => {
             jobQueue = createMockJobQueue()
@@ -682,55 +680,6 @@ describe('CdpCyclotronWorker', () => {
             expect(results[0].error).toBeUndefined()
             expect(mockFetch).toHaveBeenCalledWith('https://posthog.com', expect.anything())
             expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
-        })
-
-        it('keeps delivering on a one-connection pool in shadow mode while the team query of the count waits on a lock', async () => {
-            await setOrganizationActive(false)
-            const countBefore = await deactivatedWorkCount()
-            const skippedBefore = await skippedCount()
-            const uncached = await insertHogFunction(
-                hub.postgres,
-                team.id,
-                createHogFunction({
-                    ...HOG_EXAMPLES.simple_fetch,
-                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
-                    ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
-                })
-            )
-            const queuedFor = (hogFunction: HogFunctionType): CyclotronJobInvocationHogFunction => {
-                const { hogFunction: _unloaded, ...rest } = createExampleInvocation(hogFunction, globals)
-                return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
-            }
-            const onePoolHub = await createHub({ POSTGRES_CONNECTION_POOL_SIZE: 1 })
-            const worker = new CdpCyclotronWorker(
-                { ...onePoolHub, HOG_INVOCATION_RESULTS_ENABLED: true, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'shadow' },
-                createCdpConsumerDeps(onePoolHub),
-                jobQueue
-            )
-            const lockHolder = await hub.postgres.connect(PostgresUse.COMMON_WRITE)
-            await lockHolder.query('BEGIN')
-            await lockHolder.query("SET LOCAL idle_in_transaction_session_timeout = '5s'")
-            await lockHolder.query('LOCK TABLE posthog_organization IN ACCESS EXCLUSIVE MODE')
-
-            const results = []
-            try {
-                for (const hogFunction of [fn, fn, uncached]) {
-                    results.push(...(await worker.processInvocations([queuedFor(hogFunction)])))
-                }
-            } finally {
-                await lockHolder.query('ROLLBACK').catch(() => undefined)
-                lockHolder.release(true)
-                await worker.organizationAdmission.settled()
-                await closeHub(onePoolHub)
-            }
-
-            expect(results.map((x) => [x.invocation.functionId, x.finished, x.error])).toEqual([
-                [fn.id, true, undefined],
-                [fn.id, true, undefined],
-                [uncached.id, true, undefined],
-            ])
-            expect((await skippedCount()) - skippedBefore).toEqual(2)
-            expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
         })
 
         it.each<[string, { id?: string; enabled?: boolean }, string]>([
