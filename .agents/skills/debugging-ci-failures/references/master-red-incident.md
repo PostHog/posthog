@@ -101,8 +101,9 @@ A run that ends with no gate verdict posts no gate check.
 
 ## State outside the run
 
-A platform incident or held merges change the verdict or the next action, and either can start or end while the incident is open.
-Run the parent's "Rule out a platform outage first" and "Check whether merges are held" before the first reply and before any follow-up about recovery or the next action.
+A platform incident or held merges change the verdict and the next action, and either can start or end while the incident is open.
+Run the parent's "Rule out a platform outage first" and "Check whether merges are held" before the first reply.
+Run them again before you answer a follow-up about recovery or the next action, because their earlier result can be stale.
 
 ## What misleads a diagnosis here
 
