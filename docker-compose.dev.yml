@@ -170,8 +170,8 @@ services:
                     handle @tasks-gate {
                         reverse_proxy web:8000 {
                             header_up -Cookie
-                            header_up -X-Internal-Api-Secret
-                            header_up -X_Internal_Api_Secret
+                            header_up -X-Internal*
+                            header_up -X_internal*
                             flush_interval -1
                         }
                     }
@@ -179,8 +179,8 @@ services:
                     handle @tasks-events {
                         reverse_proxy web:8000 {
                             header_up -Cookie
-                            header_up -X-Internal-Api-Secret
-                            header_up -X_Internal_Api_Secret
+                            header_up -X-Internal*
+                            header_up -X_internal*
                             flush_interval -1
                         }
                     }
