@@ -1,5 +1,6 @@
 import { LRUCache } from 'lru-cache'
 
+import { copyToOwnMemory } from '~/ingestion/pipelines/sessionreplay/shared/buffers'
 import { DeleteKeyResult, KeyStore, SessionKey } from '~/ingestion/pipelines/sessionreplay/shared/types'
 
 const MEMORY_CACHE_MAX_SIZE = 1_000_000
@@ -36,8 +37,7 @@ export class MemoryCachedKeyStore implements KeyStore {
         }
 
         const key = await this.delegate.generateKey(sessionId, teamId, retentionDays)
-        this.cache.set(this.cacheKey(sessionId, teamId), key)
-        return key
+        return this.store(sessionId, teamId, key)
     }
 
     async getKey(sessionId: string, teamId: number): Promise<SessionKey> {
@@ -47,8 +47,17 @@ export class MemoryCachedKeyStore implements KeyStore {
         }
 
         const key = await this.delegate.getKey(sessionId, teamId)
-        this.cache.set(this.cacheKey(sessionId, teamId), key)
-        return key
+        return this.store(sessionId, teamId, key)
+    }
+
+    private store(sessionId: string, teamId: number, key: SessionKey): SessionKey {
+        const retained: SessionKey = {
+            ...key,
+            plaintextKey: copyToOwnMemory(key.plaintextKey),
+            encryptedKey: copyToOwnMemory(key.encryptedKey),
+        }
+        this.cache.set(this.cacheKey(sessionId, teamId), retained)
+        return retained
     }
 
     async deleteKey(sessionId: string, teamId: number, deletedBy: string): Promise<DeleteKeyResult> {

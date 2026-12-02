@@ -6,4 +6,129 @@ category: Today
 feature: today
 url_prefix: /home
 ui_apps: {}
-tools: {}
+tools:
+    places-create:
+        operation: today_places_create_create
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        title: Create a place on the navigation rail
+        description: >
+            Add a new tile to the user's rail. Fill its sidebar in the same call with `items`: links to pages and
+            section headings, in order, where each heading groups the links after it. Pass `link` instead to make a link
+            tile that opens one page with no sidebar.
+        feature_flag: today-custom-places
+    places-delete:
+        operation: today_places_destroy
+        enabled: true
+        title: Remove a place from the navigation rail
+        description: Remove a place and everything in its sidebar from the user's rail.
+        feature_flag: today-custom-places
+    places-display-update:
+        operation: today_places_display_update
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Show the rail with or without labels
+        description: Set whether the user's rail shows icons with labels, or only icons in a narrower rail.
+        feature_flag: today-custom-places
+    places-icon-update:
+        operation: today_places_icon_update
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Change the icon of a place or a link
+        description: >
+            Set the icon of a place's tile on the rail, or of one link in its sidebar when item_id is given. Take the
+            key from places-icons-list. Leave icon out to go back to the default: a link shows its page's own icon, and
+            a place shows the star. Section headings have no icon.
+        feature_flag: today-custom-places
+    places-icons-list:
+        operation: today_places_icons_retrieve
+        enabled: true
+        title: List the icons for places and links
+        description: >
+            Every icon a place or a link can show, as a key and what it shows. Call this before places-icon-update and
+            pick the key that best matches what the user asked for.
+        feature_flag: today-custom-places
+    places-items-add:
+        operation: today_places_items_create
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        title: Add links and sections to a place
+        description: >
+            Add links and section headings to a place's sidebar. To make a new section with links, send the section
+            heading first and its links after it, in one call. `position` is the index in the place's item list; leave
+            it out to add at the end. Link tiles hold no items.
+        feature_flag: today-custom-places
+    places-items-move:
+        operation: today_places_items_move_create
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        title: Move or copy a link or section
+        description: >
+            Reorder a link or section heading inside its place, or move it to another place with `to_place_id`. Set
+            `copy` to keep the original and add a copy to the target.
+        feature_flag: today-custom-places
+    places-items-remove:
+        operation: today_places_items_destroy
+        enabled: true
+        title: Remove a link or section from a place
+        description: Remove one link or section heading from a place's sidebar. Removing a heading keeps its links.
+        feature_flag: today-custom-places
+    places-items-update:
+        operation: today_places_items_partial_update
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Rename a link or section in a place
+        description: Rename a link or a section heading in a place's sidebar, or change a link's icon.
+        feature_flag: today-custom-places
+    places-list:
+        operation: today_places_retrieve
+        enabled: true
+        title: List the places on the navigation rail
+        description: >
+            The user's own navigation rail in this project, top to bottom. Each place is a tile on the rail that opens a
+            sidebar of links and section headings; a place with `link` is a link tile that opens one page with no
+            sidebar. Call this first: every other places tool takes the place and item ids from here. `places` is null
+            until the user opens PostHog with the new navigation once.
+        feature_flag: today-custom-places
+    places-reset:
+        operation: today_places_reset_create
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: true
+        title: Reset the navigation rail to its defaults
+        description: >
+            Remove every custom place and change, so the user gets the default rail the next time PostHog loads. Ask the
+            user to confirm first.
+        feature_flag: today-custom-places
+    places-update:
+        operation: today_places_partial_update
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Rename, restyle or move a place
+        description: >
+            Change a place's name or icon, turn its automatic Pinned and Recents sections on or off, or move it to
+            another position on the rail with `position` (0 is the top).
+        feature_flag: today-custom-places

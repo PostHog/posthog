@@ -44,15 +44,17 @@ LOGGER = get_logger(__name__)
 P = ParamSpec("P")
 T = TypeVar("T")
 
-# A best-effort delete of old query folders can hit a transient S3 connectivity blip
-# (connect/read timeout, dropped connection). The folder is timestamped and simply gets
-# picked up by the age-based GC on a later sync, so these aren't worth an error-tracking
-# issue - unlike a failure that needs a human (denied permissions, a storage backend with no
-# free space), which still gets captured.
+# ConnectionError and HTTPClientError cover every subclass is_transient_object_store_error treats
+# as a transient object-store blip. EndpointConnectionError, ConnectionClosedError and
+# ResponseStreamingError do not subclass OSError, so a bare `except OSError` does not catch them.
+# ConnectTimeoutError, SSLError, ProxyConnectionError and ReadTimeoutError do subclass OSError,
+# through multiple inheritance from requests.exceptions.RequestException, so a bare `except OSError`
+# already catches those. A best-effort delete of old query folders hitting one of these is not worth
+# an error-tracking issue, because the age-based GC removes the timestamped folder on a later sync.
+# The file-copy loop in prepare_s3_files_for_querying retries them with backoff for the same reason.
 _TRANSIENT_S3_CONNECTION_EXCEPTIONS = (
-    botocore.exceptions.ConnectionError,  # covers ConnectTimeoutError, EndpointConnectionError
-    botocore.exceptions.ReadTimeoutError,
-    botocore.exceptions.ConnectionClosedError,
+    botocore.exceptions.ConnectionError,  # covers EndpointConnectionError, ConnectTimeoutError, ...
+    botocore.exceptions.HTTPClientError,  # covers ReadTimeoutError, ConnectionClosedError, ...
 )
 
 
@@ -114,6 +116,14 @@ class S3OperationError(Exception):
         # Set here rather than through ``raise ... from cause`` so a site that reports this error
         # without raising it keeps the original too.
         self.__cause__ = cause
+
+
+class _CopySkippedError(Exception):
+    """A copy that never started because another copy in the same attempt already failed.
+
+    Not a real failure: the file stays uncopied, so the next attempt's ``pending_copies()`` picks
+    it up again. Excluded from an attempt's error classification for that reason.
+    """
 
 
 class NonRetryableException(NonReportableError):
@@ -617,16 +627,32 @@ async def prepare_s3_files_for_querying(
         def relative_path(file: str) -> str:
             return file.replace(f"{s3_folder_for_schema}/", "")
 
+        # A file a prior attempt already copied is not retried: a retry only has to cover whatever
+        # that attempt's failure left undone, and skipping the rest keeps a retry from multiplying
+        # request load against a store that a connection or throttling error already told us is
+        # struggling.
+        copied_files: set[str] = set()
+
         def pending_copies() -> list[str]:
             if standby_files is None:
-                return list(file_uris)
-            return [file for file in file_uris if relative_path(file) not in standby_files]
+                files = list(file_uris)
+            else:
+                files = [file for file in file_uris if relative_path(file) not in standby_files]
+            return [file for file in files if file not in copied_files]
 
         # Copy files concurrently with limited concurrency to avoid overwhelming S3
         semaphore = asyncio.Semaphore(50)
+        # Cleared at the start of each attempt. Lets a copy that has not yet taken the semaphore
+        # bail out once another copy in the same attempt has already failed, instead of making a
+        # network call this attempt has already decided to retry. A copy already past this check
+        # keeps running: cancelling it mid-copy risks orphaning a large file's in-progress
+        # multipart upload (see the comment on the gather call below).
+        abort_remaining_copies = asyncio.Event()
 
         async def copy_file(file: str) -> None:
             async with semaphore:
+                if abort_remaining_copies.is_set():
+                    raise _CopySkippedError(file)
                 # _cp_file() copies a single known source to a known destination key directly.
                 # The generic _copy() also globs the source and probes whether the destination
                 # is a directory, each requiring its own S3 ListObjectsV2 call — with hundreds of
@@ -634,7 +660,12 @@ async def prepare_s3_files_for_querying(
                 # S3's SlowDown rate limiting on the destination prefix.
                 relative = relative_path(file)
                 size = file_sizes.get(relative) if file_sizes is not None else None
-                await copy_s3_file(s3, file, f"{s3_path_for_querying}/{relative}", size)
+                try:
+                    await copy_s3_file(s3, file, f"{s3_path_for_querying}/{relative}", size)
+                except BaseException:
+                    abort_remaining_copies.set()
+                    raise
+                copied_files.add(file)
 
         import deltalake.exceptions  # noqa: PLC0415 — keeps the heavy deltalake dep off this module's top-level import path
 
@@ -645,15 +676,58 @@ async def prepare_s3_files_for_querying(
             is_object_store_permission_denied,
         )
 
+        def _is_batch_error_retryable(error: BaseException) -> bool:
+            if isinstance(error, FileNotFoundError):
+                return refresh_file_uris is not None
+            if is_object_store_permission_denied(error):
+                return False
+            return (
+                is_transient_object_store_error(error)
+                or _is_s3_throttling_error(error)
+                or isinstance(error, PermissionError)
+            )
+
+        def _pick_batch_error(errors: list[BaseException]) -> BaseException:
+            # A batch can fail with a mix of error kinds across its files. Pick the one that
+            # decides the whole attempt's outcome the same way a single-file batch would: a
+            # permission denial or other non-transient error must fail (or refresh) immediately
+            # regardless of what else is in the batch, and a vanished file takes the refresh path
+            # ahead of a plain transient blip, since only the refresh path can resolve it.
+            not_retryable = [error for error in errors if not _is_batch_error_retryable(error)]
+            if not_retryable:
+                return not_retryable[0]
+            file_not_found = [error for error in errors if isinstance(error, FileNotFoundError)]
+            return (file_not_found or errors)[0]
+
         attempt = 0
         while True:
             attempt += 1
             files_to_copy = pending_copies()
+            abort_remaining_copies.clear()
             await _log(f"Copying {len(files_to_copy)} of {len(file_uris)} files to {s3_path_for_querying}")
             try:
                 with post_load_phase("copy_files"):
                     note_post_load_phase(files_copied=len(files_to_copy), live_files=len(file_uris))
-                    await asyncio.gather(*[copy_file(file) for file in files_to_copy])
+                    # return_exceptions lets every started copy run to completion instead of being
+                    # cancelled mid-flight, which could orphan a large file's in-progress multipart
+                    # upload (see copy_file). abort_remaining_copies bounds how long that takes
+                    # during a sustained outage: a copy that has not yet started skips its network
+                    # call once another copy in this attempt has already failed.
+                    results = await asyncio.gather(*[copy_file(file) for file in files_to_copy], return_exceptions=True)
+                    errors = [
+                        result
+                        for result in results
+                        if isinstance(result, BaseException) and not isinstance(result, _CopySkippedError)
+                    ]
+                    if errors:
+                        if len(errors) > 1:
+                            error_types = sorted({type(error).__name__ for error in errors})
+                            await _log(
+                                f"{len(errors)} files failed in attempt {attempt}/{_COPY_FILES_MAX_ATTEMPTS}: "
+                                f"{', '.join(error_types)}",
+                                level="error",
+                            )
+                        raise _pick_batch_error(errors)
                 break
             except FileNotFoundError as e:
                 if refresh_file_uris is None or attempt >= _COPY_FILES_MAX_ATTEMPTS:
@@ -683,14 +757,20 @@ async def prepare_s3_files_for_querying(
                         f"{attempt}/{_COPY_FILES_MAX_ATTEMPTS}), retrying: {refresh_error}",
                         level="error",
                     )
-            except OSError as e:
+            except (OSError, *_TRANSIENT_S3_CONNECTION_EXCEPTIONS) as e:
                 if is_object_store_permission_denied(e):
                     # An explicit AccessDenied/lacked-privileges response is never a race - every
                     # retry would repeat the same refused call, so fail on the first attempt.
                     raise S3OperationError("copy this table's files into its query folder", e)
                 # s3fs wraps a CopyObject/PutObject 5xx (e.g. S3's InternalError, already retried to
                 # exhaustion at the boto layer) as a plain OSError. That's a blip on S3's side, not a
-                # bug here - retry the whole (idempotent) copy batch with backoff before giving up.
+                # bug here - retry the copies still pending with backoff before giving up. Each copy
+                # is idempotent, so a file this attempt already finished is not retried.
+                # A connection that aiobotocore's own retries gave up on (a refused/unreachable
+                # endpoint, a stalled read, a response that broke off mid-read) can surface as a
+                # bare ConnectionError or HTTPClientError. _TRANSIENT_S3_CONNECTION_EXCEPTIONS above
+                # covers which of those subclasses do not subclass OSError, and so need this branch
+                # to reach is_transient_object_store_error below.
                 # A bare PermissionError is included too: AWS omits the error code from a HeadObject
                 # response body, so s3fs's _cp_file (which HEADs the destination) raises the same
                 # PermissionError("Forbidden") for a brief credential-resolution race as it does for a

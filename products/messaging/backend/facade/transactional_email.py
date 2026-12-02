@@ -13,7 +13,6 @@ from products.messaging.backend.facade.contracts import (
     DeliveryUnavailable,
     EmailAttachment,
     EmailBatchSent,
-    EmailCategory,
     EmailDeliveryStatus,
     EmailNotQueued,
     EmailSendStatus,
@@ -32,6 +31,7 @@ from products.messaging.backend.facade.contracts import (
     ReplyHeaders,
     SendWarning,
     SendWarningCode,
+    SentMessageMatch,
     TransactionalEmailError,
     UploadQuotaExceeded,
 )
@@ -57,7 +57,11 @@ from products.messaging.backend.services.transactional_email import (
     sync_transactional_workflow,
     transactional_email_stage,
 )
-from products.messaging.backend.services.transactional_email_status import get_email_status, keyed_message_id
+from products.messaging.backend.services.transactional_email_status import (
+    get_email_status,
+    keyed_message_id,
+    match_sent_message_ids,
+)
 from products.messaging.backend.services.transactional_push import (
     check_push_batch,
     send_transactional_push,
@@ -82,7 +86,6 @@ __all__ = [
     "InvalidRecipient",
     "InvalidRequest",
     "EmailAttachment",
-    "EmailCategory",
     "MessageTooLarge",
     "PresentAttachment",
     "PushBatchRecipient",
@@ -100,6 +103,7 @@ __all__ = [
     "ReplyHeaders",
     "SendWarning",
     "SendWarningCode",
+    "SentMessageMatch",
     "TransactionalEmailError",
     "TransactionalEmailStage",
     "check_email_batch",
@@ -108,6 +112,7 @@ __all__ = [
     "get_email_status",
     "is_idempotency_key",
     "keyed_message_id",
+    "match_sent_message_ids",
     "lock_transactional_workflow_id",
     "make_transactional",
     "observe_transactional_email_stage",

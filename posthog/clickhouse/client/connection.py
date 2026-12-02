@@ -16,6 +16,7 @@ from django.conf import settings
 
 from clickhouse_driver import Client as SyncClient
 from clickhouse_driver.columns.datecolumn import DateColumn
+from clickhouse_driver.columns.tuplecolumn import TupleColumn
 from clickhouse_pool import ChPool
 from prometheus_client import Counter, Gauge
 
@@ -69,6 +70,18 @@ class _DateLookup(dict[int, date]):
 # clickhouse_driver decodes Date and Date32 through a lookup table that covers 1900-2299 and raises KeyError for any
 # other day. ClickHouse 26.9 returns days outside that range from Parquet reads and casts.
 DateColumn.date_lut = _DateLookup(DateColumn.date_lut)
+
+
+_read_tuple_rows = TupleColumn.read_data
+
+
+def _read_tuple_data_with_nulls_map(self: TupleColumn, n_items: int, buf: Any) -> Any:
+    nulls_map = self._read_nulls_map(n_items, buf) if self.nullable else None
+    return self._read_data(n_items, buf, nulls_map=nulls_map)
+
+
+TupleColumn.read_items = _read_tuple_rows
+TupleColumn.read_data = _read_tuple_data_with_nulls_map
 
 
 class NodeRole(StrEnum):

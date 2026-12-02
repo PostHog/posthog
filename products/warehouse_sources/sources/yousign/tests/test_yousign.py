@@ -35,6 +35,9 @@ from products.warehouse_sources.sources.yousign.yousign import (
 )
 
 TEAM_ID = 1
+
+# Only signature_requests has an observed order (newest-first). Every other table must not claim one.
+EXPECTED_SORT_MODES: dict[str, str | None] = {"signature_requests": "desc"}
 JOB_ID = "job-1"
 
 
@@ -122,9 +125,7 @@ class TestYousignSourceResponse:
         expected_keys = config.primary_key if isinstance(config.primary_key, list) else [config.primary_key]
         assert response.name == endpoint
         assert response.primary_keys == expected_keys
-        # Yousign has no sort param and pages arrive newest-first; declaring "asc" would corrupt
-        # the incremental watermark after the first batch.
-        assert response.sort_mode == "desc"
+        assert response.sort_mode == EXPECTED_SORT_MODES.get(endpoint)
         if config.partition_key:
             assert response.partition_keys == [config.partition_key]
             assert response.partition_mode == "datetime"
@@ -143,6 +144,22 @@ class TestYousignSourceResponse:
         )
 
         assert result.requests[0].param("after") == "tok"
+
+    def test_custom_properties_walks_every_page_with_the_root_cursor(self) -> None:
+        # Unlike the other lists, custom properties return `next_cursor` at the root, not under `meta`.
+        result = _driver().run(
+            "custom_properties",
+            [
+                ScriptedResponse(json={"data": [{"id": "cp-1"}], "next_cursor": "c2"}),
+                ScriptedResponse(json={"data": [{"id": "cp-2"}], "next_cursor": "c3"}),
+                ScriptedResponse(json={"data": [{"id": "cp-3"}], "next_cursor": None}),
+            ],
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["cp-1", "cp-2", "cp-3"]
+        assert [request.param("after") for request in result.requests] == [None, "c2", "c3"]
+        assert result.saved_states == [YousignResumeConfig(cursor="c2"), YousignResumeConfig(cursor="c3")]
 
     def test_checkpoint_saves_only_when_a_next_page_exists(self) -> None:
         result = _driver().run(

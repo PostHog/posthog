@@ -87,6 +87,19 @@ class TaskRunNotReadyError(ProcessTaskTransientError):
         ProcessTaskError.__init__(self, message, context, None, non_retryable=False)
 
 
+class TaskRunEnrollmentUnavailableError(ProcessTaskTransientError):
+    """A run that already had Git egress reads no longer satisfies enrollment.
+
+    Raised when the stored run state requires Git egress but the worker no longer selects
+    it: the enrollment config is missing, the flag is off, or the cohort excludes the run.
+    Unlike TaskRunNotReadyError, the run exists and a configuration change or flag rollback
+    is actionable, so the activity interceptor must report it to error tracking.
+    """
+
+    def __init__(self, message: str, context: dict[str, Any]) -> None:
+        ProcessTaskError.__init__(self, message, context, None, non_retryable=False)
+
+
 class GitHubRateLimitedError(ProcessTaskTransientError):
     """GitHub rate-limited a call (or our egress budget shed it before it was sent).
 

@@ -116,7 +116,7 @@ export const getCrewAISteps = (ctx: OnboardingComponentsContext): StepDefinition
                                 start = time.time()
                                 result = run_tool(query)
 
-                                posthog.capture(
+                                posthog.capture_ai(
                                     distinct_id="user_123",
                                     event="$ai_span",
                                     properties={

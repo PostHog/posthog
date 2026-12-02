@@ -10,6 +10,7 @@ import requests
 from asgiref.sync import async_to_sync
 from structlog.types import FilteringBoundLogger
 from tenacity import retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
+from urllib3.exceptions import ReadTimeoutError
 
 from products.warehouse_sources.sources.gitea.settings import GITEA_ENDPOINTS, PAGE_SIZE, GiteaEndpointConfig
 from products.warehouse_sources.sources.sdk import (
@@ -30,6 +31,8 @@ REQUEST_TIMEOUT_SECONDS = 60
 # Gitea instances have no rate limiting by default, but admins can enable it and
 # self-hosted boxes are often small — back off on 429/5xx.
 MAX_RETRY_ATTEMPTS = 5
+# When this many fan-out children 404 and none has answered, the instance lacks the endpoint.
+MIN_CHILDREN_NOT_FOUND_FOR_MISSING_ENDPOINT = 5
 
 # Managing repo webhooks needs admin rights on the repository; a read-scoped token gets
 # 403 (or 404 when the instance hides the resource entirely).
@@ -43,6 +46,8 @@ class GiteaRetryableError(Exception):
 @dataclasses.dataclass(frozen=True)
 class GiteaResumeConfig:
     next_url: str
+    # For a fan-out, the index of the next parent row on the `next_url` page.
+    parent_index: int = 0
 
 
 def normalize_host(host: str) -> str:
@@ -261,11 +266,30 @@ def _add_comment_issue_number(item: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
+def _replace_issue_with_number(item: dict[str, Any]) -> dict[str, Any]:
+    """Keep only the number of the nested issue. The issues table already holds the full
+    issue, and repeating its body on every time entry bloats the rows."""
+    issue = item.pop("issue", None)
+    item["issue_number"] = issue.get("number") if isinstance(issue, dict) else None
+    return item
+
+
+def _add_reaction_user(item: dict[str, Any]) -> dict[str, Any]:
+    user = item.get("user")
+    item["user_id"] = user.get("id") if isinstance(user, dict) else None
+    item["user_login"] = user.get("login") if isinstance(user, dict) else None
+    return item
+
+
 def _get_item_mapper(endpoint: str) -> Callable[[dict[str, Any]], dict[str, Any]] | None:
     if endpoint == "commits":
         return _flatten_commit
     if endpoint == "issue_comments":
         return _add_comment_issue_number
+    if endpoint == "tracked_times":
+        return _replace_issue_with_number
+    if endpoint == "issue_reactions":
+        return _add_reaction_user
     return None
 
 
@@ -282,10 +306,14 @@ def _get_item_mapper(endpoint: str) -> Callable[[dict[str, Any]], dict[str, Any]
     wait=wait_exponential_jitter(initial=2, max=60),
     reraise=True,
 )
-def _fetch_page(session: requests.Session, url: str, logger: FilteringBoundLogger) -> requests.Response:
+def _fetch_page(
+    session: requests.Session, url: str, logger: FilteringBoundLogger, no_retry_statuses: tuple[int, ...] = ()
+) -> requests.Response:
+    # The adapter still retries `no_retry_statuses` a few times with a short backoff. Only this
+    # slower retry loop skips them.
     response = session.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
 
-    if response.status_code == 429 or response.status_code >= 500:
+    if (response.status_code == 429 or response.status_code >= 500) and response.status_code not in no_retry_statuses:
         raise GiteaRetryableError(f"Gitea API error (retryable): status={response.status_code}, url={url}")
 
     # The session never follows redirects (SSRF boundary); a 3xx means the instance is
@@ -294,7 +322,8 @@ def _fetch_page(session: requests.Session, url: str, logger: FilteringBoundLogge
         raise ValueError(f"Gitea API returned an unexpected redirect: status={response.status_code}, url={url}")
 
     if not response.ok:
-        logger.error(f"Gitea API error: status={response.status_code}, body={response.text[:500]}, url={url}")
+        log = logger.debug if response.status_code in no_retry_statuses else logger.error
+        log(f"Gitea API error: status={response.status_code}, body={response.text[:500]}, url={url}")
         response.raise_for_status()
 
     return response
@@ -310,7 +339,7 @@ def _iter_pages(
     """Yield each page and its successor URL, starting from ``url``."""
     largest_page_length = 0
     while True:
-        response = _fetch_page(session, url, logger)
+        response = _fetch_page(session, url, logger, config.skipped_statuses)
         data = response.json()
         items = data.get(config.data_selector) if config.data_selector and isinstance(data, dict) else data
         if not isinstance(items, list):
@@ -328,6 +357,79 @@ def _iter_pages(
         url = next_url
 
 
+def _is_read_timeout(error: requests.ConnectionError) -> bool:
+    # After the adapter's retries, a read timeout arrives wrapped in a MaxRetryError.
+    reason = getattr(error.args[0], "reason", None) if error.args else None
+    return isinstance(error, requests.ReadTimeout) or isinstance(reason, ReadTimeoutError)
+
+
+@frozen
+class _ChildRows:
+    rows: list[dict[str, Any]]
+    not_found: bool = False
+
+
+def _get_child_rows(
+    session: requests.Session,
+    base_url: str,
+    child_url: str,
+    config: GiteaEndpointConfig,
+    number: int,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[GiteaResumeConfig],
+) -> _ChildRows:
+    """Read every child page of one parent row into one list, so the caller can stage the
+    cursor past this parent before it yields the rows."""
+    assert config.parent_number_column is not None
+    item_mapper = _get_item_mapper(config.name)
+    rows: list[dict[str, Any]] = []
+    pages_read = 0
+    try:
+        for child_page in _iter_pages(session, child_url, config, base_url, logger):
+            pages_read += 1
+            page_rows = [item_mapper(row) for row in child_page.rows] if item_mapper else child_page.rows
+            for row in page_rows:
+                row[config.parent_number_column] = number
+            rows.extend(page_rows)
+            if child_page.next_url and config.max_child_pages and pages_read >= config.max_child_pages:
+                logger.warning(
+                    "Gitea: page cap reached, keeping the first pages",
+                    endpoint=config.name,
+                    parent=config.parent,
+                    parent_number=number,
+                    max_child_pages=config.max_child_pages,
+                )
+                break
+            if not rows:
+                # Nothing of this parent is held, and the staged cursor starts at this parent.
+                resumable_source_manager.safe_point()
+    except requests.ConnectionError as e:
+        # Gitea computes a whole diff for each files page, and a huge one can outlast every
+        # retry. Skip that parent, as for a skipped status, so it cannot block the table.
+        if not config.skipped_statuses or pages_read or not _is_read_timeout(e):
+            raise
+        logger.warning(f"Gitea: {config.parent} #{number} timed out, skipping {config.name}")
+        return _ChildRows(rows=[])
+    except requests.HTTPError as e:
+        status_code = e.response.status_code if e.response is not None else None
+        # The parent was deleted after the parent page was listed.
+        if status_code == 404:
+            logger.debug(f"Gitea: {config.parent} #{number} not found, skipping {config.name}")
+            return _ChildRows(rows=[], not_found=True)
+        if status_code not in config.skipped_statuses:
+            raise
+        if pages_read:
+            # Gitea computes the same diff for every page, so a failure after the first page is
+            # not the permanent failure that the skip is for.
+            raise GiteaRetryableError(
+                f"Gitea returned {status_code} on page {pages_read + 1} of {config.name} for {config.parent} #{number}"
+            ) from e
+        # A longer outage also fails the next parent page request, which still retries and
+        # then fails the run.
+        logger.warning(f"Gitea: {config.parent} #{number} returned {status_code}, skipping {config.name}")
+    return _ChildRows(rows=rows)
+
+
 def _get_fan_out_rows(
     session: requests.Session,
     base_url: str,
@@ -341,39 +443,61 @@ def _get_fan_out_rows(
     assert config.parent is not None and config.parent_number_column is not None
     parent_config = GITEA_ENDPOINTS[config.parent]
 
-    # Resume state holds the next parent page: every child of the pages before it is written.
+    # Resume state holds a parent page and the index of the next parent on it: every child of
+    # the parents before it is written.
     resume_config = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     if resume_config is not None:
         parent_url = _pinned_url(base_url, resume_config.next_url)
+        skip_parents = resume_config.parent_index
         logger.debug(f"Gitea: resuming {config.name} fan-out from parent URL: {parent_url}")
     else:
         parent_url = _build_initial_url(
             parent_config, base_url, repository, should_use_incremental_field, db_incremental_field_last_value
         )
+        skip_parents = 0
 
+    parents_seen = 0
+    parents_not_found = 0
+    # An offset-paged parent list shifts when a parent is added during the walk, so a page
+    # can repeat the last parent of the page before it.
+    fanned_out: set[int] = set()
+    page_url = parent_url
     for parent_page in _iter_pages(session, parent_url, parent_config, base_url, logger):
-        for parent in parent_page.rows:
+        for index, parent in enumerate(parent_page.rows):
             number = parent.get("number")
-            if not isinstance(number, int):
+            if index < skip_parents or not isinstance(number, int) or number in fanned_out:
                 continue
+            fanned_out.add(number)
+            parents_seen += 1
             child_url = _build_initial_url(
                 config, base_url, repository, should_use_incremental_field, db_incremental_field_last_value, number
             )
-            try:
-                for child_page in _iter_pages(session, child_url, config, base_url, logger):
-                    for row in child_page.rows:
-                        row[config.parent_number_column] = number
-                    if child_page.rows:
-                        yield child_page.rows
-            except requests.HTTPError as e:
-                # The parent was deleted after the parent page was listed.
-                if e.response is not None and e.response.status_code == 404:
-                    logger.debug(f"Gitea: {config.parent} #{number} not found, skipping {config.name}")
-                    continue
-                raise
+            child = _get_child_rows(session, base_url, child_url, config, number, logger, resumable_source_manager)
+            if child.not_found:
+                parents_not_found += 1
+                if (
+                    config.not_found_error
+                    and parents_not_found == parents_seen
+                    and parents_not_found >= MIN_CHILDREN_NOT_FOUND_FOR_MISSING_ENDPOINT
+                ):
+                    raise ValueError(config.not_found_error)
 
+            resumable_source_manager.save_state(GiteaResumeConfig(next_url=page_url, parent_index=index + 1))
+            if child.rows:
+                yield child.rows
+            else:
+                resumable_source_manager.safe_point()
+
+        # The next parent stages the next page. A resume between pages re-reads this page and
+        # skips every parent on it.
+        skip_parents = 0
         if parent_page.next_url:
-            resumable_source_manager.save_state(GiteaResumeConfig(next_url=parent_page.next_url))
+            page_url = parent_page.next_url
+        resumable_source_manager.safe_point()
+
+    # Every child 404s when the instance predates the endpoint.
+    if config.not_found_error and parents_seen and parents_not_found == parents_seen:
+        raise ValueError(config.not_found_error)
 
 
 def get_rows(
@@ -413,18 +537,31 @@ def get_rows(
             config, base_url, repository, should_use_incremental_field, db_incremental_field_last_value
         )
 
+    seen_ids: set[Any] = set()
     try:
         for page in _iter_pages(session, url, config, base_url, logger):
             rows = [item_mapper(item) for item in page.rows] if item_mapper else page.rows
+            if config.dedupe_across_pages:
+                unseen = [row for row in rows if row.get("id") not in seen_ids]
+                if len(unseen) < len(rows):
+                    # The total is fixed, so a repeated entry means another one moved past
+                    # this page boundary and this run may miss it.
+                    logger.warning(
+                        "Gitea: page repeated entries of an unordered list, so the run may miss some",
+                        endpoint=config.name,
+                        repeated=len(rows) - len(unseen),
+                    )
+                rows = unseen
+                seen_ids.update(row.get("id") for row in rows)
+            if page.next_url:
+                resumable_source_manager.save_state(GiteaResumeConfig(next_url=page.next_url))
             if rows:
                 yield rows
-
-            if page.next_url:
-                # Save state AFTER yielding so a crash re-yields the in-flight page
-                # (merge dedupes on primary key).
-                resumable_source_manager.save_state(GiteaResumeConfig(next_url=page.next_url))
+            else:
+                # A page can hold only repeated entries.
+                resumable_source_manager.safe_point()
     except requests.HTTPError as e:
-        if config.not_found_error and e.response is not None and e.response.status_code == 404:
+        if config.not_found_error and e.response is not None and e.response.status_code in config.not_found_statuses:
             raise ValueError(config.not_found_error) from e
         raise
 
@@ -495,7 +632,7 @@ def gitea_source(
             # matches the polled REST shape (Gitea serializes one struct per resource for
             # both). Collapse each drain batch to the latest event per id.
             transformer = (
-                _make_webhook_dedupe_transformer(endpoint_config.primary_key, endpoint_config.version_keys)
+                _make_webhook_dedupe_transformer(endpoint_config.primary_keys[0], endpoint_config.version_keys)
                 if endpoint_config.version_keys
                 else None
             )
@@ -515,7 +652,7 @@ def gitea_source(
     return SourceResponse(
         name=endpoint,
         items=items,
-        primary_keys=[endpoint_config.primary_key],
+        primary_keys=list(endpoint_config.primary_keys),
         # Incremental endpoints (issues, commits) arrive newest-first while filtering
         # server-side on `since`, so the watermark persists at end of run (desc). See
         # settings.py for the per-endpoint verification notes.

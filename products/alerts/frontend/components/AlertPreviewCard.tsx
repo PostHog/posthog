@@ -128,7 +128,9 @@ export function AlertPreviewCard({
     const breakdownPreviewValues =
         breakdownPreview?.rows.flatMap((row) => row.data).filter((value) => Number.isFinite(value)) ?? []
     const breakdownUseLogScale = shouldUseLogScale(breakdownPreviewValues, referenceLines)
+    // While loading, a new metrics alert is still waiting for its P95 threshold prefill.
     const isUnconfiguredAbsoluteThreshold =
+        !loading &&
         !alertForm.detector_config &&
         alertForm.condition?.type === AlertConditionType.ABSOLUTE_VALUE &&
         alertForm.threshold?.configuration?.type === InsightThresholdType.ABSOLUTE &&
@@ -222,7 +224,7 @@ export function AlertPreviewCard({
                     <div className="flex items-center gap-1.5 text-sm font-medium">
                         <span>Preview</span>
                     </div>
-                    <LemonSkeleton className="h-16 w-full" />
+                    <LemonSkeleton className="h-24 w-full" />
                 </div>
             )
         }

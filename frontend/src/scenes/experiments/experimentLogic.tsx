@@ -71,8 +71,14 @@ import {
     UserType,
 } from '~/types'
 
+import { getDefaultMetricTitle } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { EXPERIMENT_MIN_EXPOSURES_FOR_RESULTS, NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
 import { hasEnded, isLaunched } from 'products/experiments/frontend/experimentStatus'
+import {
+    featureFlagVariantProperty,
+    getExposureSource,
+    resolvedExposureEvent,
+} from 'products/experiments/frontend/exposureContract'
 import { featureFlagCalledMetricNames } from 'products/experiments/frontend/featureFlagCalledMetrics'
 import { experimentsHealthRetrieve, experimentsMigrateCreate } from 'products/experiments/frontend/generated/api'
 import type { ExperimentHealthApi } from 'products/experiments/frontend/generated/api.schemas'
@@ -81,13 +87,16 @@ import {
     type ExperimentHealthFinding,
     type ExperimentHealthFindingActionKind,
     type ExperimentHealthFindingOpenKind,
+    type ExperimentHealthFindingRating,
     type ExperimentHealthUi,
     captureExperimentHealthChecked,
     captureExperimentHealthCheckExpanded,
     captureExperimentHealthOverviewOpened,
     captureExperimentHealthChecksOpened,
     captureExperimentHealthFindingActedOn,
+    captureExperimentHealthFindingNoteSent,
     captureExperimentHealthFindingOpened,
+    captureExperimentHealthFindingRated,
     captureExperimentHealthFindingShown,
     captureExperimentHealthRechecked,
     experimentHealthUi,
@@ -102,32 +111,21 @@ import {
 } from 'products/experiments/frontend/health/healthPanelChecks'
 import { type HealthPanelFinding, healthPanelFindings } from 'products/experiments/frontend/health/healthPanelFindings'
 import {
-    experimentsLogic,
-    getShippedVariantKey,
-    isSingleVariantShipped,
-} from 'products/experiments/frontend/scenes/experimentsLogic'
-import {
-    alignMetricsWithExposure,
-    getWarehouseNativeExposure,
-} from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
-
-import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
-import type { ExperimentHoldoutType, ExperimentIdType } from '../../types'
-import { experimentMetricsLogic, resultsQueryToLoaded } from './experimentMetricsLogic'
-import { featureFlagVariantProperty, getExposureSource, resolvedExposureEvent } from './exposureContract'
-import { holdoutsLogic } from './holdoutsLogic'
-import {
     addExposureToMetric,
     compose,
     getExperimentExecutionMode,
     getExperimentRefreshMode,
     getInsight,
     getQuery,
-} from './metricQueryUtils'
-import { getDefaultMetricTitle } from './MetricsView/shared/utils'
-import { modalsLogic } from './modalsLogic'
-import { SharedMetric } from './SharedMetrics/sharedMetricLogic'
-import { sharedMetricsLogic } from './SharedMetrics/sharedMetricsLogic'
+} from 'products/experiments/frontend/metricQueryUtils'
+import {
+    experimentsLogic,
+    getShippedVariantKey,
+    isSingleVariantShipped,
+} from 'products/experiments/frontend/scenes/experimentsLogic'
+import { holdoutsLogic } from 'products/experiments/frontend/scenes/holdoutsLogic'
+import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
+import { sharedMetricsLogic } from 'products/experiments/frontend/scenes/sharedMetricsLogic'
 import {
     type ExperimentSavedMetric,
     type ExperimentUpdatePayload,
@@ -140,7 +138,16 @@ import {
     toConcurrencyPayload,
     toFlagVariantsInput,
     withoutProjectedFlagConfig,
-} from './utils'
+} from 'products/experiments/frontend/utils'
+import {
+    alignMetricsWithExposure,
+    getWarehouseNativeExposure,
+} from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
+
+import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
+import type { ExperimentHoldoutType, ExperimentIdType } from '../../types'
+import { experimentMetricsLogic, resultsQueryToLoaded } from './experimentMetricsLogic'
+import { modalsLogic } from './modalsLogic'
 
 export const FORM_MODES = {
     create: 'create',
@@ -247,7 +254,8 @@ function changedHealthCheckInputs(
     return before ? HEALTH_CHECK_INPUTS.filter((field) => !objectsEqual(before[field], after[field])) : null
 }
 
-type ExperimentHealthLoadTrigger = 'experiment_load' | 'experiment_update'
+// pinned: the values of `trigger` on `experiment health rechecked`, so renaming one breaks insights
+export type ExperimentHealthLoadTrigger = 'experiment_load' | 'experiment_update' | 'results_run'
 
 function generateRefreshId(): string {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -786,12 +794,26 @@ export interface experimentLogicActions {
         actionKind: ExperimentHealthFindingActionKind
         finding: ExperimentHealthFinding
     }
+    reportHealthFindingNoteSent: (
+        finding: ExperimentHealthFinding,
+        note: string
+    ) => {
+        finding: ExperimentHealthFinding
+        note: string
+    }
     reportHealthFindingOpened: (
         finding: ExperimentHealthFinding,
         openKind: ExperimentHealthFindingOpenKind
     ) => {
         finding: ExperimentHealthFinding
         openKind: ExperimentHealthFindingOpenKind
+    }
+    reportHealthFindingRated: (
+        finding: ExperimentHealthFinding,
+        rating: ExperimentHealthFindingRating
+    ) => {
+        finding: ExperimentHealthFinding
+        rating: ExperimentHealthFindingRating
     }
     reportHealthFindingShown: (finding: ExperimentHealthFinding) => {
         finding: ExperimentHealthFinding
@@ -1113,6 +1135,11 @@ export const experimentLogic = kea<experimentLogicType>([
             finding: ExperimentHealthFinding,
             actionKind: ExperimentHealthFindingActionKind
         ) => ({ finding, actionKind }),
+        reportHealthFindingRated: (finding: ExperimentHealthFinding, rating: ExperimentHealthFindingRating) => ({
+            finding,
+            rating,
+        }),
+        reportHealthFindingNoteSent: (finding: ExperimentHealthFinding, note: string) => ({ finding, note }),
         reportHealthChecksOpened: (openedFrom: ExperimentHealthChecksOpenedFrom) => ({ openedFrom }),
         reportHealthCheckExpanded: (check: HealthPanelCheck) => ({ check }),
         reportHealthOverviewOpened: true,
@@ -1621,6 +1648,12 @@ export const experimentLogic = kea<experimentLogicType>([
         },
         reportHealthFindingActedOn: ({ finding, actionKind }) => {
             captureExperimentHealthFindingActedOn(values.experiment, finding, values.healthUi, actionKind)
+        },
+        reportHealthFindingRated: ({ finding, rating }) => {
+            captureExperimentHealthFindingRated(values.experiment, finding, values.healthUi, rating)
+        },
+        reportHealthFindingNoteSent: ({ finding, note }) => {
+            captureExperimentHealthFindingNoteSent(values.experiment, finding, values.healthUi, note)
         },
         reportHealthCheckExpanded: ({ check }) => {
             captureExperimentHealthCheckExpanded(values.experiment, check, values.healthUi)
@@ -2648,10 +2681,11 @@ export const experimentLogic = kea<experimentLogicType>([
                             healthBefore,
                             health,
                             values.healthUi,
-                            changedHealthCheckInputs(inputsBefore, inputs)
+                            changedHealthCheckInputs(inputsBefore, inputs),
+                            trigger
                         )
                     }
-                    return health
+                    return health ?? (trigger === 'results_run' ? healthBefore : null)
                 },
             },
         ],

@@ -28,6 +28,8 @@ from products.signals.backend.models import (
     SignalReportTask,
 )
 from products.signals.backend.pull_request_merger import PullRequestMerger
+from products.signals.backend.report_auto_close import inactivity_days_for_team
+from products.signals.backend.report_claims import legacy_claims
 from products.signals.backend.report_lifecycle import report_status_filter
 from products.signals.backend.report_urls import ReportLinkSource, build_report_url
 from products.signals.backend.task_run_artefacts import (
@@ -414,7 +416,7 @@ def implementation_pr_needed_by_another_report(*, team_id: int, report_id: str, 
     )
 
 
-PrCloseReason = Literal["suppressed", "snoozed", "resolved", "superseded"]
+PrCloseReason = Literal["suppressed", "snoozed", "resolved", "superseded", "inactive"]
 
 _SUPERSEDED_COMMENT = (
     "Closing this PR because later research changed the fix. "
@@ -430,7 +432,12 @@ _SUPERSEDED_COMMENT_NO_URL = (
 
 
 def _pr_close_comment(
-    reason: PrCloseReason, *, report_link: str, actor_mention: str | None, replacement_pr_url: str | None = None
+    reason: PrCloseReason,
+    *,
+    report_link: str,
+    actor_mention: str | None,
+    replacement_pr_url: str | None = None,
+    inactivity_days: int | None = None,
 ) -> str:
     """What the PR says about its own close.
 
@@ -443,6 +450,12 @@ def _pr_close_comment(
             _SUPERSEDED_COMMENT.format(replacement=replacement_pr_url)
             if replacement_pr_url
             else _SUPERSEDED_COMMENT_NO_URL
+        )
+    if reason == "inactive":
+        return (
+            f"🔕 Closing this PR because the {report_link} had no activity for {inactivity_days} days.\n\n"
+            "If you still want this change, restore the report in PostHog and reopen this PR. "
+            'To keep inactive reports and their PRs open, turn off "Close inactive reports" in the inbox settings.'
         )
     if reason == "resolved":
         opening = (
@@ -457,6 +470,33 @@ def _pr_close_comment(
         else f"🔕 Closing this PR because the {report_link} was {reason}."
     )
     return f"{opening}\n\nIf that wasn't intended, restore the report in PostHog and reopen this PR."
+
+
+def _claimed_by_a_person(team_id: int, report_id: str, pr: ImplementationPr) -> bool:
+    """Whether the pull request belongs to work that a person claimed.
+
+    A task that a person started opens its pull request as a task, so the actor of the pull request
+    does not show the person. The claim does: the link carries it, and so does the task's run.
+
+    A report from before claims were logged keeps its claim on the assignment row, and nothing ties
+    a pull request to that claim. A person's claim there covers every pull request of the report.
+    """
+    people = (SignalActorKind.USER, SignalActorKind.AGENT)
+    if legacy_claims(team_id=team_id).filter(report_id=report_id, actor_kind__in=people).exists():
+        return True
+    claims = Q()
+    if pr.claim_id:
+        claims |= Q(id=pr.claim_id)
+    if pr.task_id:
+        task_claims = SignalReportArtefact.objects.filter(
+            team_id=team_id, report_id=report_id, type="task_run", task_id=pr.task_id, claim__isnull=False
+        ).values("claim_id")
+        claims |= Q(id__in=task_claims)
+    if not claims:
+        return False
+    return SignalReportArtefact.objects.filter(
+        claims, team_id=team_id, report_id=report_id, type="work_claim", actor_kind__in=people
+    ).exists()
 
 
 def _close_implementation_pr(
@@ -489,6 +529,11 @@ def _close_implementation_pr(
                 report_id=str(report_id),
                 actor_kind=pr.actor_kind,
             )
+            return None
+        # Nobody decided this close, so it takes only the pull requests that PostHog started on its
+        # own. A person who claimed the work decides what happens to its pull request.
+        if reason == "inactive" and _claimed_by_a_person(team_id, str(report_id), pr):
+            logger.info("close_implementation_pr_claimed_by_a_person", report_id=str(report_id), pr_url=pr.url)
             return None
         pr_url = pr.url
 
@@ -554,6 +599,7 @@ def _close_implementation_pr(
             report_link=f"[linked PostHog report]({build_report_url(team_id, report_id, ReportLinkSource.GITHUB_PR)})",
             actor_mention=github_mention_for_user(actor_user_id),
             replacement_pr_url=replacement_pr_url,
+            inactivity_days=inactivity_days_for_team(team_id) if reason == "inactive" else None,
         )
         already_commented = False
         if comment_marker:

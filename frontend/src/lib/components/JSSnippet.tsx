@@ -1,7 +1,7 @@
 import { useValues } from 'kea'
 import posthog from 'posthog-js'
 
-import { buildJsHtmlSnippet, SnippetOption } from '@posthog/shared-onboarding/product-analytics'
+import { buildJsHtmlSnippet, SDK_DEFAULTS_DATE, SnippetOption } from '@posthog/shared-onboarding/product-analytics'
 
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 import { FEATURE_FLAGS } from 'lib/constants'
@@ -9,8 +9,6 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { domainFor, proxyLogic } from 'scenes/settings/environment/proxyLogic'
 import { teamLogic } from 'scenes/teamLogic'
-
-import { SDK_DEFAULTS_DATE } from '~/loadPostHogJS'
 
 function getPosthogMethods(): string[] {
     const methods: string[] = []

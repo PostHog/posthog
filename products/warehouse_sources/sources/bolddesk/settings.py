@@ -40,6 +40,7 @@ class BoldDeskEndpointConfig:
     partition_key: Optional[str] = None
     paginated: bool = True
     extra_params: dict[str, str] = field(default_factory=dict)
+    data_selector: str = "result"
 
 
 BOLDDESK_ENDPOINTS: dict[str, BoldDeskEndpointConfig] = {
@@ -181,6 +182,46 @@ BOLDDESK_ENDPOINTS: dict[str, BoldDeskEndpointConfig] = {
             path="/kb/sections",
             primary_keys=["id"],
             order_by="id",
+        ),
+        # Custom and system field definitions. The endpoint documents no paging params.
+        BoldDeskEndpointConfig(
+            name="ticket_fields",
+            path="/ticket_fields",
+            primary_keys=["fieldId"],
+            paginated=False,
+        ),
+        # One row per change transaction on a ticket. A bulk change can share a transaction across
+        # tickets, so the key includes the ticket. `updatedOn` is the time of the change and does not change.
+        BoldDeskEndpointConfig(
+            name="ticket_histories",
+            path="/tickets/histories",
+            primary_keys=["ticketId", "transactionId"],
+            order_by="transactionId asc",
+            incremental_filter="updated_from_date",
+            incremental_fields=[_datetime_field("updatedOn")],
+            partition_key="updatedOn",
+        ),
+        # The `tickets` list does not return archived tickets.
+        BoldDeskEndpointConfig(
+            name="archived_tickets",
+            path="/archived_tickets",
+            primary_keys=["ticketId"],
+            order_by="ticketId asc",
+            incremental_filter="q",
+            incremental_fields=[_datetime_field("lastUpdatedOn")],
+            partition_key="createdOn",
+        ),
+        # The chat module returns its rows under `items`. `created` is the only documented sort that
+        # does not change.
+        BoldDeskEndpointConfig(
+            name="chat_conversations",
+            path="/chat/conversations",
+            primary_keys=["conversationId"],
+            order_by="created",
+            incremental_filter="q",
+            incremental_fields=[_datetime_field("lastModifiedOn")],
+            partition_key="createdOn",
+            data_selector="items",
         ),
     ]
 }
