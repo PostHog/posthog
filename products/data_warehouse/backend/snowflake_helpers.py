@@ -24,11 +24,7 @@ from products.data_warehouse.backend.sql_schema_reconcile import (
     reproject_direct_sql_table,
     schema_metadata_to_dwh_columns,
 )
-from products.warehouse_sources.backend.facade.models import (
-    ExternalDataSource,
-    snowflake_column_to_dwh_column,
-    snowflake_columns_to_dwh_columns,
-)
+from products.warehouse_sources.backend.facade.models import ExternalDataSource, snowflake_column_to_dwh_column
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore
 from products.warehouse_sources.backend.facade.source_management import (
     SourceSchema,
@@ -169,9 +165,6 @@ class _SnowflakeReconcileHooks(SqlReconcileHooks[SnowflakeSourceLocation]):
 
     def column_to_dwh_column(self, column_name: str, data_type: str, nullable: bool) -> dict[str, Any]:
         return snowflake_column_to_dwh_column(column_name, data_type, nullable)
-
-    def columns_to_dwh_columns(self, columns: list[tuple[str, str, bool]]) -> DwhColumns:
-        return snowflake_columns_to_dwh_columns(columns)
 
     def upsert_table(
         self, existing_table: Any, *, schema_name: str, columns: DwhColumns, location: SnowflakeSourceLocation

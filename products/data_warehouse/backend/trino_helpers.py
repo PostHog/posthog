@@ -23,13 +23,11 @@ from products.data_warehouse.backend.sql_schema_reconcile import (
     project_columns_by_raw_name,
     reconcile_sql_schemas,
     reproject_direct_sql_table,
-    schema_metadata_to_dwh_columns,
 )
 from products.warehouse_sources.backend.facade.models import (
     ExternalDataSource,
     get_direct_external_data_source_for_connection,
     trino_column_to_dwh_column,
-    trino_columns_to_dwh_columns,
 )
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore
 from products.warehouse_sources.backend.facade.source_management import (
@@ -47,10 +45,6 @@ type TrinoSourceLocation = tuple[str | None, str, str]  # (database, schema, tab
 def get_default_trino_catalog(source: ExternalDataSource) -> str | None:
     catalog = SourceInputsStore.load(source).get("catalog")
     return catalog if isinstance(catalog, str) and catalog.strip() else None
-
-
-def trino_schema_metadata_to_dwh_columns(schema_metadata: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
-    return schema_metadata_to_dwh_columns(schema_metadata, trino_column_to_dwh_column)
 
 
 def reproject_direct_trino_table(
@@ -173,9 +167,6 @@ class _TrinoReconcileHooks(SqlReconcileHooks[TrinoSourceLocation]):
 
     def column_to_dwh_column(self, column_name: str, data_type: str, nullable: bool) -> dict[str, Any]:
         return trino_column_to_dwh_column(column_name, data_type, nullable)
-
-    def columns_to_dwh_columns(self, columns: list[tuple[str, str, bool]]) -> DwhColumns:
-        return trino_columns_to_dwh_columns(columns)
 
     def direct_table_columns(self, source_schema: SourceSchema, schema_model: ExternalDataSchema) -> DwhColumns:
         return project_columns_by_raw_name(self, source_schema, schema_model)

@@ -57,8 +57,8 @@ class SqlReconcileHooks[Location: Hashable](ABC):
     @abstractmethod
     def column_to_dwh_column(self, column_name: str, data_type: str, nullable: bool) -> dict[str, Any]: ...
 
-    @abstractmethod
-    def columns_to_dwh_columns(self, columns: list[tuple[str, str, bool]]) -> DwhColumns: ...
+    def columns_to_dwh_columns(self, columns: list[tuple[str, str, bool]]) -> DwhColumns:
+        return {name: self.column_to_dwh_column(name, data_type, nullable) for name, data_type, nullable in columns}
 
     @abstractmethod
     def upsert_table(
