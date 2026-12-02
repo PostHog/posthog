@@ -160,6 +160,11 @@ static TOKEN_VALUE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the token value pattern is valid")
 });
 
+static HOST_BEFORE_QUOTE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:[a-z0-9-]*\.[a-z0-9.-]*|localhost)(?::[0-9]+)?$")
+        .expect("the host before quote pattern is valid")
+});
+
 static SCHEME_AND_SLASHES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}")
         .expect("the scheme and slashes pattern is valid")
@@ -538,16 +543,22 @@ fn strip_user_info(text: &str, place: Place) -> Cow<'_, str> {
 }
 
 fn keeps_quoted_user(user_info: &str) -> bool {
-    user_info.contains('\'') && !user_info.contains(':')
+    user_info.split_once('\'').is_some_and(|(before_quote, _)| {
+        !user_info.contains(':') || HOST_BEFORE_QUOTE.is_match(before_quote)
+    })
 }
 
 fn clear_parsed_user_info(text: Cow<'_, str>, place: Place) -> Cow<'_, str> {
     let Ok(mut url) = Url::parse(&text) else {
         return text;
     };
+    let user_info = match url.password() {
+        Some(password) => format!("{}:{password}", url.username()),
+        None => url.username().to_owned(),
+    };
     let quoted_user = place == Place::InText
-        && url.password().is_none()
-        && (url.username().contains('\'') || url.username().contains("%27"));
+        && (keeps_quoted_user(&user_info)
+            || (url.password().is_none() && url.username().contains("%27")));
     if (url.username().is_empty() && url.password().is_none()) || quoted_user {
         return text;
     }
@@ -877,7 +888,7 @@ mod tests {
             ("question_mark_in_fragment_credential", "open https://example.com/cb#access_token=fa?ke&state=s now", "open https://example.com/cb#access_token=[REDACTED]&state=s now"),
             ("question_mark_in_hash_router_credential", "open https://example.com/#/reset?token=fake?tail&step=2 now", "open https://example.com/#/reset?token=[REDACTED]&step=2 now"),
             ("apostrophe_in_password", "GET https://user:pa'ss@example.com/a failed", "GET https://example.com/a failed"),
-            ("quoted_url_then_user_info", "see 'https://example.com'user:pw@example.org", "see 'https://example.org"),
+            ("quoted_url_then_user_info_kept", "see 'https://example.com'user:pw@example.org", "see 'https://example.com'user:pw@example.org"),
             ("apostrophes_in_host", "see https://host'by'someone@example.com", "see https://host'by'someone@example.com"),
             ("comma_separated_urls", "urls=https://example.com/a,https://u:pw@example.org/b done", "urls=https://example.com/a,https://example.org/b done"),
             ("json_escape_before_key", r#"{"message":"line one\nphx_fakeSecret123"}"#, r#"{"message":"line one\n[REDACTED]"}"#),
@@ -945,7 +956,8 @@ mod tests {
             ("lowercase_bearer_token_in_a_header", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz", "Authorization: [REDACTED]"),
             ("short_bearer_token_in_a_json_header", r#"headers {"authorization": "Bearer abcdefgh"} sent"#, r#"headers {"authorization": "[REDACTED]"} sent"#),
             ("json_newline_after_scheme_slashes_kept", r#"{"msg":"see https://\nuser:pw@example.com/a"}"#, r#"{"msg":"see https://\nuser:pw@example.com/a"}"#),
-            ("port_then_apostrophe_then_email", "see http://a0a.example.com:0'someone@example.com done", "see http://example.com done"),
+            ("port_then_apostrophe_then_email_kept", "see http://a0a.example.com:0'someone@example.com done", "see http://a0a.example.com:0'someone@example.com done"),
+            ("quoted_endpoint_then_email_kept", "endpoint='http://a.example.com:8080'alice@example.org", "endpoint='http://a.example.com:8080'alice@example.org"),
             ("digits_then_apostrophe_in_a_password", "GET https://alice:123'fixture@example.com/a done", "GET https://example.com/a done"),
             ("short_bearer_token_in_an_authorization_parameter", "GET https://example.com/?authorization=Bearer%20OnlyLetters&page=2 failed", "GET https://example.com/?authorization=[REDACTED]&page=2 failed"),
             ("json_escaped_backslash_before_closing_quote", r#"{"url":"https://example.com/?token=ab\\","status":500}"#, r#"{"url":"https://example.com/?token=[REDACTED]\\","status":500}"#),

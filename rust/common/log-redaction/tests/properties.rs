@@ -2,7 +2,6 @@ use common_log_redaction::scrub_log_text;
 use proptest::prelude::*;
 use proptest::sample::select;
 use regex::Regex;
-use std::sync::LazyLock;
 
 const SAFE_WORDS: &[&str] = &[
     "Function",
@@ -107,21 +106,10 @@ fn safe_url() -> impl Strategy<Value = String> {
         })
 }
 
-static QUOTED_USER_WITH_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
-    let span = r#"[^\s"<>`]*"#;
-    Regex::new(&format!(
-        r":[/\\]{{2}}(?:{span}'{span}:|{span}:{span}'){span}@"
-    ))
-    .unwrap()
-});
-
 fn safe_text() -> impl Strategy<Value = String> {
     let part = prop_oneof![4 => select(SAFE_WORDS).prop_map(str::to_owned), 1 => safe_url()];
     (proptest::collection::vec(part, 1..12), select(SEPARATORS))
         .prop_map(|(parts, separator)| parts.join(separator))
-        .prop_filter("a quoted user name with a password is user info", |text| {
-            !QUOTED_USER_WITH_PASSWORD.is_match(text)
-        })
 }
 
 fn chaos_text() -> impl Strategy<Value = String> {
