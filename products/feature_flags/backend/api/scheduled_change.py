@@ -10,6 +10,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
+from posthog.event_usage import report_user_action
 
 from products.approvals.backend.models import ChangeRequest, ChangeRequestState
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
@@ -324,7 +325,26 @@ class ScheduledChangeSerializer(serializers.ModelSerializer):
                 validated_data["created_by"],
             )
 
-            return super().create(validated_data)
+            instance = super().create(validated_data)
+
+        payload = instance.payload if isinstance(instance.payload, dict) else {}
+        report_user_action(
+            request.user,
+            "scheduled change created",
+            {
+                "scheduled_change_id": instance.id,
+                "model_name": instance.model_name,
+                "feature_flag_id": feature_flag.id if feature_flag is not None else None,
+                "operation": payload.get("operation"),
+                "is_recurring": instance.is_recurring,
+                "recurrence_interval": instance.recurrence_interval,
+                "has_cron_expression": bool(instance.cron_expression),
+                "requires_approval": instance.change_request_id is not None,
+            },
+            team=team,
+            request=request,
+        )
+        return instance
 
     def update(self, instance: ScheduledChange, validated_data: dict) -> ScheduledChange:
         # Enforce the same edit-permission check on updates. record_id/model_name can't be changed

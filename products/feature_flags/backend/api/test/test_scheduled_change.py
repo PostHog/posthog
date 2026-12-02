@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -54,6 +54,53 @@ class TestScheduledChange(APIBaseTest):
         assert response_data["payload"] == payload
         assert response_data["created_by"]["id"] == self.user.id
         assert response_data["change_request"] is None
+
+    @patch("products.feature_flags.backend.api.scheduled_change.report_user_action")
+    def test_create_reports_the_flag_and_operation(self, mock_report_user_action):
+        feature_flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="reported-flag")
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/scheduled_changes/",
+            data={
+                "record_id": str(feature_flag.id),
+                "model_name": "FeatureFlag",
+                "payload": {"operation": "update_status", "value": True},
+                "scheduled_at": "2030-01-01T00:00:00Z",
+            },
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        mock_report_user_action.assert_called_once_with(
+            self.user,
+            "scheduled change created",
+            {
+                "scheduled_change_id": response.json()["id"],
+                "model_name": "FeatureFlag",
+                "feature_flag_id": feature_flag.id,
+                "operation": "update_status",
+                "is_recurring": False,
+                "recurrence_interval": None,
+                "has_cron_expression": False,
+                "requires_approval": False,
+            },
+            team=self.team,
+            request=ANY,
+        )
+
+    @patch("products.feature_flags.backend.api.scheduled_change.report_user_action")
+    def test_rejected_create_reports_nothing(self, mock_report_user_action):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/scheduled_changes/",
+            data={
+                "record_id": "999999",
+                "model_name": "FeatureFlag",
+                "payload": {"operation": "update_status", "value": True},
+                "scheduled_at": "2030-01-01T00:00:00Z",
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        mock_report_user_action.assert_not_called()
 
     def test_v1_merge_operations_are_rejected_for_a_target_in_another_config_format(self):
         flag = FeatureFlag.objects.create(
