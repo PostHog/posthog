@@ -2353,7 +2353,7 @@ def test_lowers_filter_joins(join: str) -> None:
     assert "ANTI" not in sql
     assert 'SELECT DISTINCT "other"."user_id"' in sql
     if "ANTI" in join:
-        assert '"other"."user_id" IS NULL' in sql
+        assert '"other"."__hogql_anti_match" IS NULL' in sql
 
 
 @pytest.mark.parametrize("join", ["RIGHT ANY JOIN", "RIGHT SEMI JOIN", "RIGHT ANTI JOIN"])
@@ -2385,10 +2385,10 @@ def test_lowers_right_join_by_reversing_inputs(join: str) -> None:
 @pytest.mark.parametrize(
     ("join", "comparison", "expected"),
     [
-        ("LEFT ASOF JOIN", "lhs.ts >= rhs.ts", [(5, 40), (5, 40), (7, None)]),
-        ("LEFT ASOF JOIN", "rhs.ts <= lhs.ts", [(5, 40), (5, 40), (7, None)]),
-        ("LEFT ASOF JOIN", "lhs.ts <= rhs.ts", [(5, 60), (5, 60), (7, None)]),
-        ("LEFT ASOF JOIN", "rhs.ts >= lhs.ts", [(5, 60), (5, 60), (7, None)]),
+        ("LEFT ASOF JOIN", "lhs.ts >= rhs.ts", [(5, 40), (5, 40), (7, 0)]),
+        ("LEFT ASOF JOIN", "rhs.ts <= lhs.ts", [(5, 40), (5, 40), (7, 0)]),
+        ("LEFT ASOF JOIN", "lhs.ts <= rhs.ts", [(5, 60), (5, 60), (7, 0)]),
+        ("LEFT ASOF JOIN", "rhs.ts >= lhs.ts", [(5, 60), (5, 60), (7, 0)]),
         ("ASOF INNER JOIN", "lhs.ts >= rhs.ts", [(5, 40), (5, 40)]),
     ],
 )
@@ -2613,7 +2613,7 @@ def test_percentage_limit_rounds_up(percentage: int, offset: int, expected: list
             "r AS (SELECT 1 AS k, 10 AS v, 1 AS live UNION ALL SELECT 1, 20, 2 UNION ALL SELECT 2, 30, 0) "
             "SELECT l.k, count(r.v) AS matches FROM l LEFT ANY JOIN r ON l.k = r.k AND r.live "
             "GROUP BY l.k ORDER BY l.k",
-            [(1, 1), (2, 0)],
+            [(1, 1), (2, 1)],
         ),
         (
             "WITH l AS (SELECT 1 AS k UNION ALL SELECT 2 UNION ALL SELECT 3), "
@@ -2631,12 +2631,31 @@ def test_percentage_limit_rounds_up(percentage: int, offset: int, expected: list
         (
             "WITH l AS (SELECT 1 AS k UNION ALL SELECT 2 UNION ALL SELECT 3) "
             "SELECT l.k, r.v FROM l LEFT ANY JOIN right_view AS r ON l.k = r.k AND r.live > 0 ORDER BY l.k",
-            [(1, 20), (2, 30), (3, None)],
+            [(1, 20), (2, 30), (3, 0)],
         ),
         (
             "WITH l AS (SELECT 1 AS k UNION ALL SELECT 2) "
             "SELECT l.k, r.v FROM l LEFT ANY JOIN right_view AS r ON equals(l.k, r.k) AND l.k > 1 ORDER BY l.k",
-            [(1, None), (2, 30)],
+            [(1, 0), (2, 30)],
+        ),
+        (
+            "SELECT l.k, r.v, r.s, r.n FROM (SELECT 1 AS k UNION ALL SELECT 2) AS l "
+            "LEFT JOIN (SELECT 2 AS k, 5 AS v, 'x' AS s, if(1 = 1, NULL, 1) AS n) AS r ON l.k = r.k ORDER BY l.k",
+            [(1, 0, "", None), (2, 5, "x", None)],
+        ),
+        (
+            "SELECT l.k, r.v FROM (SELECT 1 AS k) AS l RIGHT JOIN (SELECT 2 AS k, 5 AS v) AS r ON l.k = r.k",
+            [(0, 5)],
+        ),
+        (
+            "SELECT l.k, r.v FROM (SELECT 1 AS k) AS l FULL JOIN (SELECT 2 AS k, 5 AS v) AS r ON l.k = r.k "
+            "ORDER BY l.k, r.v",
+            [(0, 5), (1, 0)],
+        ),
+        (
+            "SELECT l.k, c.w FROM (SELECT 1 AS k) AS l LEFT JOIN (SELECT 2 AS k, 3 AS v) AS r ON l.k = r.k "
+            "JOIN (SELECT 0 AS v, 9 AS w) AS c ON r.v = c.v",
+            [(1, 9)],
         ),
         (
             "WITH l AS (SELECT 1 AS k, 1 AS live UNION ALL SELECT 1, 0) "
@@ -4010,7 +4029,7 @@ def test_left_any_join_against_an_unaliased_cte_keeps_one_match() -> None:
         rows = connection.execute(sql, values).fetchall()
     assert len(rows) == 2
     assert rows[0][0] == 1 and rows[0][1] in (10, 20)
-    assert rows[1] == (3, None)
+    assert rows[1] == (3, 0)
 
 
 @pytest.mark.parametrize(

@@ -408,6 +408,7 @@ _FIRST_ARGUMENT_TYPE_AGGREGATES = frozenset(
 _ARRAY_READ = "__hogql_array_read"
 _ARRAY_INDEX = "__hogql_array_index"
 _PRINTED_IDENTIFIER = re.compile(r'"[^"]*"(?:\."[^"]*")*')
+_INTERNAL_NAME_PREFIX = "__hogql_"
 _RESOLVER_UNSAFE_ITEM_TYPES = (ast.IntegerType, ast.FloatType, ast.DecimalType, ast.BooleanType)
 _UNPROVEN_VALUE_TYPES = (ast.IntervalType, ast.DateType, ast.DateTimeType, ast.UnknownType)
 _SELF_TYPED_VALUES = (ast.Constant, ast.TypeCast, ast.CompareOperation, ast.And, ast.Or, ast.Not)
@@ -1544,7 +1545,44 @@ class TrinoPrinter(PostgresPrinter):
                 f"{node.join_type or 'FROM'} does not accept a join constraint in Trino mode.",
                 node,
             )
-        return super().visit_join_expr(node)
+        printing_joins: list[ast.JoinExpr] = self.__dict__.setdefault("_printing_joins", [])
+        printing_joins.append(node)
+        try:
+            return super().visit_join_expr(node)
+        finally:
+            printing_joins.pop()
+
+    def visit_field(self, node: ast.Field) -> str:
+        printed = super().visit_field(node)
+        default = self._outer_join_default(node)
+        return printed if default is None else f"coalesce({printed}, {default})"
+
+    def _outer_join_default(self, node: ast.Field) -> str | None:
+        if not isinstance(node.type, ast.FieldType) or node.type.name.startswith(_INTERNAL_NAME_PREFIX):
+            return None
+        select = self._last_select()
+        if select is None or id(node.type.table_type) not in self._outer_join_tables(select):
+            return None
+        field_type = self._resolve_type(node)
+        return _array_read_default(field_type) if field_type is not None else None
+
+    def _outer_join_tables(self, select: ast.SelectQuery) -> set[int]:
+        printing_joins: list[ast.JoinExpr] = self.__dict__.get("_printing_joins", [])
+        printing_join = printing_joins[-1] if printing_joins else None
+        outer_tables: set[int] = set()
+        joined_tables: list[int] = []
+        join = select.select_from
+        while join is not None:
+            if join is printing_join:
+                return outer_tables
+            join_type = (join.join_type or "").split()
+            if "RIGHT" in join_type or "FULL" in join_type:
+                outer_tables.update(joined_tables)
+            if "LEFT" in join_type or "FULL" in join_type:
+                outer_tables.add(id(join.type))
+            joined_tables.append(id(join.type))
+            join = join.next_join
+        return outer_tables
 
     def visit_named_argument(self, node: ast.NamedArgument) -> NoReturn:
         self._unsupported(
