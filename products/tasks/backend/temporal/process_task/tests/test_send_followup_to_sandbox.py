@@ -159,7 +159,6 @@ class TestRefreshSandboxMcp:
             credential_owner_id=99,
             allowed_gateway_server_ids=["srv-9"],
             profile=None,
-            scopes="read_only",
         )
         mock_send_refresh.assert_called_once()
         _, kwargs = mock_send_refresh.call_args

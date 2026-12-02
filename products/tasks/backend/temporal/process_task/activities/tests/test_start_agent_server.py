@@ -1339,7 +1339,6 @@ async def test_start_agent_server_uses_captured_sandbox_event_ingest_flag(
         credential_owner_id=17,
         allowed_gateway_server_ids=["srv-1"],
         profile=None,
-        scopes="read_only",
     )
     sandbox.start_agent_server.assert_called_once()
     sandbox.wait_for_agent_server_ready.assert_not_called()
@@ -1379,6 +1378,10 @@ async def test_start_agent_server_forwards_imported_and_relayed_mcp_servers(mock
     mocker.patch(
         "products.tasks.backend.temporal.process_task.activities.start_agent_server.get_sandbox_ph_mcp_configs",
         return_value=[],
+    )
+    mocker.patch(
+        "products.tasks.backend.temporal.process_task.activities.start_agent_server.get_user_mcp_server_configs",
+        return_value=UserMcpServerConfigs(configs=[]),
     )
     mocker.patch(
         "products.tasks.backend.temporal.process_task.activities.start_agent_server.TaskRun.objects.filter",
@@ -1439,6 +1442,10 @@ async def test_start_agent_server_passes_initial_permission_mode(mocker) -> None
     mocker.patch(
         "products.tasks.backend.temporal.process_task.activities.start_agent_server.get_sandbox_ph_mcp_configs",
         return_value=[],
+    )
+    mocker.patch(
+        "products.tasks.backend.temporal.process_task.activities.start_agent_server.get_user_mcp_server_configs",
+        return_value=UserMcpServerConfigs(configs=[]),
     )
     mocker.patch(
         "products.tasks.backend.temporal.process_task.activities.start_agent_server.TaskRun.objects.filter"
