@@ -24,6 +24,7 @@ const CREDENTIAL_QUERY_PARAMS = new Set([
     'api-key',
     'appid',
     'auth',
+    'authorization',
     'auth_token',
     'code_verifier',
     'client_assertion',

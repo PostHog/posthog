@@ -499,6 +499,11 @@ describe('scrubUrlForLogs', () => {
             'Authorization: [REDACTED]',
         ],
         [
+            'short_bearer_token_in_an_authorization_parameter',
+            'GET https://example.com/?authorization=Bearer%20OnlyLetters&page=2 failed',
+            'GET https://example.com/?authorization=[REDACTED]&page=2 failed',
+        ],
+        [
             'short_bearer_token_in_a_json_header',
             'headers {"authorization": "Bearer abcdefgh"} sent',
             'headers {"authorization": "[REDACTED]"} sent',
