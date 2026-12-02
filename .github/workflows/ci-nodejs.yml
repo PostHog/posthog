@@ -1,10 +1,6 @@
 name: Node.js CI
 on:
     pull_request:
-        # A draft PR labeled `no-ci` skips this workflow entirely (prototypes), and
-        # ready_for_review is what gives it a run once it is ready. No labeled/unlabeled
-        # triggers: GitHub cannot filter a label trigger by name, so every unrelated label
-        # would re-run the suite. A label takes effect from the next push.
         types: [opened, synchronize, reopened, ready_for_review]
     push:
         branches:
@@ -63,10 +59,6 @@ jobs:
     # Job to decide if we should run nodejs services ci
     # See .github/actions/paths-filter/README.md for filter semantics
     changes:
-        # A draft PR labeled `no-ci` skips this workflow entirely (prototypes):
-        # every other job needs this one, and the gate treats skipped as success.
-        # The merge queue's trunk-merge/** run is the gate, so skipping a draft
-        # never weakens what protects master.
         # Push and schedule runs only belong in this repo. Mirrors run CI on their own PRs only.
         if: >-
             (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) && (
@@ -83,7 +75,6 @@ jobs:
             pull-requests: read
         outputs:
             nodejs: ${{ steps.nodejs-changes.outputs.nodejs || 'true' }}
-            # `nodejs`, minus a PR whose Node changes all sit in the CDP code the e2e never runs.
             nodejs_e2e: ${{ steps.nodejs-changes.outputs.nodejs_e2e || 'true' }}
             # The e2e job alone, for a personhog crate change that touches no Node source.
             personhog_e2e: ${{ steps.nodejs-changes.outputs.personhog_e2e || 'false' }}
@@ -131,7 +122,6 @@ jobs:
                   reuse-proof-checks: |
                       Node.js Build (depot-ubuntu-24.04)
                       Rust ingestion consumer Node API e2e (depot-ubuntu-24.04-4)
-                  # Every filter but all_files: a catch-all in scope makes every push a change.
                   reuse-filters: |
                       nodejs
                       node_e2e
@@ -202,13 +192,6 @@ jobs:
                         # The compose stack mounts this ClickHouse config; the Kafka engine settings
                         # in it set how long every ClickHouse-backed Jest test waits for a row.
                         - 'docker/clickhouse/**'
-                      # `nodejs` minus the CDP code the Rust ingestion consumer e2e never runs. Its
-                      # worker starts from src/index.ts, which imports most of CDP through ~/server,
-                      # then runs only IngestionApiServer. tests/server.serial.test.ts loads that same
-                      # graph, and --findRelatedTests selects it for each source file below that the
-                      # graph holds; the rest (tests, dev scripts) the worker never loads. The trees
-                      # left in (hog-transformations, legacy-plugins, utils, managers, messaging,
-                      # hogflows, the push template) are code IngestionApiServer runs.
                       node_e2e:
                         - *nodejs
                         - '!nodejs/src/cdp/**/*.test.ts'
@@ -241,10 +224,6 @@ jobs:
                         - '!nodejs/src/cdp/templates/_transformations/**'
                         - '!nodejs/src/cdp/templates/_transformations_log/**'
                         - '!nodejs/src/cdp/templates/test/**'
-                      # Every changed file. The files API stops at 3000 rows without saying so,
-                      # and a count at that cap means the other filters saw a partial list.
-                      # Exclude-only, so it counts every row, even a name a `**` glob cannot
-                      # match, such as one with a newline.
                       all_files:
                         - '!/**'
                       rust:
@@ -349,10 +328,7 @@ jobs:
                   RUST_AFFECTED_CRATES: ${{ steps.rust-affected.outputs.crates }}
                   NODE_E2E_CHANGED: ${{ steps.filter.outputs.node_e2e }}
                   ALL_FILES_COUNT: ${{ steps.filter.outputs.all_files_count }}
-                  # The event's row count, a second truncation guard from outside the files
-                  # API. all_files covers a base that moved since the event.
                   CHANGED_FILE_COUNT: ${{ github.event.pull_request.changed_files }}
-                  # Through env, not inline: a branch name is author-controlled.
                   HEAD_REF: ${{ github.head_ref }}
                   RUST_NODE_E2E_CRATES: '["ingestion-consumer"]'
                   # The Kafka parity e2e spawns identity, the publisher and the parity monitor through the harness.
@@ -369,11 +345,6 @@ jobs:
 
                   if [ "$NODEJS_CHANGED" = "true" ]; then
                     echo "nodejs=true" >> "$GITHUB_OUTPUT"
-                    # The e2e skips only when every Node change is CDP code it never runs,
-                    # that is when no file matches node_e2e. Everything else keeps the e2e:
-                    # the merge queue's run, which gates master; a Rust change, since
-                    # affected-crate detection is skipped once Node changes; and a file list
-                    # the API may have truncated.
                     e2e=true
                     case "$HEAD_REF" in
                       trunk-merge/*) ;;

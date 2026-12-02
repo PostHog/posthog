@@ -4,8 +4,6 @@ on:
     workflow_dispatch:
     # paths mirror the changes job's dorny filter, which still gates push events.
     pull_request:
-        # Drafts skip the build (see the changes job), so ready_for_review is what
-        # builds the image for a PR that was a draft.
         types: [opened, synchronize, reopened, ready_for_review]
         paths:
             - 'nodejs/**'
@@ -43,9 +41,6 @@ jobs:
         timeout-minutes: 5
         # Skipped on trunk-merge/** branches: merge-queue PRs are ephemeral, nothing
         # pulls images pushed for them, and each constituent PR already built its own.
-        # Drafts are skipped too. E2E CI Playwright, which reads the pr-<number> tag, does
-        # not run on drafts, and it and Hobby CI fall back to a master image when the tag
-        # is missing.
         if: >-
             github.repository_owner == 'PostHog' && !startsWith(github.head_ref, 'trunk-merge/') && (
             github.event_name != 'pull_request'
