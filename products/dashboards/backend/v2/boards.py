@@ -213,13 +213,11 @@ def delete_board(team_id: int, uid: str, user_id: int) -> None:
         board.save(update_fields=["deleted", "last_modified_by", "last_modified_at"])
 
 
-def _latest_deleted(team_id: int, uid: str):
-    # A deleted board frees its uid, so several deleted rows can share one. Undo targets the newest.
-    return DashboardV2Board.objects.for_team(team_id).filter(uid=uid, deleted=True).order_by("-last_modified_at")
-
-
 def get_deleted_board(team_id: int, uid: str) -> BoardDetail:
-    board = _latest_deleted(team_id, uid).first()
+    # A deleted board frees its uid, so several deleted rows can share one. Undo targets the newest.
+    board = (
+        DashboardV2Board.objects.for_team(team_id).filter(uid=uid, deleted=True).order_by("-last_modified_at").first()
+    )
     if board is None:
         raise BoardNotFound(uid)
     return _detail(board)
@@ -228,7 +226,12 @@ def get_deleted_board(team_id: int, uid: str) -> BoardDetail:
 def undelete_board(team_id: int, uid: str, board_id: UUID, user_id: int) -> BoardDetail:
     try:
         with transaction.atomic():
-            board = _latest_deleted(team_id, uid).filter(id=board_id).select_for_update().first()
+            board = (
+                DashboardV2Board.objects.for_team(team_id)
+                .select_for_update()
+                .filter(id=board_id, uid=uid, deleted=True)
+                .first()
+            )
             if board is None:
                 raise BoardNotFound(uid)
             board.deleted = False
