@@ -21,7 +21,7 @@ const EXPLICIT_NAMES: &str = "token api_key personal_api_key access_token refres
 const AMBIGUOUS_NAMES: &str = "code key sig auth appid";
 
 const QUOTE: &str = r#"\s*(?:\\?["']\s*)?"#;
-const VALUE: &str = r#"[^\s&#"'<>\\,;]+"#;
+const VALUE_END: &[char] = &['&', '#', '"', '\'', '<', '>', '\\', ',', ';'];
 const PARAMETER_START: &str = "%3[Ff]|%26|%23";
 const NAME_ESCAPE: &str = "%(?:3[0-9]|[46][1-9A-Fa-f]|[57][0-9Aa]|5[Ff]|2[DdEe])";
 
@@ -40,14 +40,17 @@ static USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
 
 static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?P<lead>{PARAMETER_START}|^|[^A-Za-z0-9_%])(?P<name>(?:[A-Za-z0-9_.-]|{NAME_ESCAPE}){{1,48}})(?P<separator>{QUOTE}(?:[=:]|%3[Dd]){QUOTE}(?:(?i:bearer|basic|token|digest)\s+)?){VALUE}"
+        r"(?P<lead>{PARAMETER_START}|^|[^A-Za-z0-9_%])(?P<name>(?:[A-Za-z0-9_.-]|{NAME_ESCAPE}){{1,48}})(?P<separator>{QUOTE}(?:[=:]|%3[Dd]){QUOTE})(?P<scheme>(?i:bearer|basic|token|digest)\s+)?"
     ))
     .expect("the assignment pattern is valid")
 });
 
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?P<scheme>(?i:bearer)(?:\s+|%20|\+))(?P<token>(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2})+)")
-        .expect("the bearer pattern is valid")
+    Regex::new(r"\b(?i:bearer)(?:\s+|%20|\+)").expect("the bearer pattern is valid")
+});
+
+static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2})*").expect("the token pattern is valid")
 });
 
 static KEY_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
@@ -56,12 +59,24 @@ static KEY_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub fn scrub_log_text(text: &str) -> String {
-    let text = USER_INFO.replace_all(text, "$1");
-    let text = rewrite(&text, &ASSIGNMENT, assignment);
-    let text = rewrite(&text, &BEARER, bearer);
-    KEY_PREFIX
-        .replace_all(&text, format!("${{lead}}{REDACTED}"))
-        .into_owned()
+    let mut text = Cow::Borrowed(text);
+    if text.contains("://") {
+        text = Cow::Owned(USER_INFO.replace_all(&text, "$1").into_owned());
+    }
+    if text.contains(['=', ':']) || text.contains("%3") {
+        text = Cow::Owned(rewrite(&text, &ASSIGNMENT, assignment).into_owned());
+    }
+    if text.to_ascii_lowercase().contains("bearer") {
+        text = Cow::Owned(rewrite(&text, &BEARER, bearer).into_owned());
+    }
+    if text.contains(['_', '-']) {
+        text = Cow::Owned(
+            KEY_PREFIX
+                .replace_all(&text, "${lead}[REDACTED]")
+                .into_owned(),
+        );
+    }
+    text.into_owned()
 }
 
 pub fn scrub_value(key: &str, value: Value) -> Value {
@@ -69,8 +84,11 @@ pub fn scrub_value(key: &str, value: Value) -> Value {
 }
 
 pub fn is_credential_name(name: &str) -> bool {
-    let name = percent_decode(name).to_ascii_lowercase();
-    is_listed(EXPLICIT_NAMES, &name) || CREDENTIAL_NAME_SUFFIX.is_match(&name)
+    is_decoded_credential_name(&percent_decode(name).to_ascii_lowercase())
+}
+
+fn is_decoded_credential_name(name: &str) -> bool {
+    is_listed(EXPLICIT_NAMES, name) || CREDENTIAL_NAME_SUFFIX.is_match(name)
 }
 
 fn walk(key: &str, value: Value, depth: usize) -> Value {
@@ -97,7 +115,7 @@ fn walk(key: &str, value: Value, depth: usize) -> Value {
 fn rewrite<'a>(
     text: &'a str,
     pattern: &Regex,
-    decide: impl Fn(&Captures) -> Result<String, usize>,
+    decide: impl Fn(&str, &Captures) -> Result<(usize, String), usize>,
 ) -> Cow<'a, str> {
     let mut output = String::new();
     let mut kept = 0;
@@ -105,12 +123,12 @@ fn rewrite<'a>(
     let mut changed = false;
     while let Some(found) = pattern.captures_at(text, from) {
         let whole = found.get(0).expect("a match has a whole group");
-        match decide(&found) {
-            Ok(replacement) => {
+        match decide(text, &found) {
+            Ok((end, replacement)) => {
                 output.push_str(&text[kept..whole.start()]);
                 output.push_str(&replacement);
-                kept = whole.end();
-                from = whole.end();
+                kept = end;
+                from = end;
                 changed = true;
             }
             Err(resume) => from = resume,
@@ -123,26 +141,46 @@ fn rewrite<'a>(
     Cow::Owned(output)
 }
 
-fn assignment(found: &Captures) -> Result<String, usize> {
+fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     let name = found.name("name").expect("the name group is set");
+    let separator = found.name("separator").expect("the separator group is set");
     let lead = &found["lead"];
-    let separator = &found["separator"];
     let decoded = percent_decode(name.as_str()).to_ascii_lowercase();
     let ambiguous = is_listed(AMBIGUOUS_NAMES, &decoded)
         && (matches!(lead, "?" | "&" | "#" | ";") || lead.starts_with('%'))
-        && (separator == "=" || separator.eq_ignore_ascii_case("%3d"));
-    if !ambiguous && !is_credential_name(name.as_str()) {
+        && (separator.as_str() == "=" || separator.as_str().eq_ignore_ascii_case("%3d"));
+    if !ambiguous && !is_decoded_credential_name(&decoded) {
         return Err(name.end());
     }
-    Ok(format!("{lead}{}{separator}{REDACTED}", name.as_str()))
+    let value_start = match found.name("scheme") {
+        Some(scheme) if !ambiguous && value_end(text, scheme.end()) > scheme.end() => scheme.end(),
+        _ => separator.end(),
+    };
+    let end = value_end(text, value_start);
+    if end == value_start {
+        return Err(name.end());
+    }
+    let kept = &text[name.start()..value_start];
+    Ok((end, format!("{lead}{kept}{REDACTED}")))
 }
 
-fn bearer(found: &Captures) -> Result<String, usize> {
-    let token = found.name("token").expect("the token group is set");
-    if !looks_like_token(token.as_str()) {
-        return Err(token.start());
+fn bearer(text: &str, found: &Captures) -> Result<(usize, String), usize> {
+    let scheme = found.get(0).expect("a match has a whole group");
+    let end = token_end(text, scheme.end());
+    if !looks_like_token(&text[scheme.end()..end]) {
+        return Err(end);
     }
-    Ok(format!("{}{REDACTED}", &found["scheme"]))
+    Ok((end, format!("{}{REDACTED}", scheme.as_str())))
+}
+
+fn value_end(text: &str, start: usize) -> usize {
+    text[start..]
+        .find(|c: char| c.is_whitespace() || VALUE_END.contains(&c))
+        .map_or(text.len(), |offset| start + offset)
+}
+
+fn token_end(text: &str, start: usize) -> usize {
+    start + TOKEN.find(&text[start..]).map_or(0, |token| token.end())
 }
 
 fn looks_like_token(token: &str) -> bool {
@@ -158,6 +196,9 @@ fn is_listed(names: &str, name: &str) -> bool {
 }
 
 fn percent_decode(text: &str) -> Cow<'_, str> {
+    if !text.contains('%') {
+        return Cow::Borrowed(text);
+    }
     ESCAPE.replace_all(text, |escape: &Captures| {
         let byte = u8::from_str_radix(&escape[0][1..], 16).expect("an escape holds two hex digits");
         char::from(byte).to_string()

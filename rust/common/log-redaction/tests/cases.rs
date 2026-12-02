@@ -28,6 +28,24 @@ fn scrubs_the_shared_text_cases() {
 }
 
 #[test]
+fn ends_each_value_where_the_scan_stops() {
+    let cases = [
+        (
+            "GET /a?password=&page=2 done",
+            "GET /a?password=&page=2 done",
+        ),
+        ("password=\"\" next", "password=\"\" next"),
+        (
+            "auth Bearer%20abc%2Fdef%2B1234567890 done",
+            "auth Bearer%20[REDACTED] done",
+        ),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(scrub_log_text(input), expected, "{input}");
+    }
+}
+
+#[test]
 fn scrubs_the_shared_field_cases() {
     for (input, expected) in cases("fields") {
         assert_eq!(scrub_value("", input.clone()), expected, "{input}");

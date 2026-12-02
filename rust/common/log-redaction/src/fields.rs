@@ -38,10 +38,13 @@ impl ScrubbingVisitor<'_, '_> {
         if self.result.is_err() || name.starts_with("log.") {
             return;
         }
-        let value = match is_credential_name(name) {
+        let mut value = match is_credential_name(name) {
             true => REDACTED.to_owned(),
             false => scrub_log_text(value),
         };
+        if !quoted && self.writer.sanitizes_ansi_escapes() {
+            value = escape_controls(&value);
+        }
         let separator = if self.empty { "" } else { " " };
         self.empty = false;
         self.result = match (name, quoted) {
@@ -60,4 +63,18 @@ impl Visit for ScrubbingVisitor<'_, '_> {
     fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
         self.write(field, &format!("{value:?}"), false);
     }
+}
+
+fn escape_controls(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\x1b' | '\x07' | '\x08' | '\x0c' | '\x7f' => {
+                escaped.push_str(&format!("\\x{:02x}", ch as u32))
+            }
+            '\u{80}'..='\u{9f}' => escaped.push_str(&format!("\\u{{{:x}}}", ch as u32)),
+            ch => escaped.push(ch),
+        }
+    }
+    escaped
 }
