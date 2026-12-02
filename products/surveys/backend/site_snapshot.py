@@ -282,19 +282,6 @@ def find_snapshot_moment(
     )
 
 
-def find_site_moment(team: Team, target: UrlTarget, device: SnapshotDevice) -> SnapshotMoment | None:
-    # A site's colors rarely differ between its pages, so another page, or an older visit, beats no suggestion.
-    searches = [
-        (target if target.url else EVERY_PAGE, SNAPSHOT_WINDOW),
-        (EVERY_PAGE, SNAPSHOT_WINDOW),
-        (EVERY_PAGE, WIDE_SNAPSHOT_WINDOW),
-    ]
-    for search_target, window in dict.fromkeys(searches):
-        if moment := find_snapshot_moment(team, search_target, device, window):
-            return moment
-    return None
-
-
 def _recording_was_deleted(team: Team, session_id: str) -> bool:
     query = parse_select(
         """
@@ -426,6 +413,23 @@ def get_site_snapshot(
         return _unavailable(SnapshotUnavailableReason.PAGE_URLS_RESTRICTED)
 
     target = target or UrlTarget.of(survey)
+    if target.url:
+        snapshot = _pages_snapshot(team, target, (SNAPSHOT_WINDOW,), device, user, user_access_control)
+        if snapshot.unavailable_reason != SnapshotUnavailableReason.NO_RECORDING:
+            return snapshot
+    # A site's colors rarely differ between its pages, so any page, or an older visit, beats no suggestion. The
+    # site-wide snapshot has its own cache key, so URL targets without a visit share one search and one render.
+    return _pages_snapshot(team, EVERY_PAGE, (SNAPSHOT_WINDOW, WIDE_SNAPSHOT_WINDOW), device, user, user_access_control)
+
+
+def _pages_snapshot(
+    team: Team,
+    target: UrlTarget,
+    windows: tuple[timedelta, ...],
+    device: SnapshotDevice,
+    user: User,
+    user_access_control: UserAccessControl,
+) -> SiteSnapshot:
     key = _snapshot_key(team, target, device)
     cached = ExportedAsset.objects.filter(
         id=_cache().get(_snapshot_asset_cache_key(team, key)),
@@ -453,7 +457,7 @@ def get_site_snapshot(
     if not _cache().add(render_claim_key, True, timeout=RENDER_CLAIM_TTL.total_seconds()):
         return SiteSnapshot(status=SnapshotStatus.RENDERING)
     try:
-        return _start_snapshot(team, target, device, user, user_access_control, key, no_snapshot_key)
+        return _start_snapshot(team, target, windows, device, user, user_access_control, key, no_snapshot_key)
     finally:
         _cache().delete(render_claim_key)
 
@@ -467,6 +471,7 @@ def _spend_cold_snapshot_budget(team: Team) -> bool:
 def _start_snapshot(
     team: Team,
     target: UrlTarget,
+    windows: tuple[timedelta, ...],
     device: SnapshotDevice,
     user: User,
     user_access_control: UserAccessControl,
@@ -475,7 +480,7 @@ def _start_snapshot(
 ) -> SiteSnapshot:
     if not _spend_cold_snapshot_budget(team):
         return _unavailable(SnapshotUnavailableReason.RATE_LIMITED)
-    moment = find_site_moment(team, target, device)
+    moment = next(filter(None, (find_snapshot_moment(team, target, device, window) for window in windows)), None)
     if moment is None:
         _cache().set(no_snapshot_key, True, timeout=NO_SNAPSHOT_TTL.total_seconds())
         return _unavailable(SnapshotUnavailableReason.NO_RECORDING)

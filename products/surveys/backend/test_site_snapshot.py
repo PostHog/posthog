@@ -24,6 +24,7 @@ from products.exports.backend.models.exported_asset import ExportedAsset
 from products.surveys.backend.models import Survey, SurveyMatchType
 from products.surveys.backend.site_snapshot import (
     FAILED_RENDER_RETRY_AFTER,
+    NO_SNAPSHOT_TTL,
     PAINT_DELAY_SECONDS,
     SiteSnapshot,
     SiteStyle,
@@ -231,6 +232,33 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
             snapshot = get_site_snapshot(self.team, survey, SnapshotDevice.DESKTOP, self.user)
 
         assert (snapshot.status, snapshot.page_url, snapshot.unavailable_reason) == (status, page_url, reason)
+
+    @patch("products.exports.backend.facade.api.async_connect", new_callable=AsyncMock)
+    def test_url_targets_without_a_visit_share_the_site_wide_snapshot(self, _async_connect: AsyncMock) -> None:
+        with patch(
+            "products.surveys.backend.site_snapshot.find_snapshot_moment", wraps=find_snapshot_moment
+        ) as moment_search:
+            snapshots = [
+                get_site_snapshot(self.team, self._survey({"url": url}), SnapshotDevice.DESKTOP, self.user)
+                for url in ["nowhere", "elsewhere"]
+            ]
+
+        assert [snapshot.page_url for snapshot in snapshots] == [DOCS, DOCS]
+        assert moment_search.call_count == 3
+        assert ExportedAsset.objects.count() == 1
+
+    @patch("products.exports.backend.facade.api.async_connect", new_callable=AsyncMock)
+    def test_a_target_page_replaces_the_fallback_once_visited(self, _async_connect: AsyncMock) -> None:
+        checkout = "https://example.com/checkout"
+        survey = self._survey({"url": "checkout"})
+        fallback = get_site_snapshot(self.team, survey, SnapshotDevice.DESKTOP, self.user)
+        self._view("checkout", checkout, hours_ago=0)
+        flush_persons_and_events()
+
+        with time_machine.travel(timezone.now() + NO_SNAPSHOT_TTL + timedelta(minutes=1), tick=False):
+            visited = get_site_snapshot(self.team, survey, SnapshotDevice.DESKTOP, self.user)
+
+        assert (fallback.page_url, visited.page_url) == (DOCS, checkout)
 
     def _rendered_snapshot(self, survey: Survey, site_style: object) -> ExportedAsset:
         get_site_snapshot(self.team, survey, SnapshotDevice.DESKTOP, self.user)
