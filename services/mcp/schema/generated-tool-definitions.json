@@ -2970,7 +2970,7 @@
         "feature_flag": "today-rail-nav"
     },
     "canvas-draft-create": {
-        "description": "Build the COMPLETE source project of a canvas as a DRAFT, without changing the live canvas. The project is validated and built server-side exactly like a publish, but the canvas head and live build do NOT move, so viewers keep seeing the current version. Use it only when the user asked for a draft, a preview, or a review step before going live; saving a change with canvas-publish-create or canvas-edit-create is the default. Returns the draft's `version_id`, its queued build, and `capability_widening` — how the draft's declared capabilities grow the live version's (insights, capture events, inline queries, network origins) — so added access is visible before shipping. Poll canvas-builds-retrieve until the draft's build is terminal, preview the draft with canvas-source-retrieve passing the returned `version_id`, then make it live with canvas-promote-create. Only the canvas creator can add capabilities: a draft that declares more than the live version does is rejected with 403 `capability_widening_requires_creator`, whose `capability_widening` lists what was added. When that happens, do not retry; tell the user the creator must stage or publish this change, or stage it without the added capabilities. Declare runtime capabilities in `project.capabilities`. A project that shows PostHog data must make every figure verifiable before staging: an insight-backed metric links its saved insight (ph.openExternal with a URL from generate-app-url); an ad-hoc ph.query figure exposes the exact query that ran in a modal or collapsed area.",
+        "description": "Build the COMPLETE source project of a canvas as a DRAFT, without changing the live canvas. The project is validated and built server-side exactly like a publish, but the canvas head and live build do NOT move, so viewers keep seeing the current version. Use it only when the user asked for a draft, a preview, or a review step before going live; saving a change with canvas-publish-create or canvas-edit-create is the default. Returns the draft's `version_id`, its queued build, and `capability_widening` — how the draft's declared capabilities grow the live version's (insights, capture events, inline queries; a declared network origin is listed but never granted), so added access is visible before shipping. Poll canvas-builds-retrieve until the draft's build is terminal, preview the draft with canvas-source-retrieve passing the returned `version_id`, then make it live with canvas-promote-create. Only the canvas creator can add capabilities: a draft that declares more than the live version does is rejected with 403 `capability_widening_requires_creator`, whose `capability_widening` lists what was added. When that happens, do not retry; tell the user the creator must stage or publish this change, or stage it without the added capabilities. Declare runtime capabilities in `project.capabilities`. A project that shows PostHog data must make every figure verifiable before staging: an insight-backed metric links its saved insight (ph.openExternal with a URL from generate-app-url); an ad-hoc ph.query figure exposes the exact query that ran in a modal or collapsed area.",
         "category": "Canvas",
         "feature": "canvas",
         "summary": "Stage a canvas draft build",
@@ -4416,7 +4416,7 @@
         }
     },
     "conversations-tickets-update": {
-        "description": "Update a support ticket. Can change status (new, open, pending, on_hold, resolved), priority (low, medium, high, critical), assignee, SLA deadline, escalation reason, and tags. Assignee should be an object with type ('user' or 'role') and id, or null to unassign.",
+        "description": "Update a support ticket. Can change status (new, open, pending, on_hold, resolved), priority (low, medium, high, critical), assignee, SLA deadline, escalation reason, and tags. Assignee should be an object with type ('user' or 'role') and id, or null to unassign. By default, tags replaces the ticket's whole tag list. Pass tags_mode 'add' to add tags without reading the current list first, or 'remove' to delete only the named tags.",
         "category": "Conversations",
         "feature": "conversations",
         "summary": "Update support ticket",
@@ -12541,7 +12541,7 @@
         "feature_flag": "marketing-analytics-mcp"
     },
     "marketing-analytics-setup-plan": {
-        "description": "Scan the project's marketing analytics setup and return ranked recommendations. Use when the user asks which data sources or ad platforms to connect, or what to fix next. Suggestions with kind connect_source identify missing integrations inferred from observed traffic, with evidence, confidence, event volume, and a optional deep_link to the connection flow. Present these as recommendations, not proof that the user owns an account on that platform. Other suggestions cover existing integration health, UTM mappings, and conversion goals. This tool only reads data; it does not connect a platform or apply changes. Direct the user to the returned connection link, when provided, to complete authorization. Use refresh=true for an explicit rescan. If degraded is non-empty, explain that some checks failed. If truncated is true, describe totals as approximate. Requires a project with the Marketing analytics setup plan enabled.",
+        "description": "Scan the project's marketing analytics setup and return ranked recommendations. Use when the user asks which data sources or ad platforms to connect, or what to fix next. Suggestions with kind connect_source identify missing integrations inferred from observed traffic, with evidence, confidence, event volume, and a optional deep_link to the connection flow. Present these as recommendations, not proof that the user owns an account on that platform. Other suggestions cover existing integration health, UTM mappings, and conversion goals. This tool only reads data; it does not connect a platform or apply changes. Direct the user to the returned connection link, when provided, to complete authorization. Use refresh=true for an explicit rescan. If degraded is non-empty, explain that some checks failed. If truncated is true, describe totals as approximate.",
         "category": "Marketing analytics",
         "feature": "marketing_analytics",
         "summary": "Suggest marketing sources and setup improvements",
@@ -12553,8 +12553,7 @@
             "idempotentHint": true,
             "openWorldHint": true,
             "readOnlyHint": true
-        },
-        "feature_flag": "marketing-analytics-setup-plan-mcp"
+        }
     },
     "marketing-analytics-start-conversion-recommendations": {
         "description": "Start the first 30-day analysis once with refresh=false. Only use refresh=true after the user explicitly requests an update; later runs analyze 14 days. Active runs are reused. This creates proposals, never goals. Read marketing-analytics-conversion-recommendations for results. Requires project admin access.",

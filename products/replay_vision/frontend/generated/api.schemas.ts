@@ -92,6 +92,17 @@ export interface AlertScheduleRestrictionApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -135,6 +146,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -2170,6 +2186,85 @@ export interface BackfillEstimateResponseApi {
     window_start: string
     /** The window upper bound after clamping to now and, for an experiment scanner, to the experiment's end date. */
     window_end: string
+}
+
+export interface TagShareApi {
+    /** The tag, configured or freeform. */
+    tag: string
+    /** Answers with this label that carried the tag. */
+    observations: number
+}
+
+/**
+ * The per-format aggregate. `kind` says which shape the rest of the object has.
+ *
+ * Only the keys of that kind are emitted, so a monitor's mix never carries a null `mean` that a
+ * reader could mistake for a scorer with no scores.
+ */
+export interface BreakdownMixApi {
+    /** monitor, classifier or scorer. */
+    kind: string
+    /** Monitor: answers that said yes. */
+    yes?: number
+    /** Monitor: answers that said no. */
+    no?: number
+    /** Monitor: answers that committed to neither. */
+    inconclusive?: number
+    /** Monitor: answers whose verdict is none of the three, so the parts reconcile. */
+    other?: number
+    /** Classifier: answers with this label, the denominator of each tag's share. */
+    observations?: number
+    /** Classifier: most-used tags first. */
+    tags?: TagShareApi[]
+    /**
+     * Scorer: mean score.
+     * @nullable
+     */
+    mean?: number | null
+    /**
+     * Scorer: lowest score.
+     * @nullable
+     */
+    minimum?: number | null
+    /**
+     * Scorer: highest score.
+     * @nullable
+     */
+    maximum?: number | null
+}
+
+export interface BreakdownReadoutApi {
+    /** The label the scope gave, such as an experiment variant key. */
+    key: string
+    /** Succeeded observations with this label. */
+    observations: number
+    /** Distinct people whose sessions carried this label. */
+    distinct_people: number
+    /** The per-format aggregate; null when the format has none. */
+    mix: BreakdownMixApi | null
+}
+
+export interface BreakdownWindowApi {
+    /** Succeeded observations across every label. */
+    total_observations: number
+    /** @nullable */
+    first_observation_at: string | null
+    /** @nullable */
+    last_observation_at: string | null
+}
+
+export interface ScannerBreakdownReadoutApi {
+    /**
+     * The scope's kind, such as experiment.
+     * @nullable
+     */
+    kind: string | null
+    /** The scanner's answer format, which decides the shape of `mix`. */
+    output_kind: string
+    breakdowns: BreakdownReadoutApi[]
+    /** Succeeded observations the scope gave no label. */
+    unattributed_count: number
+    window: BreakdownWindowApi
 }
 
 export interface ObservationStatusCountsApi {

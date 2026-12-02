@@ -4514,6 +4514,18 @@ export namespace Schemas {
     }
 
     /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
+
+
+    export const UserTypeEnum = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
+
+    /**
      * * `engineering` - Engineering
      * * `data` - Data
      * * `product` - Product Management
@@ -4559,6 +4571,11 @@ export namespace Schemas {
          * @nullable
          */
       distinct_id?: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -24895,9 +24912,74 @@ export namespace Schemas {
       value: string | number;
     }
 
+    export interface TagShare {
+      /** The tag, configured or freeform. */
+      tag: string;
+      /** Answers with this label that carried the tag. */
+      observations: number;
+    }
+
+    /**
+     * The per-format aggregate. `kind` says which shape the rest of the object has.
+     *
+     * Only the keys of that kind are emitted, so a monitor's mix never carries a null `mean` that a
+     * reader could mistake for a scorer with no scores.
+     */
+    export interface BreakdownMix {
+      /** monitor, classifier or scorer. */
+      kind: string;
+      /** Monitor: answers that said yes. */
+      yes?: number;
+      /** Monitor: answers that said no. */
+      no?: number;
+      /** Monitor: answers that committed to neither. */
+      inconclusive?: number;
+      /** Monitor: answers whose verdict is none of the three, so the parts reconcile. */
+      other?: number;
+      /** Classifier: answers with this label, the denominator of each tag's share. */
+      observations?: number;
+      /** Classifier: most-used tags first. */
+      tags?: TagShare[];
+      /**
+         * Scorer: mean score.
+         * @nullable
+         */
+      mean?: number | null;
+      /**
+         * Scorer: lowest score.
+         * @nullable
+         */
+      minimum?: number | null;
+      /**
+         * Scorer: highest score.
+         * @nullable
+         */
+      maximum?: number | null;
+    }
+
+    export interface BreakdownReadout {
+      /** The label the scope gave, such as an experiment variant key. */
+      key: string;
+      /** Succeeded observations with this label. */
+      observations: number;
+      /** Distinct people whose sessions carried this label. */
+      distinct_people: number;
+      /** The per-format aggregate; null when the format has none. */
+      mix: BreakdownMix | null;
+    }
+
     export interface BreakdownValue {
       count: number;
       value: string;
+    }
+
+    export interface BreakdownWindow {
+      /** Succeeded observations across every label. */
+      total_observations: number;
+      /** @nullable */
+      first_observation_at: string | null;
+      /** @nullable */
+      last_observation_at: string | null;
     }
 
     export interface BriefAnchors {
@@ -27244,7 +27326,7 @@ export namespace Schemas {
       inline_queries_enabled: boolean;
       /** True when the draft enables requests to the canvas's authoring agent and the current head does not. */
       agent_requests_enabled: boolean;
-      /** Network origins the draft newly declares it may reach. */
+      /** Network origins the draft newly declares. Declared origins are listed but not granted. */
       network_origins_added: string[];
       /** State scopes (user, shared) the draft newly declares for ph.state. */
       state_scopes_added: string[];
@@ -40352,10 +40434,10 @@ export namespace Schemas {
       use_as_profile: boolean;
     }
 
-    export type Type = typeof Type[keyof typeof Type];
+    export type UserTypeEnumApi = typeof UserTypeEnumApi[keyof typeof UserTypeEnumApi];
 
 
-    export const Type = {
+    export const UserTypeEnumApi = {
       Human: 'human',
       ServiceAccount: 'service_account',
     } as const;
@@ -40369,7 +40451,7 @@ export namespace Schemas {
       is_email_verified?: unknown;
       last_name?: string | null;
       role_at_organization?: string | null;
-      type?: Type | null;
+      type?: UserTypeEnumApi | null;
       uuid: string;
     }
 
@@ -62542,20 +62624,20 @@ export namespace Schemas {
       DataWarehouseView: 'data-warehouse-view',
     } as const;
 
-    export type HogFunctionFiltersActionsItem = { [key: string]: unknown };
+    export type HogFlowFiltersActionsItem = { [key: string]: unknown };
 
-    export type HogFunctionFiltersEventsItem = { [key: string]: unknown };
+    export type HogFlowFiltersEventsItem = { [key: string]: unknown };
 
-    export type HogFunctionFiltersDataWarehouseItem = { [key: string]: unknown };
+    export type HogFlowFiltersDataWarehouseItem = { [key: string]: unknown };
 
-    export type HogFunctionFiltersPropertiesItem = { [key: string]: unknown };
+    export type HogFlowFiltersPropertiesItem = { [key: string]: unknown };
 
-    export interface HogFunctionFilters {
+    export interface HogFlowFilters {
       source?: HogFunctionFiltersSourceEnum;
-      actions?: HogFunctionFiltersActionsItem[];
-      events?: HogFunctionFiltersEventsItem[];
-      data_warehouse?: HogFunctionFiltersDataWarehouseItem[];
-      properties?: HogFunctionFiltersPropertiesItem[];
+      actions?: HogFlowFiltersActionsItem[];
+      events?: HogFlowFiltersEventsItem[];
+      data_warehouse?: HogFlowFiltersDataWarehouseItem[];
+      properties?: HogFlowFiltersPropertiesItem[];
       bytecode?: unknown;
       transpiled?: unknown;
       filter_test_accounts?: boolean;
@@ -62565,7 +62647,7 @@ export namespace Schemas {
 
     export interface HogFlowConversionEvent {
       /** Event/action filters for this conversion event, same shape as trigger filters: {events: [{id, name, type: 'events', properties?: [<cond>]}], actions?: [...], properties?: [<cond>]}. bytecode is compiled server-side. */
-      filters: HogFunctionFilters;
+      filters: HogFlowFilters;
     }
 
     export type HogFlowConversionFiltersItem = { [key: string]: unknown };
@@ -62663,14 +62745,14 @@ export namespace Schemas {
       /** Property-based wait condition; continues when the person matches. A condition with no property filters is ignored — the wait then relies on 'events' and the max_wait_duration timeout. */
       condition?: {
       /** Property conditions, e.g. {properties: [{key, value, operator, type}]}. */
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** Optional display name. */
       name?: string;
     };
       /** Events to wait for: continues when ANY entry fires (OR'd with 'condition'). Each entry: {filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}. */
       events?: ({
       /** Event/action filters; the workflow wakes when a matching event fires. Must target at least one event or action (entries targeting neither are dropped). */
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** Optional display name. */
       name?: string;
     })[];
@@ -62701,7 +62783,7 @@ export namespace Schemas {
       /** Updated at (epoch ms). Frontend-managed. */
       updated_at?: number;
       /** Property filters gating this action. */
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
        *
        * * `trigger` - trigger
@@ -63496,7 +63578,7 @@ export namespace Schemas {
       on_error?: OnErrorEnum | null;
       created_at?: number;
       updated_at?: number;
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
        *
        * * `trigger` - trigger
@@ -63817,6 +63899,29 @@ export namespace Schemas {
       integration_field?: string;
       requiredScopes?: string;
       templating?: boolean | 'hog' | 'liquid';
+    }
+
+    export type HogFunctionFiltersActionsItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersEventsItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersDataWarehouseItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersPropertiesItem = { [key: string]: unknown };
+
+    export interface HogFunctionFilters {
+      source?: HogFunctionFiltersSourceEnum;
+      actions?: HogFunctionFiltersActionsItem[];
+      events?: HogFunctionFiltersEventsItem[];
+      data_warehouse?: HogFunctionFiltersDataWarehouseItem[];
+      properties?: HogFunctionFiltersPropertiesItem[];
+      bytecode?: unknown;
+      transpiled?: unknown;
+      filter_test_accounts?: boolean;
+      /** Log transformations only. An AND/OR tree of log property filters; only matching records are transformed. */
+      filter_group?: unknown;
+      bytecode_error?: string;
+      bytecode_contract?: string;
     }
 
     export interface HogFunctionMasking {
@@ -78538,7 +78643,7 @@ export namespace Schemas {
       message_category?: string | null;
       /** Soft-delete flag. Set true to remove the template from the library. */
       deleted?: boolean;
-      /** For emails that carry login codes, reset links or other secrets. PostHog keeps no copy of each sent email's body or filled-in subject, turns click tracking off by default, and records only the site address when click tracking is on. Can change at any time. */
+      /** For emails that carry login codes, reset links or other secrets. PostHog keeps no copy of each sent email's body or filled-in subject, turns click tracking off by default, and records only the site address when click tracking is on. With click tracking and the project's workflow link tagging on, a link to the sender's domain without a query can also get the workflow run tag, so its clicks can count as sessions. PostHog adds no run tag to a link with a query. Can change at any time. */
       sensitive?: boolean;
       /**
          * Whether links in emails sent from this template are rewritten to count clicks. Null uses the default: off when `sensitive` is true, on when `sensitive` is false. Set true to opt a sensitive template into click tracking, or false to turn click tracking off. Changing `sensitive` resets this to null unless `click_tracking_enabled` is sent in the same request.
@@ -91793,6 +91898,11 @@ export namespace Schemas {
       readonly uuid: string;
       /** @nullable */
       readonly distinct_id: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -99152,7 +99262,7 @@ export namespace Schemas {
       message_category?: string | null;
       /** Soft-delete flag. Set true to remove the template from the library. */
       deleted?: boolean;
-      /** For emails that carry login codes, reset links or other secrets. PostHog keeps no copy of each sent email's body or filled-in subject, turns click tracking off by default, and records only the site address when click tracking is on. Can change at any time. */
+      /** For emails that carry login codes, reset links or other secrets. PostHog keeps no copy of each sent email's body or filled-in subject, turns click tracking off by default, and records only the site address when click tracking is on. With click tracking and the project's workflow link tagging on, a link to the sender's domain without a query can also get the workflow run tag, so its clicks can count as sessions. PostHog adds no run tag to a link with a query. Can change at any time. */
       sensitive?: boolean;
       /**
          * Whether links in emails sent from this template are rewritten to count clicks. Null uses the default: off when `sensitive` is true, on when `sensitive` is false. Set true to opt a sensitive template into click tracking, or false to turn click tracking off. Changing `sensitive` resets this to null unless `click_tracking_enabled` is sent in the same request.
@@ -104269,8 +104379,17 @@ export namespace Schemas {
          * @nullable
          */
       snoozed_until?: string | null;
-      /** Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags. */
+      /**
+         * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+         * @items.maxLength 255
+         */
       tags?: string[];
+      /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+       *
+       * * `add` - add
+       * * `remove` - remove
+       * * `set` - set */
+      tags_mode?: BulkUpdateTagsActionEnum;
     }
 
     export interface PatchedTicketView {
@@ -104608,6 +104727,11 @@ export namespace Schemas {
       readonly uuid?: string;
       /** @nullable */
       readonly distinct_id?: string | null;
+      /** Whether this user is a human or a service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      readonly type?: UserTypeEnum;
       /** @maxLength 150 */
       first_name?: string;
       /** @maxLength 150 */
@@ -105257,6 +105381,38 @@ export namespace Schemas {
     export interface PersonDeletePropertyRequest {
       /** A property key, or a list of property keys, to remove from this person. */
       $unset: string | string[];
+    }
+
+    export interface PersonEmail {
+      /** The workflow run this email was sent in. */
+      invocation_id: string;
+      /** The email step (action node) within the workflow that sent this email. */
+      action_id: string;
+      /** The workflow id that sent this email — used to navigate from a person's Emails tab back into the originating workflow. */
+      function_id: string;
+      /** Human-readable workflow name for display. Empty when the workflow has been deleted; clients should fall back to function_id in that case. */
+      function_name: string;
+      /** The batch run this email belongs to, for batch-triggered workflows. Empty for event-triggered runs. */
+      parent_run_id: string;
+      /** Message channel this asset was sent on: 'email' or 'push'. The per-person endpoints return one channel each. */
+      kind: string;
+      /** The recipient's distinct_id. */
+      distinct_id: string;
+      /** The recipient's person UUID, if resolved. */
+      person_id: string;
+      /** Who the message went to: the email address for 'email', or the recipient's distinct ID for 'push'. */
+      recipient: string;
+      /** The email subject line, or the push notification title. */
+      subject: string;
+      /** Delivery status at capture time. Currently always 'sent' - only delivered messages are captured. */
+      status: string;
+      /** When the message was sent. */
+      sent_at: string;
+      /**
+         * For a transactional email: true when the transactional email log still keeps the send and the user may view it, so its send page opens. Null for a workflow email, for a token without hog_flow:read, or when the log could not be checked.
+         * @nullable
+         */
+      in_transactional_email_log: boolean | null;
     }
 
     export interface PersonFirstSeen {
@@ -120334,6 +120490,20 @@ export namespace Schemas {
       skipped: SavedQueryRunSkippedNode[];
     }
 
+    export interface ScannerBreakdownReadout {
+      /**
+         * The scope's kind, such as experiment.
+         * @nullable
+         */
+      kind: string | null;
+      /** The scanner's answer format, which decides the shape of `mix`. */
+      output_kind: string;
+      breakdowns: BreakdownReadout[];
+      /** Succeeded observations the scope gave no label. */
+      unattributed_count: number;
+      window: BreakdownWindow;
+    }
+
     /**
      * Distinct creators across all scanners on the team — feeds the `Created by` filter dropdown.
      */
@@ -123625,7 +123795,7 @@ export namespace Schemas {
     export type SendEmailMessageData = {[key: string]: unknown};
 
     /**
-     * What PostHog tracks for the email your code rendered. `true` tracks opens and clicks and captures engagement events. `false` turns off all of it, now and for any kind of tracking added later. An object sets each kind on its own, and a kind it leaves out keeps its default. Without `clicks`, PostHog follows the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass `tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or `tracking: { clicks: false }` to keep links direct even if its matched template opted in. A link with `data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open tracking. A project whose admin turned engagement capture off captures nothing, whatever the send says. The object form needs a JSON body.
+     * What PostHog tracks for the email your code rendered. `true` tracks opens and clicks and captures engagement events. `false` turns off all of it, now and for any kind of tracking added later. An object sets each kind on its own, and a kind it leaves out keeps its default. Without `clicks`, PostHog follows the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass `tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or `tracking: { clicks: false }` to keep links direct even if its matched template opted in. Click tracking on a sensitive email, with the project's workflow link tagging on, can also put the workflow run tag on its links to the sender's domain without a query. A link with `data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open tracking. A project whose admin turned engagement capture off captures nothing, whatever the send says. The object form needs a JSON body.
      */
     export type SendEmailTracking = boolean | {
       /** Whether PostHog adds its open pixel to the email. Defaults to true. */
@@ -123693,7 +123863,7 @@ export namespace Schemas {
          * @deprecated
          */
       capture_engagement?: boolean;
-      /** What PostHog tracks for the email your code rendered. `true` tracks opens and clicks and captures engagement events. `false` turns off all of it, now and for any kind of tracking added later. An object sets each kind on its own, and a kind it leaves out keeps its default. Without `clicks`, PostHog follows the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass `tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or `tracking: { clicks: false }` to keep links direct even if its matched template opted in. A link with `data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open tracking. A project whose admin turned engagement capture off captures nothing, whatever the send says. The object form needs a JSON body. */
+      /** What PostHog tracks for the email your code rendered. `true` tracks opens and clicks and captures engagement events. `false` turns off all of it, now and for any kind of tracking added later. An object sets each kind on its own, and a kind it leaves out keeps its default. Without `clicks`, PostHog follows the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass `tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or `tracking: { clicks: false }` to keep links direct even if its matched template opted in. Click tracking on a sensitive email, with the project's workflow link tagging on, can also put the workflow run tag on its links to the sender's domain without a query. A link with `data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open tracking. A project whose admin turned engagement capture off captures nothing, whatever the send says. The object form needs a JSON body. */
       tracking?: SendEmailTracking;
       /**
          * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the `List-Unsubscribe` of a marketing email, keeps PostHog's value.
@@ -123710,7 +123880,7 @@ export namespace Schemas {
          * @nullable
          */
       scheduled_at?: string | null;
-      /** Mark the email as sensitive when it carries login links, reset tokens, or codes. Sensitive emails leave the subject off engagement events, turn click tracking off by default (unless the matched sensitive template opted in or `tracking` enables clicks), record only the site address of a clicked link when click tracking is on, and keep the content out of logs. Pass `tracking: { clicks: false }` to keep links direct even on a sensitive template that opted in. Defaults to the matched template's setting, or true when no template matches. It can't be false when the matched template is sensitive. */
+      /** Mark the email as sensitive when it carries login links, reset tokens, or codes. Sensitive emails leave the subject off engagement events, turn click tracking off by default (unless the matched sensitive template opted in or `tracking` enables clicks), record only the site address of a clicked link when click tracking is on, and keep the content out of logs. With click tracking and the project's workflow link tagging on, a link to the sender's domain without a query can also get the workflow run tag, so its clicks can count as sessions, and PostHog adds no run tag to a link with a query. Pass `tracking: { clicks: false }` to keep links direct even on a sensitive template that opted in. Defaults to the matched template's setting, or true when no template matches. It can't be false when the matched template is sensitive. */
       sensitive?: boolean;
       /**
          * Key of one of the project's message categories, such as `newsletter`, for the email your code rendered. A marketing category skips recipients who opted out of it or of all marketing email, fills `{{ unsubscribe_url }}` with the recipient's preferences link, and adds List-Unsubscribe headers. A marketing email can't have `cc` or `bcc`. A send with `template_id` ignores this field and uses the template's own category. Categories on emails your code rendered are on only in some projects so far, and a project without them refuses this field with a 400.
@@ -133097,8 +133267,17 @@ export namespace Schemas {
          * @nullable
          */
       snoozed_until?: string | null;
-      /** Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags. */
+      /**
+         * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+         * @items.maxLength 255
+         */
       tags?: string[];
+      /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+       *
+       * * `add` - add
+       * * `remove` - remove
+       * * `set` - set */
+      tags_mode?: BulkUpdateTagsActionEnum;
     }
 
     export interface TolerationPileupEntry {
