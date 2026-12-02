@@ -162,7 +162,8 @@ def _text_body(message: EmailMessage) -> str:
         content = str(part.get_content())
     except LookupError:
         # The sender declared a charset Python does not know.
-        content = (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
+        payload = part.get_payload(decode=True)
+        content = payload.decode("utf-8", "replace") if isinstance(payload, bytes) else ""
     if part.get_content_subtype() == "html":
         content = BeautifulSoup(content, "html.parser").get_text("\n")
     return content.strip()
