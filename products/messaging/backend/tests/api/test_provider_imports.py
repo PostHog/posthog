@@ -293,6 +293,16 @@ class TestProviderImportsAPI(APIBaseTest):
 
         assert response.status_code == expected, response.json()
 
+    def test_checking_domains_for_a_provider_that_cannot_add_them_is_a_bad_request(
+        self, _mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        response = self.client.post(
+            f"{self._url()}domain_setup_check/", {"provider": "customerio", "api_key": "app-key"}
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "can't add sending domains" in response.json()["detail"]
+
     def test_starting_an_import_with_a_key_needs_person_read(
         self, _mock_client_class: MagicMock, start_workflow: MagicMock
     ) -> None:

@@ -293,7 +293,7 @@ def check_domain_setup(
     try:
         check = get_provider(provider).check_domain_setup(team_id, organization_id, api_key)
     except (UnknownImportProvider, UnknownImportStep, ImportCredentialsMissing, ImportCredentialsInvalid) as e:
-        raise ProviderImportRejected(_rejection_message(e)) from e
+        raise ProviderImportRejected(_rejection_message(e), _rejection_reason(e)) from e
     except ImportProviderUnavailable as e:
         raise ProviderImportUnavailable(f"{e} Try again in a few minutes.") from e
     return DomainSetupCheckResult(
@@ -324,7 +324,7 @@ def _rejection_message(error: Exception) -> str:
 def _rejection_reason(error: Exception) -> RejectionReason:
     if isinstance(error, UnknownImportProvider):
         return "unknown_provider"
-    if isinstance(error, runs.InvalidImportSteps):
+    if isinstance(error, (runs.InvalidImportSteps, UnknownImportStep)):
         return "invalid_steps"
     if isinstance(error, runs.InvalidImportSettings):
         return "invalid_settings"
