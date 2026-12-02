@@ -40,6 +40,16 @@ const hasDefaultUrlToJSON = (value: URL): boolean => {
     return false
 }
 
+const hasSerializer = (value: object): boolean => {
+    for (let target: object | null = value; target; target = Object.getPrototypeOf(target)) {
+        const descriptor = Object.getOwnPropertyDescriptor(target, 'toJSON')
+        if (descriptor) {
+            return descriptor.get !== undefined || typeof descriptor.value === 'function'
+        }
+    }
+    return false
+}
+
 const scrubLogValue = (value: unknown, depth: number): unknown => {
     if (typeof value === 'string') {
         return scrubLogText(value)
@@ -51,7 +61,7 @@ const scrubLogValue = (value: unknown, depth: number): unknown => {
         if (value instanceof URL) {
             return hasDefaultUrlToJSON(value) ? scrubLogText(value.href) : value
         }
-        if (depth <= 0 || 'toJSON' in value) {
+        if (depth <= 0 || hasSerializer(value)) {
             return value
         }
         if (Array.isArray(value)) {

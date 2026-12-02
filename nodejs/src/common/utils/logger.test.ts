@@ -97,6 +97,7 @@ describe('Logger', () => {
             target: new URL('https://user:pw@example.com/c?token=abc#setup'),
             list: Object.assign(['https://example.com/d?token=abc'], { map: 1 }),
             headers: Object.assign(Object.create(null), { location: 'https://example.com/e?token=abc' }),
+            detail: { toJSON: null, url: 'https://example.com/f?token=abc' },
             origin: Object.assign(new URL('https://user:pw@example.com/private?token=abc'), {
                 toJSON: () => 'https://example.com',
             }),
@@ -115,6 +116,7 @@ describe('Logger', () => {
                 target: 'https://example.com/c?token=[REDACTED]#setup',
                 list: ['https://example.com/d?token=[REDACTED]'],
                 headers: { location: 'https://example.com/e?token=[REDACTED]' },
+                detail: { toJSON: null, url: 'https://example.com/f?token=[REDACTED]' },
                 origin: 'https://example.com',
                 nested: { status: { state: 'failed' }, report: { state: 'failed' } },
             }),

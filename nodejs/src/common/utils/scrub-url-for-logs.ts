@@ -137,7 +137,7 @@ const JOINED_URL = /,[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}/g
 const QUERY_OR_FRAGMENT = /[?#]/g
 const PARAMETER_MARK = /[=&]/g
 
-const QUOTE_IN_USER = /^[^:]*'/
+const quotedUserWithoutPassword = (userInfo: string): boolean => userInfo.includes("'") && !userInfo.includes(':')
 const looksLikeHost = (text: string): boolean =>
     !/[/\\?#&=]/.test(text) && (/[.:[]/.test(text) || text.toLowerCase() === 'localhost')
 
@@ -163,7 +163,7 @@ const stripUserInfo = (text: string, inText: boolean): string => {
             at = -1
         }
     }
-    if (inText && at >= start && QUOTE_IN_USER.test(text.slice(start, at))) {
+    if (inText && at >= start && quotedUserWithoutPassword(text.slice(start, at))) {
         return text
     }
     return at < start ? text : `${text.slice(0, start)}${text.slice(at + 1)}`
@@ -176,7 +176,7 @@ const clearParsedUserInfo = (text: string, inText: boolean): string => {
     } catch {
         return text
     }
-    if ((!url.username && !url.password) || (inText && /'|%27/.test(url.username))) {
+    if ((!url.username && !url.password) || (inText && !url.password && /'|%27/.test(url.username))) {
         return text
     }
     url.username = ''
@@ -202,7 +202,7 @@ const SAFE_VALUE_END = /[&?]/g
 const PLAIN_VALUE_END = /&/g
 const CREDENTIAL_VALUE_END = /&/g
 const REDIRECT_VALUE = /[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|[/\\]/y
-const TOKEN_VALUE = /[A-Za-z0-9._~+/=:@*$?-]*(?:%[0-9A-Fa-f]{2}[A-Za-z0-9._~+/=:@*$?-]*)*/y
+const TOKEN_VALUE = /[A-Za-z0-9._~+/=:@*$?!-]*(?:%[0-9A-Fa-f]{2}[A-Za-z0-9._~+/=:@*$?!-]*)*/y
 const NAME_BREAK = /[^\S\t\n\r]|[()'"`,;[\]{}<>|\\]/
 
 const safeValueEnd = (params: string, valueStart: number): number => {
@@ -263,7 +263,7 @@ const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})(?:[^/\\?#&',
 
 const scrubUrl = (value: unknown, inText: boolean): string => {
     const outerScrubbed = clearParsedUserInfo(stripUserInfo(asText(value), inText), inText)
-    const withoutUserInfo = inText ? outerScrubbed.replace(NESTED_USER_INFO, '$1') : outerScrubbed
+    const withoutUserInfo = outerScrubbed.replace(NESTED_USER_INFO, '$1')
     const hash = withoutUserInfo.indexOf('#')
     const beforeFragment = hash < 0 ? withoutUserInfo : withoutUserInfo.slice(0, hash)
     const fragment = inText && hash >= 0 ? `#${redactParams(withoutUserInfo.slice(hash + 1), true)}` : ''

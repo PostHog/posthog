@@ -236,6 +236,11 @@ describe('scrubUrlForLogs', () => {
             'https://example.com/graphs_total/task-0123456789abcdef0123',
         ],
         ['long_unicode_path', LONG_UNICODE_URL, LONG_UNICODE_URL],
+        [
+            'user_info_in_a_redirect_value',
+            'https://example.com/cb?next=https://u:pw@example.org/x&page=2',
+            'https://example.com/cb?next=https://example.org/x&page=2',
+        ],
         ['none', null, ''],
         ['non_str', 42, '42'],
         ['not_a_url', 'plain text', 'plain text'],
@@ -487,6 +492,16 @@ describe('scrubUrlForLogs', () => {
             'letters_only_bearer_token_in_a_header',
             'Authorization: Bearer aBcDeFgHiJkLmNoPqRsTuVwXyZ',
             'Authorization: [REDACTED]',
+        ],
+        [
+            'exclamation_mark_in_a_password',
+            'GET https://example.com/?password=!hunter2 done',
+            'GET https://example.com/?password=[REDACTED] done',
+        ],
+        [
+            'apostrophe_in_a_user_name_with_a_password',
+            "GET https://o'brien:fixture@example.com/x done",
+            'GET https://example.com/x done',
         ],
         [
             'bearer_in_url_without_digit',
