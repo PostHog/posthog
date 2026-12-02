@@ -122,7 +122,7 @@ Use these only when the user can't give their own numbers.
 They are rough planning figures for a production setup, not quotes.
 
 The "Staffing", "One-off build cost", "Who the engineers are", and "Infrastructure" sections are for an events pipeline only.
-Engineer cost and the ownership floor apply to every product.
+Engineer cost and the ownership floor apply to every product, except that a session replay build has its own floor; see "Session replay defaults".
 
 ### Staffing
 
@@ -232,7 +232,8 @@ Check current rates on the provider's pricing page before quoting.
 ## Session replay and feature flags
 
 The workflow, the break-even headcount, the ownership floor, and the engineer cost defaults apply to these products too.
-There are no staffing, one-off build cost, or infrastructure defaults for them yet.
+Session replay has staffing and one-off build defaults under "Session replay defaults".
+Feature flags have none yet, and neither product has infrastructure defaults.
 Do not use the events figures for them.
 
 For both products:
@@ -257,6 +258,47 @@ For both products:
   Ask whether the team uses them.
 - Before comparing, check the page's "How to lower your PostHog bill" section: sampling, a minimum duration, triggers, and retention.
 - If the user says recordings can't leave their infrastructure, check first whether masking meets their policy, as the page says.
+- If the user asks about forking PostHog's player: it is MIT licensed, but the part that moves to another stack is rrweb, which is already open source.
+  It saves about 1-2 engineer-months and adds maintenance.
+
+#### Session replay defaults
+
+These figures come from the Replay team.
+They are planning judgements reasoned from how replay is built, not measured, and the team thinks the one-off build cost is the figure most likely to be too low.
+Tell the user that.
+They cover web recordings for an internal tool, not a product sold to others.
+
+Ask first which search the team needs, because it decides the build cost:
+
+- **Two-step search:** another analytics tool finds the sessions, and the build only stores, looks up, and plays recordings.
+  The recorder must use the same session ID as the analytics tool, and that analytics bill stays.
+  It is a lookup tool, so a team that browses recordings to explore will stop using it.
+- **Native search:** filtering on events, person properties, and cohorts inside the replay tool.
+  It needs a session index and a query planner, and each new filter type adds indexing and query work, so this work does not stop.
+
+| Recordings per month | Self-host PostHog (FTE) | Build, two-step search (FTE) | Build, native search (FTE) |
+| -------------------- | ----------------------- | ---------------------------- | -------------------------- |
+| 100k                 | Ownership floor         | Ownership floor              | Ownership floor            |
+| 1M                   | 0.5-1                   | 1-2                          | 2-3                        |
+| 10M                  | 1-1.5                   | 2-3                          | 3-6                        |
+
+- **Ownership floor for a replay build:** 0.5 FTE.
+  A build has six parts, each needing an owner: the recorder, ingest, storage, the player, finding recordings, and the platform.
+  At 100k recordings the volume no longer drives the number, so every option sits at its floor.
+  Self-hosting PostHog keeps the 0.2 FTE floor in "Staffing", and its column is a minimum, as for events.
+- **One-off cost:** 1-2 engineer-months to self-host PostHog, 8-16 for a build with two-step search, and 15-28 for a build with native search.
+  Add the migration work under "Other things to weigh", and spread the total over 36 months as the break-even formula does.
+- **Mobile is a separate build.**
+  iOS and Android need their own recorders, because rrweb only records the browser, and the player is different.
+  A recorder or masking bug waits for app store review before a fix reaches users.
+  Add 4-8 engineer-months and 0.3-0.5 FTE for each mobile platform, on top of the floor or the table figure, and ask early whether they need mobile.
+  These mobile figures are the weakest in this section.
+- For a volume between rows, use the nearer row and say so.
+- Where the user has no estimate for headcount or one-off cost, use these defaults instead of leaving the figure out, and label them as defaults.
+  There is still no infrastructure default, so leave infrastructure out as "For both products" says.
+- With these defaults, read the result as "How to read the result" says, with this table and the replay floor, instead of the "For both products" rule.
+  Compare with the middle of a staffing range, and show the top too if it changes the verdict.
+- If the user asks about self-hosting, say that at these figures a replay build needs more headcount than self-hosting PostHog at every volume.
 
 ### Feature flags
 
@@ -321,7 +363,7 @@ Treat it as its own option, because the staffing table does not fit it.
 - Use the public pages, the user's own billing data, and the defaults in this file.
   Label each default as a default and replace it with the user's number when they give one.
 - Do not estimate PostHog's infrastructure costs, margins, or internal numbers.
-- Do not make up staffing, one-off build cost, or infrastructure figures for any product other than events.
+- Do not make up staffing, one-off build cost, or infrastructure figures that this file does not give.
   Ask the user, and label what they give you.
 - Separate measured numbers (their billing data) from estimates (their ledger inputs and the defaults).
 - Lead with the break-even headcount, which rests on their bill, before any staffing default.
