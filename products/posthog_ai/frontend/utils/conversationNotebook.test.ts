@@ -54,7 +54,10 @@ describe('conversationNotebook', () => {
         expect(collected.queryCount).toBe(2)
         expect(collected.blocks).toEqual([
             '**You asked:** Why did signups drop on Tuesday?',
-            { component: 'SQLV2', props: expect.objectContaining({ code: 'SELECT count() FROM events' }) },
+            {
+                component: 'SQLV2',
+                props: expect.objectContaining({ code: 'SELECT count() FROM events', hideInput: true }),
+            },
             { component: 'Query', props: { query: { kind: 'SavedInsightNode', shortId: 'abc123' } } },
             'A checkout error cut signups by a third.',
         ])

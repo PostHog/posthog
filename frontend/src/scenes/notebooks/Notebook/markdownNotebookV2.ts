@@ -9,6 +9,7 @@ import {
     serializeMarkdownNotebook,
     serializeNode,
 } from 'lib/components/MarkdownNotebook/markdown'
+import { withNotebookAIQueryVisibility } from 'lib/components/MarkdownNotebook/notebookAI'
 import {
     NotebookBlockNode,
     NotebookComponentBlockNode,
@@ -329,7 +330,7 @@ export function serializeMarkdownNotebookComponent(tagName: string, props: Noteb
 }
 
 export function notebookArtifactContentToMarkdown(content: NotebookArtifactContent): string {
-    const nodes = content.blocks.flatMap(notebookArtifactBlockToMarkdownNodes)
+    const nodes = content.blocks.flatMap(notebookArtifactBlockToMarkdownNodes).map(withNotebookAIQueryVisibility)
     const markdown = serializeMarkdownNotebook({ type: 'doc', nodes, errors: [] })
     const title = normalizeArtifactTitle(content.title)
     const hasTitleHeading = nodes.some((node) => node.type === 'heading' && (node.level ?? 1) === 1)

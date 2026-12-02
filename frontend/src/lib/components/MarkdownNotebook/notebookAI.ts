@@ -2,6 +2,12 @@ import { parseMarkdownNotebook, serializeMarkdownNotebook } from './markdown'
 import type { NotebookBlockNode } from './types'
 import { getNodeFingerprint, getNodeSignature, getNodeText } from './utils'
 
+export function withNotebookAIQueryVisibility(node: NotebookBlockNode): NotebookBlockNode {
+    return node.type === 'component' && node.tagName === 'SQLV2' && node.props.hideInput === undefined
+        ? { ...node, props: { ...node.props, hideInput: true } }
+        : node
+}
+
 export const NOTEBOOK_AI_WRITING_PLACEHOLDER = 'Thinking...'
 
 export function preserveNotebookAIQuestion(markdown: string, retainedQuestionMarkdown?: string): string {
@@ -202,7 +208,7 @@ function applyNotebookAIResponseMarkdown(
     const { insertionIndex, deleteCount } = targetRange
     const nextNodes = [
         ...document.nodes.slice(0, insertionIndex),
-        ...replacementNodes,
+        ...replacementNodes.map(withNotebookAIQueryVisibility),
         ...document.nodes.slice(insertionIndex + deleteCount),
     ]
     const nextResponseNodeIndex = insertionIndex + replacementNodes.length - 1
@@ -276,7 +282,7 @@ function applyNotebookAIStreamResponseMarkdown(
     const nextNodes = [
         ...document.nodes.slice(0, insertionIndex),
         ...preservedNodes,
-        ...replacementTailNodes,
+        ...replacementTailNodes.map(withNotebookAIQueryVisibility),
         ...document.nodes.slice(insertionIndex + deleteCount),
     ]
     const responseNodeCount = preservedNodes.length + replacementTailNodes.length

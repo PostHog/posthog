@@ -13,6 +13,8 @@ import {
 } from 'react'
 
 import {
+    IconChevronDown,
+    IconChevronRight,
     IconCollapse,
     IconDatabase,
     IconEllipsis,
@@ -377,6 +379,7 @@ export function NotebookComponentShell({
     const isJupyterEditFocusRequested = useNotebookJupyterStoreValue(
         (state) => isJupyterCell && state.editFocusRequestNodeId === node.id
     )
+    const [viewCellVisibility, setViewCellVisibility] = useState<{ input?: boolean; output?: boolean }>({})
     const shellRef = useRef<HTMLDivElement | null>(null)
     const nodeRef = useRef(node)
     nodeRef.current = node
@@ -399,7 +402,7 @@ export function NotebookComponentShell({
         }
         if (nodeRef.current.props.hideInput === true) {
             shellRef.current?.focus({ preventScroll: true })
-            updateProps({ hideInput: undefined })
+            updateProps({ hideInput: false })
         }
         const deadline = Date.now() + EDIT_FOCUS_TIMEOUT_MS
         let timer = 0
@@ -652,59 +655,17 @@ export function NotebookComponentShell({
         const isRunning = !!runHandler?.isRunning
         const executionCount = runHandler?.executionCount ?? null
         const canEditCells = mode === 'edit'
-        const showOutput = componentPanels.results || !canToggleComponentPanels
-        const showInput = node.props.hideInput !== true || !showOutput
+        const showOutput = canEditCells
+            ? componentPanels.results || !canToggleComponentPanels
+            : (viewCellVisibility.output ?? componentPanels.results)
+        const showInput =
+            (canEditCells
+                ? node.props.hideInput !== true
+                : (viewCellVisibility.input ?? node.props.hideInput !== true)) || !showOutput
+        const inputName = node.tagName === 'SQLV2' ? 'SQL' : 'code'
         const inputLabel = formatJupyterInputPrompt(isRunning, executionCount)
-        const inputPrompt = canEditCells ? (
-            <LemonButton
-                size="xxsmall"
-                noPadding
-                className={clsx('MarkdownNotebook__jupyter-prompt-button--input', !showInput && 'line-through')}
-                aria-label={showInput ? 'Hide input' : 'Show input'}
-                aria-expanded={showInput}
-                data-attr={showInput ? 'notebook-jupyter-toggle-input' : 'notebook-jupyter-show-input'}
-                tooltip={showInput ? 'click to hide' : 'click to show'}
-                disabledReason={showInput && !showOutput ? 'Show output before hiding input' : undefined}
-                onClick={() => {
-                    if (!showInput || showOutput) {
-                        shellRef.current?.focus({ preventScroll: true })
-                        updateProps({ hideInput: showInput ? true : undefined })
-                    }
-                }}
-            >
-                {inputLabel}
-            </LemonButton>
-        ) : (
-            <span>{inputLabel}</span>
-        )
-        const outputPrompt = (isError = runHandler?.hasError ?? false): JSX.Element => {
-            const label = `${isError ? 'Err' : 'Out'}[${executionCount ?? ' '}]:`
-            return canEditCells ? (
-                <LemonButton
-                    size="xxsmall"
-                    noPadding
-                    className={clsx('MarkdownNotebook__jupyter-prompt-button--output', !showOutput && 'line-through')}
-                    aria-label={showOutput ? 'Hide output' : 'Show output'}
-                    aria-expanded={showOutput}
-                    data-attr={showOutput ? 'notebook-jupyter-hide-output' : 'notebook-jupyter-show-output'}
-                    tooltip={showOutput ? 'click to hide' : 'click to show'}
-                    disabledReason={showOutput && !showInput ? 'Show input before hiding output' : undefined}
-                    onClick={() => {
-                        shellRef.current?.focus({ preventScroll: true })
-                        jupyter.executeCommand('toggle-output', node.id)
-                    }}
-                >
-                    {label}
-                </LemonButton>
-            ) : (
-                <span>{label}</span>
-            )
-        }
         const outputPrompts = (isError: boolean): JSX.Element => (
-            <div className="MarkdownNotebook__jupyter-prompt-actions" onKeyDown={(event) => event.stopPropagation()}>
-                {!showInput ? inputPrompt : null}
-                {outputPrompt(isError)}
-            </div>
+            <span>{`${isError ? 'Err' : 'Out'}[${executionCount ?? ' '}]:`}</span>
         )
         return (
             <div
@@ -750,6 +711,44 @@ export function NotebookComponentShell({
                         onDragEnd={() => jupyter.endCellDrag()}
                     />
                 ) : null}
+                <div className="MarkdownNotebook__jupyter-visibility" onKeyDown={(event) => event.stopPropagation()}>
+                    <LemonButton
+                        size="xsmall"
+                        icon={showInput ? <IconChevronDown /> : <IconChevronRight />}
+                        aria-expanded={showInput}
+                        aria-label={`${showInput ? 'Hide' : 'Show'} ${inputName}`}
+                        data-attr={showInput ? 'notebook-jupyter-toggle-input' : 'notebook-jupyter-show-input'}
+                        disabledReason={showInput && !showOutput ? 'Show results before hiding code' : undefined}
+                        onClick={() => {
+                            if (canEditCells) {
+                                shellRef.current?.focus({ preventScroll: true })
+                                updateProps({ hideInput: showInput })
+                            } else {
+                                setViewCellVisibility({ ...viewCellVisibility, input: !showInput })
+                            }
+                        }}
+                    >
+                        {`${showInput ? 'Hide' : 'Show'} ${inputName}`}
+                    </LemonButton>
+                    <LemonButton
+                        size="xsmall"
+                        icon={showOutput ? <IconChevronDown /> : <IconChevronRight />}
+                        aria-expanded={showOutput}
+                        aria-label={showOutput ? 'Hide results' : 'Show results'}
+                        data-attr={showOutput ? 'notebook-jupyter-hide-output' : 'notebook-jupyter-show-output'}
+                        disabledReason={showOutput && !showInput ? 'Show code before hiding results' : undefined}
+                        onClick={() => {
+                            if (canEditCells) {
+                                shellRef.current?.focus({ preventScroll: true })
+                                jupyter.executeCommand('toggle-output', node.id)
+                            } else {
+                                setViewCellVisibility({ ...viewCellVisibility, output: !showOutput })
+                            }
+                        }}
+                    >
+                        {showOutput ? 'Hide results' : 'Show results'}
+                    </LemonButton>
+                </div>
                 <NotebookComponentToolbarExtrasContext.Provider value={setToolbarExtras}>
                     <ComponentPanelContext.Provider
                         value={{ ...componentPanelState, jupyterOutputPrompt: outputPrompts }}
@@ -760,13 +759,7 @@ export function NotebookComponentShell({
                                     className="MarkdownNotebook__jupyter-prompt MarkdownNotebook__jupyter-prompt--input"
                                     title={isRunning ? 'Running' : undefined}
                                 >
-                                    <div
-                                        className="MarkdownNotebook__jupyter-prompt-actions"
-                                        onKeyDown={(event) => event.stopPropagation()}
-                                    >
-                                        {inputPrompt}
-                                        {!showOutput ? outputPrompt() : null}
-                                    </div>
+                                    <span>{inputLabel}</span>
                                 </div>
                                 <div className="MarkdownNotebook__jupyter-input-area">
                                     {errors.length ? (

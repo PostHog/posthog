@@ -1,3 +1,4 @@
+import { parseMarkdownNotebook } from './markdown'
 import {
     insertNotebookAIFollowUpPromptAfterResponse,
     preserveNotebookAIQuestion,
@@ -21,6 +22,26 @@ function replaceMarkdown(
 }
 
 describe('notebookAI', () => {
+    it.each([
+        ['<SQLV2 code="SELECT 1" />', true],
+        ['<SQLV2 code="SELECT 1" hideInput={false} />', false],
+        [
+            '<Query query={{"kind":"DataVisualizationNode","source":{"kind":"HogQLQuery","query":"SELECT 1"}}} />',
+            undefined,
+        ],
+        ['<PythonV2 code="print(1)" />', undefined],
+        ['<Query query={{"kind":"TrendsQuery"}} />', undefined],
+    ])('defaults only AI SQL inputs to collapsed: %s', (generated, hideInput) => {
+        const existing = '<SQLV2 code="SELECT 2" />'
+        for (const insert of [replaceNotebookAIResponseMarkdown, streamNotebookAIResponseMarkdown]) {
+            const result = insert(`${existing}\n\nThinking...`, 1, generated, 1, ['SQLV2', 'PythonV2', 'Query'])
+            const nodes = parseMarkdownNotebook(result.markdown).nodes
+            expect(nodes[0]).toMatchObject({ type: 'component', props: { code: 'SELECT 2' } })
+            expect(nodes[0].type === 'component' && nodes[0].props.hideInput).toBeUndefined()
+            expect(nodes[1].type === 'component' && nodes[1].props.hideInput).toBe(hideInput)
+        }
+    })
+
     it.each([true, false])('preserves the prompt in a full artifact only when requested: %s', (keepQuestion) => {
         const content = '# Chart notes\n\n---\n\n<SQLV2 code="SELECT 1" />\n\n<Widget prompt="Plot the results" />'
         const question = '**You:** Add a chart section'
@@ -43,7 +64,13 @@ describe('notebookAI', () => {
         const fenced = `\`\`\`mdx\n${component}\n\`\`\``
         for (const insert of [replaceNotebookAIResponseMarkdown, streamNotebookAIResponseMarkdown]) {
             expect(insert('Thinking...', 0, fenced, 1, enabledTags as string[]).markdown).toBe(
-                enabled ? (tag === 'Comment' ? '<!--  -->' : component) : fenced
+                enabled
+                    ? tag === 'Comment'
+                        ? '<!--  -->'
+                        : tag === 'SQLV2'
+                          ? '<SQLV2 title="Example" hideInput />'
+                          : component
+                    : fenced
             )
         }
     })

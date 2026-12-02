@@ -740,7 +740,7 @@ describe('notebook cell tools', () => {
         ['saved_insight', { cell_type: 'saved_insight', insight_short_id: 'iNs12345' }, 'Query'],
         ['component', { cell_type: 'component', tag_name: 'Image', props: { src: 'https://ph.com/a.png' } }, 'Image'],
     ] satisfies [string, Omit<AddCellParams, 'notebook_id' | 'title'>, string][])(
-        'add %s cell writes the title onto the tag',
+        'add %s cell writes its title and initial visibility',
         async (_label, params, tagName) => {
             const state = makeState('# Doc\n')
             state.runStatusResponses.push(DONE_STATUS)
@@ -751,6 +751,8 @@ describe('notebook cell tools', () => {
             const inserted = state.saveBodies[0].content.content[0].attrs.markdown
             expect(inserted).toContain(`<${tagName} `)
             expect(inserted).toContain('title="Weekly signups by source"')
+            expect(readExpressionProp(inserted, 'hideInput')).toBe(params.cell_type === 'sql' ? true : null)
+            expect(inserted).not.toContain('hideResults')
         }
     )
 

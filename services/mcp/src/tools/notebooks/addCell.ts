@@ -419,7 +419,13 @@ export const addCellHandler: ToolBase<typeof NotebooksAddCellSchema, AddCellResu
             parseCellTags(initial.markdown),
             (initial.notebook.variables ?? []).map((variable) => variable.name)
         )
-    const plainTag = buildCellTag(tagName, { nodeId, title, code: params.code, returnVariable: dataframeName })
+    const plainTag = buildCellTag(tagName, {
+        nodeId,
+        title,
+        code: params.code,
+        returnVariable: dataframeName,
+        ...(params.cell_type === 'sql' ? { hideInput: true } : {}),
+    })
     const tag = params.visualization ? applyVisualization(plainTag, params.visualization) : plainTag
 
     // The save response carries the notebook as it stood when the save committed, so it holds a

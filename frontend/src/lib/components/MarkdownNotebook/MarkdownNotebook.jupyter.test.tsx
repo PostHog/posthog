@@ -69,7 +69,10 @@ function CommandsProbe(): null {
     return null
 }
 
-function renderJupyterNotebook(markdown: string): {
+function renderJupyterNotebook(
+    markdown: string,
+    mode: 'edit' | 'view' = 'edit'
+): {
     container: HTMLElement
     latest: () => string
     cell: (index: number) => HTMLElement
@@ -82,6 +85,7 @@ function renderJupyterNotebook(markdown: string): {
     const { container, unmount } = render(
         createElement(MarkdownNotebook, {
             value: markdown,
+            mode,
             onChange,
             registry,
             jupyterMode,
@@ -330,11 +334,25 @@ describe('MarkdownNotebook in Jupyter mode', () => {
         )
     })
 
+    it('lets a reader inspect collapsed code without changing the saved notebook', () => {
+        const markdown = '# Title\n\n<Py code="original source" hideInput />'
+        const notebook = renderJupyterNotebook(markdown, 'view')
+        expect(notebook.editor(0)).toBeNull()
+        fireEvent.click(within(notebook.cell(0)).getByLabelText('Show code'))
+        expect(notebook.editor(0).value).toBe('original source')
+        fireEvent.click(within(notebook.cell(0)).getByLabelText('Hide results'))
+        expect(within(notebook.cell(0)).queryByText('output')).toBeNull()
+        fireEvent.click(within(notebook.cell(0)).getByLabelText('Show results'))
+        fireEvent.click(within(notebook.cell(0)).getByLabelText('Hide code'))
+        expect(notebook.editor(0)).toBeNull()
+        expect(notebook.latest()).toBe(markdown)
+    })
+
     it.each(['previous', 'next'] as const)('focuses hidden input when moving to the %s cell', async (direction) => {
         const notebook = renderJupyterNotebook(TWO_CELLS)
         const targetIndex = direction === 'previous' ? 0 : 1
         const sourceIndex = 1 - targetIndex
-        fireEvent.click(within(notebook.cell(targetIndex)).getByLabelText('Hide input'))
+        fireEvent.click(within(notebook.cell(targetIndex)).getByLabelText('Hide code'))
         act(() => notebook.editor(sourceIndex).focus())
 
         act(() => commands!.moveEditFocus(commands!.store.getState().activeCellId!, direction))
@@ -358,15 +376,15 @@ describe('MarkdownNotebook in Jupyter mode', () => {
         )
         if (bothHidden) {
             expect(notebook.editor(0).value).toBe('original source')
-            toggleVisibility(notebook.cell(0), 'Show output')
+            toggleVisibility(notebook.cell(0), 'Show results')
             expect(notebook.editor(0).value).toBe('original source')
         }
-        toggleVisibility(notebook.cell(0), 'Hide input')
+        toggleVisibility(notebook.cell(0), 'Hide code')
         expect(notebook.editor(0)).toBeNull()
         expect(within(notebook.cell(0)).getByText('output')).toBeTruthy()
-        expect(within(notebook.cell(0)).getByLabelText('Show input').classList.contains('line-through')).toBe(true)
+        expect(within(notebook.cell(0)).getByLabelText('Show code').getAttribute('aria-expanded')).toBe('false')
 
-        fireEvent.click(within(notebook.cell(0)).getByLabelText('Hide output'))
+        fireEvent.click(within(notebook.cell(0)).getByLabelText('Hide results'))
         press(document.activeElement as HTMLElement, 'o')
         expect(within(notebook.cell(0)).getByText('output')).toBeTruthy()
         expect(notebook.editor(0)).toBeNull()
@@ -376,17 +394,17 @@ describe('MarkdownNotebook in Jupyter mode', () => {
         const reopened = renderJupyterNotebook(saved)
         expect(reopened.editor(0)).toBeNull()
         expect(within(reopened.cell(0)).getByText('output')).toBeTruthy()
-        toggleVisibility(reopened.cell(0), 'Show input')
+        toggleVisibility(reopened.cell(0), 'Show code')
         expect(reopened.editor(0).value).toBe('original source')
-        toggleVisibility(reopened.cell(0), 'Hide output')
+        toggleVisibility(reopened.cell(0), 'Hide results')
         expect(within(reopened.cell(0)).queryByText('output')).toBeNull()
-        expect(within(reopened.cell(0)).getByLabelText('Show output').classList.contains('line-through')).toBe(true)
-        fireEvent.click(within(reopened.cell(0)).getByLabelText('Hide input'))
+        expect(within(reopened.cell(0)).getByLabelText('Show results').getAttribute('aria-expanded')).toBe('false')
+        fireEvent.click(within(reopened.cell(0)).getByLabelText('Hide code'))
         expect(reopened.editor(0).value).toBe('original source')
         expect(within(reopened.cell(0)).queryByText('output')).toBeNull()
 
-        toggleVisibility(reopened.cell(0), 'Show output')
-        toggleVisibility(reopened.cell(0), 'Hide input')
+        toggleVisibility(reopened.cell(0), 'Show results')
+        toggleVisibility(reopened.cell(0), 'Hide code')
         press(document.activeElement as HTMLElement, 'Enter')
         await waitFor(() => expect(document.activeElement).toBe(reopened.editor(0)))
         expect(reopened.editor(0).value).toBe('original source')
@@ -400,7 +418,7 @@ describe('MarkdownNotebook in Jupyter mode', () => {
         expect(notebook.latest()).toEqual(TWO_CELLS)
     })
 
-    it.each([null, 'Hide input', 'Hide output'])(
+    it.each([null, 'Hide code', 'Hide results'])(
         'runs with Shift+Enter, selects the next cell, and appends a cell (visibility action: %s)',
         async (visibilityAction) => {
             const notebook = renderJupyterNotebook(TWO_CELLS)
