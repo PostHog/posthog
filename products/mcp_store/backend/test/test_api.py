@@ -2040,7 +2040,9 @@ class TestMCPServiceAccountAPI(APIBaseTest):
         account = self._active_scout_account()
         url = "https://mcp.many-shares.example.com/mcp"
         server, _mine = self._server_granted_by(account, self.user, scope="team", url=url)
-        client = self._agent_client(account, create_gateway_agent_token(account, credential_owner_id=None))
+        client = self._agent_client(
+            account, create_gateway_agent_token(account, credential_owner_id=None, may_run_write_tools=True)
+        )
 
         def proxy_query_count() -> int:
             with CaptureQueriesContext(connection) as queries:
