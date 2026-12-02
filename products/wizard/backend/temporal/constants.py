@@ -1,8 +1,8 @@
 from uuid import UUID
 
 EXECUTE_WIZARD_RUN_WORKFLOW = "execute-wizard-run"
-PROJECT_PICKED_SIGNAL = "project_picked"
-PROJECT_SELECTION_PATCH = "wizard-project-selection"
+APP_PICKED_SIGNAL = "app_picked"
+APP_SELECTION_PATCH = "wizard-app-selection"
 
 
 def wizard_run_workflow_id(run_id: UUID) -> str:

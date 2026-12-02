@@ -15,8 +15,8 @@ from pydantic import JsonValue
 from posthog.dataclasses import frozen
 
 from .enums import (
-    WizardProjectPickedBy,
-    WizardProjectTraitSource,
+    WizardAppPickedBy,
+    WizardAppTraitSource,
     WizardPullRequestState,
     WizardRepoType,
     WizardRunArtifactType,
@@ -218,22 +218,22 @@ class WizardRunTaskDTO:
     error_message: str | None
 
 
-# Project discovery: what the wizard finds in a repository before it changes anything.
+# App discovery: what the wizard finds in a repository before it changes anything.
 #
-# - Project: a directory in a repository that could be an app, such as `apps/web`. `.` is the repository root.
-# - Trait: one attribute of a project, such as its framework, its architecture, whether it is a microservice,
+# - App: a directory in a repository that could be an app, such as `apps/web`. `.` is the repository root.
+# - Trait: one attribute of an app, such as its framework, its architecture, whether it is a microservice,
 #   or its industry. The wizard names the traits. PostHog stores them without reading the names.
 # - Trait source: where the wizard got a trait's value, such as static rules or a model.
-# - Option: a project as one program sees it: whether the program can run there, and why not.
-# - Selection: the options one program offers, the default, and the project picked.
-# - Discovery: all of the above for one run: the projects with their traits, and the selection.
+# - Option: an app as one program sees it: whether the program can run there, and why not.
+# - Selection: the options one program offers, the default, and the app picked.
+# - Discovery: all of the above for one run: the apps with their traits, and the selection.
 
 
 @frozen
-class WizardProjectTraitSourceAnswer:
-    """The value one trait source gave one trait of a project."""
+class WizardAppTraitSourceAnswer:
+    """The value one trait source gave one trait of an app."""
 
-    source: WizardProjectTraitSource
+    source: WizardAppTraitSource
     # Any JSON value: the wizard owns the trait names and the type of each trait.
     value: JsonValue
     # How sure a model source is, from 0 to 1. None for the other sources.
@@ -241,86 +241,89 @@ class WizardProjectTraitSourceAnswer:
 
 
 @frozen
-class WizardDiscoveredProject:
-    """One project the wizard found, with its traits."""
+class WizardDiscoveredApp:
+    """One app the wizard found, with its traits."""
 
     # Path from the repository root. "." is that root.
     path: str
     # The settled value of each trait, keyed by trait name.
     traits: dict[str, JsonValue]
     # What each trait source said, keyed by trait name.
-    sources: dict[str, tuple[WizardProjectTraitSourceAnswer, ...]]
+    sources: dict[str, tuple[WizardAppTraitSourceAnswer, ...]]
     # Names of the traits whose sources disagree.
     unsettled: tuple[str, ...]
 
 
 @frozen
-class WizardProjectOption:
-    """One project as one program sees it: whether the program can run there, and why not."""
+class WizardAppOption:
+    """One app as one program sees it: whether the program can run there, and why not."""
 
     path: str
     framework: str | None
     framework_name: str | None
     eligible: bool
-    # Null when the project is eligible.
+    # Null when the app is eligible.
     exclusion_reason: str | None
     is_main_app: bool
 
 
 @frozen
-class WizardProjectDiscoverySelection:
-    """The options one program offered, its default, and the project the run worked in."""
+class WizardAppDiscoverySelection:
+    """The options one program offered, its default, and the app the run worked in."""
 
     program_id: str
-    projects: tuple[WizardProjectOption, ...]
-    default_project: str
-    selected_project: str
-    picked_by: WizardProjectPickedBy
+    apps: tuple[WizardAppOption, ...]
+    default_app: str
+    selected_app: str
+    picked_by: WizardAppPickedBy
 
 
 @frozen
-class WizardProjectDiscovery:
-    """What the wizard found in a repository on one run: its projects with their traits, and the selection."""
+class WizardAppDiscovery:
+    """What the wizard found in a repository on one run: its apps with their traits, and the selection."""
 
     repo_type: WizardRepoType
     # The monorepo tool, such as `turbo` or `pnpm`. None when there is none.
     workspace_tool: str | None
     # False when the wizard could not look at the whole repository. Its file walk stops at a cap,
-    # it reads at most 50 workspace roots, and framework detection covers 50 projects in 5 seconds.
+    # it reads at most 50 workspace roots, and framework detection covers 50 apps in 5 seconds.
     complete: bool
-    # What the wizard found: more than `projects` when the report's cap cut the list, fewer than exist when `complete` is false.
-    project_count: int
-    projects: tuple[WizardDiscoveredProject, ...]
-    # None for a program that picks no project.
-    selection: WizardProjectDiscoverySelection | None
+    # What the wizard found: more than `apps` when the report's cap cut the list, fewer than exist when `complete` is false.
+    app_count: int
+    apps: tuple[WizardDiscoveredApp, ...]
+    # None for a program that picks no app.
+    selection: WizardAppDiscoverySelection | None
 
 
 @frozen
-class WizardRunProjectOption(WizardProjectOption):
-    """One option in a cloud run's selection: a project, whether the program can run there, and whether a person can pick it."""
+class WizardRunAppOption(WizardAppOption):
+    """One option in a cloud run's selection: an app, whether the program can run there, and whether a person can pick it."""
 
     # Not eligible, yet a person can pick it: the run started in it, or the wizard's reason is a guess.
     pickable: bool
-    # The wizard's words for `exclusion_reason`. Null when the project is eligible.
+    # The wizard's words for `exclusion_reason`. Null when the app is eligible.
     exclusion_label: str | None
     # The folder the run started in, which is the repository root for a cloud run.
-    is_run_project: bool
+    is_run_app: bool
 
 
 @frozen
-class WizardRunProjectSelectionDTO:
+class WizardRunAppSelectionDTO:
     """
-    A cloud run's selection: the options its creator can pick from, the default, and the project picked.
+    A cloud run's selection: the options its creator can pick from, the default, and the app picked.
 
-    The run waits for a pick while `expires_at` is set. After that it has a `selected_project`,
+    The run waits for a pick while `expires_at` is set. After that it has a `selected_app`,
     or it has nothing to set up and both are None.
+
+    The run's own state, kept on the run row, which the workflow reads before it starts the wizard.
+    The settled record of a pick, from any run, is `WizardAppDiscoverySelection` in the scan's discovery report.
     """
 
     program_id: str
-    projects: tuple[WizardRunProjectOption, ...]
-    default_project: str | None
-    selected_project: str | None
-    picked_by: WizardProjectPickedBy | None
+    apps: tuple[WizardRunAppOption, ...]
+    default_app: str | None
+    selected_app: str | None
+    picked_by: WizardAppPickedBy | None
     expires_at: datetime | None
     nothing_to_set_up_reason: str | None
     nothing_to_set_up_message: str | None
@@ -345,7 +348,7 @@ class WizardRunDTO:
     deadline_at: datetime | None
     created_by: WizardRunCreatorDTO | None = None
     tasks: tuple[WizardRunTaskDTO, ...] = ()
-    project_selection: WizardRunProjectSelectionDTO | None = None
+    app_selection: WizardRunAppSelectionDTO | None = None
 
 
 @frozen
@@ -420,8 +423,8 @@ class WizardScanSignal:
 class WizardScanTool:
     kind: str
     signals: tuple[WizardScanSignal, ...]
-    # Path of the project that uses the tool, from the workspace root.
-    project: str | None = None
+    # Path of the app that uses the tool, from the workspace root.
+    app: str | None = None
 
 
 @frozen
@@ -436,7 +439,7 @@ class RecordWizardScanInput:
     tools: tuple[WizardScanTool, ...]
     # False when the wizard could not walk the whole workspace, so a missing tool may not be gone.
     complete: bool = True
-    discovery: WizardProjectDiscovery | None = None
+    discovery: WizardAppDiscovery | None = None
 
 
 @frozen

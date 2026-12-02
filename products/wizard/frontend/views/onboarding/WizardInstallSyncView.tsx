@@ -2,7 +2,7 @@ import { LemonButton, LemonCard } from '@posthog/lemon-ui'
 
 import { WizardRunStatusIcon } from '../../components/run-tags/WizardRunStatusIcon'
 import type { WizardRunApi, WizardRunArtifactApi, WizardRunTaskApi } from '../../generated/api.schemas'
-import { wizardRunPendingProjectSelection } from '../../lib/wizardProjectSelection'
+import { wizardRunPendingAppSelection } from '../../lib/wizardAppSelection'
 import {
     formatWizardRunElapsed,
     wizardRunActivityLabel,
@@ -24,7 +24,7 @@ export function WizardInstallSyncView({
     error = null,
     onRetry,
     onArtifactClick,
-    onChooseProject,
+    onChooseApp,
 }: {
     run: WizardRunApi
     tasks: readonly WizardRunTaskApi[]
@@ -34,7 +34,7 @@ export function WizardInstallSyncView({
     error?: string | null
     onRetry?: () => void
     onArtifactClick?: (artifact: WizardRunArtifactApi, source: WizardOnboardingArtifactClickSource) => void
-    onChooseProject?: () => void
+    onChooseApp?: () => void
 }): JSX.Element {
     return (
         <LemonCard className="p-3" hoverEffect={false} data-attr="wizard-install-sync">
@@ -51,15 +51,15 @@ export function WizardInstallSyncView({
                 </span>
             </div>
 
-            {onChooseProject && wizardRunPendingProjectSelection(run) && (
+            {onChooseApp && wizardRunPendingAppSelection(run) && (
                 <LemonButton
                     className="mt-3"
                     type="primary"
                     size="small"
-                    onClick={onChooseProject}
-                    data-attr="wizard-install-choose-project"
+                    onClick={onChooseApp}
+                    data-attr="wizard-install-choose-app"
                 >
-                    Choose a project
+                    Choose an app
                 </LemonButton>
             )}
             {wizardRunIsActive(run) && <WizardInstallRunProgress run={run} tasks={tasks} />}

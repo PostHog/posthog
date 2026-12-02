@@ -48,7 +48,7 @@ from products.wizard.backend.logic.workers.service import (
     clone_repository,
     create_git_repository_handoff,
     destroy_worker,
-    discover_projects,
+    discover_apps,
     execute_wizard,
     measure_worker_usage,
     prepare_local_wizard,
@@ -397,7 +397,7 @@ def test_execute_wizard_uses_selected_program(
     ],
 )
 @patch("products.wizard.backend.logic.workers.service.get_sandbox_class")
-def test_discover_projects_returns_the_result_or_fails(
+def test_discover_apps_returns_the_result_or_fails(
     get_sandbox_class: MagicMock, results: list[SimpleNamespace], expected: object
 ) -> None:
     request = WizardExecutionRequest(
@@ -411,14 +411,14 @@ def test_discover_projects_returns_the_result_or_fails(
     sandbox.execute.side_effect = results
 
     if isinstance(expected, dict):
-        assert discover_projects(request) == expected
+        assert discover_apps(request) == expected
         assert "--discovery-only" in sandbox.execute.call_args_list[0].args[0]
     elif expected is WizardWorkerTimeoutError:
         with pytest.raises(WizardWorkerTimeoutError):
-            discover_projects(request)
+            discover_apps(request)
     else:
         with pytest.raises(WizardWorkerExecutionError) as error:
-            discover_projects(request)
+            discover_apps(request)
         assert (error.value.wizard_error.code if error.value.wizard_error else None) == expected
 
 

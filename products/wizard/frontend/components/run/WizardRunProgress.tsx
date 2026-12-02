@@ -4,7 +4,7 @@ import { Spinner } from '@posthog/quill-primitives'
 import { TZLabel } from 'lib/components/TZLabel'
 
 import type { WizardRunApi, WizardRunTaskApi } from '../../generated/api.schemas'
-import { wizardRunNothingToSetUp } from '../../lib/wizardProjectSelection'
+import { wizardRunNothingToSetUp } from '../../lib/wizardAppSelection'
 import {
     WizardRunProgressStep,
     wizardRunFailureStage,

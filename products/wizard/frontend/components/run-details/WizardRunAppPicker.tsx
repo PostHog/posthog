@@ -18,19 +18,19 @@ import {
 
 import { TZLabel } from 'lib/components/TZLabel'
 
-import type { WizardRunProjectSelectionApi } from '../../generated/api.schemas'
+import type { WizardRunAppSelectionApi } from '../../generated/api.schemas'
 import {
-    wizardExcludedProjects,
-    wizardPickableProjects,
-    wizardProjectHints,
-    wizardProjectPathLabel,
+    wizardExcludedApps,
+    wizardPickableApps,
+    wizardAppHints,
+    wizardAppPathLabel,
     wizardUnpickableMainApp,
-} from '../../lib/wizardProjectSelection'
+} from '../../lib/wizardAppSelection'
 
-// The picker shows this many projects at first, in the wizard's order, so the Continue button stays in view.
-export const WIZARD_PROJECT_PICKER_VISIBLE_COUNT = 8
+// The picker shows this many apps at first, in the wizard's order, so the Continue button stays in view.
+export const WIZARD_APP_PICKER_VISIBLE_COUNT = 8
 
-export function WizardRunProjectPicker({
+export function WizardRunAppPicker({
     selection,
     choice,
     error,
@@ -38,37 +38,37 @@ export function WizardRunProjectPicker({
     onChoose,
     onSubmit,
 }: {
-    selection: WizardRunProjectSelectionApi
+    selection: WizardRunAppSelectionApi
     choice: string | null
     error: string | null
     submitting: boolean
     onChoose: (path: string) => void
     onSubmit: () => void
 }): JSX.Element {
-    const pickable = wizardPickableProjects(selection)
-    const excluded = wizardExcludedProjects(selection)
+    const pickable = wizardPickableApps(selection)
+    const excluded = wizardExcludedApps(selection)
     const [showAll, setShowAll] = useState(false)
-    const first = pickable.slice(0, WIZARD_PROJECT_PICKER_VISIBLE_COUNT)
-    const rest = pickable.slice(WIZARD_PROJECT_PICKER_VISIBLE_COUNT)
-    // A chosen project stays on screen even when it is past the first rows.
-    const shown = showAll ? pickable : [...first, ...rest.filter((project) => project.path === choice)]
+    const first = pickable.slice(0, WIZARD_APP_PICKER_VISIBLE_COUNT)
+    const rest = pickable.slice(WIZARD_APP_PICKER_VISIBLE_COUNT)
+    // A chosen app stays on screen even when it is past the first rows.
+    const shown = showAll ? pickable : [...first, ...rest.filter((app) => app.path === choice)]
     const hiddenCount = pickable.length - shown.length
     const mainApp = wizardUnpickableMainApp(selection)
-    // The greyed main app sits after the start folder, so it is in view before any other project.
-    const mainAppAt = shown[0]?.is_run_project ? 1 : 0
+    // The greyed main app sits after the start folder, so it is in view before any other app.
+    const mainAppAt = shown[0]?.is_run_app ? 1 : 0
     const rows = mainApp ? [...shown.slice(0, mainAppAt), mainApp, ...shown.slice(mainAppAt)] : shown
 
     return (
-        <section className="space-y-3" data-attr="wizard-run-project-picker">
+        <section className="space-y-3" data-attr="wizard-run-app-picker">
             <div>
-                <h4 className="m-0">Choose a project</h4>
+                <h4 className="m-0">Choose an app</h4>
                 <p className="m-0 mt-1 text-sm text-muted">
-                    The wizard found more than one project in this repository. Select one
-                    {selection.nothing_to_set_up_reason === null && selection.default_project !== null ? (
+                    The wizard found more than one app in this repository. Select one
+                    {selection.nothing_to_set_up_reason === null && selection.default_app !== null ? (
                         <>
                             {' '}
                             or it will default to{' '}
-                            <span className="font-mono">{wizardProjectPathLabel(selection.default_project)}</span>
+                            <span className="font-mono">{wizardAppPathLabel(selection.default_app)}</span>
                         </>
                     ) : (
                         ' or the run will end with nothing to set up'
@@ -83,26 +83,20 @@ export function WizardRunProjectPicker({
                 </p>
             </div>
             <RadioGroup value={choice ?? ''} onValueChange={(value) => onChoose(String(value))}>
-                {rows.map((project, index) => (
+                {rows.map((app, index) => (
                     <Field
                         orientation="horizontal"
-                        key={project.path}
+                        key={app.path}
                         // A row the program cannot run in reads as disabled at a glance.
-                        className={project === mainApp ? 'cursor-not-allowed opacity-40' : undefined}
-                        data-attr={project === mainApp ? 'wizard-run-project-picker-unavailable-main-app' : undefined}
+                        className={app === mainApp ? 'cursor-not-allowed opacity-40' : undefined}
+                        data-attr={app === mainApp ? 'wizard-run-app-picker-unavailable-main-app' : undefined}
                     >
-                        <RadioGroupItem
-                            value={project.path}
-                            id={`wizard-run-project-${index}`}
-                            disabled={project === mainApp}
-                        />
+                        <RadioGroupItem value={app.path} id={`wizard-run-app-${index}`} disabled={app === mainApp} />
                         <FieldContent className="flex-row flex-wrap items-baseline gap-x-2 gap-y-0">
-                            <FieldLabel htmlFor={`wizard-run-project-${index}`} className="break-all font-mono">
-                                {wizardProjectPathLabel(project.path)}
+                            <FieldLabel htmlFor={`wizard-run-app-${index}`} className="break-all font-mono">
+                                {wizardAppPathLabel(app.path)}
                             </FieldLabel>
-                            {wizardProjectHints(project) && (
-                                <FieldDescription>{wizardProjectHints(project)}</FieldDescription>
-                            )}
+                            {wizardAppHints(app) && <FieldDescription>{wizardAppHints(app)}</FieldDescription>}
                         </FieldContent>
                     </Field>
                 ))}
@@ -113,11 +107,9 @@ export function WizardRunProjectPicker({
                         variant="link"
                         size="sm"
                         onClick={() => setShowAll(!showAll)}
-                        data-attr="wizard-run-project-picker-show-all"
+                        data-attr="wizard-run-app-picker-show-all"
                     >
-                        {showAll
-                            ? 'Show fewer projects'
-                            : `Show ${hiddenCount} more ${hiddenCount === 1 ? 'project' : 'projects'}`}
+                        {showAll ? 'Show fewer apps' : `Show ${hiddenCount} more ${hiddenCount === 1 ? 'app' : 'apps'}`}
                     </Button>
                 </div>
             )}
@@ -133,23 +125,23 @@ export function WizardRunProjectPicker({
                     variant="primary"
                     onClick={onSubmit}
                     loading={submitting}
-                    disabledReason={choice ? undefined : 'Pick a project first'}
-                    data-attr="wizard-run-project-picker-submit"
+                    disabledReason={choice ? undefined : 'Pick an app first'}
+                    data-attr="wizard-run-app-picker-submit"
                 >
-                    {choice ? `Continue with ${wizardProjectPathLabel(choice)}` : 'Continue'}
+                    {choice ? `Continue with ${wizardAppPathLabel(choice)}` : 'Continue'}
                 </Button>
             </div>
             {excluded.length > 0 && (
-                <Collapsible data-attr="wizard-run-project-picker-excluded">
+                <Collapsible data-attr="wizard-run-app-picker-excluded">
                     <CollapsibleTrigger className="text-muted">
                         Not available for this program ({excluded.length})
                     </CollapsibleTrigger>
                     <CollapsibleContent>
                         <ul className="m-0 mt-1 list-none space-y-1 p-0 text-xs text-muted">
-                            {excluded.map((project) => (
-                                <li key={project.path} className="break-all">
-                                    <span className="font-mono">{wizardProjectPathLabel(project.path)}</span>
-                                    {wizardProjectHints(project) && `: ${wizardProjectHints(project)}`}
+                            {excluded.map((app) => (
+                                <li key={app.path} className="break-all">
+                                    <span className="font-mono">{wizardAppPathLabel(app.path)}</span>
+                                    {wizardAppHints(app) && `: ${wizardAppHints(app)}`}
                                 </li>
                             ))}
                         </ul>

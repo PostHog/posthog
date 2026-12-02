@@ -1,10 +1,6 @@
 from typing import TYPE_CHECKING
 
-from products.wizard.backend.temporal.activities.execution import (
-    discover_projects,
-    execute_wizard,
-    settle_project_selection,
-)
+from products.wizard.backend.temporal.activities.execution import discover_apps, execute_wizard, settle_app_selection
 from products.wizard.backend.temporal.activities.handoff import create_run_artifacts
 from products.wizard.backend.temporal.activities.lifecycle import finalize_run
 from products.wizard.backend.temporal.activities.local_package import prepare_local_wizard
@@ -20,8 +16,8 @@ ACTIVITIES: list[ActivityDefinition] = [
     provision_worker,
     prepare_local_wizard,
     clone_repository,
-    discover_projects,
-    settle_project_selection,
+    discover_apps,
+    settle_app_selection,
     execute_wizard,
     create_run_artifacts,
     destroy_worker,

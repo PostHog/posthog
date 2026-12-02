@@ -53,7 +53,7 @@ class WizardRunStage(LabeledStrEnum):
     DISPATCHING = "dispatching", "dispatching"
     PROVISIONING = "provisioning", "provisioning"
     PREPARING_WORKSPACE = "preparing_workspace", "preparing_workspace"
-    SELECTING_PROJECT = "selecting_project", "selecting_project"
+    SELECTING_APP = "selecting_app", "selecting_app"
     EXECUTING_WIZARD = "executing_wizard", "executing_wizard"
     CREATING_ARTIFACTS = "creating_artifacts", "creating_artifacts"
 
@@ -98,20 +98,20 @@ class WizardPullRequestState(LabeledStrEnum):
 
 
 class WizardRepoType(LabeledStrEnum):
-    """How many projects a repository holds."""
+    """How many apps a repository holds."""
 
-    # Several projects, usually managed by a monorepo tool such as `turbo` or `pnpm`.
+    # Several apps, usually managed by a monorepo tool such as `turbo` or `pnpm`.
     MONOREPO = "monorepo", "monorepo"
-    # One project at the repository root.
+    # One app at the repository root.
     SINGLE = "single", "single"
 
 
-class WizardProjectTraitSource(LabeledStrEnum):
-    """Where the wizard got the value of a project's trait."""
+class WizardAppTraitSource(LabeledStrEnum):
+    """Where the wizard got the value of an app's trait."""
 
     # Rules that read manifests and marker files. No model is asked.
     STATIC = "static", "static"
-    # The wizard's Decisions model call, which also ranks the projects.
+    # The wizard's Decisions model call, which also ranks the apps.
     DECISIONS = "decisions", "decisions"
     # An agent that reads the repository.
     AGENTIC = "agentic", "agentic"
@@ -119,21 +119,12 @@ class WizardProjectTraitSource(LabeledStrEnum):
     PERSON = "person", "person"
 
 
-class WizardRunProjectPickedBy(LabeledStrEnum):
-    """Who picked the project a cloud run works in from its selection."""
+class WizardAppPickedBy(LabeledStrEnum):
+    """Who picked the app a run works in from its selection."""
 
-    # The run's creator, on the project picker in PostHog.
+    # A person, on the wizard's project picker in the terminal or the app picker in PostHog.
     PERSON = "person", "person"
-    # Nobody: the run took the selection's default.
-    DEFAULT = "default", "default"
-
-
-class WizardProjectPickedBy(LabeledStrEnum):
-    """Who picked the project a run works in from its selection."""
-
-    # A person, on the project picker in the terminal or in PostHog.
-    PERSON = "person", "person"
-    # Whoever started the run, with `--project`.
+    # Whoever started the run, with `--project`. A cloud run never records it.
     CALLER = "caller", "caller"
     # Nobody: the run took the selection's default.
     DEFAULT = "default", "default"

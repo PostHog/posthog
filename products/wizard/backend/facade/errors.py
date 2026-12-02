@@ -69,9 +69,9 @@ class WizardRunDailyLimitError(Exception):
     pass
 
 
-class WizardProjectSelectionNotPendingError(Exception):
+class WizardAppSelectionNotPendingError(Exception):
     pass
 
 
-class WizardProjectNotPickableError(Exception):
+class WizardAppNotPickableError(Exception):
     pass

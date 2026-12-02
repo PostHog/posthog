@@ -21,14 +21,14 @@ import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { lazyWithRetry } from 'lib/utils/retryImport'
 import { userLogic } from 'scenes/userLogic'
 
+import { WizardRunAppPicker } from '../../components/run-details/WizardRunAppPicker'
 import { WizardRunDetailsArtifacts } from '../../components/run-details/WizardRunDetailsArtifacts'
-import { WizardRunProjectPicker } from '../../components/run-details/WizardRunProjectPicker'
 import { WizardRunDiffStats } from '../../components/run-diff/WizardRunDiffStats'
 import { WizardRunEnvironmentTag } from '../../components/run-tags/WizardRunEnvironmentTag'
 import { WizardRunStatusTag } from '../../components/run-tags/WizardRunStatusTag'
 import { WizardRunProgress } from '../../components/run/WizardRunProgress'
 import type { WizardRunApi, WizardRunTaskApi } from '../../generated/api.schemas'
-import { wizardProjectPathLabel, wizardRunNothingToSetUp } from '../../lib/wizardProjectSelection'
+import { wizardAppPathLabel, wizardRunNothingToSetUp } from '../../lib/wizardAppSelection'
 import {
     WIZARD_LOCAL_RUNS_VISIBLE,
     wizardGithubRepositoryUrl,
@@ -87,10 +87,10 @@ export function WizardRunDetailsDialog({
     const { user } = useValues(userLogic)
     const {
         cancelRunRequestLoading,
-        pendingProjectSelection,
-        projectAnswerError,
-        projectAnswerLoading,
-        projectChoice,
+        pendingAppSelection,
+        appAnswerError,
+        appAnswerLoading,
+        appChoice,
         runArtifactsError,
         runDetailsError,
         runDetailsLoading,
@@ -101,18 +101,18 @@ export function WizardRunDetailsDialog({
         selectedRunArtifactsInitialLoading: artifactsLoading,
         selectedRunDiffArtifactId: diffArtifactId,
         selectedRunDiffContent: diffContent,
-        selectedRunProjectPath: projectPath,
+        selectedRunAppPath: appPath,
     } = useValues(wizardRunDetailsLogic)
     const {
         artifactClicked,
         cancelRun,
-        chooseProject,
+        chooseApp,
         closeRunDiff,
         copyRunId,
         openRunDiff,
         refreshSelectedRun,
         selectRun,
-        submitProjectChoice,
+        submitAppChoice,
     } = useActions(wizardRunDetailsLogic)
 
     const artifactsError = runArtifactsError
@@ -199,14 +199,14 @@ export function WizardRunDetailsDialog({
                                 </div>
                             ) : (
                                 <div className="space-y-5">
-                                    {pendingProjectSelection && (
-                                        <WizardRunProjectPicker
-                                            selection={pendingProjectSelection}
-                                            choice={projectChoice}
-                                            error={projectAnswerError}
-                                            submitting={projectAnswerLoading}
-                                            onChoose={chooseProject}
-                                            onSubmit={submitProjectChoice}
+                                    {pendingAppSelection && (
+                                        <WizardRunAppPicker
+                                            selection={pendingAppSelection}
+                                            choice={appChoice}
+                                            error={appAnswerError}
+                                            submitting={appAnswerLoading}
+                                            onChoose={chooseApp}
+                                            onSubmit={submitAppChoice}
                                         />
                                     )}
                                     <dl className="space-y-3 text-sm">
@@ -236,11 +236,11 @@ export function WizardRunDetailsDialog({
                                                 )}
                                             </dd>
                                         </div>
-                                        {projectPath !== null && (
+                                        {appPath !== null && (
                                             <div className="grid grid-cols-[120px_1fr] items-center gap-3">
-                                                <dt className="text-xs font-semibold uppercase text-muted">Project</dt>
+                                                <dt className="text-xs font-semibold uppercase text-muted">App</dt>
                                                 <dd className="m-0 min-w-0 break-all px-2 font-mono text-xs">
-                                                    {wizardProjectPathLabel(projectPath)}
+                                                    {wizardAppPathLabel(appPath)}
                                                 </dd>
                                             </div>
                                         )}

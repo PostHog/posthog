@@ -224,36 +224,32 @@ describe('wizardRunCanCancel', () => {
 
 describe('wizardRunCurrentState', () => {
     const selection = {
-        selected_project: null,
+        selected_app: null,
         expires_at: null,
         nothing_to_set_up_message: null,
-    } as WizardRunApi['project_selection']
-    const pendingSelection = { ...selection, expires_at: '2026-08-26T10:05:00Z' } as WizardRunApi['project_selection']
+    } as WizardRunApi['app_selection']
+    const pendingSelection = { ...selection, expires_at: '2026-08-26T10:05:00Z' } as WizardRunApi['app_selection']
 
     test.each([
         [
-            'a run that waits for a project',
-            { status: 'running', project_selection: pendingSelection },
-            'Waiting for a project to be chosen',
+            'a run that waits for an app',
+            { status: 'running', app_selection: pendingSelection },
+            'Waiting for an app to be chosen',
         ],
         [
             'a completed run with nothing to set up',
-            { status: 'completed', project_selection: selection },
+            { status: 'completed', app_selection: selection },
             'Nothing to set up',
         ],
-        [
-            'a completed run that changed code',
-            { status: 'completed', project_selection: null },
-            'Completed successfully',
-        ],
+        ['a completed run that changed code', { status: 'completed', app_selection: null }, 'Completed successfully'],
     ] as const)('labels %s', (_label, overrides, expected) => {
         expect(wizardRunCurrentState(makeRun(overrides))).toBe(expected)
     })
 
-    test('names the wait for a project over the task the agent paused in', () => {
-        const run = makeRun({ status: 'running', stage: 'executing_wizard', project_selection: pendingSelection })
+    test('names the wait for an app over the task the agent paused in', () => {
+        const run = makeRun({ status: 'running', stage: 'executing_wizard', app_selection: pendingSelection })
         const tasks = [{ name: 'Install SDK', status: 'running' }] as WizardRunTaskApi[]
 
-        expect(wizardRunActivityLabel(run, tasks)).toBe('Waiting for a project to be chosen')
+        expect(wizardRunActivityLabel(run, tasks)).toBe('Waiting for an app to be chosen')
     })
 })

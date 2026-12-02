@@ -1,5 +1,5 @@
 import type { WizardRunApi, WizardRunTaskApi } from '../../../generated/api.schemas'
-import { wizardRunNothingToSetUp } from '../../../lib/wizardProjectSelection'
+import { wizardRunNothingToSetUp } from '../../../lib/wizardAppSelection'
 import { wizardRunIsActive } from '../../../lib/wizardRunDisplay'
 import { wizardRunErrorDetails } from '../../../lib/wizardRunErrorCatalog'
 

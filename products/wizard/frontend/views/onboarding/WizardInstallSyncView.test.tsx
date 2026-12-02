@@ -2,14 +2,14 @@ import '@testing-library/jest-dom'
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 
-import type { WizardRunApi, WizardRunProjectSelectionApi } from '../../generated/api.schemas'
+import type { WizardRunApi, WizardRunAppSelectionApi } from '../../generated/api.schemas'
 import { WizardInstallSyncView } from './WizardInstallSyncView'
 
-const selection: WizardRunProjectSelectionApi = {
+const selection: WizardRunAppSelectionApi = {
     program_id: 'posthog-integration',
-    projects: [],
-    default_project: 'apps/web',
-    selected_project: null,
+    apps: [],
+    default_app: 'apps/web',
+    selected_app: null,
     picked_by: null,
     expires_at: '2026-09-23T10:05:00Z',
     nothing_to_set_up_reason: null,
@@ -35,7 +35,7 @@ function run(overrides: Partial<WizardRunApi>): WizardRunApi {
             supported_environments: ['cloud'],
         },
         status: 'running',
-        stage: 'selecting_project',
+        stage: 'selecting_app',
         error_code: null,
         error_message: null,
         created_at: '2026-09-23T10:00:00Z',
@@ -43,7 +43,7 @@ function run(overrides: Partial<WizardRunApi>): WizardRunApi {
         started_at: '2026-09-23T10:00:30Z',
         finished_at: null,
         deadline_at: null,
-        project_selection: null,
+        app_selection: null,
         ...overrides,
     } as WizardRunApi
 }
@@ -51,32 +51,32 @@ function run(overrides: Partial<WizardRunApi>): WizardRunApi {
 describe('WizardInstallSyncView', () => {
     afterEach(cleanup)
 
-    it('offers to choose a project while the run waits for one', () => {
-        const onChooseProject = jest.fn()
+    it('offers to choose an app while the run waits for one', () => {
+        const onChooseApp = jest.fn()
         render(
             <WizardInstallSyncView
-                run={run({ project_selection: selection })}
+                run={run({ app_selection: selection })}
                 tasks={[]}
                 now={Date.parse('2026-09-23T10:03:00Z')}
-                onChooseProject={onChooseProject}
+                onChooseApp={onChooseApp}
             />
         )
 
-        fireEvent.click(screen.getByText('Choose a project'))
+        fireEvent.click(screen.getByText('Choose an app'))
 
-        expect(onChooseProject).toHaveBeenCalledTimes(1)
+        expect(onChooseApp).toHaveBeenCalledTimes(1)
     })
 
-    it('offers nothing once the project is settled', () => {
+    it('offers nothing once the app is settled', () => {
         render(
             <WizardInstallSyncView
-                run={run({ project_selection: { ...selection, expires_at: null, selected_project: 'apps/web' } })}
+                run={run({ app_selection: { ...selection, expires_at: null, selected_app: 'apps/web' } })}
                 tasks={[]}
                 now={Date.parse('2026-09-23T10:03:00Z')}
-                onChooseProject={jest.fn()}
+                onChooseApp={jest.fn()}
             />
         )
 
-        expect(screen.queryByText('Choose a project')).not.toBeInTheDocument()
+        expect(screen.queryByText('Choose an app')).not.toBeInTheDocument()
     })
 })

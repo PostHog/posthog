@@ -50,9 +50,9 @@ def dispatch_created_cloud_wizard_run_to_temporal_worker(team_id: int, run_id: U
     wizard_observability.dispatch_finished(run, WizardRunDispatchOutcome.SUCCEEDED)
 
 
-def signal_project_picked(team_id: int, run_id: UUID) -> None:
+def signal_app_picked(team_id: int, run_id: UUID) -> None:
     try:
-        temporal_client.signal_project_picked(run_id)
+        temporal_client.signal_app_picked(run_id)
     except WizardTemporalError:
         # The workflow reads the pick from the run when its wait ends, so a lost signal only delays it.
-        logger.exception("wizard_run_project_picked_signal_failed", team_id=team_id, run_id=str(run_id))
+        logger.exception("wizard_run_app_picked_signal_failed", team_id=team_id, run_id=str(run_id))

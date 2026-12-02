@@ -52,11 +52,11 @@ def test_wizard_command(
     assert f"{command}\n\nShell script:\n{readable_script}\n" == snapshot(extension_class=CommandSnapshotExtension)
 
 
-def test_wizard_command_for_the_discovery_step_and_for_the_picked_project() -> None:
+def test_wizard_command_for_the_discovery_step_and_for_the_picked_app() -> None:
     with patch("products.wizard.backend.logic.workers.commands.get_instance_region", return_value="US"):
         discovery = shlex.split(build_wizard_command("/workspace/repo", 7, "3.1.0", (), discovery_only=True))
         run = shlex.split(
-            build_wizard_command("/workspace/repo", 7, "3.1.0", (), project="apps/it's web", reuse_install=True)
+            build_wizard_command("/workspace/repo", 7, "3.1.0", (), app="apps/it's web", reuse_install=True)
         )
 
     assert discovery[:4] == ["timeout", "-k", "30", "300"]

@@ -3,9 +3,9 @@ from typing import TypeGuard
 
 from products.wizard.backend.facade.config import (
     LATEST_WIZARD_VERSION,
+    WIZARD_APP_DISCOVERY_MIN_VERSION,
     WIZARD_ERROR_CODE_MAX_LENGTH,
     WIZARD_ERROR_CODE_PATTERN,
-    WIZARD_PROJECT_DISCOVERY_MIN_VERSION,
 )
 from products.wizard.backend.facade.enums import WizardRunEnvironment
 
@@ -44,13 +44,13 @@ def validate_wizard_version(value: object) -> str:
     return validate_pinned_wizard_version(value)
 
 
-def supports_project_discovery_step(wizard_version: str) -> bool:
+def supports_app_discovery_step(wizard_version: str) -> bool:
     if wizard_version == LATEST_WIZARD_VERSION:
         return True
     match = _EXACT_WIZARD_VERSION_PATTERN.match(wizard_version)
     if match is None:
         return False
-    return tuple(int(part) for part in match.groups()[:3]) >= WIZARD_PROJECT_DISCOVERY_MIN_VERSION
+    return tuple(int(part) for part in match.groups()[:3]) >= WIZARD_APP_DISCOVERY_MIN_VERSION
 
 
 def is_executable_wizard_version(value: object) -> bool:

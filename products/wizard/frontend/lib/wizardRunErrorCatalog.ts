@@ -98,7 +98,7 @@ const WIZARD_RUN_ERROR_CATALOG: Record<string, WizardRunErrorDetails> = {
     PHW_DETECT_INCOMPLETE: {
         title: 'The repository is too large to check in full',
         description:
-            'The setup agent could not look at every project in this repository, so it cannot tell whether there is one to set up.',
+            'The setup agent could not look at every app in this repository, so it cannot tell whether there is one to set up.',
         resolution: 'Run the program again. If it still fails, contact PostHog support.',
     },
     PHW_DETECT_UNSUPPORTED_VERSION: {

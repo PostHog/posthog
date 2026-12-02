@@ -1,1 +1,1 @@
-0003_wizard_run_project_selection
+0003_wizard_run_app_selection

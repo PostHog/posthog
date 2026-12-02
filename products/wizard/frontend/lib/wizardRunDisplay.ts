@@ -2,7 +2,7 @@ import { elapsedSecondsFrom } from 'lib/utils/datetime'
 
 import { WizardRunApi, WizardRunStageEnumApi } from '../generated/api.schemas'
 import type { WizardRunTaskApi } from '../generated/api.schemas'
-import { wizardRunNothingToSetUp, wizardRunPendingProjectSelection } from './wizardProjectSelection'
+import { wizardRunNothingToSetUp, wizardRunPendingAppSelection } from './wizardAppSelection'
 import { wizardRunErrorDetails } from './wizardRunErrorCatalog'
 
 export const MAX_RENDERED_WIZARD_DIFF_BYTES = 2 * 1024 * 1024
@@ -94,7 +94,7 @@ function progressStepForStage(stage: WizardRunStageEnumApi | null): WizardRunPro
         case WizardRunStageEnumApi.Provisioning:
             return WizardRunProgressStep.Starting
         case WizardRunStageEnumApi.PreparingWorkspace:
-        case WizardRunStageEnumApi.SelectingProject:
+        case WizardRunStageEnumApi.SelectingApp:
             return WizardRunProgressStep.PreparingWorkspace
         case WizardRunStageEnumApi.ExecutingWizard:
             return WizardRunProgressStep.ExecutingWizard
@@ -192,8 +192,8 @@ export function wizardRunCurrentState(run: WizardRunApi): string {
     if (run.status === 'completed') {
         return wizardRunNothingToSetUp(run) ? 'Nothing to set up' : 'Completed successfully'
     }
-    if (wizardRunPendingProjectSelection(run)) {
-        return 'Waiting for a project to be chosen'
+    if (wizardRunPendingAppSelection(run)) {
+        return 'Waiting for an app to be chosen'
     }
     if (run.status === 'failed') {
         return wizardRunErrorDetails(run.error_code, run.error_message).title
@@ -242,7 +242,7 @@ export function selectWizardInstallRun(
 }
 
 export function wizardRunActivityLabel(run: WizardRunApi, tasks: readonly WizardRunTaskApi[]): string {
-    if (wizardRunPendingProjectSelection(run)) {
+    if (wizardRunPendingAppSelection(run)) {
         return wizardRunCurrentState(run)
     }
     if (run.status === 'running' && wizardRunProgressStep(run) === WizardRunProgressStep.ExecutingWizard) {

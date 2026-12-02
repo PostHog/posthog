@@ -9,7 +9,7 @@ class Migration(migrations.Migration):
     operations = [
         migrations.AddField(
             model_name="wizardrun",
-            name="project_selection",
+            name="app_selection",
             field=models.JSONField(blank=True, null=True),
         ),
     ]

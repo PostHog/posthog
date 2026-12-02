@@ -12,12 +12,12 @@ import { urls } from 'scenes/urls'
 
 import { initKeaTests } from '~/test/init'
 
-import { wizardRunsPartialUpdate, wizardRunsProjectSelectionCreate, wizardRunsRetrieve } from '../generated/api'
+import { wizardRunsPartialUpdate, wizardRunsAppSelectionCreate, wizardRunsRetrieve } from '../generated/api'
 import type {
     WizardRunApi,
     WizardRunGitDiffArtifactApi,
-    WizardRunProjectOptionApi,
-    WizardRunProjectSelectionApi,
+    WizardRunAppOptionApi,
+    WizardRunAppSelectionApi,
 } from '../generated/api.schemas'
 import { loadWizardRunArtifactContent, loadWizardRunArtifacts } from '../lib/wizardApi'
 import { wizardRunDetailsLogic } from './wizardRunDetailsLogic'
@@ -26,7 +26,7 @@ import { wizardRunsLogic } from './wizardRunsLogic'
 jest.mock('../generated/api', () => ({
     wizardRunsList: jest.fn().mockResolvedValue({ count: 0, next: null, previous: null, results: [] }),
     wizardRunsPartialUpdate: jest.fn(),
-    wizardRunsProjectSelectionCreate: jest.fn(),
+    wizardRunsAppSelectionCreate: jest.fn(),
     wizardRunsRetrieve: jest.fn(),
 }))
 
@@ -38,7 +38,7 @@ jest.mock('../lib/wizardApi', () => ({
 const mockLoadWizardRunArtifactContent = loadWizardRunArtifactContent as jest.Mock
 const mockLoadWizardRunArtifacts = loadWizardRunArtifacts as jest.Mock
 const mockWizardRunsRetrieve = wizardRunsRetrieve as jest.Mock
-const mockAnswerProjectSelection = wizardRunsProjectSelectionCreate as jest.Mock
+const mockAnswerAppSelection = wizardRunsAppSelectionCreate as jest.Mock
 
 const RUN_ID = '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'
 
@@ -81,11 +81,11 @@ function makeRun(): WizardRunApi {
         started_at: '2026-08-26T10:00:30Z',
         finished_at: null,
         deadline_at: '2026-08-26T11:00:00Z',
-        project_selection: null,
+        app_selection: null,
     }
 }
 
-function projectOption(path: string, eligible = true): WizardRunProjectOptionApi {
+function appOption(path: string, eligible = true): WizardRunAppOptionApi {
     return {
         path,
         framework: eligible ? 'nextjs' : null,
@@ -95,16 +95,16 @@ function projectOption(path: string, eligible = true): WizardRunProjectOptionApi
         exclusion_reason: eligible ? null : 'workspace-root',
         exclusion_label: eligible ? null : 'The workspace root',
         is_main_app: path === 'apps/web',
-        is_run_project: path === '.',
+        is_run_app: path === '.',
     }
 }
 
-function pendingSelection(): WizardRunProjectSelectionApi {
+function pendingSelection(): WizardRunAppSelectionApi {
     return {
         program_id: 'posthog-integration',
-        projects: [projectOption('.', false), projectOption('apps/web'), projectOption('apps/api')],
-        default_project: 'apps/web',
-        selected_project: null,
+        apps: [appOption('.', false), appOption('apps/web'), appOption('apps/api')],
+        default_app: 'apps/web',
+        selected_app: null,
         picked_by: null,
         expires_at: '2026-08-26T10:06:00Z',
         nothing_to_set_up_reason: null,
@@ -119,7 +119,7 @@ describe('wizardRunDetailsLogic', () => {
         initKeaTests()
         jest.spyOn(posthog, 'capture').mockClear()
         mockWizardRunsRetrieve.mockReset()
-        mockAnswerProjectSelection.mockReset()
+        mockAnswerAppSelection.mockReset()
         mockLoadWizardRunArtifactContent.mockReset()
         mockLoadWizardRunArtifacts.mockReset()
         mockWizardRunsRetrieve.mockResolvedValue(makeRun())
@@ -368,57 +368,57 @@ describe('wizardRunDetailsLogic', () => {
         })
     })
 
-    it('sends the chosen project of a waiting run, then shows what the run holds', async () => {
-        const waiting = { ...makeRun(), created_by_id: MOCK_DEFAULT_USER.id, project_selection: pendingSelection() }
+    it('sends the chosen app of a waiting run, then shows what the run holds', async () => {
+        const waiting = { ...makeRun(), created_by_id: MOCK_DEFAULT_USER.id, app_selection: pendingSelection() }
         mockWizardRunsRetrieve.mockResolvedValue(waiting)
         logic.actions.selectRun(waiting)
         await expectLogic(logic)
             .toFinishAllListeners()
-            .toMatchValues({ pendingProjectSelection: waiting.project_selection, projectChoice: 'apps/web' })
+            .toMatchValues({ pendingAppSelection: waiting.app_selection, appChoice: 'apps/web' })
 
         const answered = {
             ...waiting,
-            project_selection: { ...pendingSelection(), selected_project: 'apps/api', expires_at: null },
+            app_selection: { ...pendingSelection(), selected_app: 'apps/api', expires_at: null },
         }
-        mockAnswerProjectSelection.mockResolvedValue(answered)
+        mockAnswerAppSelection.mockResolvedValue(answered)
         mockWizardRunsRetrieve.mockResolvedValue(answered)
-        logic.actions.chooseProject('apps/api')
-        logic.actions.submitProjectChoice()
+        logic.actions.chooseApp('apps/api')
+        logic.actions.submitAppChoice()
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(mockAnswerProjectSelection).toHaveBeenCalledWith(expect.any(String), RUN_ID, { project: 'apps/api' })
+        expect(mockAnswerAppSelection).toHaveBeenCalledWith(expect.any(String), RUN_ID, { app_path: 'apps/api' })
         await expectLogic(logic).toMatchValues({
-            pendingProjectSelection: null,
-            projectChoice: null,
-            projectAnswerError: null,
+            pendingAppSelection: null,
+            appChoice: null,
+            appAnswerError: null,
         })
     })
 
-    it('offers no project to pick on a run that someone else started', async () => {
-        const waiting = { ...makeRun(), project_selection: pendingSelection() }
+    it('offers no app to pick on a run that someone else started', async () => {
+        const waiting = { ...makeRun(), app_selection: pendingSelection() }
         mockWizardRunsRetrieve.mockResolvedValue(waiting)
         logic.actions.selectRun(waiting)
 
-        await expectLogic(logic).toFinishAllListeners().toMatchValues({ pendingProjectSelection: null })
+        await expectLogic(logic).toFinishAllListeners().toMatchValues({ pendingAppSelection: null })
     })
 
     it('tells the person when the run stopped waiting before the answer arrived', async () => {
-        const waiting = { ...makeRun(), created_by_id: MOCK_DEFAULT_USER.id, project_selection: pendingSelection() }
+        const waiting = { ...makeRun(), created_by_id: MOCK_DEFAULT_USER.id, app_selection: pendingSelection() }
         mockWizardRunsRetrieve.mockResolvedValue(waiting)
         logic.actions.selectRun(waiting)
         await expectLogic(logic).toFinishAllListeners()
 
-        mockAnswerProjectSelection.mockRejectedValue(new ApiError('Conflict', 409))
+        mockAnswerAppSelection.mockRejectedValue(new ApiError('Conflict', 409))
         mockWizardRunsRetrieve.mockResolvedValue({
             ...waiting,
-            project_selection: { ...pendingSelection(), selected_project: 'apps/web', expires_at: null },
+            app_selection: { ...pendingSelection(), selected_app: 'apps/web', expires_at: null },
         })
-        logic.actions.submitProjectChoice()
+        logic.actions.submitAppChoice()
         await expectLogic(logic).toFinishAllListeners()
 
         await expectLogic(logic).toMatchValues({
-            pendingProjectSelection: null,
-            projectAnswerError: 'The run is no longer waiting for a project.',
+            pendingAppSelection: null,
+            appAnswerError: 'The run is no longer waiting for an app.',
         })
     })
 })

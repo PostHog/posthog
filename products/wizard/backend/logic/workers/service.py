@@ -49,8 +49,8 @@ from products.wizard.backend.logic.workers.config import (
     SANDBOX_MEMORY_GB,
     SANDBOX_TEMPLATE_BASE,
     SANDBOX_TTL_SECONDS,
+    WIZARD_APP_DISCOVERY_TIMEOUT_SECONDS,
     WIZARD_ERROR_DETAIL_LENGTH,
-    WIZARD_PROJECT_DISCOVERY_TIMEOUT_SECONDS,
     WIZARD_TIMEOUT_EXIT_CODE,
 )
 from products.wizard.backend.logic.workers.contracts import (
@@ -99,8 +99,8 @@ class WizardExecutionRequest:
     program_command: tuple[str, ...]
     use_local_wizard_source: bool = False
     context_mill_version: str | None = None
-    # The project the run works in, as a path from the repository root. None leaves the choice to the wizard.
-    project: str | None = None
+    # The app the run works in, as a path from the repository root. None leaves the choice to the wizard.
+    app: str | None = None
     # An earlier step of the same run already installed the wizard package.
     reuse_install: bool = False
 
@@ -255,7 +255,7 @@ def prepare_local_wizard(sandbox_id: str, source_root: Path) -> None:
 
 
 @wizard_span("wizard.cli.discover")
-def discover_projects(request: WizardExecutionRequest) -> JsonValue:
+def discover_apps(request: WizardExecutionRequest) -> JsonValue:
     """Runs the wizard's discovery step and returns its result as parsed JSON, which the caller validates."""
     sandbox = get_sandbox_class().get_by_id(request.sandbox_id)
 
@@ -271,25 +271,25 @@ def discover_projects(request: WizardExecutionRequest) -> JsonValue:
                 discovery_only=True,
             )
         ),
-        timeout_seconds=WIZARD_PROJECT_DISCOVERY_TIMEOUT_SECONDS + 120,
+        timeout_seconds=WIZARD_APP_DISCOVERY_TIMEOUT_SECONDS + 120,
     )
 
     if wizard_result.exit_code == WIZARD_TIMEOUT_EXIT_CODE:
         raise WizardWorkerTimeoutError
 
     _raise_for_failure(
-        "project discovery",
+        "app discovery",
         wizard_result.exit_code,
         stdout=wizard_result.stdout,
         stderr=wizard_result.stderr,
     )
 
     read_result = sandbox.execute(build_read_discovery_command(), timeout_seconds=10)
-    _raise_for_failure("project discovery result", read_result.exit_code, stderr=read_result.stderr)
+    _raise_for_failure("app discovery result", read_result.exit_code, stderr=read_result.stderr)
     try:
         return json.loads(read_result.stdout)
     except json.JSONDecodeError as error:
-        raise WizardWorkerExecutionError("project discovery result", 1) from error
+        raise WizardWorkerExecutionError("app discovery result", 1) from error
 
 
 @wizard_span("wizard.cli.execute")
@@ -305,7 +305,7 @@ def execute_wizard(request: WizardExecutionRequest) -> None:
                 request.program_command,
                 use_local_wizard_source=request.use_local_wizard_source,
                 context_mill_version=request.context_mill_version,
-                project=request.project,
+                app=request.app,
                 reuse_install=request.reuse_install,
             )
         ),

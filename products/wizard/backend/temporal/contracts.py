@@ -49,9 +49,9 @@ class PreparedGitRepositoryWorkspace:
 
 
 @frozen
-class WizardProjectSelectionStep:
-    """Where a cloud run stands after project discovery: waiting for a pick, ready to run, or with nothing to set up."""
+class WizardAppSelectionStep:
+    """Where a cloud run stands after app discovery: waiting for a pick, ready to run, or with nothing to set up."""
 
-    # The run waits for its creator to pick a project.
+    # The run waits for its creator to pick an app.
     waits: bool = False
     nothing_to_set_up: bool = False

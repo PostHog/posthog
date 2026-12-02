@@ -4,9 +4,9 @@ import pytest
 
 from pydantic import JsonValue
 
-from products.wizard.backend.facade.enums import WizardProjectPickedBy
-from products.wizard.backend.facade.errors import WizardProjectNotPickableError, WizardProjectSelectionNotPendingError
-from products.wizard.backend.logic.runs.project_selection import (
+from products.wizard.backend.facade.enums import WizardAppPickedBy
+from products.wizard.backend.facade.errors import WizardAppNotPickableError, WizardAppSelectionNotPendingError
+from products.wizard.backend.logic.runs.app_selection import (
     answer,
     selection_from_discovery,
     selection_from_record,
@@ -17,7 +17,7 @@ from products.wizard.backend.logic.runs.project_selection import (
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
 
-def _project(path: str, **over: object) -> dict[str, object]:
+def _app(path: str, **over: object) -> dict[str, object]:
     return {
         "path": path,
         "framework": "nextjs",
@@ -27,20 +27,20 @@ def _project(path: str, **over: object) -> dict[str, object]:
         "exclusion_label": None,
         "is_main_app": False,
         "pickable": False,
-        "is_run_project": False,
+        "is_run_app": False,
         **over,
     }
 
 
-ROOT = _project(".", eligible=False, exclusion_reason="workspace-root", exclusion_label="Root", is_run_project=True)
-LIBRARY = _project("packages/ui", eligible=False, exclusion_reason="library", exclusion_label="A library")
+ROOT = _app(".", eligible=False, exclusion_reason="workspace-root", exclusion_label="Root", is_run_app=True)
+LIBRARY = _app("packages/ui", eligible=False, exclusion_reason="library", exclusion_label="A library")
 NOTHING = {"reason": "library", "message": "This repository holds a library, so there is nothing to set up."}
 
 
-def _result(projects: list[dict[str, object]], *, default: str, has_choice: bool, nothing: object = None) -> dict:
+def _result(apps: list[dict[str, object]], *, default: str, has_choice: bool, nothing: object = None) -> dict:
     return {
         "program_id": "posthog-integration",
-        "selection": {"projects": projects, "default_project": default, "has_choice": has_choice},
+        "selection": {"apps": apps, "default_app": default, "has_choice": has_choice},
         "nothing_to_set_up": nothing,
     }
 
@@ -49,15 +49,15 @@ def _result(projects: list[dict[str, object]], *, default: str, has_choice: bool
     ("result", "waits", "selected", "picked_by", "reason"),
     [
         pytest.param(
-            _result([_project(".", is_run_project=True)], default=".", has_choice=False),
+            _result([_app(".", is_run_app=True)], default=".", has_choice=False),
             False,
             ".",
-            WizardProjectPickedBy.DEFAULT,
+            WizardAppPickedBy.DEFAULT,
             None,
-            id="one project: the run takes it",
+            id="one app: the run takes it",
         ),
         pytest.param(
-            _result([ROOT, _project("apps/web"), _project("apps/api")], default="apps/web", has_choice=True),
+            _result([ROOT, _app("apps/web"), _app("apps/api")], default="apps/web", has_choice=True),
             True,
             None,
             None,
@@ -83,19 +83,19 @@ def _result(projects: list[dict[str, object]], *, default: str, has_choice: bool
     ],
 )
 def test_the_discovery_result_decides_whether_the_run_waits(
-    result: dict, waits: bool, selected: str | None, picked_by: WizardProjectPickedBy | None, reason: str | None
+    result: dict, waits: bool, selected: str | None, picked_by: WizardAppPickedBy | None, reason: str | None
 ) -> None:
     selection = selection_from_discovery(result, NOW)
 
     assert selection is not None
     assert selection.expires_at == (NOW + timedelta(seconds=300) if waits else None)
-    assert selection.selected_project == selected
+    assert selection.selected_app == selected
     assert selection.picked_by == picked_by
     assert selection.nothing_to_set_up_reason == reason
     assert selection_from_record(selection_to_record(selection)) == selection
 
 
-def test_a_program_that_picks_no_project_has_no_selection() -> None:
+def test_a_program_that_picks_no_app_has_no_selection() -> None:
     assert (
         selection_from_discovery({"program_id": "warehouse", "selection": None, "nothing_to_set_up": None}, NOW) is None
     )
@@ -104,13 +104,13 @@ def test_a_program_that_picks_no_project_has_no_selection() -> None:
 @pytest.mark.parametrize(
     "result",
     [
-        pytest.param(_result([_project("../outside")], default="../outside", has_choice=False), id="path leaves"),
-        pytest.param(_result([_project("--base-url")], default="--base-url", has_choice=False), id="path is a flag"),
-        pytest.param(_result([_project("/etc")], default="/etc", has_choice=False), id="absolute path"),
-        pytest.param(_result([_project("apps/web")], default="apps/api", has_choice=False), id="unlisted default"),
+        pytest.param(_result([_app("../outside")], default="../outside", has_choice=False), id="path leaves"),
+        pytest.param(_result([_app("--base-url")], default="--base-url", has_choice=False), id="path is a flag"),
+        pytest.param(_result([_app("/etc")], default="/etc", has_choice=False), id="absolute path"),
+        pytest.param(_result([_app("apps/web")], default="apps/api", has_choice=False), id="unlisted default"),
         pytest.param(
-            _result([_project(f"apps/{index}") for index in range(26)], default="apps/0", has_choice=True),
-            id="too many projects",
+            _result([_app(f"apps/{index}") for index in range(26)], default="apps/0", has_choice=True),
+            id="too many apps",
         ),
         pytest.param(
             _result([LIBRARY], default="packages/ui", has_choice=False, nothing={"reason": "No", "message": "x"}),
@@ -130,33 +130,33 @@ def test_a_pick_settles_the_selection_and_clears_nothing_to_set_up() -> None:
 
     picked = answer(waiting, ".")
 
-    assert (picked.selected_project, picked.picked_by, picked.expires_at) == (".", WizardProjectPickedBy.PERSON, None)
+    assert (picked.selected_app, picked.picked_by, picked.expires_at) == (".", WizardAppPickedBy.PERSON, None)
     assert picked.nothing_to_set_up_reason is None
-    with pytest.raises(WizardProjectNotPickableError):
+    with pytest.raises(WizardAppNotPickableError):
         answer(waiting, "packages/ui")
-    with pytest.raises(WizardProjectNotPickableError):
+    with pytest.raises(WizardAppNotPickableError):
         answer(waiting, "apps/unlisted")
-    with pytest.raises(WizardProjectSelectionNotPendingError):
+    with pytest.raises(WizardAppSelectionNotPendingError):
         answer(picked, ".")
 
 
 @pytest.mark.parametrize(
     ("nothing", "selected", "picked_by"),
-    [(None, "apps/web", WizardProjectPickedBy.DEFAULT), (NOTHING, None, None)],
+    [(None, "apps/web", WizardAppPickedBy.DEFAULT), (NOTHING, None, None)],
 )
 def test_a_wait_nobody_answers_ends_on_the_default_or_on_nothing_to_set_up(
-    nothing: object, selected: str | None, picked_by: WizardProjectPickedBy | None
+    nothing: object, selected: str | None, picked_by: WizardAppPickedBy | None
 ) -> None:
     waiting = selection_from_discovery(
-        _result([ROOT, _project("apps/web")], default="apps/web", has_choice=True, nothing=nothing), NOW
+        _result([ROOT, _app("apps/web")], default="apps/web", has_choice=True, nothing=nothing), NOW
     )
     assert waiting is not None
 
     settled = settle(waiting)
 
-    assert (settled.selected_project, settled.picked_by, settled.expires_at) == (selected, picked_by, None)
+    assert (settled.selected_app, settled.picked_by, settled.expires_at) == (selected, picked_by, None)
     assert settle(settled) == settled
 
 
 def test_a_stored_record_that_cannot_be_read_is_no_selection() -> None:
-    assert selection_from_record({"program_id": "posthog-integration", "projects": "none"}) is None
+    assert selection_from_record({"program_id": "posthog-integration", "apps": "none"}) is None

@@ -5,10 +5,10 @@ import { Provider } from 'kea'
 
 import { initKeaTests } from '~/test/init'
 
-import type { WizardRunProjectOptionApi, WizardRunProjectSelectionApi } from '../../generated/api.schemas'
-import { WizardRunProjectPicker } from './WizardRunProjectPicker'
+import type { WizardRunAppOptionApi, WizardRunAppSelectionApi } from '../../generated/api.schemas'
+import { WizardRunAppPicker } from './WizardRunAppPicker'
 
-function option(path: string, overrides: Partial<WizardRunProjectOptionApi> = {}): WizardRunProjectOptionApi {
+function option(path: string, overrides: Partial<WizardRunAppOptionApi> = {}): WizardRunAppOptionApi {
     return {
         path,
         framework: 'nextjs',
@@ -18,7 +18,7 @@ function option(path: string, overrides: Partial<WizardRunProjectOptionApi> = {}
         exclusion_reason: null,
         exclusion_label: null,
         is_main_app: false,
-        is_run_project: false,
+        is_run_app: false,
         ...overrides,
     }
 }
@@ -29,7 +29,7 @@ const ROOT = option('.', {
     eligible: false,
     exclusion_reason: 'workspace-root',
     exclusion_label: 'The workspace root',
-    is_run_project: true,
+    is_run_app: true,
 })
 const GUESSED = option('apps/worker', {
     eligible: false,
@@ -43,12 +43,12 @@ const DOCS = option('apps/docs', {
     exclusion_label: 'PostHog is already installed',
 })
 
-function selection(overrides: Partial<WizardRunProjectSelectionApi> = {}): WizardRunProjectSelectionApi {
+function selection(overrides: Partial<WizardRunAppSelectionApi> = {}): WizardRunAppSelectionApi {
     return {
         program_id: 'posthog-integration',
-        projects: [DOCS, GUESSED, option('apps/api'), option('apps/web', { is_main_app: true }), ROOT],
-        default_project: 'apps/web',
-        selected_project: null,
+        apps: [DOCS, GUESSED, option('apps/api'), option('apps/web', { is_main_app: true }), ROOT],
+        default_app: 'apps/web',
+        selected_app: null,
         picked_by: null,
         expires_at: '2026-08-26T10:05:00Z',
         nothing_to_set_up_reason: null,
@@ -57,7 +57,7 @@ function selection(overrides: Partial<WizardRunProjectSelectionApi> = {}): Wizar
     }
 }
 
-describe('WizardRunProjectPicker', () => {
+describe('WizardRunAppPicker', () => {
     afterEach(cleanup)
 
     it('offers the start folder first and every row a run can end in, and folds away the rest', () => {
@@ -65,7 +65,7 @@ describe('WizardRunProjectPicker', () => {
         const onSubmit = jest.fn()
         render(
             <Provider>
-                <WizardRunProjectPicker
+                <WizardRunAppPicker
                     selection={selection()}
                     choice="apps/web"
                     error={null}
@@ -95,17 +95,17 @@ describe('WizardRunProjectPicker', () => {
         expect(onSubmit).toHaveBeenCalledTimes(1)
     })
 
-    it('shows the first 8 projects and the rest on request, keeping the chosen one in view', () => {
+    it('shows the first 8 apps and the rest on request, keeping the chosen one in view', () => {
         initKeaTests()
         const many = selection({
-            projects: [ROOT, ...Array.from({ length: 11 }, (_, index) => option(`apps/app-${index}`))],
-            default_project: 'apps/app-0',
+            apps: [ROOT, ...Array.from({ length: 11 }, (_, index) => option(`apps/app-${index}`))],
+            default_app: 'apps/app-0',
         })
         const renderPicker = (choice: string): void => {
             cleanup()
             render(
                 <Provider>
-                    <WizardRunProjectPicker
+                    <WizardRunAppPicker
                         selection={many}
                         choice={choice}
                         error={null}
@@ -119,13 +119,13 @@ describe('WizardRunProjectPicker', () => {
 
         renderPicker('apps/app-0')
         expect(screen.getAllByRole('radio')).toHaveLength(8)
-        fireEvent.click(screen.getByText('Show 4 more projects'))
+        fireEvent.click(screen.getByText('Show 4 more apps'))
         expect(screen.getAllByRole('radio')).toHaveLength(12)
 
         renderPicker('apps/app-10')
         expect(screen.getAllByRole('radio')).toHaveLength(9)
         expect(screen.getByLabelText('./apps/app-10', { selector: '[role="radio"]' })).toBeChecked()
-        expect(screen.getByText('Show 3 more projects')).toBeInTheDocument()
+        expect(screen.getByText('Show 3 more apps')).toBeInTheDocument()
     })
 
     it('keeps a main app the program cannot run in on screen, greyed and not pickable', () => {
@@ -138,10 +138,10 @@ describe('WizardRunProjectPicker', () => {
         })
         render(
             <Provider>
-                <WizardRunProjectPicker
+                <WizardRunAppPicker
                     selection={selection({
-                        projects: [ROOT, mainApp, option('apps/web')],
-                        default_project: 'apps/web',
+                        apps: [ROOT, mainApp, option('apps/web')],
+                        default_app: 'apps/web',
                     })}
                     choice="apps/web"
                     error={null}

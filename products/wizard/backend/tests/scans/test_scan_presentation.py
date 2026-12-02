@@ -12,8 +12,8 @@ DISCOVERY = {
     "repo_type": "monorepo",
     "workspace_tool": "pnpm",
     "complete": True,
-    "project_count": 2,
-    "projects": [
+    "app_count": 2,
+    "apps": [
         {
             "path": "apps/web",
             "traits": {"framework": "nextjs"},
@@ -62,13 +62,13 @@ class TestWizardScanViewSet(APIBaseTest):
         assert [source["warehouse_source_type"] for source in response.json()] == ["Stripe"]
 
     @parameterized.expand([("discovery",), ("scans",)])
-    def test_both_report_routes_store_the_projects_and_each_tools_project(self, route: str) -> None:
+    def test_both_report_routes_store_the_apps_and_each_tools_app(self, route: str) -> None:
         payload = {
             **self._payload(),
             "discovery": DISCOVERY,
             "tools": [
-                {"kind": "Stripe", "project": "apps/web", "signals": [{"source": "npm", "name": "stripe"}]},
-                {"kind": "Stripe", "project": "apps/api", "signals": [{"source": "npm", "name": "stripe"}]},
+                {"kind": "Stripe", "app": "apps/web", "signals": [{"source": "npm", "name": "stripe"}]},
+                {"kind": "Stripe", "app": "apps/api", "signals": [{"source": "npm", "name": "stripe"}]},
                 {"kind": "Amplitude", "signals": [{"source": "npm", "name": "@amplitude/analytics-browser"}]},
             ],
         }
@@ -84,14 +84,14 @@ class TestWizardScanViewSet(APIBaseTest):
         assert {source["kind"] for source in sources.json()} == {"Stripe", "Amplitude"}
         scan = WizardScan.objects.for_team(self.team.id).get(id=first.json()["id"])
         assert scan.discovery is not None
-        assert scan.discovery["projects"][0]["path"] == "apps/web"
-        assert scan.discovery["projects"][0]["sources"]["framework"] == [{"source": "static", "value": "nextjs"}]
-        projects = {tool.kind: tool.projects for tool in WizardDetectedTool.objects.for_team(self.team.id)}
-        assert projects == {"Stripe": ["apps/api", "apps/web"], "Amplitude": []}
+        assert scan.discovery["apps"][0]["path"] == "apps/web"
+        assert scan.discovery["apps"][0]["sources"]["framework"] == [{"source": "static", "value": "nextjs"}]
+        apps = {tool.kind: tool.apps for tool in WizardDetectedTool.objects.for_team(self.team.id)}
+        assert apps == {"Stripe": ["apps/api", "apps/web"], "Amplitude": []}
 
     @parameterized.expand(
         [
-            ("a_count_past_the_cap", {"project_count": 2**64}),
+            ("a_count_past_the_cap", {"app_count": 2**64}),
             ("half_a_surrogate_pair", {"workspace_tool": "\ud800"}),
             ("a_null_character", {"workspace_tool": "pn\u0000pm"}),
             ("more_than_64_kb", {"workspace_tool": "p" * (64 * 1024)}),

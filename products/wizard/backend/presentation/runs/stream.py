@@ -26,7 +26,7 @@ def _read_run_state(team_id: int, run_id: UUID) -> bytes:
             "updated_at",
             "started_at",
             "finished_at",
-            "project_selection",
+            "app_selection",
         )
     }
     state.update(WizardRunTaskListSerializer(run).data)

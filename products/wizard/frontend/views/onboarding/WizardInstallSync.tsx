@@ -49,7 +49,7 @@ export function WizardInstallSync({
                         error={runDataErrors[run.id] ?? null}
                         onRetry={() => loadRunData(run, { force: true })}
                         onArtifactClick={clickArtifact}
-                        onChooseProject={() => selectRun(run, 'onboarding')}
+                        onChooseApp={() => selectRun(run, 'onboarding')}
                         now={now}
                     />
                     <WizardRunSceneSyncDetailsDialog projectId={scopedProjectId} />

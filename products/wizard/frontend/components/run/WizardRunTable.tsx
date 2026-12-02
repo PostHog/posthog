@@ -25,7 +25,7 @@ import { TZLabel } from 'lib/components/TZLabel'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import type { WizardRunApi } from '../../generated/api.schemas'
-import { wizardRunNothingToSetUp } from '../../lib/wizardProjectSelection'
+import { wizardRunNothingToSetUp } from '../../lib/wizardAppSelection'
 import { wizardGithubRepositoryUrl, wizardWorkspaceLabel } from '../../lib/wizardRunDisplay'
 import { WizardRunEnvironmentTag } from '../run-tags/WizardRunEnvironmentTag'
 import { WizardRunStatusTag } from '../run-tags/WizardRunStatusTag'
