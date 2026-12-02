@@ -111,6 +111,7 @@ import type {
     PreviewPathCleaningSuggestionResponseApi,
     RecordInteractionRequestApi,
     RecordInteractionResponseApi,
+    RecordVisitRequestApi,
     RecordVisitResponseApi,
     SavedHeatmapCaptureRequestApi,
     SavedHeatmapListResponseApi,
@@ -1832,16 +1833,19 @@ export const getWebAnalyticsAchievementsRecordVisitUrl = (projectId: string) => 
 }
 
 /**
- * Idempotently records that the requesting user opened Web analytics today (team-local date) and refreshes the user's per-user achievement tracks. Intended to be called once per session.
+ * Idempotently records that the requesting user opened Web analytics today (team-local date) and, unless recompute_achievements is false, refreshes the user's per-user achievement tracks. Intended to be called once per session.
  * @summary Record a Web analytics visit
  */
 export const webAnalyticsAchievementsRecordVisit = async (
     projectId: string,
+    recordVisitRequestApi?: RecordVisitRequestApi,
     options?: RequestInit
 ): Promise<RecordVisitResponseApi> => {
     return apiMutator<RecordVisitResponseApi>(getWebAnalyticsAchievementsRecordVisitUrl(projectId), {
         ...options,
         method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(recordVisitRequestApi),
     })
 }
 
