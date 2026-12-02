@@ -35,6 +35,8 @@ const config: SignalScoutConfigApi = {
     max_report_actions_per_day: 3,
     max_messages_per_day: null,
     message_cap: 5,
+    message_cap_default: 5,
+    message_cap_ceiling: 24,
     allowed_mcp_tools: null,
     tool_preset: null,
     last_run_at: null,
@@ -250,6 +252,20 @@ describe('ScoutConfigForm', () => {
         fireEvent.click(getByText('Default'))
         expect(onUpdate).toHaveBeenLastCalledWith('config-1', { model: null })
         unmount()
+    })
+
+    it.each([
+        [true, 1],
+        [false, 0],
+    ])('shows the Messages section only while the send message flag is on (%s)', (enabled, count) => {
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.SCOUT_SEND_MESSAGE], {
+            [FEATURE_FLAGS.SCOUT_SEND_MESSAGE]: enabled,
+        })
+
+        const { queryAllByText } = render(<ScoutConfigForm config={config} onUpdate={jest.fn()} />)
+
+        expect(queryAllByText('Messages')).toHaveLength(count)
     })
 
     it('keeps showing a stored pin that the picker no longer offers', () => {

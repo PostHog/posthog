@@ -58,13 +58,24 @@ export const deliveryKey = (unitId: string, actionId: string): string => `${unit
 
 const ERROR_TYPES_THE_EMAIL_SERVICE_RETRIES = ['TooManyRequestsException', 'ThrottlingException']
 
+const SES_THROTTLE_STATUS = 429
+
 export const isAccepted = (status: number): boolean => status >= 200 && status < 300
 
-export const isThrottled = ({ detail }: TruthRecord): boolean =>
-    ERROR_TYPES_THE_EMAIL_SERVICE_RETRIES.includes(detail.errorType ?? '')
+export const isThrottled = ({ status, detail }: TruthRecord): boolean =>
+    status === SES_THROTTLE_STATUS || ERROR_TYPES_THE_EMAIL_SERVICE_RETRIES.includes(detail.errorType ?? '')
+
+const UNANSWERED = 0
 
 const isNotRetriedByTheEmailService = (record: TruthRecord): boolean =>
-    record.status >= 400 && record.status < 500 && !isThrottled(record)
+    record.status === UNANSWERED || (record.status >= 400 && record.status < 500 && !isThrottled(record))
+
+const endedUnanswered = (records: readonly TruthRecord[]): boolean => {
+    const last = records.at(-1)
+    return last?.kind === 'ses.send' && last.status === UNANSWERED
+}
+
+const mayHaveSent = ({ status }: TruthRecord): boolean => status === UNANSWERED || isAccepted(status) || status >= 500
 
 const isNotRetriedByFetch = (status: number): boolean => !RETRIABLE_STATUS_CODES.includes(status)
 
@@ -164,6 +175,39 @@ export const duplicateSends: InvariantDefinition = {
                     journal,
                     duplicated.map(({ record, extra }) => ({ unitId: record.unitId, count: extra })),
                     janitorResets + (gate ?? 0)
+                )
+            ),
+        }
+    },
+}
+
+export const resentAfterPossibleSend: InvariantDefinition = {
+    name: 'resent_after_possible_send',
+    params: z.object({}).strict(),
+    check: ({ journal, truth, janitorResets }, gate) => {
+        const resent = [...recordsByDelivery(truth).values()]
+            .flatMap((records) => [...Map.groupBy(records, ({ flowId }) => flowId).values()])
+            .filter(([first]) => first.kind === 'ses.send')
+            .map((records) => {
+                const firstPossibleSend = records.findIndex(mayHaveSent)
+                return { record: records[0], extra: firstPossibleSend < 0 ? 0 : records.length - firstPossibleSend - 1 }
+            })
+            .filter(({ extra }) => extra > 0)
+        const observed = resent.reduce((sum, { extra }) => sum + extra, 0)
+        const [first] = resent
+        const allowed = janitorResets + (gate ?? 0)
+        return {
+            passed: observed <= allowed,
+            observed,
+            violation:
+                first &&
+                `${first.record.unitId} ${first.record.actionId}: sent to SES ${plural(first.extra, 'more time')} after a request that may have sent it; ${plural(observed, 'resend')} against ${plural(janitorResets, 'job')} the janitor reset${gate ? ` plus a gate of ${gate}` : ''}`,
+            unitIds: firstUnitIds(resent.map(({ record }) => record.unitId)),
+            ...crossing(
+                crossedByOf(
+                    journal,
+                    resent.map(({ record, extra }) => ({ unitId: record.unitId, count: extra })),
+                    allowed
                 )
             ),
         }
@@ -330,7 +374,11 @@ export const truthGapOf = (truth: readonly TruthRecord[], truthFrom: number): st
 
 const runOf = (unitId: string): string => unitId.slice(0, unitId.lastIndexOf('-'))
 
-function unjudgedNoLoss({ journal, truth, boundary }: JudgeEvidence): string | undefined {
+export function unjudgedNoLossOf(
+    journal: readonly JournalEntry[],
+    truth: readonly TruthRecord[],
+    boundary: Pick<RunBoundary, 'truthFrom' | 'unread' | 'unsettled' | 'unobserved'>
+): string | undefined {
     if (boundary.unread !== undefined) {
         return `the truth could not be read: ${boundary.unread}`
     }
@@ -445,7 +493,7 @@ export const noLoss: InvariantDefinition = {
                 `the run reached no recovery horizon: the last convergence read failed: ${horizon.unread}`
             )
         }
-        const unjudged = unjudgedNoLoss(evidence)
+        const unjudged = unjudgedNoLossOf(evidence.journal, evidence.truth, evidence.boundary)
         if (unjudged !== undefined) {
             return unjudgedOf(unjudged)
         }
@@ -458,7 +506,15 @@ export const noLoss: InvariantDefinition = {
             const seen = (actionsByUnit.get(unitId) ?? []).map(({ actionId }) => actionId)
             for (const actionId of new Set([...entry.expect.deliveries, ...seen])) {
                 const records = byDelivery.get(deliveryKey(unitId, actionId)) ?? []
-                const { min, max } = boundsOf(entry, actionId, horizon.at)
+                const bounds = boundsOf(entry, actionId, horizon.at)
+                const unansweredFlows = [
+                    ...Map.groupBy(
+                        records.filter(({ seq }) => seq <= horizon.seq),
+                        ({ flowId }) => flowId
+                    ).values(),
+                ].filter((flow) => endedUnanswered(flow) && !flow.some(({ status }) => isAccepted(status))).length
+                const min = Math.max(0, bounds.min - unansweredFlows)
+                const { max } = bounds
                 const accepted = records.filter(({ status }) => isAccepted(status))
                 const byRecipient = Map.groupBy(accepted.flatMap(effectsOf), ({ recipient }) => recipient)
                 const dueByRecipient = Map.groupBy(
@@ -515,6 +571,7 @@ export const noLoss: InvariantDefinition = {
 export const INVARIANTS: InvariantDefinition[] = [
     atLeastOnce,
     duplicateSends,
+    resentAfterPossibleSend,
     refusedAtIntake,
     bouncedSuppressed,
     residentBacklogIntact,

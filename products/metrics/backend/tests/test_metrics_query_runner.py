@@ -356,23 +356,20 @@ class TestMetricsQueryRunner(ClickhouseTestMixin, APIBaseTest):
 
         assert self._runner(query).validate_query_runner_access(self.user) is True
 
-    def test_validate_query_runner_access_denied_without_feature_flag(self) -> None:
+    def test_validate_query_runner_access_granted_without_feature_flag(self) -> None:
         query = MetricsQuery(clauses=[MetricsQueryClause(name="a", metricName="queue_depth", aggregation="sum")])
 
         with patch("posthoganalytics.feature_enabled", return_value=False):
-            with pytest.raises(UserAccessControlError):
-                self._runner(query).validate_query_runner_access(self.user)
+            assert self._runner(query).validate_query_runner_access(self.user) is True
 
     @parameterized.expand(
         [
-            ("no_creator_is_refused", None, False, False),
-            ("creator_with_the_flag_runs", "flagged", False, True),
-            ("creator_without_the_flag_is_refused", "unflagged", False, False),
-            ("creator_denied_metrics_access_is_refused", "flagged", True, False),
+            ("creator_with_metrics_access_runs", False, True),
+            ("creator_denied_metrics_access_is_refused", True, False),
         ]
     )
     def test_shared_dashboard_checks_access_as_its_creator(
-        self, _name: str, creator: str | None, metrics_restricted: bool, allowed: bool
+        self, _name: str, metrics_restricted: bool, allowed: bool
     ) -> None:
         if metrics_restricted:
             AccessControl.objects.create(team=self.team, resource="metrics", access_level="none")
@@ -380,31 +377,24 @@ class TestMetricsQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
             ]
             self.organization.save()
-        # Shared-link renders execute with an anonymous SharedLinkUser, which skips
-        # validate_query_runner_access — the flag gate must also hold at calculation time.
-        unflagged = User.objects.create_and_join(self.organization, "unflagged@example.com", None)
-        creator_user = {"flagged": self.user, "unflagged": unflagged}.get(creator) if creator else None
-        dashboard_id = create_dashboard(team_id=self.team.pk, created_by_id=creator_user.pk if creator_user else None)
+        dashboard_id = create_dashboard(team_id=self.team.pk, created_by_id=self.user.pk)
         sharing_config = SharingConfiguration.objects.create(team=self.team, dashboard_id=dashboard_id, enabled=True)
         query = MetricsQuery(clauses=[MetricsQueryClause(name="a", metricName="queue_depth", aggregation="sum")])
         runner = MetricsQueryRunner(query=query, team=self.team, user=cast(User, SharedLinkUser(sharing_config)))
 
-        def flag_targets_one_person(_flag: str, distinct_id: str, **_kwargs: object) -> bool:
-            return distinct_id == str(self.user.distinct_id)
+        if allowed:
+            assert runner.calculate().results is not None
+        else:
+            with pytest.raises(UserAccessControlError):
+                runner.calculate()
 
-        with patch("posthoganalytics.feature_enabled", side_effect=flag_targets_one_person):
-            if allowed:
-                assert runner.calculate().results is not None
-            else:
-                with pytest.raises(UserAccessControlError):
-                    runner.calculate()
-
-    def test_calculate_allowed_for_shared_link_viewer_with_feature_flag(self) -> None:
+    def test_calculate_allowed_for_shared_link_viewer_without_feature_flag(self) -> None:
         sharing_config = SharingConfiguration.objects.create(team=self.team, enabled=True)
         query = MetricsQuery(clauses=[MetricsQueryClause(name="a", metricName="queue_depth", aggregation="sum")])
         runner = MetricsQueryRunner(query=query, team=self.team, user=cast(User, SharedLinkUser(sharing_config)))
 
-        assert runner.calculate().results is not None
+        with patch("posthoganalytics.feature_enabled", return_value=False):
+            assert runner.calculate().results is not None
 
     def test_validate_query_runner_access_denied_without_resource_access(self) -> None:
         AccessControl.objects.create(team=self.team, resource="metrics", access_level="none")

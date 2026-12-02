@@ -1,7 +1,7 @@
 import uuid
 import datetime as dt
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 import pytest
@@ -16,7 +16,7 @@ from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from posthog.hogql.errors import QueryError, TableAccessDeniedError
 
 from posthog.errors import wrap_clickhouse_query_error
-from posthog.models import Organization, Team, User
+from posthog.models import Organization, User
 from posthog.redis import get_client
 from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import (
     STUCK_SESSION_THRESHOLD,
@@ -26,6 +26,14 @@ from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counte
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.capacity import InFlight, in_flight_headroom
+from products.replay_vision.backend.core.constants import (
+    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
+    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
+    ON_DEMAND_RESERVED_SCANNER_SLOTS,
+    ON_DEMAND_RESERVED_TEAM_SLOTS,
+)
+from products.replay_vision.backend.enqueue_claims import _scanner_key, _team_key, try_claim_enqueue_slot
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -41,6 +49,7 @@ from products.replay_vision.backend.models.replay_scanner import (
     SweepPauseReason,
 )
 from products.replay_vision.backend.models.replay_scanner_backfill import BackfillStatus, ReplayScannerBackfill
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.queries import excluded_sessions
 from products.replay_vision.backend.queries.filter_errors import FILTER_ERROR_RECHECK, filter_error_message
 from products.replay_vision.backend.queries.scanner_candidate_query import (
@@ -50,7 +59,6 @@ from products.replay_vision.backend.queries.scanner_candidate_query import (
     CandidateSession,
     build_candidate_batch,
 )
-from products.replay_vision.backend.temporal import SweepScannerWorkflow
 from products.replay_vision.backend.temporal.activities.advance_scanner_watermark import (
     advance_scanner_watermark_activity,
 )
@@ -63,14 +71,9 @@ from products.replay_vision.backend.temporal.constants import (
     DEEP_SWEEP_INTERVAL,
     DEEP_SWEEP_MAX_WINDOW,
     DEEP_SWEEP_READ_BUDGET_BYTES_PER_DAY,
-    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
-    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
-    ON_DEMAND_RESERVED_SCANNER_SLOTS,
-    ON_DEMAND_RESERVED_TEAM_SLOTS,
     PRIMING_LOOKBACK,
     PRIMING_SCAN_SESSIONS,
     SWEEP_READ_BUDGET_BYTES_24H,
-    in_flight_headroom,
 )
 from products.replay_vision.backend.temporal.snapshots import BackfillScannerSnapshot
 from products.replay_vision.backend.temporal.sweep_cadence import (
@@ -85,9 +88,12 @@ from products.replay_vision.backend.temporal.sweep_types import (
     FindScannerCandidatesOutput,
     SweepScannerInputs,
     SweepScannerTickOutput,
+    watermark_advance,
 )
+from products.replay_vision.backend.temporal.sweep_workflow import SweepScannerWorkflow
 from products.replay_vision.backend.tests.helpers import (
     create_experiment,
+    make_scanner,
     seed_scanner_spend,
     snapshot_for,
     unsynced_allowance,
@@ -99,6 +105,7 @@ _OBSERVATION_CREDITS = observation_credits_for_model(ScannerModel.GEMINI_3_8_FLA
 
 
 _ACTIVITY = "products.replay_vision.backend.temporal.activities.find_scanner_candidates"
+_TICK = "products.replay_vision.backend.temporal.activities.sweep_scanner_tick"
 
 
 def _wire_batch(mock_query: MagicMock) -> None:
@@ -134,19 +141,8 @@ _WITHIN_DEEP_INTERVAL = DEEP_SWEEP_INTERVAL - dt.timedelta(hours=1)
 
 
 def _make_scanner(**overrides) -> ReplayScanner:
-    org = Organization.objects.create(name="vision-sweep-test-org")
-    team = Team.objects.create(organization=org, name="vision-sweep-test-team")
-    defaults: dict[str, Any] = {
-        "team": team,
-        "name": "sweep-scanner",
-        "scanner_type": ScannerType.MONITOR,
-        "scanner_config": {"prompt": "p"},
-        "model": ScannerModel.GEMINI_3_8_FLASH,
-        # Primed by default so only the priming-specific tests exercise the one-off pass.
-        "primed_at": timezone.now(),
-    }
-    defaults.update(overrides)
-    return ReplayScanner.objects.create(**defaults)
+    # Primed by default so only the priming-specific tests exercise the one-off pass.
+    return make_scanner(**{"name": "sweep-scanner", "primed_at": timezone.now(), **overrides})
 
 
 def _settle_edit_clock(scanner: ReplayScanner) -> None:
@@ -155,14 +151,12 @@ def _settle_edit_clock(scanner: ReplayScanner) -> None:
     Records an attempt one interval ago and backdates `updated_at` behind it, because the edit check
     compares those two. Queryset update, since `auto_now` would stamp `updated_at` back to now.
     """
-    if scanner.deep_swept_through is None:
+    if scanner.sweep_state.deep_swept_through is None:
         return
     # The last pass ran when it last made progress, so a scanner far behind is still due at any factor.
-    attempted = scanner.deep_swept_through
-    ReplayScanner.objects.filter(pk=scanner.pk).update(
-        deep_attempted_at=attempted,
-        updated_at=attempted - dt.timedelta(minutes=1),
-    )
+    attempted = scanner.sweep_state.deep_swept_through
+    ReplayScanner.objects.filter(pk=scanner.pk).update(updated_at=attempted - dt.timedelta(minutes=1))
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(deep_attempted_at=attempted)
     scanner.refresh_from_db()
 
 
@@ -251,9 +245,9 @@ class TestFindScannerCandidatesActivity:
             assert abs(result.swept_through - settled_now) < dt.timedelta(minutes=1)
             assert result.deep_swept_through == result.swept_through
             recheck = SWEEP_PAUSE_RECHECK_EXPERIMENT_PAUSED if state == "paused" else SWEEP_PAUSE_RECHECK
-            assert scanner.sweep_pause_reason == SweepPauseReason.EXPERIMENT_NOT_RUNNING
-            assert scanner.sweep_paused_until is not None
-            assert abs(scanner.sweep_paused_until - (timezone.now() + recheck)) < dt.timedelta(minutes=1)
+            assert scanner.sweep_state.sweep_pause_reason == SweepPauseReason.EXPERIMENT_NOT_RUNNING
+            assert scanner.sweep_state.sweep_paused_until is not None
+            assert abs(scanner.sweep_state.sweep_paused_until - (timezone.now() + recheck)) < dt.timedelta(minutes=1)
 
     @parameterized.expand([("deleted_experiment",), ("no_ai_consent",)])
     def test_an_experiment_scanner_stays_on_until_its_scout_is_paused(self, cause: str) -> None:
@@ -398,7 +392,7 @@ class TestFindScannerCandidatesActivity:
 
     def test_runs_candidate_query_and_returns_results(self) -> None:
         scanner = _make_scanner()
-        watermark_arg = scanner.last_swept_at
+        watermark_arg = scanner.sweep_state.last_swept_at
         candidate_a = CandidateSession(
             session_id="sess-a", session_end=dt.datetime(2026, 5, 1, 10, 0, 0, tzinfo=dt.UTC)
         )
@@ -512,7 +506,7 @@ class TestFindScannerCandidatesActivity:
         MockDeep.assert_not_called()
         assert result.deep_candidates == []
         # Parking the watermark instead would hand a later tick an arbitrarily wide catch-up window.
-        assert result.deep_swept_through == scanner.last_swept_at
+        assert result.deep_swept_through == scanner.sweep_state.last_swept_at
 
     @parameterized.expand(
         [
@@ -576,7 +570,7 @@ class TestFindScannerCandidatesActivity:
         assert run_tick() is True
         scanner.refresh_from_db()
         # Stamped even when the query never returned, or a failing pass would retry every tick.
-        assert scanner.deep_attempted_at is not None
+        assert scanner.sweep_state.deep_attempted_at is not None
         assert run_tick() is False
 
     def test_a_full_batch_resumes_instead_of_rewalking(self) -> None:
@@ -612,7 +606,7 @@ class TestFindScannerCandidatesActivity:
 
         kwargs = MockDeep.call_args.kwargs
         assert kwargs["window_end"] == kwargs["window_start"] + DEEP_SWEEP_MAX_WINDOW
-        assert kwargs["window_end"] < scanner.last_swept_at
+        assert kwargs["window_end"] < scanner.sweep_state.last_swept_at
         # Advanced by one cap, so the backlog drains over successive passes rather than in one query.
         assert result.deep_swept_through == kwargs["window_end"]
 
@@ -624,7 +618,10 @@ class TestFindScannerCandidatesActivity:
             deep_seen_session_id="stopped-here",
             deep_attempted_at=dt.datetime.now(dt.UTC) - _PAST_DEEP_INTERVAL,
         )
-        assert scanner.deep_attempted_at is not None and scanner.updated_at > scanner.deep_attempted_at
+        assert (
+            scanner.sweep_state.deep_attempted_at is not None
+            and scanner.updated_at > scanner.sweep_state.deep_attempted_at
+        )
 
         with _patched_queries() as (MockQuery, MockDeep):
             find_scanner_candidates(FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id))
@@ -637,7 +634,7 @@ class TestFindScannerCandidatesActivity:
         # which at a stretched factor costs a week of catch-up for nothing.
         scanner = _make_scanner(deep_swept_through=dt.datetime.now(dt.UTC) - _PAST_DEEP_INTERVAL)
         _settle_edit_clock(scanner)
-        before = scanner.deep_attempted_at
+        before = scanner.sweep_state.deep_attempted_at
 
         with (
             _patched_queries() as (MockQuery, MockDeep),
@@ -648,7 +645,7 @@ class TestFindScannerCandidatesActivity:
         MockDeep.assert_not_called()
         scanner.refresh_from_db()
         # Unmoved: a skipped pass must not spend the cadence, which at a stretched factor is a week.
-        assert scanner.deep_attempted_at == before
+        assert scanner.sweep_state.deep_attempted_at == before
 
     def test_an_unedited_scanner_keeps_its_cursor(self) -> None:
         # The mirror of dropping it. Comparing the edit time against the swept position instead of the
@@ -691,7 +688,7 @@ class TestFindScannerCandidatesActivity:
         # events window costing it candidates. Skipping on the new filters would strand them there:
         # the fast pass never looks back, so this is the only pass that revisits that range.
         scanner = _make_scanner(deep_swept_through=dt.datetime.now(dt.UTC) - _PAST_DEEP_INTERVAL)
-        assert scanner.deep_swept_through is not None
+        assert scanner.sweep_state.deep_swept_through is not None
 
         with _patched_queries() as (MockQuery, MockDeep):
             MockQuery.return_value.matches_on_events.return_value = False
@@ -714,10 +711,10 @@ class TestFindScannerCandidatesActivity:
 
         _, deep_kwargs = MockDeep.call_args
         assert deep_kwargs["window_start"] == deep_watermark
-        assert deep_kwargs["window_end"] == scanner.last_swept_at
+        assert deep_kwargs["window_end"] == scanner.sweep_state.last_swept_at
         assert deep_kwargs["exclude_session_ids"] == []
         assert [c.session_id for c in result.deep_candidates] == ["deep-sess"]
-        assert result.deep_swept_through == scanner.last_swept_at
+        assert result.deep_swept_through == scanner.sweep_state.last_swept_at
 
     @parameterized.expand(
         [
@@ -741,11 +738,11 @@ class TestFindScannerCandidatesActivity:
             assert result.deep_swept_through is None
             return
         assert [c.session_id for c in result.deep_candidates] == ["deep-a"]
-        assert result.deep_swept_through == scanner.last_swept_at
+        assert result.deep_swept_through == scanner.sweep_state.last_swept_at
 
     def test_deep_watermark_seeds_even_when_fast_batch_takes_all_headroom(self) -> None:
         scanner = _make_scanner()
-        assert scanner.deep_swept_through is None
+        assert scanner.sweep_state.deep_swept_through is None
         fast = [
             CandidateSession(session_id=f"sess-{i}", session_end=dt.datetime(2026, 5, 1, 10, 0, i, tzinfo=dt.UTC))
             for i in range(2)
@@ -760,7 +757,7 @@ class TestFindScannerCandidatesActivity:
         MockDeep.assert_not_called()
         # Without this the fast watermark keeps advancing while the deep clock stays unset, and the
         # range in between never gets a full-width pass.
-        assert result.deep_swept_through == scanner.last_swept_at
+        assert result.deep_swept_through == scanner.sweep_state.last_swept_at
 
     @parameterized.expand(
         [
@@ -902,7 +899,7 @@ class TestFindScannerCandidatesActivity:
             with pytest.raises(raised):
                 find_scanner_candidates(FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id))
         scanner.refresh_from_db()
-        assert (scanner.filter_error is not None) is (raised is ApplicationError)
+        assert (scanner.sweep_state.filter_error is not None) is (raised is ApplicationError)
 
     def test_raises_non_retryable_on_malformed_query(self) -> None:
         scanner = _make_scanner()
@@ -936,36 +933,38 @@ class TestFindScannerCandidatesActivity:
                 find_scanner_candidates(inputs)
             scanner.refresh_from_db()
             if not is_filter_error:
-                assert scanner.filter_error is None
+                assert scanner.sweep_state.filter_error is None
                 return
             assert isinstance(exc_info.value, ApplicationError) and exc_info.value.non_retryable is True
-            assert scanner.filter_error == filter_error_message(error)
+            assert scanner.sweep_state.filter_error == filter_error_message(error)
 
             fast_query.reset_mock()
             find_scanner_candidates(inputs)
             assert not fast_query.return_value.run_batch.called
             scanner.refresh_from_db()
-            assert scanner.sweep_pause_reason == SweepPauseReason.FILTER_ERROR
-            assert scanner.filter_error_at is not None
-            assert scanner.sweep_paused_until == scanner.filter_error_at + FILTER_ERROR_RECHECK
+            assert scanner.sweep_state.sweep_pause_reason == SweepPauseReason.FILTER_ERROR
+            assert scanner.sweep_state.filter_error_at is not None
+            assert scanner.sweep_state.sweep_paused_until == scanner.sweep_state.filter_error_at + FILTER_ERROR_RECHECK
 
-            ReplayScanner.objects.filter(pk=scanner.pk).update(
+            ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
                 filter_error_at=timezone.now() - FILTER_ERROR_RECHECK - dt.timedelta(minutes=1)
             )
             _wire_batch(fast_query)
             find_scanner_candidates(inputs)
             assert fast_query.return_value.run_batch.called
         scanner.refresh_from_db()
-        assert scanner.filter_error is None
+        assert scanner.sweep_state.filter_error is None
 
     def test_editing_the_filter_clears_its_error(self) -> None:
         scanner = _make_scanner()
-        ReplayScanner.objects.filter(pk=scanner.pk).update(filter_error="broken", filter_error_at=timezone.now())
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+            filter_error="broken", filter_error_at=timezone.now()
+        )
         scanner.refresh_from_db()
         scanner.query = {"kind": "RecordingsQuery", "filter_test_accounts": True}
         scanner.save()
         scanner.refresh_from_db()
-        assert scanner.filter_error is None and scanner.filter_error_at is None
+        assert scanner.sweep_state.filter_error is None and scanner.sweep_state.filter_error_at is None
 
     def test_priming_pass_runs_once_for_a_never_swept_scanner(self) -> None:
         scanner = _make_scanner(primed_at=None)
@@ -993,9 +992,9 @@ class TestFindScannerCandidatesActivity:
         # Priming ignores the scanner's sampling rate (examples now) and stays behind the fast walk.
         assert windowed_kwargs["sampling_rate"] == 1.0
         assert windowed_kwargs["candidate_limit"] == PRIMING_SCAN_SESSIONS
-        assert windowed_kwargs["window_end"] == scanner.last_swept_at
+        assert windowed_kwargs["window_end"] == scanner.sweep_state.last_swept_at
         scanner.refresh_from_db()
-        assert scanner.primed_at is not None
+        assert scanner.sweep_state.primed_at is not None
 
         # One-shot: the next tick must not prime again.
         with (
@@ -1038,7 +1037,7 @@ class TestFindScannerCandidatesActivity:
         assert result.priming_candidates == []
         MockWindowed.assert_not_called()
         scanner.refresh_from_db()
-        assert scanner.primed_at is None
+        assert scanner.sweep_state.primed_at is None
 
     def test_priming_skipped_but_marked_when_watermark_covers_the_window(self) -> None:
         # A scanner that sat unswept for over the priming lookback has nothing behind the fast walk to
@@ -1060,7 +1059,7 @@ class TestFindScannerCandidatesActivity:
         assert result.priming_candidates == []
         MockWindowed.assert_not_called()
         scanner.refresh_from_db()
-        assert scanner.primed_at is not None
+        assert scanner.sweep_state.primed_at is not None
 
 
 # advance_scanner_watermark_activity
@@ -1081,8 +1080,30 @@ class TestAdvanceScannerWatermarkActivity:
         )
 
         scanner.refresh_from_db()
-        assert scanner.last_swept_at == new_watermark
-        assert scanner.last_seen_session_id == "last-id"
+        assert scanner.sweep_state.last_swept_at == new_watermark
+        assert scanner.sweep_state.last_seen_session_id == "last-id"
+
+    @parameterized.expand([("re_enabled_mid_tick", True), ("untouched", False)])
+    def test_advance_applies_only_from_the_watermark_the_tick_started_at(self, _name: str, re_enabled: bool) -> None:
+        scanner = _make_scanner(last_swept_at=timezone.now() - dt.timedelta(hours=6))
+        swept_through = scanner.sweep_state.last_swept_at + dt.timedelta(hours=1)
+        with _patched_queries() as (MockQuery, _):
+            MockQuery.return_value.settle_cutoff = swept_through
+            found = find_scanner_candidates(FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id))
+        if re_enabled:
+            scanner.refresh_from_db()
+            scanner.enabled = False
+            scanner.save()
+            scanner.enabled = True
+            scanner.save()
+        reset_to = ReplayScanner.objects.get(pk=scanner.pk).sweep_state.last_swept_at
+
+        advance = watermark_advance(scanner.id, found)
+        assert advance is not None
+        advance_scanner_watermark_activity(advance)
+
+        scanner.refresh_from_db()
+        assert scanner.sweep_state.last_swept_at == (reset_to if re_enabled else swept_through)
 
     def test_a_full_save_does_not_clobber_metered_spend(self) -> None:
         # The API saves the whole row on edit. A PATCH landing while the meter writes would restore
@@ -1090,21 +1111,21 @@ class TestAdvanceScannerWatermarkActivity:
         hour = dt.datetime.now(dt.UTC).replace(minute=0, second=0, microsecond=0).isoformat()
         scanner = _make_scanner()
         metered = {hour: SWEEP_READ_BUDGET_BYTES_24H * 9}
-        ReplayScanner.objects.filter(pk=scanner.pk).update(
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
             fast_read_bytes_by_hour=metered, deep_read_bytes_by_hour=metered, sweep_read_bytes_by_hour=metered
         )
 
         stale = ReplayScanner.objects.get(pk=scanner.pk)
-        stale.fast_read_bytes_by_hour = None
-        stale.deep_read_bytes_by_hour = None
-        stale.sweep_read_bytes_by_hour = None
+        stale.sweep_state.fast_read_bytes_by_hour = None
+        stale.sweep_state.deep_read_bytes_by_hour = None
+        stale.sweep_state.sweep_read_bytes_by_hour = None
         stale.name = "renamed"
         stale.save()
 
         reloaded = ReplayScanner.objects.get(pk=scanner.pk)
-        assert reloaded.fast_read_bytes_by_hour == metered
-        assert reloaded.deep_read_bytes_by_hour == metered
-        assert reloaded.sweep_read_bytes_by_hour == metered
+        assert reloaded.sweep_state.fast_read_bytes_by_hour == metered
+        assert reloaded.sweep_state.deep_read_bytes_by_hour == metered
+        assert reloaded.sweep_state.sweep_read_bytes_by_hour == metered
 
     def test_progress_write_keeps_the_attempt_stamp(self) -> None:
         # The stamp and the progress are written at different points in one tick. A whole-object write
@@ -1112,7 +1133,7 @@ class TestAdvanceScannerWatermarkActivity:
         now = dt.datetime(2026, 5, 1, 12, 0, 0, tzinfo=dt.UTC)
         stamped = now - dt.timedelta(minutes=3)
         scanner = _make_scanner(deep_swept_through=now - dt.timedelta(days=1))
-        ReplayScanner.objects.filter(pk=scanner.pk).update(deep_attempted_at=stamped)
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(deep_attempted_at=stamped)
 
         advance_scanner_watermark_activity(
             AdvanceScannerWatermarkInputs(
@@ -1125,9 +1146,9 @@ class TestAdvanceScannerWatermarkActivity:
         )
 
         scanner.refresh_from_db()
-        assert scanner.deep_swept_through == now
-        assert scanner.deep_seen_session_id == "resume-here"
-        assert scanner.deep_attempted_at == stamped
+        assert scanner.sweep_state.deep_swept_through == now
+        assert scanner.sweep_state.deep_seen_session_id == "resume-here"
+        assert scanner.sweep_state.deep_attempted_at == stamped
 
     def test_clears_last_seen_with_empty_string(self) -> None:
         scanner = _make_scanner(last_seen_session_id="stale-id")
@@ -1142,7 +1163,7 @@ class TestAdvanceScannerWatermarkActivity:
         )
 
         scanner.refresh_from_db()
-        assert scanner.last_seen_session_id == ""
+        assert scanner.sweep_state.last_seen_session_id == ""
 
     def test_advances_deep_watermark_only_when_provided(self) -> None:
         existing_deep = dt.datetime(2026, 5, 1, 6, 0, 0, tzinfo=dt.UTC)
@@ -1157,7 +1178,7 @@ class TestAdvanceScannerWatermarkActivity:
             )
         )
         scanner.refresh_from_db()
-        assert scanner.deep_swept_through == existing_deep
+        assert scanner.sweep_state.deep_swept_through == existing_deep
 
         advance_scanner_watermark_activity(
             AdvanceScannerWatermarkInputs(
@@ -1168,7 +1189,7 @@ class TestAdvanceScannerWatermarkActivity:
             )
         )
         scanner.refresh_from_db()
-        assert scanner.deep_swept_through == new_deep
+        assert scanner.sweep_state.deep_swept_through == new_deep
 
     def test_no_op_when_scanner_deleted(self) -> None:
         advance_scanner_watermark_activity(
@@ -1222,10 +1243,8 @@ def test_check_scanner_budget_caps_and_advances_the_watermark(
 ) -> None:
     scanner = _make_scanner(credit_limit=limit, free_only=free_only)
     stale = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
-    ReplayScanner.objects.filter(pk=scanner.pk).update(
-        last_swept_at=stale,
-        last_seen_session_id="sess-old",
-        deep_swept_through=stale,
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+        last_swept_at=stale, last_seen_session_id="sess-old", deep_swept_through=stale
     )
     seed_scanner_spend(scanner, _OBSERVATION_CREDITS, observations=spent_observations)
 
@@ -1234,33 +1253,35 @@ def test_check_scanner_budget_caps_and_advances_the_watermark(
 
     scanner.refresh_from_db()
     assert output.capped is expect_capped
-    assert (scanner.sweep_pause_reason == SweepPauseReason.CREDIT_LIMIT) is expect_capped
+    assert (scanner.sweep_state.sweep_pause_reason == SweepPauseReason.CREDIT_LIMIT) is expect_capped
     if expect_capped:
         # Skip the capped window rather than backfilling (and billing) it when the limit frees up.
-        assert scanner.last_swept_at > stale
-        assert scanner.last_seen_session_id == ""
+        assert scanner.sweep_state.last_swept_at > stale
+        assert scanner.sweep_state.last_seen_session_id == ""
         # The deep pass walks from its own watermark up to the fast one, so a stale value would hand the
         # first uncapped deep sweep exactly the window this reset skips.
-        assert scanner.deep_swept_through == scanner.last_swept_at
+        assert scanner.sweep_state.deep_swept_through == scanner.sweep_state.last_swept_at
     else:
-        assert scanner.last_swept_at == stale
-        assert scanner.last_seen_session_id == "sess-old"
-        assert scanner.deep_swept_through == stale
+        assert scanner.sweep_state.last_swept_at == stale
+        assert scanner.sweep_state.last_seen_session_id == "sess-old"
+        assert scanner.sweep_state.deep_swept_through == stale
 
 
 @pytest.mark.django_db(transaction=True)
 def test_unsynced_org_skips_the_tick_without_turning_off_or_skipping_sessions() -> None:
     scanner = _make_scanner(free_only=True)
     stale = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
-    ReplayScanner.objects.filter(pk=scanner.pk).update(last_swept_at=stale, deep_swept_through=stale)
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+        last_swept_at=stale, deep_swept_through=stale
+    )
 
     with patch.object(quota, "UNSYNCED_ALLOWANCE", None):
         output = check_scanner_budget(CheckScannerBudgetInputs(scanner_id=scanner.id, team_id=scanner.team_id))
 
     scanner.refresh_from_db()
     assert output.capped is True
-    assert scanner.enabled and not scanner.sweep_pause_reason
-    assert (scanner.last_swept_at, scanner.deep_swept_through) == (stale, stale)
+    assert scanner.enabled and not scanner.sweep_state.sweep_pause_reason
+    assert (scanner.sweep_state.last_swept_at, scanner.sweep_state.deep_swept_through) == (stale, stale)
 
 
 @pytest.mark.parametrize(
@@ -1373,10 +1394,8 @@ def test_check_scanner_budget_capped_by_in_flight_alone_does_not_advance_the_wat
     limit = 20 * _OBSERVATION_CREDITS
     scanner = _make_scanner(credit_limit=limit)
     stale = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
-    ReplayScanner.objects.filter(pk=scanner.pk).update(
-        last_swept_at=stale,
-        last_seen_session_id="sess-old",
-        deep_swept_through=stale,
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+        last_swept_at=stale, last_seen_session_id="sess-old", deep_swept_through=stale
     )
     seed_scanner_spend(scanner, _OBSERVATION_CREDITS, observations=10)
     _seed_in_flight_observations(scanner, count=10)
@@ -1385,9 +1404,9 @@ def test_check_scanner_budget_capped_by_in_flight_alone_does_not_advance_the_wat
 
     scanner.refresh_from_db()
     assert output.capped is True
-    assert scanner.last_swept_at == stale
-    assert scanner.last_seen_session_id == "sess-old"
-    assert scanner.deep_swept_through == stale
+    assert scanner.sweep_state.last_swept_at == stale
+    assert scanner.sweep_state.last_seen_session_id == "sess-old"
+    assert scanner.sweep_state.deep_swept_through == stale
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1421,7 +1440,7 @@ def test_check_scanner_budget_notifies_once_per_period_on_settled_exhaustion() -
     assert second.capped is True
     mock_notify.assert_called_once()
     scanner.refresh_from_db()
-    assert scanner.limit_notified_period_start is not None
+    assert scanner.sweep_state.limit_notified_period_start is not None
 
 
 @pytest.mark.parametrize("has_running_backfill", [True, False])
@@ -1475,7 +1494,7 @@ def test_check_scanner_budget_notifies_again_after_period_rolls_over() -> None:
     scanner = _make_scanner(credit_limit=limit)
     seed_scanner_spend(scanner, _OBSERVATION_CREDITS, observations=20)
     prior_period = dt.datetime(2020, 1, 1, tzinfo=dt.UTC)
-    ReplayScanner.objects.filter(pk=scanner.pk).update(limit_notified_period_start=prior_period)
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(limit_notified_period_start=prior_period)
 
     with patch("products.notifications.backend.facade.api.create_notification") as mock_notify:
         output = check_scanner_budget(CheckScannerBudgetInputs(scanner_id=scanner.id, team_id=scanner.team_id))
@@ -1483,8 +1502,8 @@ def test_check_scanner_budget_notifies_again_after_period_rolls_over() -> None:
     assert output.capped is True
     mock_notify.assert_called_once()
     scanner.refresh_from_db()
-    assert scanner.limit_notified_period_start is not None
-    assert scanner.limit_notified_period_start > prior_period
+    assert scanner.sweep_state.limit_notified_period_start is not None
+    assert scanner.sweep_state.limit_notified_period_start > prior_period
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1564,16 +1583,16 @@ def test_failed_send_returns_the_notification_to_the_next_tick() -> None:
         check_scanner_budget(CheckScannerBudgetInputs(scanner_id=scanner.id, team_id=scanner.team_id))
 
     scanner.refresh_from_db()
-    assert scanner.limit_notified_period_start is None
+    assert scanner.sweep_state.limit_notified_period_start is None
     # Pausing would remove the schedule, and with it the tick that retries the notification.
-    assert scanner.sweep_paused_until is None
+    assert scanner.sweep_state.sweep_paused_until is None
 
     with patch("products.notifications.backend.facade.api.create_notification") as mock_notify:
         check_scanner_budget(CheckScannerBudgetInputs(scanner_id=scanner.id, team_id=scanner.team_id))
 
     mock_notify.assert_called_once()
     scanner.refresh_from_db()
-    assert scanner.limit_notified_period_start is not None
+    assert scanner.sweep_state.limit_notified_period_start is not None
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1589,7 +1608,8 @@ def test_raising_the_limit_rearms_the_notification_for_the_same_period() -> None
     mock_notify.assert_called_once()
 
     # The user raises the limit; the serializer clears the stamp alongside.
-    ReplayScanner.objects.filter(pk=scanner.pk).update(credit_limit=2 * limit, limit_notified_period_start=None)
+    ReplayScanner.objects.filter(pk=scanner.pk).update(credit_limit=2 * limit)
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(limit_notified_period_start=None)
     seed_scanner_spend(scanner, _OBSERVATION_CREDITS, observations=20)
 
     with patch("products.notifications.backend.facade.api.create_notification") as mock_notify:
@@ -1616,7 +1636,7 @@ def test_first_sweep_after_a_pause_skips_the_window_only_where_blocked_ticks_use
     scanner = _make_scanner()
     stale = timezone.now() - dt.timedelta(hours=5)
     paused_until = timezone.now() + (dt.timedelta(minutes=-1) if pause_over else dt.timedelta(hours=1))
-    ReplayScanner.objects.filter(pk=scanner.pk).update(
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
         last_swept_at=stale, deep_swept_through=stale, sweep_pause_reason=reason, sweep_paused_until=paused_until
     )
 
@@ -1629,7 +1649,7 @@ def test_first_sweep_after_a_pause_skips_the_window_only_where_blocked_ticks_use
     else:
         assert swept_from == stale
     scanner.refresh_from_db()
-    assert scanner.sweep_pause_reason == ("" if pause_over else reason)
+    assert scanner.sweep_state.sweep_pause_reason == ("" if pause_over else reason)
 
 
 # sweep_scanner_tick_activity
@@ -1639,7 +1659,7 @@ def test_first_sweep_after_a_pause_skips_the_window_only_where_blocked_ticks_use
 @pytest.mark.django_db(transaction=True)
 def test_sweep_tick_advances_the_watermark_only_when_it_has_nothing_to_dispatch(found: bool) -> None:
     scanner = _make_scanner()
-    before = scanner.last_swept_at
+    before = scanner.sweep_state.last_swept_at
     candidate = CandidateSession(session_id="sess-a", session_end=before + dt.timedelta(minutes=1))
 
     with _patched_queries() as (MockQuery, _):
@@ -1648,14 +1668,14 @@ def test_sweep_tick_advances_the_watermark_only_when_it_has_nothing_to_dispatch(
         output = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=scanner.id, team_id=scanner.team_id))
 
     scanner.refresh_from_db()
-    assert (scanner.last_found_candidates_at is not None) is found
+    assert (scanner.sweep_state.last_found_candidates_at is not None) is found
     if found:
         assert output.dispatch is not None
         assert [c.session_id for c in output.dispatch.candidates] == ["sess-a"]
-        assert scanner.last_swept_at == before
+        assert scanner.sweep_state.last_swept_at == before
     else:
         assert output.dispatch is None
-        assert scanner.last_swept_at == before + dt.timedelta(minutes=5)
+        assert scanner.sweep_state.last_swept_at == before + dt.timedelta(minutes=5)
 
 
 @pytest.mark.parametrize(
@@ -1695,6 +1715,116 @@ def test_sweep_tick_gates_the_candidate_query(gate: str) -> None:
         assert MockQuery.call_args.kwargs["candidate_limit"] == 10
 
 
+@pytest.mark.django_db(transaction=True)
+def test_sweep_ticks_racing_on_one_team_admit_no_more_than_the_team_headroom() -> None:
+    busy = _make_scanner()
+    first = _make_scanner(team=busy.team, name="first")
+    second = _make_scanner(team=busy.team, name="second")
+    get_client().delete(_team_key(busy.team_id), *(_scanner_key(s.id) for s in (busy, first, second)))
+    team_headroom = 5
+    _seed_in_flight_observations(
+        busy, count=MAX_IN_FLIGHT_APPLIES_PER_TEAM - ON_DEMAND_RESERVED_TEAM_SLOTS - team_headroom
+    )
+    start = timezone.now() - dt.timedelta(hours=1)
+    batch = [CandidateSession(session_id=f"sess-{i}", session_end=start + dt.timedelta(minutes=i)) for i in range(5)]
+
+    with _patched_queries() as (MockQuery, _), unsynced_allowance(credit_limit=1_000_000):
+        MockQuery.return_value.run.return_value = batch[:3]
+        first_tick = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=first.id, team_id=first.team_id))
+        MockQuery.return_value.run.return_value = batch
+        second_tick = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=second.id, team_id=second.team_id))
+
+    assert first_tick.dispatch is not None and second_tick.dispatch is not None
+    assert len(first_tick.dispatch.candidates) == 3
+    assert [c.session_id for c in second_tick.dispatch.candidates] == ["sess-0", "sess-1"]
+    # The refused tail sits past the watermark the workflow will advance to, so the next tick finds it.
+    assert (second_tick.dispatch.keyset_end, second_tick.dispatch.keyset_session_id) == (batch[1].session_end, "sess-1")
+
+
+@pytest.mark.parametrize("race", ["rival_takes_last_slot", "recount_fails", "none"])
+@pytest.mark.django_db(transaction=True)
+def test_priming_refused_by_a_racing_claim_stays_armed(race: str) -> None:
+    busy = _make_scanner()
+    rival = _make_scanner(team=busy.team, name="rival")
+    scanner = _make_scanner(team=busy.team, name="unprimed", primed_at=None)
+    get_client().delete(_team_key(busy.team_id), *(_scanner_key(s.id) for s in (busy, rival, scanner)))
+    seeded = MAX_IN_FLIGHT_APPLIES_PER_TEAM - ON_DEMAND_RESERVED_TEAM_SLOTS - 1
+    _seed_in_flight_observations(busy, count=seeded)
+    prime = CandidateSession(session_id="prime-a", session_end=timezone.now() - dt.timedelta(hours=1))
+
+    def priming_query() -> list[CandidateSession]:
+        if race == "rival_takes_last_slot":
+            assert try_claim_enqueue_slot(
+                team_id=busy.team_id,
+                scanner_id=rival.id,
+                workflow_id="rival-dispatch",
+                team_in_flight_rows=seeded,
+                scanner_in_flight_rows=0,
+                scheduled=True,
+            )
+        return [prime]
+
+    with (
+        _patched_queries() as (_, MockPriming),
+        unsynced_allowance(credit_limit=1_000_000),
+        patch(f"{_TICK}.count_in_flight_rows", side_effect=RuntimeError("db down"))
+        if race == "recount_fails"
+        else nullcontext(),
+    ):
+        MockPriming.return_value.run.side_effect = priming_query
+        tick = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=scanner.id, team_id=scanner.team_id))
+
+    scanner.refresh_from_db()
+    if race == "none":
+        assert tick.dispatch is not None
+        assert [c.session_id for c in tick.dispatch.priming_candidates] == ["prime-a"]
+        assert scanner.sweep_state.primed_at is not None
+    else:
+        assert tick.dispatch is None
+        assert scanner.sweep_state.primed_at is None
+
+
+@pytest.mark.parametrize(
+    "headroom, expected_deep, expected_deep_through",
+    [
+        (3, ["deep-0"], "deep-0"),
+        (1, [], None),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+def test_sweep_tick_stops_the_deep_watermark_at_the_admitted_prefix(
+    headroom: int, expected_deep: list[str], expected_deep_through: str | None
+) -> None:
+    scanner = _make_scanner()
+    get_client().delete(_team_key(scanner.team_id), _scanner_key(scanner.id))
+    _seed_in_flight_observations(scanner, count=_SCANNER_SCHEDULED_CAP - headroom)
+    start = timezone.now() - dt.timedelta(days=2)
+    fast = [
+        CandidateSessionPayload(session_id=f"fast-{i}", session_end=start + dt.timedelta(hours=i)) for i in range(2)
+    ]
+    deep = [
+        CandidateSessionPayload(session_id=f"deep-{i}", session_end=start + dt.timedelta(minutes=i)) for i in range(3)
+    ]
+    found = FindScannerCandidatesOutput(
+        candidates=fast,
+        saturated=False,
+        keyset_end=fast[-1].session_end,
+        keyset_session_id=fast[-1].session_id,
+        deep_candidates=deep,
+        deep_swept_through=timezone.now(),
+        deep_keyset_session_id="",
+    )
+
+    with patch(f"{_TICK}.find_scanner_candidates", return_value=found), unsynced_allowance(credit_limit=1_000_000):
+        tick = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=scanner.id, team_id=scanner.team_id))
+
+    assert tick.dispatch is not None
+    assert [c.session_id for c in tick.dispatch.deep_candidates] == expected_deep
+    by_id = {c.session_id: c.session_end for c in deep}
+    assert tick.dispatch.deep_swept_through == (by_id[expected_deep_through] if expected_deep_through else None)
+    assert tick.dispatch.deep_keyset_session_id == (expected_deep_through or "")
+
+
 _SCANNER_SCHEDULED_CAP = MAX_IN_FLIGHT_APPLIES_PER_SCANNER - ON_DEMAND_RESERVED_SCANNER_SLOTS
 _TEAM_SCHEDULED_CAP = MAX_IN_FLIGHT_APPLIES_PER_TEAM - ON_DEMAND_RESERVED_TEAM_SLOTS
 
@@ -1714,7 +1844,8 @@ _TEAM_SCHEDULED_CAP = MAX_IN_FLIGHT_APPLIES_PER_TEAM - ON_DEMAND_RESERVED_TEAM_S
 def test_in_flight_headroom_takes_the_tighter_cap_minus_the_on_demand_reserve(
     scanner_in_flight: int, team_in_flight: int, expected_headroom: int
 ) -> None:
-    assert max(0, in_flight_headroom(scanner_in_flight, team_in_flight)) == expected_headroom
+    in_flight = InFlight(team=team_in_flight, scanner=scanner_in_flight)
+    assert max(0, in_flight_headroom(in_flight, scheduled=True)) == expected_headroom
 
 
 # SweepScannerWorkflow (mocked-Temporal)

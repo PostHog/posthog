@@ -1,12 +1,16 @@
 import { useActions, useValues } from 'kea'
+import type { MouseEvent } from 'react'
 
 import { useShortcut } from 'lib/components/Shortcuts/useShortcut'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
+import { useOpenTraceDialog } from 'products/tracing/frontend/components/TraceDialog/useOpenTraceDialog'
+
 import { SaveToDatasetButton } from '../../../datasets/SaveToDatasetButton'
 import { TraceSplitView } from '../components/TraceSplitView'
 import { isOverlayOpen } from '../shouldCloseOnEscape'
+import { traceDistributedTraceLogic } from '../traceDistributedTraceLogic'
 import { traceFeedbackLogic } from '../traceFeedbackLogic'
 import { traceMessagesOpeningLogic } from '../traceMessagesOpeningLogic'
 import { traceSearchLogic } from '../traceSearchLogic'
@@ -38,6 +42,8 @@ export function TraceSpansHost({ hostId, traceId, timestampHint }: TraceViewKey)
     const { setMessagesOpening } = useActions(traceMessagesOpeningLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const { canStepTraces } = useValues(traceViewHostLogic({ hostId }))
+    const { stepLinks } = useValues(traceDistributedTraceLogic({ traceId, timestampHint }))
+    const openTraceDialog = useOpenTraceDialog()
 
     // A dropdown or modal opened from the step belongs to that step, so a key never moves the selection under one.
     const stepUnlessOverlayOpen = (direction: StepDirection): void => {
@@ -66,6 +72,20 @@ export function TraceSpansHost({ hostId, traceId, timestampHint }: TraceViewKey)
         return null
     }
     const datasetsEnabled = !!featureFlags[FEATURE_FLAGS.LLM_ANALYTICS_DATASETS]
+    const stepLink = stepLinks.get(selectedNodeId)
+    const distributedTraceAction = stepLink
+        ? {
+              traceId: stepLink.traceId,
+              spanId: stepLink.spanId,
+              'data-attr': 'trace-view-step-open-distributed-trace',
+              onOpen: (event: MouseEvent) =>
+                  openTraceDialog(
+                      event,
+                      { traceId: stepLink.traceId, spanId: stepLink.spanId },
+                      { entryPoint: 'ai_trace_step' }
+                  ),
+          }
+        : null
     return (
         <TraceSplitView
             tree={trace.tree}
@@ -95,6 +115,7 @@ export function TraceSpansHost({ hostId, traceId, timestampHint }: TraceViewKey)
                           onViewInThread: canViewInThread ? viewInThread : null,
                           messagesOpening,
                           onMessagesOpeningChange: setMessagesOpening,
+                          distributedTraceAction,
                           actions:
                               datasetsEnabled && createdAt ? (
                                   <SaveToDatasetButton

@@ -624,6 +624,29 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
             }
         )
 
+        it('counts a delivery that names no recipients without resetting the bounce counter or the global entry', async () => {
+            startApi()
+            await post(notification(sesRecord(team.id, transientBounce())))
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `INSERT INTO posthog_emailhardbounce (email, first_bounced_at, last_bounced_at) VALUES ($1, NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour')`,
+                [RECIPIENT],
+                'test-seed-sandbox-global-bounce'
+            )
+            const unlisted = { eventType: 'Delivery', delivery: { timestamp: secondsFromNow(1) } }
+
+            const res = await post(
+                notification(sesRecord(team.id, unlisted, { destination: [`"Recipient" <${RECIPIENT}>`] }))
+            )
+
+            expect(res.status).toBe(200)
+            expect(await suppressionRows()).toMatchObject([{ identifier: RECIPIENT, transient_bounce_count: 1 }])
+            expect(await globalHardBounces()).toEqual([RECIPIENT])
+            await waitForExpect(() => {
+                expect(sandboxMetrics().map((m) => m.metric_name)).toContain('email_sandbox_delivered')
+            })
+        })
+
         it.each([
             ['a "not-spam" complaint', () => complaint('not-spam')],
             ['a bounce naming an address the email was not sent to', () => permanentBounce('other@example.com')],

@@ -1166,8 +1166,8 @@ def capture_ai_internal(
     Same arguments, return value, retry behaviour and per-event result semantics as
     capture_internal — see its docstring.  The difference is the destination:
     `/i/v1/ai/events` on capture-ai rather than `/i/v1/analytics/events` on
-    capture-analytics.  That deployment is configured for AI traffic: an 8MiB per-event
-    ceiling instead of 983040 bytes, and a direct produce to the AI topic.
+    capture-analytics.  That deployment is configured for AI traffic: a per-event ceiling of
+    `max_event_bytes_default` (12 MB) instead of 983040 bytes, and a direct produce to the AI topic.
 
     A non-`$ai_` name passed here goes to the analytics lane, and an `$ai_` name
     passed to capture_internal goes to the AI lane; each reroute is counted

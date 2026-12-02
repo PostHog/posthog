@@ -1,6 +1,7 @@
 import re
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from requests.exceptions import RequestException
 
@@ -17,14 +18,18 @@ from products.warehouse_sources.sources.sdk import (
     ClientConfig,
     EndpointResource,
     JSONResponseCursorPaginator,
+    Resource,
     RESTAPIConfig,
     ResumableSourceManager,
     SinglePagePaginator,
     SourceResponse,
+    build_dependent_resource,
     capture_exception,
     frozen,
+    make_parent_key_name,
     make_tracked_session,
     rest_api_resource,
+    rest_api_resources,
 )
 
 INVALID_KEY_FORMAT_ERROR = (
@@ -55,6 +60,8 @@ PROBE_TIMEOUT = (10, 30)
 class BirdResumeConfig:
     # The `next_cursor` of the last page already read, sent back as `starting_after`.
     starting_after: Optional[str] = None
+    # Where a per-message or per-folder walk stands, as the REST framework hands it over.
+    fanout_state: Optional[dict[str, Any]] = None
 
 
 def region_from_api_key(api_key: str) -> Optional[str]:
@@ -139,6 +146,107 @@ def _save_paginator_state(manager: ResumableSourceManager[BirdResumeConfig], sta
         manager.save_state(BirdResumeConfig(starting_after=str(state["cursor"])))
 
 
+def _save_fanout_state(manager: ResumableSourceManager[BirdResumeConfig], state: Optional[dict[str, Any]]) -> None:
+    if state is not None:
+        manager.save_state(BirdResumeConfig(fanout_state=state))
+
+
+def _fanout_resource(
+    config: BirdEndpointConfig,
+    client_config: ClientConfig,
+    team_id: int,
+    job_id: str,
+    resumable_source_manager: ResumableSourceManager[BirdResumeConfig],
+    resume_state: Optional[BirdResumeConfig],
+) -> Resource:
+    assert config.fanout is not None
+    parent = BIRD_ENDPOINTS[config.fanout.parent_name]
+    resource = build_dependent_resource(
+        endpoint_configs=BIRD_ENDPOINTS,
+        child_endpoint=config.name,
+        fanout=config.fanout,
+        client_config=client_config,
+        path_format_values={},
+        team_id=team_id,
+        job_id=job_id,
+        db_incremental_field_last_value=None,
+        parent_endpoint_extra={
+            "data_selector": "data",
+            "data_selector_required": True,
+            "paginator": _paginator(parent),
+        },
+        child_endpoint_extra={"data_selector": "data", "data_selector_required": True, "paginator": _paginator(config)},
+        resume_hook=lambda state: _save_fanout_state(resumable_source_manager, state),
+        initial_paginator_state=resume_state.fanout_state if resume_state else None,
+        resume_parent_pagination=True,
+    )
+    return cast(Resource, resource)
+
+
+def _keep_rows_of_requested_folder(
+    parent_name: str,
+) -> Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]:
+    requested_key = make_parent_key_name(parent_name, "folder")
+
+    def keep(row: dict[str, Any]) -> dict[str, Any] | list[dict[str, Any]]:
+        requested = row.pop(requested_key, None)
+        return row if row.get("folder") == requested else []
+
+    return keep
+
+
+def _folder_resource(
+    config: BirdEndpointConfig,
+    client_config: ClientConfig,
+    team_id: int,
+    job_id: str,
+    resumable_source_manager: ResumableSourceManager[BirdResumeConfig],
+    resume_state: Optional[BirdResumeConfig],
+) -> Resource:
+    parent_name = f"{config.name}_folders"
+    folder_rows = [{"folder": folder} for folder in config.folders]
+
+    def folder_pages() -> Iterator[list[dict[str, Any]]]:
+        yield folder_rows
+
+    # The framework binds a parent value into the path only, so the folder rides in the path's query string.
+    child_path = f"{config.path}?folder={{folder}}"
+    rest_config: RESTAPIConfig = {
+        "client": client_config,
+        "resource_defaults": {},
+        "resources": [
+            {"name": parent_name, "endpoint": {"path": config.path}, "data_iterator": folder_pages},
+            {
+                "name": config.name,
+                "table_name": config.name,
+                "write_disposition": "replace",
+                "endpoint": {
+                    "path": child_path,
+                    "params": {
+                        "limit": PAGE_SIZE,
+                        "folder": {"type": "resolve", "resource": parent_name, "field": "folder"},
+                    },
+                    "data_selector": "data",
+                    "data_selector_required": True,
+                    "paginator": _paginator(config),
+                },
+                "include_from_parent": ["folder"],
+                "data_map": _keep_rows_of_requested_folder(parent_name),
+                "table_format": "delta",
+            },
+        ],
+    }
+    resources = rest_api_resources(
+        rest_config,
+        team_id,
+        job_id,
+        None,
+        resume_hook=lambda state: _save_fanout_state(resumable_source_manager, state),
+        initial_paginator_state=resume_state.fanout_state if resume_state else None,
+    )
+    return next(resource for resource in resources if resource.name == config.name)
+
+
 def bird_source(
     api_key: str,
     endpoint: str,
@@ -161,25 +269,32 @@ def bird_source(
     )
 
     resume_state = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
-    initial_paginator_state = (
-        {"cursor": resume_state.starting_after}
-        if config.paginated and resume_state is not None and resume_state.starting_after
-        else None
-    )
+    client_config = _client_config(api_key)
 
-    rest_config: RESTAPIConfig = {
-        "client": _client_config(api_key),
-        "resource_defaults": {},
-        "resources": [get_resource(config, params, incremental)],
-    }
-    resource = rest_api_resource(
-        rest_config,
-        team_id,
-        job_id,
-        None,
-        resume_hook=lambda state: _save_paginator_state(resumable_source_manager, state),
-        initial_paginator_state=initial_paginator_state,
-    )
+    resource: Resource
+    if config.fanout is not None:
+        resource = _fanout_resource(config, client_config, team_id, job_id, resumable_source_manager, resume_state)
+    elif config.folders:
+        resource = _folder_resource(config, client_config, team_id, job_id, resumable_source_manager, resume_state)
+    else:
+        initial_paginator_state = (
+            {"cursor": resume_state.starting_after}
+            if config.paginated and resume_state is not None and resume_state.starting_after
+            else None
+        )
+        rest_config: RESTAPIConfig = {
+            "client": client_config,
+            "resource_defaults": {},
+            "resources": [get_resource(config, params, incremental)],
+        }
+        resource = rest_api_resource(
+            rest_config,
+            team_id,
+            job_id,
+            None,
+            resume_hook=lambda state: _save_paginator_state(resumable_source_manager, state),
+            initial_paginator_state=initial_paginator_state,
+        )
 
     return SourceResponse(
         name=config.name,
@@ -194,13 +309,15 @@ def bird_source(
 
 def validate_credentials(api_key: str, schema_name: Optional[str] = None) -> tuple[bool, str | None]:
     config = BIRD_ENDPOINTS.get(schema_name or "contacts", BIRD_ENDPOINTS["contacts"])
+    # A per-message listing has no path to probe without a message ID, and it needs the same scope as its parent.
+    probe = BIRD_ENDPOINTS[config.fanout.parent_name] if config.fanout else config
     key = api_key.strip()
     session = make_tracked_session(redact_values=(key,))
     try:
         response = session.get(
-            f"{base_url(key)}{config.path}",
+            f"{base_url(key)}{probe.path}",
             # The daily stats endpoints reject `limit` and default to the last 30 days.
-            params={"limit": 1} if config.paginated else None,
+            params={"limit": 1} if probe.paginated else None,
             headers={"Authorization": f"Bearer {key}"},
             allow_redirects=False,
             timeout=PROBE_TIMEOUT,

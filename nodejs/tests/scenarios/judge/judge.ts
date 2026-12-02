@@ -14,13 +14,13 @@ export type IntakeAnswer = (
     | { accepted: true }
     | { accepted: false; transportError: string }
     | { accepted: false; status: number; outcome?: string }
-) & { retries?: number }
+) & { retries?: number; attemptsMs?: number[] }
 
 export type FollowUpAnswer = IntakeAnswer | { notSent: string }
 
 export type JournalEntry = {
     unitId: string
-    kind: 'event' | 'capture' | 'transactional'
+    kind: 'event' | 'capture' | 'transactional' | 'webhook'
     teamId: number
     offeredAt: number
     step?: number

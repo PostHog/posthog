@@ -208,13 +208,7 @@ async function startProbes(
     })
     const vacuumProbe = createVacuumProbe(cyclotronUrl)
     const vacuumSettings = await vacuumProbe.settings().catch((error: unknown) => ({ error: messageOf(error) }))
-    const readVacuum = async (): Promise<VacuumRead> => {
-        const at = Date.now()
-        return vacuumProbe.sample().then(
-            (sample) => ({ at, ...sample }),
-            (error: unknown) => ({ at, error: messageOf(error) })
-        )
-    }
+    const readVacuum = (): Promise<VacuumRead> => vacuumProbe.read()
     const vacuum: Sampling<VacuumRead> = sampleEvery(VACUUM_PROBE_EVERY_MS, readVacuum)
     const activity: Sampling<ActivitySample> = sampleEvery(QUEUE_PROBE_EVERY_MS, () =>
         readActivity(() => probe.activity())
@@ -802,12 +796,8 @@ export function createRunner(
                 dependencies = await health.stop()
                 alerted = await alerting?.finish(driveWindow, valves.timeline(), judgedAt)
                 const janitorResets = janitorResetsOf({ ...sampled, sampledFrom: sampler.sampledFrom })
-                const checked = await judge.check(
-                    card.invariants,
-                    card.gates,
-                    { janitorResets, unobserved: unobservedValvesOf(valves.timeline(), driveWindow) },
-                    signal
-                )
+                const unobserved = unobservedValvesOf(valves.timeline(), driveWindow)
+                const checked = await judge.check(card.invariants, card.gates, { janitorResets, unobserved }, signal)
                 const { unread, feedbackInFlight } = judge.evidence()
                 const convergence: Convergence = {
                     ...converged,
@@ -835,6 +825,8 @@ export function createRunner(
                     drive: driveWindow,
                     steps,
                     timeline: valves.timeline(),
+                    unobserved,
+                    ...(units.interrupted && { interrupted: true as const }),
                 }
                 const measurements = measure(card.measure, evidence)
                 const admissions = admissionsOf(

@@ -744,7 +744,7 @@ async fn a_batch_takes_one_team_db_slot_per_new_fingerprint(db: PgPool) {
             STORAGE_BUCKET.to_string(),
             Arc::new(TestHarness::create_s3_mock()),
             |config| {
-                config.team_db_slots_mode = "log".to_string();
+                config.team_db_slots_mode = "shadow".to_string();
                 config.team_db_slots = 1;
                 config.team_hot_window_secs = 3600;
             },
@@ -763,9 +763,29 @@ async fn a_batch_takes_one_team_db_slot_per_new_fingerprint(db: PgPool) {
         let slots = ctx
             .team_db_slots
             .as_ref()
-            .expect("log mode builds the slots");
+            .expect("shadow mode builds the slots");
         assert_eq!(slots.is_hot(1), expected_hot, "{message}");
     }
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn a_batch_over_its_shadow_budget_still_links_every_event(db: PgPool) {
+    let harness = TestHarness::new(db);
+    let input = make_event(vec![make_exception("Error", "a slow batch")]);
+
+    let (status, body): (_, SuccessResponse) = harness
+        .post_event_with_config(&input, |config| {
+            config.main_lane_budget_mode = "shadow".to_string();
+            config.main_lane_budget_ms = 1;
+        })
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.first_event().is_some(),
+        "shadow mode dropped the event"
+    );
+    assert!(!body.take_properties().issue_id().is_nil());
 }
 
 #[sqlx::test(migrations = "./tests/test_migrations")]
@@ -963,7 +983,7 @@ async fn assert_one_event_ends_alone(db: PgPool, kind: ErrorKind, result: &str, 
 }
 
 #[sqlx::test(migrations = "./tests/test_migrations")]
-async fn item_results_fail_the_whole_request_on_a_dependency_failure(db: PgPool) {
+async fn item_results_fail_the_whole_request_with_a_503_when_postgres_is_unreachable(db: PgPool) {
     let (addr, _) = common::spawn_stub_server(common::ServerBehavior::Happy).await;
     let mut config = ProcessingConfig::init_with_defaults().unwrap();
     use_resolution_stub(addr)(&mut config);
@@ -988,7 +1008,7 @@ async fn item_results_fail_the_whole_request_on_a_dependency_failure(db: PgPool)
         .await
         .unwrap();
 
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[sqlx::test(migrations = "./tests/test_migrations")]

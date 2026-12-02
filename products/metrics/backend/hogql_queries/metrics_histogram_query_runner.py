@@ -25,12 +25,12 @@ from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.connection import Workload
 from posthog.hogql_queries.query_runner import AnalyticsQueryRunner
-from posthog.permissions import dashboard_v2_enabled, posthog_feature_flag_enabled
+from posthog.permissions import dashboard_v2_enabled
 from posthog.shared_link_user import SharedLinkUser
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.metrics.backend.date_range import metrics_query_date_range
-from products.metrics.backend.facade.contracts import METRICS_FEATURE_FLAG, MetricFilter
+from products.metrics.backend.facade.contracts import MetricFilter
 from products.metrics.backend.facade.enums import AttributeScope, FilterOp
 from products.metrics.backend.hogql_queries.metrics_query_runner import shared_link_creator
 from products.metrics.backend.hogql_queries.tail_refresh import TailRefreshMixin, compare_grid, merge_grid
@@ -91,30 +91,13 @@ class MetricsHistogramQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[Metrics
     def validate_query_runner_access(self, user: "User") -> bool:
         user_access_control = UserAccessControl(user=user, team=self.team)
         user_access_control.assert_access_level_for_resource("metrics", "viewer")
-        if not posthog_feature_flag_enabled(
-            METRICS_FEATURE_FLAG,
-            str(user.distinct_id),
-            organization_id=self.team.organization_id,
-            team_id=self.team.pk,
-        ):
-            raise UserAccessControlError("metrics", "viewer")
         return True
 
-    def _enforce_alpha_gate_for_anonymous_viewers(self) -> None:
-        user = cast("Optional[User | SharedLinkUser]", self.user)
-        if user is None or not user.is_anonymous:
-            return
-        creator = shared_link_creator(user)
+    def _enforce_share_creator_access(self) -> None:
+        # Shared-link renders skip validate_query_runner_access, so a share runs with its creator's metrics access.
+        creator = shared_link_creator(cast("Optional[User | SharedLinkUser]", self.user))
         if creator is not None:
             self.validate_query_runner_access(creator)
-            return
-        if not posthog_feature_flag_enabled(
-            METRICS_FEATURE_FLAG,
-            str(getattr(user, "distinct_id", None) or f"shared-viewer-{self.team.pk}"),
-            organization_id=self.team.organization_id,
-            team_id=self.team.pk,
-        ):
-            raise UserAccessControlError("metrics", "viewer")
 
     def to_query(self) -> ast.SelectQuery | ast.SelectSetQuery:
         raise NotImplementedError(
@@ -122,7 +105,7 @@ class MetricsHistogramQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[Metrics
         )
 
     def _calculate(self) -> MetricsHistogramQueryResponse:
-        self._enforce_alpha_gate_for_anonymous_viewers()
+        self._enforce_share_creator_access()
         date_range = metrics_query_date_range(self.team, self.query.dateRange)
         date_from = date_range.date_from()
         date_to = date_range.date_to()

@@ -43,6 +43,7 @@ const ramp: Step[] = [
 const evidence = (truth: TruthRecord[], judged: Partial<MeasureEvidence> = {}): MeasureEvidence => ({
     journal: ['run-1', 'run-2', 'run-3'].map(offered),
     truth,
+    unobserved: [],
     fetchRetries: 3,
     samples: [],
     missed: [],

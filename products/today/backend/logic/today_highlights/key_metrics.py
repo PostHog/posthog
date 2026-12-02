@@ -5,10 +5,12 @@ from urllib.parse import quote
 
 from products.customer_analytics.backend.facade.api import get_key_metric_names, get_key_metrics
 from products.customer_analytics.backend.facade.contracts import KeyMetric
+from products.highlights.backend.facade import contracts as highlight_contracts
+from products.highlights.backend.facade.api import exact
+from products.highlights.backend.facade.enums import HighlightLabel, HighlightMetricReason, HighlightUnit
 
 from ...facade import contracts
-from ...facade.enums import HighlightLabel, HighlightMetricReason, HighlightUnit, PulseSlotStatus
-from ..highlight_rules import exact
+from ...facade.enums import PulseSlotStatus
 from ..highlight_trends import detect
 from ..highlight_types import Candidate, Context, DailyValueNotReady, Found, Source
 
@@ -49,8 +51,8 @@ def find(context: Context) -> Found:
     return found
 
 
-def tile(metric: KeyMetric) -> contracts.HighlightMetric:
-    return contracts.HighlightMetric(
+def tile(metric: KeyMetric) -> highlight_contracts.HighlightMetric:
+    return highlight_contracts.HighlightMetric(
         key=metric.key,
         name=metric.name,
         value=metric.this_week,

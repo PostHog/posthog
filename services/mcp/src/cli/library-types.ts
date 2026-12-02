@@ -79,8 +79,13 @@ export interface ApiCatalogStatus {
     rejected: string | null
 }
 
+export type AnalyticsEventHandler = (event: string, properties: Record<string, unknown>) => void
+
 export interface ApiToolLibraryOptions {
     catalog?: unknown
+    // Takes each analytics event, such as `$mcp_tool_call`, instead of the library sending it. The
+    // caller sends it under its own identity, after its opt-outs and without making the call wait.
+    onEvent?: AnalyticsEventHandler
 }
 
 export interface ApiToolLibrary {
