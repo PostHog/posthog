@@ -48,7 +48,6 @@ const CATALOG: CatalogSkill[] = [
 
 function fakeSkills(catalog: CatalogSkill[] = CATALOG): SkillsLibrary {
     return {
-        featureFlagKeys: () => [],
         read: async ({ skill, file, lines }) => {
             const path = file ?? 'SKILL.md'
             return ok<SkillReadResult>({

@@ -202,36 +202,59 @@ describe('CLI skills library', () => {
 
     it.each([
         {
-            flags: { 'beta-gate': true },
+            on: true,
             served: ['funnels', 'retention', 'audit', 'beta-install', 'instrument-integration'],
         },
-        { flags: { 'beta-gate': false }, served: ['funnels', 'audit', 'instrument-integration'] },
-        { flags: undefined, served: ['funnels', 'audit', 'instrument-integration'] },
-    ])('serves a skill behind a feature flag only when the flag is on: $flags', async ({ flags, served }) => {
-        const release = unzipSync(contextMill())
-        release['omnibus-beta-install.zip'] = zipSync({
-            'SKILL.md': skillFile('omnibus-beta-install', 'A beta.', '# Beta', 'customer', undefined, 'beta-gate'),
-        })
-        const product = zipSync({
-            ...unzipSync(productSkills()),
-            'retention/SKILL.md': skillFile(
-                'retention',
-                'Retention.',
-                '# Retention',
-                'customer',
-                undefined,
-                'beta-gate'
-            ),
-        })
-        const library = createSkillsLibrary({
-            fetch: fakeFetch({ [PRODUCT_SKILL_ARCHIVE_URL]: product, [CONTEXT_MILL_URL]: zipSync(release) }).fetch,
-            ...(flags ? { featureFlags: flags } : {}),
-        })
+        { on: false, served: ['funnels', 'audit', 'instrument-integration'] },
+        { on: undefined, served: ['funnels', 'audit', 'instrument-integration'] },
+    ])(
+        'serves a skill behind a flag its downloaded header names only when the flag is on: $on',
+        async ({ on, served }) => {
+            const release = unzipSync(contextMill())
+            release['omnibus-beta-install.zip'] = zipSync({
+                'SKILL.md': skillFile('omnibus-beta-install', 'A beta.', '# Beta', 'customer', undefined, 'beta-gate'),
+            })
+            release['omnibus-staff-install.zip'] = zipSync({
+                'SKILL.md': skillFile(
+                    'omnibus-staff-install',
+                    'Staff.',
+                    '# Staff',
+                    'internal',
+                    undefined,
+                    'staff-gate'
+                ),
+            })
+            const product = zipSync({
+                ...unzipSync(productSkills()),
+                'retention/SKILL.md': skillFile(
+                    'retention',
+                    'Retention.',
+                    '# R',
+                    'customer',
+                    undefined,
+                    'retention-gate'
+                ),
+            })
+            const assets = fakeFetch({ [PRODUCT_SKILL_ARCHIVE_URL]: product, [CONTEXT_MILL_URL]: zipSync(release) })
+            const asked: { keys: string[]; downloadsDone: number }[] = []
+            const library = createSkillsLibrary({
+                fetch: assets.fetch,
+                ...(on === undefined
+                    ? {}
+                    : {
+                          featureFlags: async (keys: string[]) => {
+                              asked.push({ keys, downloadsDone: assets.requests.length })
+                              return Object.fromEntries(keys.map((key) => [key, on]))
+                          },
+                      }),
+            })
 
-        const listing = await library.catalog()
+            const listing = await library.catalog()
 
-        expect(listing.ok && listing.value.skills.map(({ name }) => name)).toEqual(served)
-    })
+            expect(listing.ok && listing.value.skills.map(({ name }) => name)).toEqual(served)
+            expect(asked).toEqual(on === undefined ? [] : [{ keys: ['retention-gate', 'beta-gate'], downloadsDone: 2 }])
+        }
+    )
 
     it('uses the network copy when the download works, even with an older copy cached', async () => {
         const dir = await cacheDir()

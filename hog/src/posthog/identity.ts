@@ -33,13 +33,13 @@ export function isCloudHost(host: string): boolean {
     return hostname === 'posthog.com' || hostname.endsWith('.posthog.com')
 }
 
-interface LoginCache<T> {
+export interface LoginCache<T> {
     entry: T | undefined
     save(entry: T, maxAgeMs: number): Promise<void>
 }
 
 // One entry per login's project in a ~/.posthog file. hog writes the file itself, so a file it can't
-// read is broken and hog starts a new one. `save` drops entries older than `maxAgeMs`.
+// read is broken and hog starts a new one. `save` replaces `entry` and drops entries older than `maxAgeMs`.
 export async function openLoginCache<T extends { checkedAt: number }>(
     runtime: Runtime,
     file: string,
@@ -59,9 +59,10 @@ export async function openLoginCache<T extends { checkedAt: number }>(
         // No cache yet.
     }
     const id = createHash('sha256').update(`${key.host}\n${key.projectId}\n${key.loginKey}`).digest('hex')
-    return {
+    const cache: LoginCache<T> = {
         entry: entries[id],
         save: async (entry, maxAgeMs) => {
+            cache.entry = entry
             const kept = Object.entries(entries).filter(([, old]) => entry.checkedAt - old.checkedAt < maxAgeMs)
             try {
                 await runtime.writePrivateFile(path, JSON.stringify({ ...Object.fromEntries(kept), [id]: entry }))
@@ -70,6 +71,7 @@ export async function openLoginCache<T extends { checkedAt: number }>(
             }
         },
     }
+    return cache
 }
 
 // A field hog can't read, such as a null organization, reads as missing, so the caller loses only

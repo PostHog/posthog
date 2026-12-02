@@ -8,6 +8,8 @@ import type {
     ApiToolLibraryOptions,
     ApiToolResult,
     ApiToolSummary,
+    SkillsLibrary,
+    SkillsLibraryOptions,
 } from '@posthog/mcp/src/cli/library-types'
 
 import * as providers from '@/ci/providers/registry'
@@ -58,7 +60,6 @@ function fakeLibrary(scopes: string[], options: FakeLibraryOptions = {}): FakeLi
     return {
         calls,
         tools: () => TOOLS,
-        featureFlagKeys: () => [],
         catalog: () => ({ source: 'bundled', build: null, tools: 0, dropped: [], rejected: null }),
         search: async (query) => ({
             names: TOOLS.filter((t) => t.name.includes(query)).map((t) => t.name),
@@ -906,9 +907,10 @@ describe('hog api feature flags', () => {
     const FLAGS_URL = 'https://us.i.posthog.com/flags/?v=2'
     const GATED = tool('gated-tool', 'Data warehouse', ['warehouse_table:read'], 'read')
 
-    const gatedLibrary = (options: ApiToolLibraryOptions): ApiToolLibrary => {
-        const tools = options.featureFlags?.['gated-flag'] === true ? [...TOOLS, GATED] : TOOLS
-        return { ...fakeLibrary([]), tools: () => tools, featureFlagKeys: () => ['gated-flag'] }
+    const gatedLibrary = async (options: ApiToolLibraryOptions): Promise<ApiToolLibrary> => {
+        const flags = await options.featureFlags?.(['gated-flag'])
+        const tools = flags?.['gated-flag'] === true ? [...TOOLS, GATED] : TOOLS
+        return { ...fakeLibrary([]), tools: () => tools }
     }
 
     type FlagsAnswer = { status: number; body: unknown; delayMs?: number }
@@ -983,6 +985,37 @@ describe('hog api feature flags', () => {
         expect(flagsRequests(withinTheHour)).toHaveLength(0)
         expect(shown(afterTheHour)).toBe(false)
         expect(flagsRequests(afterTheHour)).toHaveLength(1)
+    })
+
+    test('a skills command adds its flags to the saved answer in one request, so the next api command asks nothing', async () => {
+        const skillsLibrary = (options: SkillsLibraryOptions): SkillsLibrary => ({
+            search: async () => {
+                // Two lookups at once, as `hog setup` makes.
+                await Promise.all([options.featureFlags?.(['skill-gate']), options.featureFlags?.(['skill-gate'])])
+                return { ok: true, value: { skills: [], assets: [] } }
+            },
+            read: async () => ({ ok: false, error: { code: 'unknown_skill', message: 'Unknown skill' } }),
+            catalog: async () => ({ ok: true, value: { skills: [], assets: [], release: { assets: [] } } }),
+            instrumentSkills: async () => ({ ok: true, value: { skills: [], assets: [] } }),
+            install: async () => ({ ok: false, error: { code: 'unknown_skill', message: 'Unknown skill' } }),
+        })
+        const first = await info(flagsOn(true))
+        const skills = await runHog(['skills', 'search', 'replay', '--no-telemetry'], {
+            env: { ...CLOUD_KEY, CLAUDECODE: '1' },
+            telemetryToken: 'phc_test',
+            skills: skillsLibrary,
+            respond: posthog(flagsOn(true)),
+            files: first.files,
+            now: Date.UTC(2026, 0, 1, 0, 5),
+        })
+
+        const next = await info(flagsOn(false), { files: skills.files, now: Date.UTC(2026, 0, 1, 0, 10) })
+
+        expect(flagsRequests(skills)).toEqual([
+            expect.objectContaining({ flag_keys_to_evaluate: ['gated-flag', 'skill-gate'] }),
+        ])
+        expect(flagsRequests(next)).toHaveLength(0)
+        expect(shown(next)).toBe(true)
     })
 
     test.each([

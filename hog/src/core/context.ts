@@ -11,7 +11,7 @@ import {
     type CredentialOptions,
     type Credentials,
 } from '@/posthog/credentials'
-import { withFeatureFlags } from '@/posthog/feature-flags'
+import { FeatureFlags } from '@/posthog/feature-flags'
 import { cloudRegion, REGIONS, type Host } from '@/posthog/host'
 import { parseProjectId } from '@/posthog/ids'
 import { KeySession } from '@/posthog/key-session'
@@ -53,6 +53,7 @@ export class Context {
     private loaded?: Promise<LoadedConfig | undefined>
     private tools?: Promise<ApiToolLibrary>
     private skillsLibrary?: Promise<SkillsLibrary>
+    private readonly featureFlags: FeatureFlags
     private stepUpRunning?: Promise<boolean>
     private readonly closers: (() => Promise<void>)[] = []
 
@@ -65,6 +66,7 @@ export class Context {
         readonly telemetry: Telemetry = new Telemetry(runtime, mode, false)
     ) {
         this.loaded = loaded
+        this.featureFlags = new FeatureFlags(runtime, () => this.flagsKey())
     }
 
     // Undefined unless a person is at the terminal, so a command asks questions only when someone can
@@ -148,20 +150,15 @@ export class Context {
         // only the tool call goes out. A self-hosted PostHog's organization and project mean nothing
         // in PostHog Cloud, so they stay out, as they do from hog's own events.
         const selfHosted = cloudRegion(host) === undefined
-        const library = await withFeatureFlags(
-            this.runtime,
-            () => this.flagsKey(),
-            (featureFlags) =>
-                this.runtime.loadApiTools({
-                    ...(resolved.catalog ? { catalog: resolved.catalog } : {}),
-                    featureFlags,
-                    onEvent: (event, properties) => {
-                        if (event === TOOL_CALL_EVENT) {
-                            this.telemetry.capture(event, selfHosted ? withoutWorkspace(properties) : properties)
-                        }
-                    },
-                })
-        )
+        const library = await this.runtime.loadApiTools({
+            ...(resolved.catalog ? { catalog: resolved.catalog } : {}),
+            featureFlags: (keys) => this.featureFlags.values(keys),
+            onEvent: (event, properties) => {
+                if (event === TOOL_CALL_EVENT) {
+                    this.telemetry.capture(event, selfHosted ? withoutWorkspace(properties) : properties)
+                }
+            },
+        })
         this.telemetry.waitBeforeSending(() => library.flush())
 
         if (this.globals.debug) {
@@ -223,18 +220,13 @@ export class Context {
     // The PostHog agent skills, saved in ~/.posthog/skills for when a download fails. Without a home
     // folder, the skills still download and nothing is saved.
     skills(): Promise<SkillsLibrary> {
-        this.skillsLibrary ??= withFeatureFlags(
-            this.runtime,
-            () => this.flagsKey(),
-            (featureFlags) =>
-                this.runtime.loadSkills({
-                    cacheDir: posthogPath(this.runtime, 'skills'),
-                    commands: SKILL_COMMANDS,
-                    // The downloads go to GitHub, not PostHog, so --rate-limit doesn't count them.
-                    fetch: (url, init) => this.runtime.fetch(url, { ...init, skipRateLimit: true }),
-                    featureFlags,
-                })
-        )
+        this.skillsLibrary ??= this.runtime.loadSkills({
+            cacheDir: posthogPath(this.runtime, 'skills'),
+            commands: SKILL_COMMANDS,
+            // The downloads go to GitHub, not PostHog, so --rate-limit doesn't count them.
+            fetch: (url, init) => this.runtime.fetch(url, { ...init, skipRateLimit: true }),
+            featureFlags: (keys) => this.featureFlags.values(keys),
+        })
         return this.skillsLibrary
     }
 

@@ -6,12 +6,7 @@ import { z } from 'zod'
 
 import { hashBytes } from '@/hono/cache/SharedBlobCache'
 import { CONTEXT_MILL_URL, contextMillEntries, omnibusSkillFiles, unzipOmnibusArchives } from '@/resources/internals'
-import {
-    CONTEXT_MILL_AUDIENCES,
-    getServedSkillFeatureFlags,
-    isHeaderServedToCli,
-    PRODUCT_AUDIENCES,
-} from '@/skills/served-skills'
+import { CONTEXT_MILL_AUDIENCES, isHeaderServedToCli, PRODUCT_AUDIENCES } from '@/skills/served-skills'
 import {
     type LearnCommands,
     learnCommands,
@@ -145,7 +140,7 @@ interface LoadedRelease {
 
 // The release counts as valid when its manifest loads. Every other file stays zipped until a call
 // reads it: a skill's zip to install it, or the omnibus skills for `learn`.
-function parseContextMill(bytes: Uint8Array, featureFlags: FeatureFlagValues | undefined): ContextMillRelease {
+function parseContextMill(bytes: Uint8Array): ContextMillRelease {
     let omnibus: { catalog: SkillCatalog | undefined } | undefined
 
     const entries = contextMillEntries(bytes)
@@ -157,7 +152,7 @@ function parseContextMill(bytes: Uint8Array, featureFlags: FeatureFlagValues | u
         entries,
         readFile,
         omnibus: () => {
-            omnibus ??= { catalog: omnibusCatalog(bytes, featureFlags) }
+            omnibus ??= { catalog: omnibusCatalog(bytes) }
             return omnibus.catalog
         },
         resourceListings: () =>
@@ -197,7 +192,7 @@ function resourceSkill(id: string, files: Unzipped): SkillDefinition | undefined
 function servedNames(
     catalog: SkillCatalog,
     audiences: readonly string[],
-    featureFlags: FeatureFlagValues | undefined
+    featureFlags: FeatureFlagValues
 ): Set<string> {
     return new Set(
         catalog
@@ -207,20 +202,36 @@ function servedNames(
     )
 }
 
-// Only the omnibus skills whose headers say they are for customers, the same rule the MCP server applies.
-function omnibusCatalog(release: Uint8Array, featureFlags: FeatureFlagValues | undefined): SkillCatalog | undefined {
+// Every omnibus skill. `servedOmnibus` keeps the ones the CLI serves, which depends on feature flags.
+function omnibusCatalog(release: Uint8Array): SkillCatalog | undefined {
     try {
         const files = omnibusSkillFiles(unzipOmnibusArchives(release))
-        if (Object.keys(files).length === 0) {
-            return undefined
-        }
-        const catalog = SkillCatalog.fromFiles(files)
-        const served = servedNames(catalog, CONTEXT_MILL_AUDIENCES, featureFlags)
-
-        return catalog.filter((name) => served.has(name))
+        return Object.keys(files).length === 0 ? undefined : SkillCatalog.fromFiles(files)
     } catch {
         return undefined
     }
+}
+
+// Only the omnibus skills whose headers say they are for customers, the same rule the MCP server applies.
+function servedOmnibus(
+    release: ContextMillRelease | undefined,
+    featureFlags: FeatureFlagValues
+): SkillCatalog | undefined {
+    const omnibus = release?.omnibus()
+    if (!omnibus) {
+        return undefined
+    }
+    const served = servedNames(omnibus, CONTEXT_MILL_AUDIENCES, featureFlags)
+    return omnibus.filter((name) => served.has(name))
+}
+
+// The flags of the skills the CLI would serve with their flag on, so no other skill's flag is asked for.
+function cliFeatureFlags(catalog: SkillCatalog | undefined, audiences: readonly string[]): string[] {
+    return (catalog?.listHeaders() ?? []).flatMap(({ featureFlag, ...header }) =>
+        featureFlag && isHeaderServedToCli({ ...header, featureFlag }, audiences, { [featureFlag]: true })
+            ? [featureFlag]
+            : []
+    )
 }
 
 // The last good download of one asset: its bytes, and a record that names their hash. Each file is
@@ -478,7 +489,7 @@ interface LoadedCatalog {
 function combineSkills(
     product: SkillCatalog | undefined,
     release: ContextMillRelease | undefined,
-    featureFlags: FeatureFlagValues | undefined
+    featureFlags: FeatureFlagValues
 ): Catalog | undefined {
     const kinds = new Map<string, SkillKind>()
     const resources = new Set<string>()
@@ -496,7 +507,7 @@ function combineSkills(
         return true
     }
 
-    const omnibus = release?.omnibus()
+    const omnibus = servedOmnibus(release, featureFlags)
     for (const name of product?.listNames() ?? []) {
         add(product?.get(name), omnibus?.has(name) ? 'implementation' : 'learning')
     }
@@ -536,14 +547,15 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
         now: options.now ?? Date.now,
     }
     const commands = options.commands ?? LEARN_COMMANDS
+    // Asked only once the skills are downloaded, because their headers name the flags.
+    const flagsFor = async (keys: string[]): Promise<FeatureFlagValues> =>
+        (await options.featureFlags?.([...new Set(keys)])) ?? {}
     const rewrite = (text: string): string => rewriteLearnCommands(text, commands)
     // Hints in served text, such as how to read a file, name the caller's commands. The skill name is bare.
     const catalogCommands: LearnCommands = { read: commands.read, search: commands.search }
 
     const loadContextMill = memoizeWhileFresh(async () => {
-        const loaded = await loadAsset(settings, 'context-mill', (bytes) =>
-            parseContextMill(bytes, options.featureFlags)
-        )
+        const loaded = await loadAsset(settings, 'context-mill', parseContextMill)
         return { release: loaded.parsed, assets: [loaded.status] }
     })
 
@@ -555,7 +567,11 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
     // Each asset keeps its own network copy, so an outage of one doesn't download the other again.
     const loadCatalog = memoizeWhileFresh(async (): Promise<LoadedCatalog> => {
         const [product, contextMill] = await Promise.all([loadProductSkills(), loadContextMill()])
-        const combined = combineSkills(product.catalog, contextMill.release, options.featureFlags)
+        const featureFlags = await flagsFor([
+            ...cliFeatureFlags(product.catalog, PRODUCT_AUDIENCES),
+            ...cliFeatureFlags(contextMill.release?.omnibus(), CONTEXT_MILL_AUDIENCES),
+        ])
+        const combined = combineSkills(product.catalog, contextMill.release, featureFlags)
 
         return {
             loaded: combined && { ...combined, catalog: combined.catalog.mapText(rewrite) },
@@ -598,8 +614,6 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
     const handedOut = new WeakMap<SkillsRelease, LoadedCatalog>()
 
     return {
-        featureFlagKeys: () => getServedSkillFeatureFlags(),
-
         async read({ skill, file, lines }: SkillReadRequest): Promise<SkillsResult<SkillReadResult>> {
             const range = lines === undefined ? undefined : LINE_RANGE.exec(lines)
             if (range === null) {
@@ -690,7 +704,9 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
                 return loaded
             }
 
-            const names = loaded.value.release.omnibus()?.listNames() ?? []
+            const { release } = loaded.value
+            const featureFlags = await flagsFor(cliFeatureFlags(release.omnibus(), CONTEXT_MILL_AUDIENCES))
+            const names = servedOmnibus(release, featureFlags)?.listNames() ?? []
 
             return {
                 ok: true,

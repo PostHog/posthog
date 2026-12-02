@@ -210,12 +210,12 @@ function catalogFrom(catalog: unknown): { status: ApiCatalogStatus; tools: Catal
     }
 }
 
-export function createApiToolLibrary(options: ApiToolLibraryOptions = {}): ApiToolLibrary {
+export async function createApiToolLibrary(options: ApiToolLibraryOptions = {}): Promise<ApiToolLibrary> {
     const { status, tools: catalog } = catalogFrom(options.catalog)
     const definitionOf = (name: string): ToolDefinition => catalog?.definitions[name] ?? getToolDefinition(name)
     const tools = getCliTools({
         aiConsentGiven: true,
-        featureFlags: options.featureFlags,
+        featureFlags: await options.featureFlags?.(getRequiredFeatureFlags(catalog?.definitions)),
         ...(catalog ? { catalog } : {}),
     })
     const toolsWithoutAiConsent = tools.filter((tool) => definitionOf(tool.name).requires_ai_consent !== true)
@@ -242,8 +242,6 @@ export function createApiToolLibrary(options: ApiToolLibraryOptions = {}): ApiTo
 
     return {
         tools: () => tools.map((tool) => summarize(tool, definitionOf)),
-
-        featureFlagKeys: () => getRequiredFeatureFlags(catalog?.definitions),
 
         catalog: () => status,
 

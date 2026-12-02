@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
 import type {
+    FeatureFlagValues,
     SkillAssetStatus,
     SkillReadRequest,
     SkillReadResult,
@@ -42,6 +43,8 @@ interface FakeSkills {
     library: (options: SkillsLibraryOptions) => SkillsLibrary
     calls: readonly (SkillReadRequest | string)[]
     options: SkillsLibraryOptions[]
+    // The flag values each search got back for the flags its downloaded skills name.
+    flags: FeatureFlagValues[]
 }
 
 const FOUND: SkillSearchResult = {
@@ -58,18 +61,23 @@ const FOUND: SkillSearchResult = {
     assets: NETWORK,
 }
 
-function fakeSkills(answer: SkillReadResult | SkillsError = READ, found = FOUND): FakeSkills {
+function fakeSkills(
+    answer: SkillReadResult | SkillsError = READ,
+    found = FOUND,
+    { headerFlags = [] }: { headerFlags?: string[] } = {}
+): FakeSkills {
     const calls: (SkillReadRequest | string)[] = []
     const options: SkillsLibraryOptions[] = []
+    const flags: FeatureFlagValues[] = []
 
     return {
         calls,
         options,
+        flags,
         library: (given) => {
             options.push(given)
 
             return {
-                featureFlagKeys: () => ['skill-gate'],
                 read: async (request) => {
                     calls.push(request)
 
@@ -77,6 +85,9 @@ function fakeSkills(answer: SkillReadResult | SkillsError = READ, found = FOUND)
                 },
                 search: async (keywords) => {
                     calls.push(keywords)
+                    if (given.featureFlags) {
+                        flags.push(await given.featureFlags(headerFlags))
+                    }
 
                     return { ok: true, value: found }
                 },
@@ -89,6 +100,20 @@ function fakeSkills(answer: SkillReadResult | SkillsError = READ, found = FOUND)
             }
         },
     }
+}
+
+const FLAGS_URL = 'https://us.i.posthog.com/flags/?v=2'
+
+// Every flag the request names is on.
+function flagsOn(body: unknown): Record<string, { enabled: boolean }> {
+    const { flag_keys_to_evaluate: keys } = body as { flag_keys_to_evaluate: string[] }
+    return Object.fromEntries(keys.map((key) => [key, { enabled: true }]))
+}
+
+function flagKeysAsked(result: HogRun): unknown[] {
+    return result.requests
+        .filter((request) => request.url === FLAGS_URL)
+        .map((request) => (request.body as { flag_keys_to_evaluate: string[] }).flag_keys_to_evaluate)
 }
 
 function read(argv: string[], skills: FakeSkills, caller: 'agent' | 'person' = 'agent'): Promise<HogRun> {
@@ -130,28 +155,47 @@ describe('hog skills read and search', () => {
         expect(skills.calls).toEqual([])
     })
 
-    test('a PostHog Cloud login gets the skills its feature flags turn on', async () => {
-        const skills = fakeSkills()
+    test('a PostHog Cloud login asks for a flag a new skill download names at once, not after the hour', async () => {
+        const search = async (
+            headerFlags: string[],
+            options: { files?: Record<string, string>; now?: number } = {}
+        ): Promise<{ result: HogRun; flags: FeatureFlagValues[] }> => {
+            const skills = fakeSkills(READ, FOUND, { headerFlags })
+            const result = await runHog(['skills', 'search', 'replay'], {
+                env: {
+                    CLAUDECODE: '1',
+                    HOG_PERSONAL_API_KEY: 'phx_test',
+                    HOG_PROJECT_ID: '7',
+                    HOG_HOST: 'https://us.posthog.com',
+                },
+                telemetryToken: 'phc_test',
+                skills: skills.library,
+                respond: (url, body) =>
+                    url === FLAGS_URL
+                        ? { status: 200, body: { flags: flagsOn(body) } }
+                        : url === 'https://us.posthog.com/api/users/@me/'
+                          ? { status: 200, body: { distinct_id: 'user-1' } }
+                          : { status: 404, body: {} },
+                ...options,
+            })
+            return { result, flags: skills.flags }
+        }
 
-        const result = await runHog(['skills', 'search', 'replay'], {
-            env: {
-                CLAUDECODE: '1',
-                HOG_PERSONAL_API_KEY: 'phx_test',
-                HOG_PROJECT_ID: '7',
-                HOG_HOST: 'https://us.posthog.com',
-            },
-            telemetryToken: 'phc_test',
-            skills: skills.library,
-            respond: (url) =>
-                url === 'https://us.i.posthog.com/flags/?v=2'
-                    ? { status: 200, body: { flags: { 'skill-gate': { enabled: true } } } }
-                    : url === 'https://us.posthog.com/api/users/@me/'
-                      ? { status: 200, body: { distinct_id: 'user-1' } }
-                      : { status: 404, body: {} },
+        const first = await search(['skill-gate'])
+        const redownloaded = await search(['skill-gate', 'new-gate'], {
+            files: first.result.files,
+            now: Date.UTC(2026, 0, 1, 0, 5),
+        })
+        const again = await search(['skill-gate', 'new-gate'], {
+            files: redownloaded.result.files,
+            now: Date.UTC(2026, 0, 1, 0, 10),
         })
 
-        expect(result.exitCode).toBe(EXIT_SUCCESS)
-        expect(skills.options.at(-1)?.featureFlags).toEqual({ 'skill-gate': true })
+        expect(first.flags).toEqual([{ 'skill-gate': true }])
+        expect(flagKeysAsked(redownloaded.result)).toEqual([['new-gate', 'skill-gate']])
+        expect(redownloaded.flags).toEqual([{ 'new-gate': true, 'skill-gate': true }])
+        expect(flagKeysAsked(again.result)).toEqual([])
+        expect(again.flags).toEqual([{ 'new-gate': true, 'skill-gate': true }])
     })
 
     test('a person reads the skill text without logging in, and the skills cache in ~/.posthog/skills', async () => {
@@ -167,7 +211,7 @@ describe('hog skills read and search', () => {
                 cacheDir: '/home/test/.posthog/skills',
                 commands: SKILL_COMMANDS,
                 fetch: expect.any(Function),
-                featureFlags: {},
+                featureFlags: expect.any(Function),
             },
         ])
     })

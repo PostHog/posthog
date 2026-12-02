@@ -1,13 +1,11 @@
 import { z } from 'zod'
 
-import type { FeatureFlagValues } from '@posthog/mcp/src/cli/library-types'
-
 import { parseJsonOrUndefined } from '@/core/json'
 import type { Runtime } from '@/core/runtime'
 
 import type { AccessKey } from './access-key'
 import { INGESTION_HOSTS } from './host'
-import { cloudIdentity, isCloudHost, openLoginCache } from './identity'
+import { cloudIdentity, isCloudHost, openLoginCache, type LoginCache } from './identity'
 
 const FLAGS_FILE = 'hog-feature-flags.json'
 const FLAGS_URL = new URL('/flags/?v=2', INGESTION_HOSTS.us)
@@ -28,7 +26,8 @@ const EntrySchema = z.object({
     flags: z.record(z.string(), FlagValue),
 })
 
-type Flags = z.output<typeof EntrySchema>['flags']
+type Entry = z.output<typeof EntrySchema>
+type Flags = Entry['flags']
 
 const FlagsResponse = z.object({
     flags: z.record(
@@ -37,45 +36,69 @@ const FlagsResponse = z.object({
     ),
 })
 
-interface FlagGated {
-    featureFlagKeys(): string[]
+interface State {
+    key: AccessKey
+    token: string
+    cache: LoginCache<Entry>
 }
 
-// Builds a library with the user's flags in PostHog's own project, evaluated as the MCP server
-// evaluates them. On a failure, gated items it never had flags for stay hidden.
-export async function withFeatureFlags<T extends FlagGated>(
-    runtime: Runtime,
-    loggedInKey: () => Promise<AccessKey | undefined>,
-    build: (flags: FeatureFlagValues) => Promise<T>
-): Promise<T> {
-    const token = runtime.telemetryToken
-    const key = token ? await loggedInKey() : undefined
-    if (!key || !token || !isCloudHost(key.host) || !key.identifiesPerson) {
-        return build({})
-    }
-    const cache = await openLoginCache(runtime, FLAGS_FILE, EntrySchema, key)
-    const entry = cache?.entry
-    const library = await build(entry?.flags ?? {})
+// The user's flags in PostHog's own project, evaluated as the MCP server evaluates them and kept per
+// login's project. Callers pass the keys that the files they downloaded name, such as the tool catalog
+// or the skill archives, so a key that a new download adds is asked for at once.
+export class FeatureFlags {
+    private state: Promise<State | undefined> | undefined
+    // Checks run one at a time, so callers in one command send one request and save one answer.
+    private queue: Promise<unknown> = Promise.resolve()
 
-    const known = new Set(entry?.keys)
-    const wanted = library.featureFlagKeys()
-    const now = runtime.now()
-    if (!cache || (entry && now < entry.nextCheckAt && wanted.every((flag) => known.has(flag)))) {
-        return library
+    constructor(
+        private readonly runtime: Runtime,
+        private readonly loggedInKey: () => Promise<AccessKey | undefined>
+    ) {}
+
+    // Asks PostHog when the last answer is due or lacks one of `keys`. On a failure, the last answer
+    // serves, so gated items it has no value for stay hidden.
+    values(keys: string[]): Promise<Flags> {
+        if (keys.length === 0) {
+            return Promise.resolve({})
+        }
+        const check = this.queue.then(() => this.check(keys))
+        this.queue = check.catch(() => undefined)
+        return check
     }
 
-    const keys = [...new Set([...known, ...wanted])].sort()
-    const flags = await evaluate(runtime, key, token, keys)
-    await cache.save(
-        {
+    private async check(keys: string[]): Promise<Flags> {
+        const state = await this.load()
+        const entry = state?.cache.entry
+        const known = new Set(entry?.keys)
+        const now = this.runtime.now()
+        if (!state || (entry && now < entry.nextCheckAt && keys.every((flag) => known.has(flag)))) {
+            return entry?.flags ?? {}
+        }
+        // One request for every key, so the answer has one age and one retry time.
+        const all = [...new Set([...known, ...keys])].sort()
+        const flags = await evaluate(this.runtime, state.key, state.token, all)
+        const next = {
             checkedAt: now,
             nextCheckAt: now + (flags ? FLAGS_CACHE_MS : RETRY_MS),
-            keys,
+            keys: all,
             flags: flags ?? entry?.flags ?? {},
-        },
-        FORGET_MS
-    )
-    return flags ? build(flags) : library
+        }
+        await state.cache.save(next, FORGET_MS)
+        return next.flags
+    }
+
+    private load(): Promise<State | undefined> {
+        this.state ??= (async () => {
+            const token = this.runtime.telemetryToken
+            const key = token ? await this.loggedInKey() : undefined
+            if (!key || !token || !isCloudHost(key.host) || !key.identifiesPerson) {
+                return undefined
+            }
+            const cache = await openLoginCache(this.runtime, FLAGS_FILE, EntrySchema, key)
+            return cache && { key, token, cache }
+        })()
+        return this.state
+    }
 }
 
 async function evaluate(runtime: Runtime, key: AccessKey, token: string, keys: string[]): Promise<Flags | undefined> {

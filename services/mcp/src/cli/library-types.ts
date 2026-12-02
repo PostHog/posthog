@@ -86,8 +86,11 @@ export type FeatureFlagValues = Record<string, boolean | string | undefined>
 
 export interface ApiToolLibraryOptions {
     catalog?: unknown
-    /** A tool behind a feature flag shows only when these turn it on, as in an MCP session. Without them, it stays hidden. */
-    featureFlags?: FeatureFlagValues
+    /**
+     * Gets the user's values for the flags the catalog's tools name. A tool behind a flag shows only when its
+     * value turns it on, as in an MCP session. Without it, every tool behind a flag stays hidden.
+     */
+    featureFlags?: (keys: string[]) => Promise<FeatureFlagValues>
     // Takes each analytics event, such as `$mcp_tool_call`, instead of the library sending it. The
     // caller sends it under its own identity, after its opt-outs and without making the call wait.
     onEvent?: AnalyticsEventHandler
@@ -95,8 +98,6 @@ export interface ApiToolLibraryOptions {
 
 export interface ApiToolLibrary {
     tools(): ApiToolSummary[]
-    /** The flags that decide whether a tool shows, whatever their values. */
-    featureFlagKeys(): string[]
     catalog(): ApiCatalogStatus
     search(query: string): Promise<ApiSearchResult>
     /** A summary of the tool's input schema, or of one field when `fieldPath` names it. */
@@ -239,13 +240,14 @@ export interface SkillsLibraryOptions {
     responseTimeoutMs?: number
     downloadTimeoutMs?: number
     now?: () => number
-    /** A skill behind a feature flag is served only when these turn it on. Without them, it stays hidden. */
-    featureFlags?: FeatureFlagValues
+    /**
+     * Gets the user's values for the flags the downloaded skills name, after each download. A skill behind a
+     * flag is served only when its value is `true`. Without it, every skill behind a flag stays hidden.
+     */
+    featureFlags?: (keys: string[]) => Promise<FeatureFlagValues>
 }
 
 export interface SkillsLibrary {
-    /** The flags that decide whether a product skill this build knows is served, whatever their values. */
-    featureFlagKeys(): string[]
     read(request: SkillReadRequest): Promise<SkillsResult<SkillReadResult>>
     /** Finds skills whose name, description or files contain the keywords. */
     search(keywords: string): Promise<SkillsResult<SkillSearchResult>>
