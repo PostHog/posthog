@@ -338,7 +338,7 @@ def build_plan(
     rows.extend(_disable_rows(parsed, set(desired)))
     rows.extend(_jwt_pair_rows(parsed, desired[JWT_KEY].value, example_values.get(JWT_KEY, [])))
     remaining.update(_shell_overrides(parsed, environ, desired))
-    verified_token = token.value if token is not None and "token" not in remaining else None
+    verified_token = token.value if token is not None and supplied_token is None and "token" not in remaining else None
     return Plan(rows=tuple(rows), remaining=remaining, funnel_dns=funnel_dns, verified_token=verified_token)
 
 
