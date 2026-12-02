@@ -226,7 +226,7 @@ def _resolve_slack_member(
     lets it receive a DM, because the email address may now belong to someone else in Slack. Without a
     link, their PostHog email against the workspace directory finds them, so the step works before
     anyone links an account. That needs an instance that sends email, where a changed email address
-    counts only once its owner verifies it. `get_user_by_id` then rejects bots, guests, deactivated members, and Slack
+    counts only once its owner verifies it, and an email address not known to be unverified. `get_user_by_id` then rejects bots, guests, deactivated members, and Slack
     Connect members whose home workspace is another one. `users.lookupByEmail` also returns Slack Connect
     members, whose profile email is set by another workspace's admin.
     """
@@ -234,7 +234,7 @@ def _resolve_slack_member(
         linked = _linked_slack_member_id(user, integration)
         if linked:
             return linked if slack.get_user_by_id(linked) else None
-        if not is_email_available():
+        if not is_email_available() or user.is_email_verified is False:
             return None
         by_email = _slack_member_id_by_email(client, user.email)
         return by_email if by_email and slack.get_user_by_id(by_email) else None

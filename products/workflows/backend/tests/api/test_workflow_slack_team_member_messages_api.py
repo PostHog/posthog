@@ -257,6 +257,22 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         self.assertEqual(self._sent_to(), expected_sends)
         self.slack_client.users_lookupByEmail.assert_not_called()
 
+    @parameterized.expand(
+        [("unlinked_member_is_refused", None, []), ("linked_member_still_gets_it", "U-linked", ["U-linked"])]
+    )
+    def test_unverified_email_never_resolves_the_member_by_email(
+        self, _name: str, linked: str | None, expected_sends: list[str]
+    ) -> None:
+        self.member.is_email_verified = False
+        self.member.save()
+        if linked:
+            self._link_slack(linked)
+
+        self._post()
+
+        self.assertEqual(self._sent_to(), expected_sends)
+        self.slack_client.users_lookupByEmail.assert_not_called()
+
     def test_retry_of_a_sent_step_replays_after_the_workspace_is_disconnected(self) -> None:
         integration_id = self.integration.id
         self._post()
