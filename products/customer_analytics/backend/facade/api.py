@@ -149,6 +149,7 @@ from products.customer_analytics.backend.logic.book_activity_access import valid
 from products.customer_analytics.backend.logic.custom_property_definitions import (
     apply_option_side_effects,
     coerce_is_big_number,
+    get_available_custom_property_key,
     normalize_options,
 )
 from products.customer_analytics.backend.logic.custom_property_sync import sync_custom_properties_for_account
@@ -1535,6 +1536,7 @@ def _to_custom_property_definition_view(
     return contracts.CustomPropertyDefinitionView(
         id=definition.id,
         name=definition.name,
+        key=definition.key,
         description=definition.description,
         display_type=definition.display_type,
         target_type=definition.target_type,
@@ -1716,7 +1718,7 @@ def create_custom_property_definition(
     options: list[dict[str, Any]] | None = None,
     target_type: str = TargetType.ACCOUNT.value,
     group_type_index: int | None = None,
-    organization_id,
+    organization_id: UUID,
     user: "User",
     was_impersonated: bool,
 ) -> contracts.CustomPropertyDefinitionView:
@@ -1725,6 +1727,7 @@ def create_custom_property_definition(
             team_id=team_id,
             created_by=user,
             name=name,
+            key=get_available_custom_property_key(team_id, name),
             description=description,
             display_type=display_type,
             target_type=target_type,

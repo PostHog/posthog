@@ -106,7 +106,9 @@ def _waiting_out_capacity(team_id: int, prewhere: str, params: dict[str, Any]) -
         except ClickHouseAtCapacity:
             delay = _CAPACITY_RETRY_BASE_S * 2**attempt
             wait = random.uniform(delay, 2 * delay)
-            logger.info("replay_vision.watch_rank_backfill.capacity_wait", team_id=team_id, attempt=attempt, wait=wait)
+            logger.info(
+                "replay_vision.highlight_rank_backfill.capacity_wait", team_id=team_id, attempt=attempt, wait=wait
+            )
             time.sleep(wait)
     return _read_stored_vectors(team_id, prewhere, params)
 
@@ -187,7 +189,7 @@ def backfill_team_highlight_ranks(
                 )
     without_embedding = len(rows) - embedded
     logger.info(
-        "replay_vision.watch_rank_backfill.team_done",
+        "replay_vision.highlight_rank_backfill.team_done",
         team_id=team_id,
         observations=len(rows),
         ranked=ranked,

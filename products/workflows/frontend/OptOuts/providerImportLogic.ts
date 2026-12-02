@@ -27,6 +27,7 @@ import { ImportEntryPoint, sortProvidersByName } from './providerImportOrder'
 
 const IMPORT_RUN_POLL_INTERVAL_MS = 2000
 const MAX_RUN_DETAIL_RETRIES = 5
+const IGNORE_CLOSE_MS = 1000
 const ACTIVE_IMPORT_RUN_STATUSES: ProviderImportRunApi['status'][] = ['queued', 'running']
 
 export interface ImportFormValues {
@@ -88,6 +89,7 @@ export interface providerImportLogicValues {
     deselectedImportSteps: string[]
     entryPoint: ImportEntryPoint
     hasSeveralProviders: boolean
+    ignoreCloseRequests: boolean
     importButtonLabel: string
     importError: string | null
     importForm: ImportFormValues
@@ -178,6 +180,9 @@ export interface providerImportLogicActions {
     }
     selectProvider: (providerKey: string | null) => {
         providerKey: string | null
+    }
+    setIgnoreCloseRequests: (ignore: boolean) => {
+        ignore: boolean
     }
     setImportError: (error: string | null) => {
         error: string | null
@@ -321,6 +326,7 @@ export const providerImportLogic = kea<providerImportLogicType>([
         resetImport: true,
         setImportError: (error: string | null) => ({ error }),
         toggleImportStep: (step: string) => ({ step }),
+        setIgnoreCloseRequests: (ignore: boolean) => ({ ignore }),
         setTrackedImportRunIds: (runIds: string[]) => ({ runIds }),
         setShowImportAgainForm: (show: boolean) => ({ show }),
         setStartingProviderKey: (providerKey: string | null) => ({ providerKey }),
@@ -384,6 +390,14 @@ export const providerImportLogic = kea<providerImportLogicType>([
             false,
             {
                 openImportModal: () => true,
+                closeImportModal: () => false,
+            },
+        ],
+        // The window shrinks when an import starts, so the second click of a double-click on Start lands outside it.
+        ignoreCloseRequests: [
+            false,
+            {
+                setIgnoreCloseRequests: (_, { ignore }) => ignore,
                 closeImportModal: () => false,
             },
         ],
@@ -614,6 +628,13 @@ export const providerImportLogic = kea<providerImportLogicType>([
             actions.setStartingProviderKey(values.selectedProvider?.key ?? null)
         },
         startImportSuccess: ({ startedImportRun }) => {
+            if (values.isImportModalOpen) {
+                actions.setIgnoreCloseRequests(true)
+                cache.disposables.add(() => {
+                    const timeout = setTimeout(() => actions.setIgnoreCloseRequests(false), IGNORE_CLOSE_MS)
+                    return () => clearTimeout(timeout)
+                }, 'ignoreCloseRequests')
+            }
             // Show the new run at once, so a failed first refresh still shows progress and keeps polling.
             actions.loadImportRunsSuccess([
                 startedImportRun,

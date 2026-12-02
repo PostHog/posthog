@@ -9,14 +9,9 @@ For how these tiers fit into the full serving ladder (fast paths, full join, dis
 
 ### v2 pre-aggregated tables
 
-**Status: deprecated.** No new enrollments — retained only for the largest existing customers until lazy computation fully replaces it, at which point this system goes away.
-
-DAG-warmed ClickHouse tables (`web_pre_aggregated_stats`, `web_pre_aggregated_bounces`) that store hourly-rollup data computed in the background. Gated per-team by the `useWebAnalyticsPreAggregatedTables` modifier plus the `SETTINGS_WEB_ANALYTICS_PRE_AGGREGATED_TABLES` feature flag.
-
-- **Owned by**: web analytics team
-- **Population**: scheduled Dagster jobs in `products/web_analytics/dags/`
-- **Coverage**: stats table queries, web overview (partial)
-- **Adoption** (as of 2026-05): effectively zero — only one team has the modifier on in prod
+**Status: removed.** No runner reads `web_pre_aggregated_stats` or `web_pre_aggregated_bounces`, and no Dagster job fills them.
+The `useWebAnalyticsPreAggregatedTables` modifier no longer changes how a query is served.
+Reads it used to serve go to the dimensional tables, the lazy precompute, or the live path.
 
 ### Dimensional pre-aggregated tables (experimental)
 
@@ -68,12 +63,11 @@ The newer general-purpose framework at `products/analytics_platform/backend/lazy
 
 Both systems can coexist. The runner tries each in order; if both miss or are disabled the runner falls through to a raw events scan.
 
-| You want…                                                      | Use                                                                               |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| A new query family where the cache shape is bounded and stable | lazy computation                                                                  |
-| Coverage of an existing query family that v2 already handles   | v2 if a team already has v2 enabled; otherwise lazy                               |
-| Per-team custom precompute logic (uncommon)                    | lazy computation                                                                  |
-| Background warming on a schedule                               | either — lazy has the hourly eager + demand warmers; v2 uses its own Dagster DAGs |
+| You want…                                                      | Use                                                                             |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| A new query family where the cache shape is bounded and stable | lazy computation                                                                |
+| Per-team custom precompute logic (uncommon)                    | lazy computation                                                                |
+| Background warming on a schedule                               | lazy has the hourly eager + demand warmers; dimensional has its own Dagster job |
 
 A miss never builds inline on either system: since #72959 `run_inserts` is true only for background-warming requests, so the first read of a cold shape serves the live path while the warm happens behind it.
 
@@ -81,8 +75,8 @@ A miss never builds inline on either system: since #72959 `run_inserts` is true 
 
 `WebOverviewQueryRunner._calculate` runs three checks in order:
 
-1. **Lazy precompute** (`can_use_lazy_precompute` + `execute_lazy_precomputed_read`) — the path described below.
-2. **v2 pre-agg** (`get_pre_aggregated_response`) — the legacy path; falls through unless the team modifier is on.
+1. **Dimensional** (`get_dimensional_response`) — for teams the dimensional writer fills.
+2. **Lazy precompute** (`can_use_lazy_precompute` + `execute_lazy_precomputed_read`) — the path described below.
 3. **Raw events scan** — the original path.
 
 ### Schema
@@ -102,7 +96,7 @@ Partition key on `expires_at` rather than `time_window_start` so `ttl_only_drop_
 Buckets are **UTC hourly**. The read converts the team's local request window to UTC and filters bucket boundaries on hour edges. This means:
 
 - **Whole-hour-offset timezones** (UTC, PT, ET, JST, etc. — ~99% of teams) read exact-to-the-hour data.
-- **Half-hour-offset timezones** (IST `+5:30`, Newfoundland `-3:30`, Nepal `+5:45`, Iran `+3:30`) cannot be served correctly by UTC hourly buckets — the `can_use_lazy_precompute` gate refuses them via `is_integer_timezone()`. They fall through to v2/raw.
+- **Half-hour-offset timezones** (IST `+5:30`, Newfoundland `-3:30`, Nepal `+5:45`, Iran `+3:30`) cannot be served correctly by UTC hourly buckets — the `can_use_lazy_precompute` gate refuses them via `is_integer_timezone()`. They fall through to the live path.
 
 ### Sessions that straddle bucket boundaries
 
@@ -129,7 +123,7 @@ The 24 h pad matches the JS SDK's hard `SESSION_LENGTH_LIMIT` and covers effecti
 
 Any event/person filter shape is accepted: the `query.properties` list is translated via `property_to_expr`, and each distinct filter set becomes its own cache key (namespace). Session and cohort filters are refused (they fall through to the live path) — the userless precompute INSERT would apply them, but the live runners handle those types differently per family (web vitals drops them), so precomputing them would serve a different population than the live fallback. Filters the INSERT can't express fail the job and fall back to the live query automatically. Because any filter combination mints a new namespace, `web_ensure_precomputed` enforces a per-team distinct-shape ceiling (`WEB_ANALYTICS_PRECOMPUTE_MAX_SHAPES_PER_TEAM`, default 1000): once a team holds that many live shapes, a build for a _new_ shape drops to a check-only pass and serves live instead, while shapes the team already holds keep serving and refreshing. It is a coarse backstop, not a quota; 0 disables it.
 
-When the gate returns False the runner silently falls through to v2 / raw. **Today there is no telemetry on gate rejections** — operators tuning the rollout have to read the source to know why a team isn't seeing the lazy path. A `web_overview_lazy_gate_rejected_total{reason}` counter would close that gap (open issue).
+When the gate returns False the runner silently falls through to the live path. **Today there is no telemetry on gate rejections** — operators tuning the rollout have to read the source to know why a team isn't seeing the lazy path. A `web_overview_lazy_gate_rejected_total{reason}` counter would close that gap (open issue).
 
 ### TTL schedule
 
@@ -197,7 +191,7 @@ Roughly:
 4. **`LazyComputationTable` enum** — add a value in `products/analytics_platform/backend/lazy_computation/lazy_computation_executor.py`.
 5. **Insert query** — HogQL template using `{time_window_min}`/`{time_window_max}` placeholders. Add a session-boundary pad if the query has session-level joins.
 6. **Read** — `sync_execute` with parameterized SQL, settings = `{"load_balancing": "in_order", "optimize_skip_unused_shards": 1}`. Filter by `team_id` AND `job_id IN (...)` in the WHERE clause.
-7. **Runner integration** — add a `can_use_*` gate and an `execute_*_read` orchestrator; short-circuit in `_calculate` before the v2/raw fallthrough.
+7. **Runner integration** — add a `can_use_*` gate and an `execute_*_read` orchestrator; short-circuit in `_calculate` before the live fallthrough.
 8. **Tests** — round-trip (lazy == raw) parameterized over team timezones, gate fallthrough for each disqualifying condition, half-hour-offset fallthrough, cache hit (second call doesn't create new jobs).
 9. **Cache warmer** — add the new `query_type` to the warmer DAG's allowlist in `products/web_analytics/dags/cache_warming.py`.
 
@@ -205,7 +199,7 @@ Rollout order across query families: `web_overview_query` (shipped), `stats_tabl
 
 ## Lazy computation for the PATHS tile
 
-`WebStatsTableQueryRunner._calculate` adds a fourth check: lazy precompute first for the `WebStatsBreakdown.PAGE` + `includeBounceRate` combination only. Other breakdowns and other column combinations fall through to the existing v2/raw paths.
+`WebStatsTableQueryRunner._calculate` adds a fourth check: lazy precompute first for the `WebStatsBreakdown.PAGE` + `includeBounceRate` combination only. Other breakdowns and other column combinations fall through to the existing live paths.
 
 ### Schema
 
