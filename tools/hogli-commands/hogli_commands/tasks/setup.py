@@ -6,37 +6,47 @@ import sys
 import json
 import shutil
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
 import click
 from hogli.manifest import REPO_ROOT
 
-from hogli_commands import env_file, gateway, posthog_auth
+from hogli_commands import env_file
 from hogli_commands.devbox import coder
+from hogli_commands.tasks._shared import (
+    ENV,
+    ENV_LOCAL,
+    GATEWAY_PRODUCT,
+    GATEWAY_URL,
+    LEGACY_KEYS,
+    MODAL_KEYS,
+    PROVIDER,
+    RESTART_COMMAND,
+    TOKEN_KEY,
+    Write,
+    disable_reason,
+    echo,
+    effective,
+    mint_token,
+    parsed_env,
+    print_check,
+    print_remaining,
+    print_write,
+    read_env,
+    token_refresh_reason,
+    token_step,
+    write_env,
+)
 
-ENV = ".env"
-ENV_LOCAL = ".env.local"
 ENV_EXAMPLE = ".env.example"
-DISABLE_MARKER = "# disabled by hogli tasks:setup: "
-HEADER = "# Local Tasks sandboxes on Modal (written by hogli tasks:setup)"
 
-PROVIDER = "MODAL_DOCKER"
-GATEWAY_URL = "https://ai-gateway.us.posthog.com"
-GATEWAY_PRODUCT = "posthog_code"
-TOKEN_KEY = "SANDBOX_AI_GATEWAY_DEV_TOKEN"
-TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
-TOKEN_REFRESH_WINDOW = timedelta(days=1)
-MODAL_KEYS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 SECRET_KEYS = frozenset({*MODAL_KEYS, TOKEN_KEY})
 MODAL_REASON = "shared Modal dev token"
 OP_ITEM = "op://General/Modal Development Token"
 OP_TIMEOUT_SECONDS = 30
-LOCAL_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal")
-LEGACY_KEYS = ("SANDBOX_LLM_GATEWAY_URL", "SANDBOX_AI_GATEWAY_WORKER_URL")
 
 MODAL_STEP = (
     "Fill in MODAL_TOKEN_ID and MODAL_TOKEN_SECRET from 'Modal Development Token' in the General vault of "
@@ -47,8 +57,6 @@ FUNNEL_STEP = (
     "or pass --funnel-host <machine>.<tailnet>.ts.net when the Funnel runs on another machine."
 )
 RESTART_TEXT = "Restart to pick these up: re-activate flox (this shell still holds the old .env values), then run:"
-RESTART_COMMAND = "hogli stop && hogli up -d"
-OUTPUT_WIDTH = 100
 VALUES_WIDTH = 60
 REASON_INDENT = " " * 11
 
@@ -116,12 +124,6 @@ class Check:
 
 
 @dataclass(frozen=True)
-class Write:
-    file: str
-    backup: str | None
-
-
-@dataclass(frozen=True)
 class Outcome:
     remaining: Mapping[str, str]
     checks: tuple[Check, ...]
@@ -174,7 +176,7 @@ def tasks_setup(
     as_json: bool,
 ) -> None:
     root = Path(REPO_ROOT)
-    texts = {name: env_file.read(root / name) for name in (ENV, ENV_LOCAL)}
+    texts = read_env(root)
     unattended = non_interactive or as_json
     plan = build_plan(texts, env_file.read(root / ENV_EXAMPLE), os.environ, funnel_host, refresh_token, unattended)
     if not as_json:
@@ -190,12 +192,12 @@ def tasks_setup(
         assign, disable = _edits(plan.changes)
         mint_row = next((row for row in plan.changes if row.key == TOKEN_KEY and row.new is None), None)
         if mint_row is not None:
-            token = _mint_token(remaining)
+            token = mint_token(remaining)
             if token is not None:
                 assign[mint_row.file][TOKEN_KEY] = token
-        writes = _apply(root, texts, assign, disable, on_write=_ignore_write if as_json else _print_write)
+        writes = write_env(root, texts, assign, disable, on_write=_ignore_write if as_json else print_write)
 
-    final = {name: env_file.values(env_file.read(root / name)) for name in (ENV, ENV_LOCAL)}
+    final = parsed_env(read_env(root))
     checks = _checks(final, plan.funnel_dns, plan.verified_token)
     for check in checks:
         if check.step is not None:
@@ -217,8 +219,8 @@ def build_plan(
     refresh_token: bool,
     non_interactive: bool,
 ) -> Plan:
-    parsed = {name: env_file.values(text) for name, text in texts.items()}
-    current = {key: _effective(parsed, key) for key in (*MODAL_KEYS, TOKEN_KEY, "SANDBOX_AI_GATEWAY_PRODUCTS")}
+    parsed = parsed_env(texts)
+    current = {key: effective(parsed, key) for key in (*MODAL_KEYS, TOKEN_KEY, "SANDBOX_AI_GATEWAY_PRODUCTS")}
     remaining: dict[str, str] = {}
 
     desired: dict[str, Desired] = {"SANDBOX_PROVIDER": Desired(PROVIDER, "Modal sandboxes, like production")}
@@ -250,19 +252,9 @@ def build_plan(
     return Plan(rows=tuple(rows), remaining=remaining, funnel_dns=funnel_dns, verified_token=verified_token)
 
 
-def _effective(parsed: Mapping[str, Mapping[str, list[str]]], key: str) -> str | None:
-    if parsed[ENV].get(key, [""])[-1]:
-        return parsed[ENV][key][-1]
-    if key in parsed[ENV_LOCAL]:
-        return parsed[ENV_LOCAL][key][0]
-    if key in parsed[ENV]:
-        return parsed[ENV][key][-1]
-    return None
-
-
 def _row(parsed: Mapping[str, Mapping[str, list[str]]], key: str, want: Desired, defaults: list[str]) -> Row:
     file = ENV if key in parsed[ENV] else ENV_LOCAL
-    current = _effective(parsed, key)
+    current = effective(parsed, key)
     if want.manual:
         return Row(key, file, current, None, "manual", want.reason)
     if current is None:
@@ -276,11 +268,11 @@ def _row(parsed: Mapping[str, Mapping[str, list[str]]], key: str, want: Desired,
 def _shell_overrides(
     parsed: Mapping[str, Mapping[str, list[str]]], environ: Mapping[str, str], desired: Mapping[str, Desired]
 ) -> dict[str, str]:
-    exported = {key: value for key, value in environ.items() if _effective(parsed, key) is None}
+    exported = {key: value for key, value in environ.items() if effective(parsed, key) is None}
     stale = [
         key for key, want in desired.items() if not want.manual and key in exported and exported[key] != want.value
     ]
-    stale += [key for key in LEGACY_KEYS if key in exported and _disable_reason(key, exported[key])]
+    stale += [key for key in LEGACY_KEYS if key in exported and disable_reason(key, exported[key])]
     return {
         f"shell:{key}": (
             f"{key} is exported in this shell but no env file sets it: re-activate flox, "
@@ -297,19 +289,10 @@ def _disable_rows(parsed: Mapping[str, Mapping[str, list[str]]]) -> list[Row]:
             if key not in parsed[file]:
                 continue
             value = parsed[file][key][-1]
-            reason = _disable_reason(key, value)
+            reason = disable_reason(key, value)
             if reason is not None:
                 rows.append(Row(key, file, value, None, "disable", reason))
     return rows
-
-
-def _disable_reason(key: str, value: str) -> str | None:
-    if key == "SANDBOX_LLM_GATEWAY_URL":
-        return "the legacy LLM gateway is retired for local runs"
-    assert key == "SANDBOX_AI_GATEWAY_WORKER_URL"
-    if any(host in value for host in LOCAL_HOSTS):
-        return "points at a local gateway"
-    return None
 
 
 def _modal_desired(current: Mapping[str, str | None], remaining: dict[str, str]) -> dict[str, Desired]:
@@ -364,68 +347,36 @@ def _products_desired(current: str | None) -> Desired:
 def _token_desired(
     current: str | None, refresh_token: bool, non_interactive: bool, remaining: dict[str, str]
 ) -> Desired | None:
-    problem = _token_refresh_reason(current, refresh_token)
+    problem = token_refresh_reason(current, refresh_token)
     if problem is None:
         return Desired(current, "dev token is live for more than a day")
     if non_interactive:
-        remaining["token"] = _token_step(problem)
+        remaining["token"] = token_step(problem)
         return Desired(current, f"needs a new dev token: {problem}") if current is not None else None
     replaceable = not current or current.startswith("phe_")
     return Desired(None, f"new 7-day dev token after browser approval: {problem}", overwrite_ok=replaceable)
 
 
-def _token_refresh_reason(current: str | None, refresh_token: bool) -> str | None:
-    if refresh_token:
-        return "--refresh-token was passed"
-    if not current:
-        return "there is no dev token yet"
-    return _token_problem(current)
-
-
-def _token_problem(token: str) -> str | None:
-    if not token.startswith("phe_"):
-        return "the current value is not a phe_ token"
-    try:
-        status = gateway.token_status(posthog_auth.DEFAULT_HOST, token)
-    except click.ClickException as error:
-        return f"could not check the current one: {error.message}"
-    if status.get("status") != "live":
-        return f"the current one is {status.get('status')}"
-    try:
-        expires_at = datetime.fromisoformat(str(status["expires_at"]))
-    except (KeyError, ValueError):
-        return "the gateway did not say when the current one expires"
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=UTC)
-    if expires_at - datetime.now(UTC) < TOKEN_REFRESH_WINDOW:
-        return "the current one expires within a day"
-    return None
-
-
-def _echo(text: str = "", *, err: bool = False) -> None:
-    click.echo(text, err=err, color=False if os.environ.get("NO_COLOR") else None)
-
-
 def _print_plan(plan: Plan, *, verbose: bool) -> None:
-    _echo(click.style("Plan for local Tasks runs on Modal", bold=True))
+    echo(click.style("Plan for local Tasks runs on Modal", bold=True))
     manual = [row for row in plan.rows if row.action == "manual"]
     kept = [row for row in plan.rows if row.action == "keep"]
     for row in [*plan.changes, *manual, *(kept if verbose else [])]:
         _print_row(row)
     if kept and not verbose:
-        _echo(click.style(f"  {len(kept)} unchanged (--verbose to show)", dim=True))
-    _echo()
-    _echo(_summary(plan.rows))
+        echo(click.style(f"  {len(kept)} unchanged (--verbose to show)", dim=True))
+    echo()
+    echo(_summary(plan.rows))
     if not plan.changes:
-        _echo(click.style("Nothing to change.", fg="green"))
+        echo(click.style("Nothing to change.", fg="green"))
 
 
 def _print_row(row: Row) -> None:
     action = click.style(f"{row.action:<8}", **ACTION_STYLES[row.action])
     key = click.style(f"{row.key:<29}", bold=True)
-    _echo(f"  {action} {key}{_values(row)}")
+    echo(f"  {action} {key}{_values(row)}")
     force = " · " + click.style("needs --force", fg="yellow") if row.needs_force else ""
-    _echo(click.style(f"{REASON_INDENT}{row.file} · {row.reason}", dim=True) + force)
+    echo(click.style(f"{REASON_INDENT}{row.file} · {row.reason}", dim=True) + force)
 
 
 def _values(row: Row) -> str:
@@ -508,92 +459,26 @@ def _edits(changes: tuple[Row, ...]) -> tuple[dict[str, dict[str, str]], dict[st
     return assign, disable
 
 
-def _mint_token(remaining: dict[str, str]) -> str | None:
-    _echo(click.style("Approve the gateway dev token in your browser.", fg="cyan"), err=True)
-    try:
-        minted = gateway.mint_token(posthog_auth.DEFAULT_HOST, cap_usd=None, ttl_seconds=TOKEN_TTL_SECONDS)
-    except (posthog_auth.AuthError, click.ClickException) as error:
-        remaining["token"] = _token_step(error.message)
-        return None
-    token = str(minted["token"])
-    if not token.startswith("phe_") or not env_file.is_safe_value(token):
-        raise click.ClickException("The gateway returned a token hogli cannot write safely.")
-    return token
-
-
-def _apply(
-    root: Path,
-    texts: Mapping[str, str],
-    assign: Mapping[str, dict[str, str]],
-    disable: Mapping[str, set[str]],
-    *,
-    on_write: Callable[[Write], None],
-) -> tuple[Write, ...]:
-    updates = {
-        name: env_file.edit(
-            texts[name], assign=assign[name], disable=disable[name], disable_marker=DISABLE_MARKER, header=HEADER
-        )
-        for name in (ENV, ENV_LOCAL)
-        if assign[name] or disable[name]
-    }
-    stamp = _today()
-    writes: list[Write] = []
-    for name, updated in updates.items():
-        path = root / name
-        backup = root / f"{name}.bak-tasks-setup-{stamp}"
-        backed_up = path.exists() and not backup.exists()
-        if backed_up:
-            shutil.copy2(path, backup)
-        env_file.write(path, updated)
-        writes.append(Write(name, backup.name if backed_up else None))
-        on_write(writes[-1])
-
-        written = env_file.values(env_file.read(path))
-        for key, value in assign[name].items():
-            assert key in written
-            assert all(entry == value for entry in written[key])
-        for key in disable[name]:
-            assert key not in written
-    return tuple(writes)
-
-
-def _today() -> str:
-    return datetime.now(UTC).strftime("%Y%m%d")
-
-
-def _token_step(problem: str) -> str:
-    return (
-        f"Mint a gateway dev token ({problem}): run `hogli tasks:setup --refresh-token` in a terminal "
-        "and approve it in your browser."
-    )
-
-
 def _checks(
     final: Mapping[str, Mapping[str, list[str]]], funnel_dns: str | None, verified_token: str | None
 ) -> tuple[Check, ...]:
-    modal_ok = all(_effective(final, key) for key in MODAL_KEYS)
-    token = _effective(final, TOKEN_KEY)
-    token_problem = None if token is not None and token == verified_token else _token_refresh_reason(token, False)
+    modal_ok = all(effective(final, key) for key in MODAL_KEYS)
+    token = effective(final, TOKEN_KEY)
+    token_problem = None if token is not None and token == verified_token else token_refresh_reason(token, False)
     token_label = "Gateway dev token live" + (f" ({token_problem})" if token_problem else "")
     funnel_label = f"Tailscale Funnel host: {funnel_dns}" if funnel_dns else "Tailscale available"
     return (
         Check("Modal token present", "modal", None if modal_ok else MODAL_STEP),
-        Check(token_label, "token", None if token_problem is None else _token_step(token_problem)),
+        Check(token_label, "token", None if token_problem is None else token_step(token_problem)),
         Check(funnel_label, "funnel", None if funnel_dns else FUNNEL_STEP),
     )
 
 
 def _render(plan: Plan, outcome: Outcome, *, as_json: bool) -> None:
     if as_json:
-        _echo(json.dumps(_json_report(plan, outcome), indent=2))
+        echo(json.dumps(_json_report(plan, outcome), indent=2))
         return
     _print_outcome(outcome)
-
-
-def _print_write(write: Write) -> None:
-    if write.backup is not None:
-        _print_done(f"Backed up {write.file} to {write.backup}")
-    _print_done(f"Updated {write.file}")
 
 
 def _ignore_write(_write: Write) -> None:
@@ -602,27 +487,18 @@ def _ignore_write(_write: Write) -> None:
 
 def _print_outcome(outcome: Outcome) -> None:
     if outcome.checks:
-        _echo()
-        _echo(click.style("Checks", bold=True))
+        echo()
+        echo(click.style("Checks", bold=True))
     for check in outcome.checks:
-        mark = click.style("✓", fg="green") if check.ok else click.style("✗", fg="red")
-        _echo(f"  {mark} {check.label}")
-    if outcome.remaining:
-        _echo()
-        _echo(click.style("Needs you:", fg="yellow", bold=True))
-    for step in outcome.remaining.values():
-        _echo(click.wrap_text(step, width=OUTPUT_WIDTH, initial_indent="  • ", subsequent_indent="    "))
+        print_check(check.ok, check.label)
+    print_remaining(outcome.remaining)
     if outcome.writes:
-        _echo()
-        _echo(RESTART_TEXT)
-        _echo(click.style(f"  {RESTART_COMMAND}", fg="cyan"))
+        echo()
+        echo(RESTART_TEXT)
+        echo(click.style(f"  {RESTART_COMMAND}", fg="cyan"))
     if outcome.dry_run:
-        _echo()
-        _echo(click.style("[DRY-RUN] Nothing changed.", bold=True))
-
-
-def _print_done(text: str) -> None:
-    _echo(f"  {click.style('✓', fg='green')} {click.style(text, dim=True)}")
+        echo()
+        echo(click.style("[DRY-RUN] Nothing changed.", bold=True))
 
 
 def _json_report(plan: Plan, outcome: Outcome) -> dict[str, Any]:
