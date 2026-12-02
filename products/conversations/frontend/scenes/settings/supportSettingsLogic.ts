@@ -3,7 +3,7 @@ import { loaders } from 'kea-loaders'
 import { subscriptions } from 'kea-subscriptions'
 import posthog from 'posthog-js'
 
-import api from 'lib/api'
+import api, { ApiConfig } from 'lib/api'
 import { ApiError } from 'lib/api-error'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
@@ -15,7 +15,19 @@ import { SlackChannelType, UserBasicType } from '~/types'
 
 import type { FeatureFlagsSet } from '../../../../../frontend/src/lib/logic/featureFlagLogic'
 import type { TeamPublicType, TeamType } from '../../../../../frontend/src/types'
-import { conversationsAiContextAccountPropertiesList, conversationsAiReplyPlaybookRetrieve } from '../../generated/api'
+import {
+    conversationsAiContextAccountPropertiesList,
+    conversationsAiReplyPlaybookRetrieve,
+    conversationsEmailConnectCreate,
+    conversationsEmailDisconnectCreate,
+    conversationsEmailSendTestCreate,
+    conversationsEmailSetDefaultCreate,
+    conversationsEmailSetDisplayNameCreate,
+    conversationsEmailSetSenderNameTemplateCreate,
+    conversationsEmailSetTrustedRelayCreate,
+    conversationsEmailStatusRetrieve,
+    conversationsEmailVerifyDomainCreate,
+} from '../../generated/api'
 import type { AIContextAccountPropertyApi, AIReplyPlaybookApi } from '../../generated/api.schemas'
 import { TicketChannel } from '../../types'
 
@@ -57,6 +69,12 @@ export interface EmailConfigStatus {
     connection_status: 'pending_confirmation' | 'active' | 'confirmation_expired'
     setup_expires_at: string | null
     confirmation_available: boolean
+}
+
+// Email channel settings are project-scoped. Use the project the user is looking at, never the one
+// the backend remembers as the user's current project (another tab can change that).
+function currentProjectId(): string {
+    return String(ApiConfig.getCurrentProjectId())
 }
 
 function emailSettingsErrorMessage(error: unknown, fallback: string): string {
@@ -1766,9 +1784,8 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         // Email multi-config listeners
         loadEmailConfigs: async () => {
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                const response = await api.get('api/conversations/v1/email/status')
-                actions.loadEmailConfigsDone(response.configs || [])
+                const response = await conversationsEmailStatusRetrieve(currentProjectId())
+                actions.loadEmailConfigsDone([...(response.configs ?? [])])
             } catch {
                 actions.loadEmailConfigsDone([])
             }
@@ -1781,8 +1798,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
                 return
             }
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                const response = await api.create('api/conversations/v1/email/connect', {
+                const response = await conversationsEmailConnectCreate(currentProjectId(), {
                     from_email: newEmailFromEmail,
                     from_name: newEmailFromName,
                 })
@@ -1806,8 +1822,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         },
         disconnectEmail: async ({ configId }) => {
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                await api.create('api/conversations/v1/email/disconnect', { config_id: configId })
+                await conversationsEmailDisconnectCreate(currentProjectId(), { config_id: configId })
             } catch {
                 lemonToast.error('Failed to disconnect email')
                 return
@@ -1826,8 +1841,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         },
         setDefaultEmail: async ({ configId }) => {
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                await api.create('api/conversations/v1/email/set-default', { config_id: configId })
+                await conversationsEmailSetDefaultCreate(currentProjectId(), { config_id: configId })
             } catch {
                 lemonToast.error('Failed to set default email address')
                 actions.setDefaultEmailFailed()
@@ -1838,8 +1852,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         },
         verifyEmailDomain: async ({ configId }) => {
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                const response = await api.create('api/conversations/v1/email/verify-domain', {
+                const response = await conversationsEmailVerifyDomainCreate(currentProjectId(), {
                     config_id: configId,
                 })
                 actions.verifyEmailDomainDone(configId, response.domain_verified, response.dns_records || null)
@@ -1855,8 +1868,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         },
         sendTestEmail: async ({ configId }) => {
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                const response = await api.create('api/conversations/v1/email/send-test', {
+                const response = await conversationsEmailSendTestCreate(currentProjectId(), {
                     config_id: configId,
                 })
                 actions.sendTestEmailDone(configId)
@@ -1871,8 +1883,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
             const enabled = trustedRelaySender.length > 0
             posthog.capture(TRUSTED_RELAY_UPDATE_EVENT, { status: 'started', enabled })
             try {
-                // nosemgrep: prefer-codegen-api -- Conversations email settings endpoints are absent from generated clients.
-                await api.create('api/conversations/v1/email/set-trusted-relay', {
+                await conversationsEmailSetTrustedRelayCreate(currentProjectId(), {
                     config_id: configId,
                     trusted_relay_sender: trustedRelaySender,
                 })
@@ -1889,8 +1900,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
             const fromName = (values.emailDisplayNameDrafts[configId] ?? '').trim()
             posthog.capture(EMAIL_DISPLAY_NAME_UPDATE_EVENT, { status: 'started' })
             try {
-                // nosemgrep: prefer-codegen-api -- Conversations email settings endpoints are absent from generated clients.
-                await api.create('api/conversations/v1/email/set_display_name', {
+                await conversationsEmailSetDisplayNameCreate(currentProjectId(), {
                     config_id: configId,
                     from_name: fromName,
                 })
@@ -1908,8 +1918,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
             const enabled = template.length > 0
             posthog.capture(EMAIL_SENDER_NAME_TEMPLATE_UPDATE_EVENT, { status: 'started', enabled })
             try {
-                // nosemgrep: prefer-codegen-api -- Conversations email settings endpoints are absent from generated clients.
-                await api.create('api/conversations/v1/email/set_sender_name_template', {
+                await conversationsEmailSetSenderNameTemplateCreate(currentProjectId(), {
                     config_id: configId,
                     sender_name_template: template,
                 })
