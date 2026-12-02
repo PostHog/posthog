@@ -1259,6 +1259,7 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
                 [("['resources/read']", "blocked")],
             ),
             ("owner_non_string_method", True, {"method": ["resources/read"], "params": {}}, True, []),
+            ("teammate_batch_with_a_non_object", False, ["resources/list"], False, [("invalid request", "blocked")]),
             (
                 "owner_prompt",
                 True,
@@ -1270,7 +1271,7 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
     )
     @patch("products.mcp_store.backend.proxy.pinned_client")
     def test_shared_connection_is_owner_only_beyond_tools_and_audited(
-        self, _name: str, caller_owns: bool, rpc: dict, forwarded: bool, audit: list, mock_client_cls
+        self, _name: str, caller_owns: bool, rpc: dict | list, forwarded: bool, audit: list, mock_client_cls
     ):
         owner = self.user if caller_owns else User.objects.create_and_join(self.organization, "owner@example.com", "pw")
         url = f"https://mcp-{uuid.uuid4().hex[:8]}.example.com/mcp"
@@ -1282,7 +1283,8 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
         mock_response.content = b'{"jsonrpc":"2.0","id":1,"result":{}}'
         mock_client = self._mock_client_with_response(mock_client_cls, mock_response)
 
-        self.client.post(self._proxy_url(installation.id), data={"jsonrpc": "2.0", "id": 1, **rpc}, format="json")
+        body = rpc if isinstance(rpc, list) else {"jsonrpc": "2.0", "id": 1, **rpc}
+        self.client.post(self._proxy_url(installation.id), data=body, format="json")
 
         audited = list(MCPAuditEvent.objects.for_team(self.team.id).values_list("tool_name", "decision"))
         assert (mock_client.send.called, audited) == (forwarded, audit)

@@ -277,34 +277,43 @@ _CONTENT_READ_METHODS = frozenset(
 _BORROWER_METHODS = frozenset({"initialize", "ping", "tools/list"})
 
 
-def _method(item: dict[str, Any]) -> str:
-    method = item.get("method")
+def _method(item: Any) -> str:
+    method = item.get("method") if isinstance(item, dict) else None
     return method if isinstance(method, str) else ""
 
 
-def _non_tool_calls(data: dict[str, Any] | list[Any]) -> list[dict[str, Any]]:
-    items = data if isinstance(data, list) else [data]
-    return [item for item in items if isinstance(item, dict) and not _is_tools_call(item)]
-
-
-def _content_read_params(item: dict[str, Any]) -> dict[str, Any]:
-    params = item.get("params")
+def _content_read_params(item: Any) -> dict[str, Any]:
+    params = item.get("params") if isinstance(item, dict) else None
     return params if isinstance(params, dict) else {}
 
 
-def _content_read_label(item: dict[str, Any]) -> str:
+def _content_read_label(item: Any) -> str:
+    if not isinstance(item, dict):
+        return "invalid request"
     params = _content_read_params(item)
     target = params.get("uri") if item.get("method") == "resources/read" else params.get("name")
     return f"{item.get('method')} {target}" if target is not None else str(item.get("method"))
 
 
-def _borrower_may_send(item: dict[str, Any]) -> bool:
+def _borrower_may_send(item: Any) -> bool:
     method = _method(item)
     if method in _BORROWER_METHODS or method.startswith("notifications/"):
         return True
     # MCP Apps render their views from ui:// resources, which hold no data of the owner's.
     uri = _content_read_params(item).get("uri")
     return method == "resources/read" and isinstance(uri, str) and uri.startswith("ui://")
+
+
+def _non_tool_verdicts(data: dict[str, Any] | list[Any], *, borrowed: bool, refuse_all: bool) -> list[tuple[Any, bool]]:
+    """The non-tool items to audit, each with whether it is refused."""
+    verdicts: list[tuple[Any, bool]] = []
+    for item in data if isinstance(data, list) else [data]:
+        if _is_tools_call(item):
+            continue
+        borrower_refused = borrowed and not _borrower_may_send(item)
+        if borrower_refused or _method(item) in _CONTENT_READ_METHODS:
+            verdicts.append((item, refuse_all or borrower_refused))
+    return verdicts
 
 
 def _gateway_decision(policy_context: PolicyContext, tool: MCPServerInstallationTool) -> tuple[str, bool]:
@@ -673,11 +682,7 @@ def proxy_mcp_request(
             installation=installation,
         )
 
-    read_verdicts: list[tuple[dict[str, Any], bool]] = []
-    for item in _non_tool_calls(data):
-        borrower_refused = borrowed and not _borrower_may_send(item)
-        if borrower_refused or _method(item) in _CONTENT_READ_METHODS:
-            read_verdicts.append((item, refusal_detail is not None or borrower_refused))
+    read_verdicts = _non_tool_verdicts(data, borrowed=borrowed, refuse_all=refusal_detail is not None)
     enforcement_response: HttpResponse | None = None
     if refusal_detail is not None:
         # The tool policy is skipped because resolving an unregistered tool lists tools upstream with the
