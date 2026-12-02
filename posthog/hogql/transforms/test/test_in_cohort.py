@@ -506,6 +506,16 @@ class TestInCohortAccessControl(BaseTest):
         query = f"id NOT IN COHORT {self.static_hidden.pk}"
         assert self._names(query, user=self.user) == ["hidden", "visible"]
 
+    def test_resource_level_deny_leaves_only_created_cohorts(self) -> None:
+        AccessControl.objects.filter(team=self.team, resource="cohort").delete()
+        AccessControl.objects.create(team=self.team, resource="cohort", resource_id=None, access_level="none")
+        query = f"id IN COHORT {self.static_visible.pk} OR id IN COHORT {self.static_hidden.pk}"
+        assert self._names(query, user=self.user) == []
+
+        self.static_hidden.created_by = self.user
+        self.static_hidden.save()
+        assert self._names(query, user=self.user) == ["hidden"]
+
     def test_creator_reads_their_hidden_cohort(self):
         self.static_hidden.created_by = self.user
         self.static_hidden.save()

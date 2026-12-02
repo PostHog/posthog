@@ -284,6 +284,19 @@ def queried_access_controlled_resources(
     Empty when the query reads no access-controlled table.
     None when the query is malformed or unparseable.
 
+    This drives query-cache partitioning: a denied object the query reads must change the cache key,
+    otherwise a denied user could be served an allowed user's cached rows on a cache hit (the hit
+    short-circuits the schema strip that would otherwise raise "You don't have access to table").
+
+    `bypassed_scopes` are the scopes whose access control the principal bypasses on warehouse objects.
+    A bypassed scope is left out, and so is the parent it falls back to through `RESOURCE_FALLBACK_MAP`,
+    because the principal never reaches those rules. A system table that carries a bypassed scope keeps
+    it: system tables gate such a principal on its readable scopes, not on warehouse access control.
+
+    `_catalog` carries the warehouse reads and the saved views already walked into nested calls. Each
+    view is walked once per fingerprint: its scopes join the top-level result the first time, so a
+    later path to it adds nothing, and views that reference each other end.
+
     A query that may read cohort membership also reads "cohort", because the membership guard drops the rows of
     cohorts the user can't read.
     """
@@ -313,7 +326,11 @@ def _may_read_cohort_membership(value: object, test_account_filters: object = No
         test_account_filters
     ):
         return True
-    if value.get("type") == "actions" or str(value.get("kind") or "").endswith("ActionsNode"):
+    if (
+        value.get("type") == "actions"
+        or str(value.get("kind") or "").endswith("ActionsNode")
+        or value.get("actionId") is not None
+    ):
         return True
     return any(_may_read_cohort_membership(field, test_account_filters) for field in value.values())
 
@@ -326,20 +343,7 @@ def _queried_table_resources(
     modifiers: HogQLQueryModifiers | None,
     _catalog: Optional[_WarehouseCatalog],
 ) -> Optional[set[str]]:
-    """The scopes of the access-controlled tables a query reads, with None when the query is malformed or unparseable.
-
-    This drives query-cache partitioning: a denied object the query reads must change the cache key,
-    otherwise a denied user could be served an allowed user's cached rows on a cache hit (the hit
-    short-circuits the schema strip that would otherwise raise "You don't have access to table").
-
-    `bypassed_scopes` are the scopes whose access control the principal bypasses on warehouse objects.
-    A bypassed scope is left out, and so is the parent it falls back to through `RESOURCE_FALLBACK_MAP`,
-    because the principal never reaches those rules. A system table that carries a bypassed scope keeps
-    it: system tables gate such a principal on its readable scopes, not on warehouse access control.
-
-    `_catalog` carries the warehouse reads and the saved views already walked into nested calls. Each
-    view is walked once per fingerprint: its scopes join the top-level result the first time, so a
-    later path to it adds nothing, and views that reference each other end."""
+    """The scopes of the access-controlled tables a query reads, with None when the query is malformed or unparseable."""
 
     # Deferred to break the query_runner -> this module -> hogql import cycle.
     from posthog.hogql.database.schema.system import access_controlled_system_tables  # noqa: PLC0415

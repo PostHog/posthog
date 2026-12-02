@@ -101,11 +101,15 @@ When rows are filtered, the response carries a warning: "Results may exclude {re
 A cohort's members are readable only by a user who may query the cohort.
 `posthog/hogql/cohort_access.py` lists those cohorts once per query through the authorization SDK and keeps the list on the `HogQLContext`.
 The printer adds a `cohort_id` guard to the two membership tables, `raw_cohort_people` and `static_cohort_people`; `cohort_people` reads `raw_cohort_people`, so it inherits the guard.
-Every way of reading a cohort goes through those tables: `IN COHORT` in each `inCohortVia` mode, `cohort()`, and cohort filters.
+`IN COHORT` in each `inCohortVia` mode, `cohort()`, and cohort filters all read those tables.
+The guard does not cover `system.cohorts`, which still returns every cohort's definition, or the realtime-cohort tables `precalculated_events` and `precalculated_person_properties`.
 An inlined cohort reads no membership table, so a cohort the user can't read is never inlined and reads its guarded stored rows instead.
 A cohort the user can't read therefore has no members: `IN COHORT` matches nobody, `NOT IN COHORT` excludes nobody, and the response carries the usual warning.
-Name lookups and notices skip such a cohort, so neither names it.
-The creator of a cohort keeps access to it, and a query with no real user, such as cohort calculation, reads every cohort.
+A name that matches a cohort the user can read resolves to that cohort, and hidden cohorts with the same name don't make it ambiguous.
+A name that matches only cohorts the user can't read resolves to one of them without an error, so it has no members.
+Notices never name a cohort the user can't read or give its ID.
+The creator of a cohort keeps access to it, and org admins may query every cohort.
+Unlike system tables, cohort membership fails open: a query with no user (cohort calculation, or a caller that forgets to pass the user), a shared link (`SharedLinkUser`), or a project secret API key (`SyntheticUser`) reads every cohort.
 A static cohort filled from a query runs that query as the cohort's creator.
 
 **Edge case:** object-level access does not override a resource-level deny in HogQL.

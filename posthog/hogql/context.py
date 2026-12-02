@@ -175,6 +175,8 @@ class HogQLContext:
     # Per-query cache of the ids of the property definitions that `restricted_properties` hides, loaded
     # when a query reads `system._property_definition_metadata`.
     restricted_property_definition_ids: Optional[frozenset[str]] = field(default=None, compare=False, repr=False)
+    # Per-query cache of the cohorts the user may read. None means the list is not loaded yet, so read it through
+    # `cohort_access.readable_cohorts`.
     readable_cohorts: Optional["ObjectIds"] = field(default=None, compare=False, repr=False)
 
     # Per-query cache of CTE synthetic tables, keyed by id() of the CTE's SelectQueryType. Value pins a

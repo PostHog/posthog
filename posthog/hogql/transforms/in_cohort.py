@@ -5,7 +5,7 @@ from posthog.hogql.base import _T_AST
 from posthog.hogql.constants import HogQLDialect
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import QueryError
-from posthog.hogql.functions.cohort import find_cohort
+from posthog.hogql.functions.cohort import find_cohort, inline_cohort_query
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.resolver import ResolverFactory, resolve_types
 from posthog.hogql.visitor import TraversingVisitor, clone_expr
@@ -130,8 +130,6 @@ class MultipleInCohortResolver(TraversingVisitor):
                 break
 
         if must_add_join:
-            from posthog.hogql.functions.cohort import inline_cohort_query
-
             static_cohorts = list(filter(lambda cohort: cohort[1] == "static", cohorts))
             dynamic_cohorts = list(filter(lambda cohort: cohort[1] == "dynamic", cohorts))
 
@@ -305,7 +303,6 @@ class InCohortResolver(TraversingVisitor):
         compare: ast.CompareOperation,
         negative: bool,
     ):
-        from posthog.hogql.functions.cohort import inline_cohort_query
         from posthog.hogql.transforms.flag_calls_union import require_union_readable
         from posthog.hogql.transforms.lazy_tables import resolve_lazy_tables
 

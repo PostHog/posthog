@@ -13,6 +13,7 @@ from posthog.schema import (
     DataWarehouseNode,
     EntityType,
     EventsNode,
+    EventsQuery,
     FunnelsDataWarehouseNode,
     HogQLQuery,
     InsightActorsQuery,
@@ -22,6 +23,7 @@ from posthog.schema import (
     RetentionEntity,
     RetentionFilter,
     RetentionQuery,
+    SessionsQuery,
     TrendsQuery,
 )
 
@@ -212,6 +214,17 @@ class TestQueriedAccessControlledResources(BaseTest):
         query = TrendsQuery.model_validate(
             {"kind": "TrendsQuery", "series": [{"kind": "EventsNode", "event": "$pageview"}], **fields}
         )
+        assert queried_access_controlled_resources(query, self.team) == {"cohort"}
+
+    @parameterized.expand(
+        [
+            ("events", EventsQuery(select=["*"], actionId=1)),
+            ("sessions", SessionsQuery(select=["*"], actionId=1)),
+        ]
+    )
+    def test_query_naming_a_saved_action_partitions_on_cohort(
+        self, _name: str, query: EventsQuery | SessionsQuery
+    ) -> None:
         assert queried_access_controlled_resources(query, self.team) == {"cohort"}
 
     def test_accounts_table_query_partitions_on_account_access(self):
