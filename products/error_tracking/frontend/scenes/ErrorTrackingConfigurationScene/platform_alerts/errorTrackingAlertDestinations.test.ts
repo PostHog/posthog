@@ -1,4 +1,4 @@
-import { describeDestination, destinationUrlError } from './errorTrackingAlertDestinations'
+import { describeDestination, destinationUrlError, recipientSelectionError } from './errorTrackingAlertDestinations'
 
 it.each([
     ['webhook', 'http://example.com/alerts', true],
@@ -11,6 +11,18 @@ it.each([
     ['teams', 'https://example.webhook.office.com/not-a-webhook', true],
 ] as const)('validates %s webhook %s before queuing it', (type, url, invalid) => {
     expect(!!destinationUrlError(type, url)).toBe(invalid)
+})
+
+it.each([
+    [[], [], 'Choose at least one project member or organization role.'],
+    [[10], ['0192a5b0-0000-7000-8000-000000000001'], undefined],
+    [
+        Array.from({ length: 20 }, (_, i) => i + 1),
+        ['0192a5b0-0000-7000-8000-000000000001'],
+        'Choose at most 20 members and roles in total.',
+    ],
+] as const)('validates the combined recipient selection %j %j', (userIds, roleIds, error) => {
+    expect(recipientSelectionError({ userIds: [...userIds], roleIds: [...roleIds] })).toBe(error)
 })
 
 it.each(['webhook', 'teams', 'discord'] as const)(

@@ -13,6 +13,7 @@ import {
     errorTrackingAlertDestinationsLogic,
     type ErrorTrackingAlertDestinationsLogicProps,
 } from './errorTrackingAlertDestinationsLogic'
+import { ErrorTrackingAlertRecipientSelect } from './ErrorTrackingAlertRecipientSelect'
 
 export function ErrorTrackingAlertDestinationForm({
     onDestinationQueued,
@@ -30,6 +31,8 @@ export function ErrorTrackingAlertDestinationForm({
         urlError,
         addDisabledReason,
         savingDestinations,
+        recipients,
+        recipientError,
     } = useValues(logic)
     const {
         setDestinationType,
@@ -38,6 +41,8 @@ export function ErrorTrackingAlertDestinationForm({
         setDestinationUrl,
         loadIntegrations,
         addDestination,
+        setEmailRecipients,
+        setInAppRecipients,
     } = useActions(logic)
     const urlId = useId()
     const urlInput = destinationUrlInput(destinationType)
@@ -119,6 +124,23 @@ export function ErrorTrackingAlertDestinationForm({
                 onChange={setDestinationType}
                 disabledReason={savingReason}
             />
+            {(destinationType === 'email' || destinationType === 'in_app') && (
+                <LemonField.Pure
+                    label={destinationType === 'email' ? 'Email recipients' : 'In-app recipients'}
+                    help="Choose project members or organization roles. Role membership is checked when notifications are sent."
+                    error={recipients.userIds.length + recipients.roleIds.length > 20 ? recipientError : undefined}
+                >
+                    <div className="flex flex-wrap items-start gap-2">
+                        <div className="min-w-0 flex-1 basis-52">
+                            <ErrorTrackingAlertRecipientSelect
+                                value={recipients}
+                                onChange={destinationType === 'email' ? setEmailRecipients : setInAppRecipients}
+                            />
+                        </div>
+                        {addButton}
+                    </div>
+                </LemonField.Pure>
+            )}
             {slackFields}
             {urlInput && (
                 <LemonField.Pure

@@ -15,6 +15,31 @@ import { ISSUE_ALERT } from './errorTrackingAlertFixture'
 import { errorTrackingPlatformAlertsLogic } from './errorTrackingPlatformAlertsLogic'
 
 describe('Error tracking alert creation', () => {
+    it.each(['email', 'in_app'] as const)('queues %s notifications using member and role IDs', async (type) => {
+        useMocks({ get: { '/api/projects/:team_id/integrations/': { results: [] } } })
+        initKeaTests()
+        const logic = errorTrackingAlertDestinationsLogic({ projectId: String(teamLogic.values.currentTeamId) })
+        const unmount = logic.mount()
+        const recipients = { userIds: [10], roleIds: ['0192a5b0-0000-7000-8000-000000000001'] }
+        try {
+            logic.actions.setDestinationType(type)
+            if (type === 'email') {
+                logic.actions.setEmailRecipients(recipients)
+            } else {
+                logic.actions.setInAppRecipients(recipients)
+            }
+            await expectLogic(logic, () => logic.actions.addDestination()).toFinishAllListeners()
+            expect(logic.values.pendingDestinations).toEqual([
+                type === 'email'
+                    ? { type, email_user_ids: recipients.userIds, email_role_ids: recipients.roleIds }
+                    : { type, in_app_user_ids: recipients.userIds, in_app_role_ids: recipients.roleIds },
+            ])
+            expect(logic.values.recipients).toEqual({ userIds: [], roleIds: [] })
+        } finally {
+            unmount()
+        }
+    })
+
     it('retries only failed destinations without creating another alert', async () => {
         const payloads: ErrorTrackingPlatformAlertConfigurationCreateApi[] = []
         const destinationRequests: string[] = []
@@ -65,6 +90,8 @@ describe('Error tracking alert creation', () => {
             'teams',
             'discord',
             'webhook',
+            'email',
+            'in_app',
         ])
         const projectId = String(teamLogic.values.currentTeamId)
         const list = errorTrackingPlatformAlertsLogic({ projectId })

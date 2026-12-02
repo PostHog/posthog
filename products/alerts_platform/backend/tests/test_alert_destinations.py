@@ -10,6 +10,7 @@ from django.db import connection
 
 from parameterized import parameterized
 
+from products.access_control.backend.facade.testing import create_role
 from products.alerts_platform.backend.facade.api import (
     create_alert_destinations,
     delete_alert_destinations,
@@ -17,6 +18,7 @@ from products.alerts_platform.backend.facade.api import (
     list_alert_destinations,
     list_source_destinations,
     record_source_destination,
+    remove_subscriber,
     set_subscriber_destinations,
     subscriber_user_ids_by_public_id,
 )
@@ -143,6 +145,23 @@ class TestAlertDestinations(BaseTest):
 
         assert created.data == WEBHOOK
         assert list_alert_destinations(team_id=self.team.id, configuration_id=self.configuration.id) == (created,)
+
+    def test_removing_the_last_direct_subscriber_keeps_the_in_app_role(self) -> None:
+        self.configuration.source_kind = SourceKind.ERROR_TRACKING
+        self.configuration.save(update_fields=["source_kind"])
+        role_id = str(create_role(organization_id=self.organization.id, name="On call"))
+        (created,) = self._create(
+            NewAlertDestination(
+                data={"type": DestinationType.IN_APP, "in_app_user_ids": [self.user.id], "in_app_role_ids": [role_id]},
+                event_kinds=FIRING,
+            ),
+        )
+
+        remove_subscriber(team_ids=[self.team.id], user_id=self.user.id)
+
+        (remaining,) = list_alert_destinations(team_id=self.team.id, configuration_id=self.configuration.id)
+        assert remaining.id == created.id
+        assert remaining.data == {"type": DestinationType.IN_APP, "in_app_role_ids": [role_id]}
 
     def test_subscribers_replace_only_the_destinations_that_name_users(self) -> None:
         addresses = cast(AlertDestinationData, {"type": DestinationType.EMAIL, "email_addresses": ["a@example.com"]})
