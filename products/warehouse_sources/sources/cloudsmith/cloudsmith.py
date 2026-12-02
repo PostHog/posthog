@@ -132,6 +132,10 @@ def _client_config(api_key: str) -> ClientConfig:
         # IP addresses and webhook targets ride in these bodies, and the name-based scrubber can't
         # recognise them. Traffic is still metered and logged, with the API key redacted.
         "session": make_tracked_session(redact_values=(api_key,), capture=False),
+        # Cursor endpoints follow the `next` URL from the response body, and a resumed run follows
+        # a saved one. Pin both to the HTTPS API origin so the key is never sent anywhere else.
+        "allowed_hosts": [],
+        "allow_redirects": False,
     }
 
 

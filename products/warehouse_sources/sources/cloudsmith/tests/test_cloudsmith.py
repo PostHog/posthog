@@ -392,3 +392,22 @@ class TestCloudsmithTransport:
             {**first, "package_identifier": "pkg1", "policy_slug_perm": "pol1"},
             {**partial, "package_identifier": None, "policy_slug_perm": None},
         ]
+
+    @parameterized.expand(
+        [
+            ("other_host", "https://evil.example.com/v1/orgs/acme/license-policy-violation/?cursor=x"),
+            ("plain_http", "http://api.cloudsmith.io/v1/orgs/acme/license-policy-violation/?cursor=x"),
+        ]
+    )
+    def test_cursor_pagination_refuses_next_url_off_the_api_origin(self, _name: str, next_url: str) -> None:
+        result = self._driver().run(
+            "license_policy_violations",
+            [
+                ScriptedResponse(json={"next": next_url, "results": [{"package": {"identifier": "p"}}]}),
+                ScriptedResponse(json={"next": None, "results": []}),
+            ],
+        )
+
+        assert isinstance(result.raised, ValueError)
+        assert "Refusing to send request" in str(result.raised)
+        assert result.paths == ["/v1/orgs/acme/license-policy-violation/"]

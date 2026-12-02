@@ -271,7 +271,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "policy_slug_perm": "Permanent identifier of the policy that the package breaks. Copied from policy by PostHog.",
             "event_at": "The time the violation was recorded.",
             "package": "The package that breaks the policy: its identifier, name, version and API URL.",
-            "policy": "The license policy that the package breaks, with its allowed SPDX license identifiers, its package query and whether it quarantines violating packages.",
+            "policy": "The license policy that the package breaks, with the SPDX license identifiers it denies, its package query and whether it quarantines violating packages.",
             "reasons": "The reasons the package breaks the policy.",
         },
     },
