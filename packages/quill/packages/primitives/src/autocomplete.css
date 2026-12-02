@@ -61,6 +61,12 @@
         border-bottom: 1px solid var(--border);
     }
 
+    /* The popover doesn't clip its children, so the square header would paint over its rounded top corners. */
+    :where([data-slot='popover-content']) [data-slot='autocomplete-input-group-wrapper'] {
+        border-start-start-radius: calc(var(--radius-md) - 1px);
+        border-start-end-radius: calc(var(--radius-md) - 1px);
+    }
+
     /* When AutocompleteStatus immediately follows the input wrapper, the
        Status acts as the divider — drop the wrapper's border-bottom so we
        don't double-up. */
