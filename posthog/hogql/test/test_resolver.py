@@ -1236,17 +1236,25 @@ class TestResolver(BaseTest):
             "WITH params AS (SELECT 1 AS a, 2 AS b), (SELECT a FROM params) AS val_a, (SELECT b FROM params) AS val_b SELECT plus(val_a, val_b) FROM events LIMIT 50000",
         )
 
-    def test_ctes_with_scalar_subquery_column(self):
+    @parameterized.expand(
+        [
+            ("named_column", "(SELECT ts FROM latest)"),
+            # An unaliased arithmetic result gets no column name, so the scalar subquery exposes no columns
+            ("unnamed_arithmetic_column", "(SELECT dateDiff('second', ts, now()) / 60 FROM latest)"),
+        ]
+    )
+    def test_ctes_with_scalar_subquery_column(self, _name: str, scalar_subquery: str):
         # A table CTE that uses a scalar subquery as a SELECT column,
         # then referenced by another CTE — the resolver must unwrap
         # SelectQueryType to determine the column's field type
-        self._print_hogql(
+        printed = self._print_hogql(
             "WITH latest AS (SELECT max(timestamp) AS ts FROM events), "
             "date_info AS ("
-            "  SELECT (SELECT ts FROM latest) AS period_end FROM events"
+            f"  SELECT {scalar_subquery} AS period_end FROM events"
             ") "
             "SELECT d.period_end FROM date_info d CROSS JOIN events e"
         )
+        self.assertIn("SELECT d.period_end FROM date_info AS d", printed)
 
     def test_ctes_table_subquery_as_scalar_error(self):
         with self.assertRaises(QueryError) as e:
