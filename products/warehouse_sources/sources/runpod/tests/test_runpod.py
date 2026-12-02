@@ -78,13 +78,13 @@ class TestBillingWindows:
         result, calls = _collect(responses, "billing_pods")
         rows = result.rows
 
-        # 2022-01-01 + 90 days = 2022-04-01; the second window reaches past "now" so endTime is
-        # omitted to include the open bucket, and the walk terminates.
+        # 2022-01-01 + 90 days = 2022-04-01; the second window reaches past "now", so it ends at the next
+        # UTC midnight to include the open bucket, and the walk terminates. v2 returns a 400 when endTime is missing.
         assert len(calls) == 2
         assert calls[0]["startTime"] == ["2022-01-01T00:00:00Z"]
         assert calls[0]["endTime"] == ["2022-04-01T00:00:00Z"]
         assert calls[1]["startTime"] == ["2022-04-01T00:00:00Z"]
-        assert "endTime" not in calls[1]
+        assert calls[1]["endTime"] == ["2022-05-16T00:00:00Z"]
         assert calls[0]["bucketSize"] == ["day"]
 
         # Rows within a window are sorted ascending on the bucket start (sort_mode="asc" contract).
@@ -102,6 +102,7 @@ class TestBillingWindows:
         _, calls = _collect([{"records": []}], "billing_pods", RunPodResumeConfig(window_start="2022-04-01T00:00:00Z"))
         assert len(calls) == 1
         assert calls[0]["startTime"] == ["2022-04-01T00:00:00Z"]
+        assert calls[0]["endTime"] == ["2022-05-16T00:00:00Z"]
 
     def test_a_run_with_no_saved_state_starts_from_the_launch_date(self) -> None:
         _, calls = _collect([{"records": []}], "billing_pods")
@@ -117,6 +118,7 @@ class TestBillingWindows:
         )
         assert len(calls) == 1
         assert calls[0]["startTime"] == ["2022-05-15T00:00:00Z"]
+        assert calls[0]["endTime"] == ["2022-05-16T00:00:00Z"]
 
     def test_endpoint_billing_reads_serverless_billing(self) -> None:
         # In v2, `/billing/endpoints` is Public Endpoint billing, so a wrong path syncs the wrong spend silently.

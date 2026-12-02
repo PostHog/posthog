@@ -163,14 +163,12 @@ def _normalize_billing_record(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _billing_params(window_start: datetime, window_end: Optional[datetime]) -> dict[str, Any]:
-    params: dict[str, Any] = {
+def _billing_params(window_start: datetime, window_end: datetime) -> dict[str, Any]:
+    return {
         "bucketSize": BILLING_BUCKET_SIZE,
         "startTime": _format_rfc3339(window_start),
+        "endTime": _format_rfc3339(window_end),
     }
-    if window_end is not None:
-        params["endTime"] = _format_rfc3339(window_end)
-    return params
 
 
 def _initial_window_start(
@@ -209,10 +207,13 @@ def _iter_billing_rows(
         resumable_source_manager, should_use_incremental_field, db_incremental_field_last_value, logger, now
     )
 
+    # The v2 billing endpoints return a 400 for a startTime without an endTime.
+    # The final window ends at the next UTC midnight: endTime is exclusive, so this stays on a day-bucket
+    # boundary and still includes the open bucket for today.
+    open_bucket_end = _floor_to_day(now) + timedelta(days=1)
     while window_start <= now:
-        proposed_end = window_start + BILLING_WINDOW
-        # The final window runs to "now": omit endTime so the open bucket is included.
-        window_end = proposed_end if proposed_end < now else None
+        window_end = min(window_start + BILLING_WINDOW, open_bucket_end)
+        is_final_window = window_end > now
 
         url = _build_url(config.path, _billing_params(window_start, window_end))
         records = _rows_from(_fetch_json(session, url, headers, logger), config.response_key, url)
@@ -220,14 +221,15 @@ def _iter_billing_rows(
         # Response ordering is undocumented; each window arrives whole, so sort client-side to keep
         # the ascending guarantee sort_mode="asc" promises the pipeline.
         rows = sorted((_normalize_billing_record(record) for record in records), key=lambda r: r.get("time") or "")
-        if window_end is not None:
+        # The final window holds the open bucket, which RunPod still updates, so a resume must fetch it again.
+        if not is_final_window:
             resumable_source_manager.save_state(RunPodResumeConfig(window_start=_format_rfc3339(window_end)))
         if rows:
             yield rows
         else:
             resumable_source_manager.safe_point()
 
-        if window_end is None:
+        if is_final_window:
             break
         window_start = window_end
 
