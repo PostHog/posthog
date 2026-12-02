@@ -3,6 +3,7 @@ import { useActions, useValues } from 'kea'
 import { LemonBanner, LemonInput, LemonSegmentedButton, LemonSelect } from '@posthog/lemon-ui'
 import type { LemonSegmentedButtonOption } from '@posthog/lemon-ui'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 
 import { logsServicesLogic, ServicesViewMode } from './logsServicesLogic'
@@ -32,6 +33,7 @@ export function LogsServicesV2(): JSX.Element {
     const { sortedServices, services, totalServices, servicesDataLoading, searchTerm, dateFrom, viewMode } =
         useValues(logsServicesLogic)
     const { setDateFrom, setSearchTerm, setViewMode } = useActions(logsServicesLogic)
+    const showGrid = useFeatureFlag('LOGS_SERVICES_VIEW_GRID')
 
     return (
         <div className="flex flex-col gap-2 py-2 flex-1 min-h-0">
@@ -43,13 +45,15 @@ export function LogsServicesV2(): JSX.Element {
                 </LemonBanner>
             )}
             <div className="flex items-center justify-between gap-2">
-                <LemonSegmentedButton
-                    size="small"
-                    value={viewMode}
-                    onChange={setViewMode}
-                    options={VIEW_MODE_OPTIONS}
-                />
-                <div className="flex items-center gap-2">
+                {showGrid && (
+                    <LemonSegmentedButton
+                        size="small"
+                        value={viewMode}
+                        onChange={setViewMode}
+                        options={VIEW_MODE_OPTIONS}
+                    />
+                )}
+                <div className="flex items-center gap-2 ml-auto">
                     <LemonInput
                         size="small"
                         type="search"
@@ -67,7 +71,7 @@ export function LogsServicesV2(): JSX.Element {
             </div>
             {/* The scene container is a fixed height and does not scroll, so this region has to. */}
             <div className="flex-1 min-h-0 overflow-y-auto" data-attr="logs-services-v2">
-                {viewMode === 'grid' ? (
+                {showGrid && viewMode === 'grid' ? (
                     <ServicesGrid />
                 ) : (
                     <ServicesList
