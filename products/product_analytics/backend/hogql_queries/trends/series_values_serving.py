@@ -14,7 +14,6 @@ from posthog.schema import TrendsQuery
 from posthog.errors import QueryErrorCategory, classify_query_error
 from posthog.exceptions_capture import capture_exception
 from posthog.hogql_queries.apply_dashboard_filters import apply_dashboard_filters, dashboard_filter_from_dict
-from posthog.hogql_queries.query_failure_handling import captured_elsewhere
 from posthog.models.team import Team
 
 from products.product_analytics.backend.facade.contracts import (
@@ -105,20 +104,34 @@ def _outcome_key(cache_key: str) -> str:
     return f"series_values_outcome:{cache_key}"
 
 
-def _remember_outcome(result: _Cacheable, outcome: SeriesValuesOutcome) -> None:
-    if result.cache_key:
-        remembered = "served" if outcome.mode == "served" else (outcome.reason.value if outcome.reason else "")
-        cache.set(_outcome_key(result.cache_key), remembered, settings.CACHED_RESULTS_TTL)
-
-
-def _remembered_outcome(result: _Cacheable, unserved: SeriesValuesMode) -> SeriesValuesOutcome:
-    remembered = cache.get(_outcome_key(result.cache_key)) if result.cache_key else None
+def _remember_outcome(team: Team, result: _Cacheable, outcome: SeriesValuesOutcome) -> None:
+    if not result.cache_key:
+        return
+    remembered = "served" if outcome.mode == "served" else (outcome.reason.value if outcome.reason else "")
     try:
+        cache.set(_outcome_key(result.cache_key), remembered, settings.CACHED_RESULTS_TTL)
+    except Exception as err:
+        if _stops_the_caller(err):
+            raise
+        capture_exception(err, {"feature": "series_values", "phase": "remember_outcome", "team_id": team.pk})
+
+
+def _remembered_outcome(team: Team, result: _Cacheable, unserved: SeriesValuesMode) -> SeriesValuesOutcome:
+    try:
+        remembered = cache.get(_outcome_key(result.cache_key)) if result.cache_key else None
         if remembered is not None and remembered != "served":
             return SeriesValuesOutcome(mode=unserved, reason=Blocker(remembered) if remembered else None)
-    except ValueError:
-        pass
+    except Exception as err:
+        if _stops_the_caller(err):
+            raise
+        capture_exception(err, {"feature": "series_values", "phase": "remembered_outcome", "team_id": team.pk})
     return SeriesValuesOutcome(mode="served")
+
+
+def _replayed(err: Exception) -> bool:
+    return bool(
+        getattr(err, "served_from_query_failure_cache", False) or getattr(err, "served_from_query_single_flight", False)
+    )
 
 
 def _serve[R: _Cacheable](
@@ -128,21 +141,21 @@ def _serve[R: _Cacheable](
         try:
             result = calculate()
         except Exception as err:
-            changed_by_serving = request.reads_stored_values or request.raised or captured_elsewhere(err)
+            changed_by_serving = request.reads_stored_values or request.raised or _replayed(err)
             if _stops_the_caller(err) or not changed_by_serving:
                 raise
             failure = err
         else:
             if result.is_cached:
-                return result, _remembered_outcome(result, unserved)
+                return result, _remembered_outcome(team, result, unserved)
             outcome = (
                 SeriesValuesOutcome(mode="served")
                 if request.reads_stored_values
                 else SeriesValuesOutcome(mode=unserved, reason=request.declined[0] if request.declined else None)
             )
-            _remember_outcome(result, outcome)
+            _remember_outcome(team, result, outcome)
             return result, outcome
-    if not captured_elsewhere(failure):
+    if not _replayed(failure):
         capture_exception(
             failure,
             {"feature": "series_values", "phase": "serve", "team_id": team.pk, "trusted_kinds": sorted(trusted)},

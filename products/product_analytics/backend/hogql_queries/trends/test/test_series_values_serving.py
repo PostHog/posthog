@@ -27,6 +27,7 @@ from posthog.schema import (
 
 from posthog.clickhouse.client import sync_execute
 from posthog.errors import CHQueryErrorQueryWasCancelled
+from posthog.exceptions import QueryRanConcurrently
 from posthog.hogql_queries.query_runner import ExecutionMode
 
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
@@ -262,6 +263,33 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
 
         assert (outcome.mode, outcome.reason) == ("shadow", Blocker.SERVE_FAILED)
         assert json.dumps(result.results, default=str) == json.dumps(live.results, default=str)
+
+    def test_a_failing_outcome_store_never_fails_a_check(self) -> None:
+        query = _query()
+        self._store(query)
+        cached = ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
+
+        with self._flags(_EVENT_NAME), patch(f"{_SERVING}.cache") as outcomes:
+            outcomes.set.side_effect = ConnectionError("store down")
+            outcomes.get.side_effect = ConnectionError("store down")
+            first, first_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
+            second, second_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
+
+        assert (first_outcome.mode, first.is_cached) == ("served", False)
+        assert (second_outcome.mode, second.is_cached) == ("served", True)
+        assert json.dumps(second.results, default=str) == json.dumps(first.results, default=str)
+
+    def test_a_follower_whose_leader_left_nothing_to_share_does_not_run_again(self) -> None:
+        runs: list[int] = []
+
+        def calculate() -> CachedTrendsQueryResponse:
+            runs.append(len(runs))
+            raise QueryRanConcurrently()
+
+        with self._flags(_EVENT_NAME), self.assertRaises(QueryRanConcurrently):
+            calculate_with_series_values(self.team, _query(), calculate)
+
+        assert runs == [0]
 
     @parameterized.expand(
         [
