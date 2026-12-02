@@ -133,6 +133,11 @@ APP_STORE_CONNECT_ANALYTICS_CREATE_FORBIDDEN_ERROR = (
     "create an analytics report request. Give the key the Admin role, then reconnect."
 )
 
+APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR = (
+    "Your App Store Connect API key cannot request this table's history. Apple lets only an Admin "
+    "key request the one-time historical snapshot. Give the key the Admin role, then try again."
+)
+
 # The app's ONGOING analytics report request stopped after a period of inactivity, and the key's
 # role can't create the replacement Apple now needs.
 APP_STORE_CONNECT_ANALYTICS_INACTIVE_ERROR = (
@@ -2020,6 +2025,21 @@ def check_app_ids(issuer_id: str, key_id: str, private_key: str, app_ids: str | 
     if remaining:
         listed = f"{listed}, and {remaining} more"
     return f"{message} It can read: {listed}. Check the IDs, or clear the field to sync every app."
+
+
+def check_history_snapshot_access(
+    issuer_id: str, key_id: str, private_key: str, app_ids: str | None, endpoint: str
+) -> str | None:
+    config = APP_STORE_CONNECT_ENDPOINTS[endpoint]
+    logger = structlog.get_logger(__name__)
+    session = _make_session(private_key)
+    token_provider = AppStoreConnectTokenProvider(issuer_id, key_id, private_key)
+    for app_id in _list_app_ids(session, token_provider, logger, parse_app_ids(app_ids)):
+        report_requests = _list_report_requests(session, token_provider, logger, app_id)
+        snapshot_plan = _resolve_snapshot_plan(session, token_provider, logger, config, app_id, report_requests)
+        if snapshot_plan.state == "forbidden":
+            return APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR
+    return None
 
 
 def get_rows(

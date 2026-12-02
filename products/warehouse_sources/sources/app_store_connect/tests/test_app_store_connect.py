@@ -21,6 +21,7 @@ from products.warehouse_sources.sources.app_store_connect.app_store_connect impo
     APP_STORE_CONNECT_AGREEMENT_REQUIRED_ERROR,
     APP_STORE_CONNECT_ANALYTICS_CREATE_FORBIDDEN_ERROR,
     APP_STORE_CONNECT_ANALYTICS_INACTIVE_ERROR,
+    APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR,
     APP_STORE_CONNECT_READ_FORBIDDEN_ERROR,
     BASE_URL,
     JWT_AUDIENCE,
@@ -46,6 +47,7 @@ from products.warehouse_sources.sources.app_store_connect.app_store_connect impo
     app_store_connect_source,
     check_app_ids,
     check_credentials,
+    check_history_snapshot_access,
     get_rows,
     parse_app_ids,
 )
@@ -1303,6 +1305,53 @@ _SNAPSHOT_READY_REPORTS = [_resource("analyticsReports", "REPS1", name="App Sess
 
 def _history_manager(cursor: AppStoreConnectHistoryCursor | None) -> SourceCursorManager[AppStoreConnectHistoryCursor]:
     return SourceCursorManager(AppStoreConnectHistoryCursor, cursor, AppStoreConnectSource())
+
+
+class TestCheckHistorySnapshotAccess:
+    @parameterized.expand(
+        [
+            (
+                "ready_snapshot",
+                {"snapshot_reports": _SNAPSHOT_READY_REPORTS, "snapshot_instances": [_instance("IS1", "2026-07-01")]},
+                (),
+                None,
+                [],
+            ),
+            ("never_requested", {"snapshot_requests_page": []}, (), None, ["ONE_TIME_SNAPSHOT"]),
+            (
+                "never_requested_without_admin",
+                {"snapshot_requests_page": []},
+                ("ONE_TIME_SNAPSHOT",),
+                APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR,
+                ["ONE_TIME_SNAPSHOT"],
+            ),
+            (
+                "expired_without_admin",
+                {"snapshot_reports": _SNAPSHOT_READY_REPORTS, "snapshot_instances": []},
+                ("ONE_TIME_SNAPSHOT",),
+                APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR,
+                ["ONE_TIME_SNAPSHOT"],
+            ),
+        ]
+    )
+    def test_the_key_must_be_able_to_obtain_the_snapshot(
+        self,
+        _name: str,
+        topology: dict[str, Any],
+        forbidden_access_types: tuple[str, ...],
+        expected: str | None,
+        expected_posts: list[str],
+    ) -> None:
+        api = _analytics_api(forbidden_access_types=forbidden_access_types, **topology)
+        session = MagicMock()
+        session.get.side_effect = api.get
+        session.post.side_effect = api.post
+
+        with patch(f"{MODULE}._make_session", return_value=session):
+            result = check_history_snapshot_access("issuer", "KEY123", PRIVATE_KEY_PEM, None, "analytics_app_sessions")
+
+        assert result == expected
+        assert [payload["data"]["attributes"]["accessType"] for _, payload in api.posts] == expected_posts
 
 
 class TestAnalyticsSnapshotBackfill:

@@ -19,6 +19,7 @@ from products.warehouse_sources.sources.app_store_connect.app_store_connect impo
     app_store_connect_source,
     check_app_ids,
     check_credentials,
+    check_history_snapshot_access,
 )
 from products.warehouse_sources.sources.app_store_connect.history_cursor import (
     AppStoreConnectHistoryCursor,
@@ -318,6 +319,11 @@ Leave **app IDs** blank to sync every app the key can read. To sync only some of
                 plan_id=plan_id,
                 boundaries={app_id: earliest.isoformat() for app_id, earliest in earliest_dates.items()},
             )
+        )
+
+    def history_backfill_refusal(self, config: AppStoreConnectSourceConfig, schema_name: str) -> str | None:
+        return check_history_snapshot_access(
+            config.issuer_id, config.key_id, config.private_key, config.app_ids, schema_name
         )
 
     def cursor_class(self) -> type[AppStoreConnectHistoryCursor]:

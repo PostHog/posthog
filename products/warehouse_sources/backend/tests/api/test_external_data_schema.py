@@ -37,6 +37,7 @@ from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
 from posthog.models.utils import generate_random_token_personal
 from posthog.redis import get_client
 from posthog.temporal.common.schedule import create_schedule, describe_schedule
+from posthog.uuidt import uuid7
 
 from products.cdp.backend.facade.models import HogFunction
 from products.data_modeling.backend.facade.api import set_declared_target
@@ -63,6 +64,7 @@ from products.warehouse_sources.backend.facade.pipelines import (
     get_v3_pipeline_lock_holder,
     release_v3_pipeline_lock,
 )
+from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore
 from products.warehouse_sources.backend.facade.source_management import CDC_RESET_PENDING_KEY
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 from products.warehouse_sources.backend.models.external_data_schema import (
@@ -121,6 +123,9 @@ from products.warehouse_sources.backend.tests.api.utils import (
     open_orders_schema,
 )
 from products.warehouse_sources.sources.amazon_s3.source import AmazonS3Source
+from products.warehouse_sources.sources.app_store_connect.app_store_connect import (
+    APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR,
+)
 from products.warehouse_sources.sources.app_store_connect.source import AppStoreConnectSource
 
 TUNING_SKILL_PATH = Path(__file__).parents[3] / "skills" / "tuning-incremental-sync-config" / "SKILL.md"
@@ -5063,13 +5068,26 @@ class TestTriggerFailureDoesNotPaintRunning(APIBaseTest):
 
 
 class TestBackfillSchemaHistory(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        access_patch = mock.patch(
+            "products.warehouse_sources.sources.app_store_connect.source.check_history_snapshot_access",
+            return_value=None,
+        )
+        self.mock_snapshot_access = access_patch.start()
+        self.addCleanup(access_patch.stop)
+
     def _create_schema(
         self,
         source_type: str = ExternalDataSourceType.APPSTORECONNECT,
         name: str = "analytics_app_sessions",
         sync_type: str = ExternalDataSchema.SyncType.INCREMENTAL,
     ) -> ExternalDataSchema:
-        source = ExternalDataSource.objects.create(team=self.team, source_type=source_type, job_inputs={})
+        source = SourceInputsStore.create(
+            inputs={"issuer_id": "issuer", "key_id": "KEY123", "private_key": "fake-key"},
+            team=self.team,
+            source_type=source_type,
+        )
         return ExternalDataSchema.objects.create(
             name=name,
             team=self.team,
@@ -5090,7 +5108,8 @@ class TestBackfillSchemaHistory(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("sync_started", None, True, 200, ExternalDataSchema.Status.RUNNING, 1),
+            ("sync_started", None, True, 200, ExternalDataSchema.Status.RUNNING, 1, False),
+            ("lock_left_by_a_finished_run", None, True, 200, ExternalDataSchema.Status.RUNNING, 1, True),
             (
                 "trigger_failed",
                 RPCError("temporal unavailable", RPCStatusCode.UNAVAILABLE, b""),
@@ -5098,8 +5117,9 @@ class TestBackfillSchemaHistory(APIBaseTest):
                 400,
                 ExternalDataSchema.Status.COMPLETED,
                 1,
+                False,
             ),
-            ("lock_release_failed", None, False, 400, ExternalDataSchema.Status.COMPLETED, 0),
+            ("lock_release_failed", None, False, 400, ExternalDataSchema.Status.COMPLETED, 0, False),
         ]
     )
     @mock.patch(
@@ -5113,6 +5133,7 @@ class TestBackfillSchemaHistory(APIBaseTest):
         expected_status_code: int,
         expected_schema_status: str,
         expected_trigger_calls: int,
+        finished_run_holds_lock: bool,
         mock_trigger: mock.MagicMock,
     ) -> None:
         mock_trigger.side_effect = trigger_error
@@ -5150,6 +5171,10 @@ class TestBackfillSchemaHistory(APIBaseTest):
         redis_client = get_client(f"redis://{settings.DATA_WAREHOUSE_REDIS_HOST}:{settings.DATA_WAREHOUSE_REDIS_PORT}/")
         redis_client.set(continuation_key, json.dumps({"include_snapshot": False}))
         self.addCleanup(redis_client.delete, continuation_key)
+        if finished_run_holds_lock:
+            stale_token = str(uuid.uuid4())
+            assert acquire_v3_pipeline_lock(self.team.pk, str(schema.id), stale_token)
+            self.addCleanup(release_v3_pipeline_lock, self.team.pk, str(schema.id), stale_token)
         assert self.client.get(self._schema_url(schema)).json()["history_backfill_available"] is True
 
         response = self.client.post(f"{self._schema_url(schema)}backfill_history/")
@@ -5228,10 +5253,19 @@ class TestBackfillSchemaHistory(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("a_run_holds_the_pipeline_lock", True, [], None, HISTORY_BACKFILL_RUNNING_ERROR),
+            ("a_starting_run_holds_the_pipeline_lock", True, None, [], None, HISTORY_BACKFILL_RUNNING_ERROR),
+            (
+                "the_key_cannot_obtain_the_history",
+                False,
+                APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR,
+                [],
+                None,
+                APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR,
+            ),
             (
                 "the_table_already_holds_backfilled_history",
                 False,
+                None,
                 [HistoryCoverageRow(group="A1", earliest_date=datetime(2024, 1, 1).date(), backfilled_rows=3)],
                 None,
                 HISTORY_BACKFILL_DONE_ERROR,
@@ -5239,6 +5273,7 @@ class TestBackfillSchemaHistory(APIBaseTest):
             (
                 "the_table_scan_fails",
                 False,
+                None,
                 [],
                 ServerException("Timeout exceeded: elapsed 30 seconds", code=159),
                 HISTORY_BACKFILL_UNREADABLE_ERROR,
@@ -5252,6 +5287,7 @@ class TestBackfillSchemaHistory(APIBaseTest):
         self,
         _case: str,
         run_holds_lock: bool,
+        key_refusal: str | None,
         coverage: list[HistoryCoverageRow],
         scan_error: Exception | None,
         expected_detail: str,
@@ -5270,7 +5306,8 @@ class TestBackfillSchemaHistory(APIBaseTest):
         redis_client = get_client(f"redis://{settings.DATA_WAREHOUSE_REDIS_HOST}:{settings.DATA_WAREHOUSE_REDIS_PORT}/")
         redis_client.set(continuation_key, json.dumps({"include_snapshot": False}))
         self.addCleanup(redis_client.delete, continuation_key)
-        run_token = str(uuid.uuid4())
+        self.mock_snapshot_access.return_value = key_refusal
+        run_token = str(uuid7())
         if run_holds_lock:
             assert acquire_v3_pipeline_lock(self.team.pk, str(schema.id), run_token)
             self.addCleanup(release_v3_pipeline_lock, self.team.pk, str(schema.id), run_token)

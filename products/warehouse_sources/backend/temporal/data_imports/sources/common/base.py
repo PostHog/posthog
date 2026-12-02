@@ -410,6 +410,9 @@ class _BaseSource(ABC, Generic[ConfigType]):
     ) -> dict[str, Any] | None:
         return None
 
+    def history_backfill_refusal(self, config: ConfigType, schema_name: str) -> str | None:
+        return None
+
     @property
     @abstractmethod
     def source_type(self) -> SourceKey:

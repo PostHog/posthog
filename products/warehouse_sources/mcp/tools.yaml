@@ -123,8 +123,9 @@ tools:
             the source has the history ready, one sync records which history to load and the next scheduled sync loads
             it; the table gets no new rows until then. For App Store Connect analytics tables, Apple can take 1-2 days
             to prepare the history. Only works on schemas whose history_backfill_available is true, and refuses while a
-            sync of the table is running or when the table already holds backfilled history. To delete the table and
-            import it again instead, use 'external-data-schemas-resync'.
+            sync of the table is running, when the source's credentials can't obtain the history, or when the table
+            already holds backfilled history. To delete the table and import it again instead, use
+            'external-data-schemas-resync'.
         param_overrides:
             id:
                 aliases:

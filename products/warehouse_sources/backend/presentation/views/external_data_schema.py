@@ -90,6 +90,7 @@ from products.warehouse_sources.backend.facade.pipelines import (
     finish_row_tracking,
     get_v3_pipeline_lock_holder,
     release_v3_pipeline_lock,
+    take_over_v3_pipeline_lock_if_holder_finished,
 )
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
 from products.warehouse_sources.backend.facade.source_management import (
@@ -747,6 +748,15 @@ def _establish_history_backfill_plan(
     return None
 
 
+def _source_history_backfill_refusal(instance: ExternalDataSchema) -> str | None:
+    source = instance.source
+    source_inputs = SourceInputsStore.load(source)
+    if not source_inputs:
+        raise ValueError("The source has no stored config")
+    source_impl = SourceRegistry.get_source(known_source_key(source.source_type))
+    return source_impl.history_backfill_refusal(source_impl.parse_config(source_inputs), instance.name)
+
+
 def backfill_schema_history(instance: ExternalDataSchema) -> Response:
     coverage = schema_history_backfill_coverage(instance)
     refusal = history_backfill_refusal(
@@ -759,8 +769,18 @@ def backfill_schema_history(instance: ExternalDataSchema) -> Response:
             status=status.HTTP_400_BAD_REQUEST, data={"detail": refusal or HISTORY_BACKFILL_UNAVAILABLE_ERROR}
         )
 
+    try:
+        source_refusal = _source_history_backfill_refusal(instance)
+    except Exception as e:
+        capture_exception(e)
+        return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_RETRY_ERROR})
+    if source_refusal is not None:
+        return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": source_refusal})
+
     lock_token = str(uuid7())
-    if not acquire_v3_pipeline_lock(instance.team_id, str(instance.id), lock_token):
+    if not acquire_v3_pipeline_lock(
+        instance.team_id, str(instance.id), lock_token
+    ) and not take_over_v3_pipeline_lock_if_holder_finished(instance.team_id, instance.id, lock_token):
         if get_v3_pipeline_lock_holder(instance.team_id, str(instance.id)) is not None:
             return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_RUNNING_ERROR})
         return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_RETRY_ERROR})
@@ -3750,8 +3770,9 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             "Load the history the source can backfill into an incremental table, without deleting the rows it "
             "already holds. Only report dates older than the rows the table already holds are added. Starts a sync. "
             "When the source has the history ready, one sync records which history to load and the next scheduled "
-            "sync loads it; until then the table gets no new rows. Refused while a sync of the table is running, or "
-            "when the table already holds backfilled history. Only tables with history_backfill_available can use "
+            "sync loads it; until then the table gets no new rows. Refused while a sync of the table is running, "
+            "when the source's credentials can't obtain the history, or when the table already holds backfilled "
+            "history. Only tables with history_backfill_available can use "
             "it. To drop the table and import it again, use resync."
         ),
         responses={
@@ -3761,7 +3782,7 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                     "type": "object",
                     "properties": {"detail": {"type": "string"}},
                 },
-                description="The table can't backfill its history in place, a sync is running, or the sync could not start.",
+                description="The table can't backfill its history in place, the credentials can't obtain the history, a sync is running, or the sync could not start.",
             ),
         },
     )

@@ -530,7 +530,7 @@ export const getExternalDataSchemasBackfillHistoryCreateUrl = (projectId: string
 }
 
 /**
- * Load the history the source can backfill into an incremental table, without deleting the rows it already holds. Only report dates older than the rows the table already holds are added. Starts a sync. When the source has the history ready, one sync records which history to load and the next scheduled sync loads it; until then the table gets no new rows. Refused while a sync of the table is running, or when the table already holds backfilled history. Only tables with history_backfill_available can use it. To drop the table and import it again, use resync.
+ * Load the history the source can backfill into an incremental table, without deleting the rows it already holds. Only report dates older than the rows the table already holds are added. Starts a sync. When the source has the history ready, one sync records which history to load and the next scheduled sync loads it; until then the table gets no new rows. Refused while a sync of the table is running, when the source's credentials can't obtain the history, or when the table already holds backfilled history. Only tables with history_backfill_available can use it. To drop the table and import it again, use resync.
  */
 export const externalDataSchemasBackfillHistoryCreate = async (
     projectId: string,
