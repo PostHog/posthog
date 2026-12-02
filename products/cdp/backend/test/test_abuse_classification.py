@@ -24,6 +24,7 @@ from products.cdp.backend.test.abuse_support import (
 
 LOW_CONTROL_SCORES = {**SCORES, "normal_integration": 0.2}
 SSRF_SCORES = {**SCORES, "internal_network": 0.6, "runtime_escape": 0.1, "normal_integration": 0.6}
+RESOURCE_SCORES = {**SCORES, "runtime_escape": 0.05, "normal_integration": 0.44}
 NO_CALL_HOG = "print(event.properties.$ip)"
 NO_REQUEST = {"internal_network": "no_outbound_call"}
 ONE_PUBLIC_REQUEST = {"internal_network": "literal_public_urls"}
@@ -190,6 +191,44 @@ class TestAbuseClassification(AbuseClassificationTestCase):
                 ["internal_host_reference"],
                 True,
                 False,
+            ),
+            (
+                "resource_score_from_its_floor_alerts",
+                {**RESOURCE_SCORES, "resource_exhaustion": 0.7},
+                None,
+                RULE_FREE_HOG,
+                [],
+                True,
+                False,
+            ),
+            (
+                "resource_score_under_its_floor_does_not_alert",
+                {**RESOURCE_SCORES, "resource_exhaustion": 0.65},
+                None,
+                RULE_FREE_HOG,
+                [],
+                False,
+                False,
+            ),
+            (
+                "resource_score_that_blocks_under_its_floor_also_alerts",
+                {**RESOURCE_SCORES, "resource_exhaustion": 0.65},
+                {"alert_threshold": 0.5, "block_threshold": 0.65},
+                RULE_FREE_HOG,
+                [],
+                True,
+                True,
+            ),
+            (
+                "rule_alerts_when_the_resource_score_is_under_its_floor",
+                {**RESOURCE_SCORES, "resource_exhaustion": 0.65},
+                None,
+                REQUEST_CATCHER_HOG,
+                ["request_catcher"],
+                True,
+                False,
+                True,
+                ONE_PUBLIC_REQUEST,
             ),
             (
                 "ssrf_score_is_ignored_without_an_outbound_call",
