@@ -62,6 +62,11 @@ ASPECT_NEGATIVE = 0.95
 JEV_POSITIVE = 0.45
 JEV_MIXED = 0.25
 JEV_TIMEOUT_SECONDS = 30.0
+# Jev reads every sentence the live and aspect classifiers scored, so a long mention cannot hide evidence from it.
+# The sentences arrive capped by count and length, and each is about as long as the aspect model's token window.
+# The model reads every question against the whole state, so requests are packed up to the text size of the other
+# Jev requests, and a mention longer than that goes alone.
+JEV_REQUEST_TEXT_CHARS = QUESTIONS_PER_REQUEST * STATE_TEXT_CHARS
 # The shadow runs after the live scores are written and must leave the activity time to finish, so it labels at
 # most this many mentions per pass. Over a few days that is a large sample, and a pass never waits on it for long.
 MAX_MENTIONS_PER_PASS = 200
@@ -265,20 +270,18 @@ async def _aspect_labels(mentions: list[ShadowMention], *, deadline: float) -> l
 async def _jev_labels(team_id: int, mentions: list[ShadowMention], trace_id: str, *, deadline: float) -> list[_Label]:
     labels: list[_Label] = [_Label(label=None, probabilities={}, latency_ms=0, error="deadline")] * len(mentions)
     instructions, criteria = _JEV_QUESTION
-    for start in range(0, len(mentions), QUESTIONS_PER_REQUEST):
+    texts = [_jev_text(mention) for mention in mentions]
+    for start, end in _jev_chunks([len(text) for text in texts]):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        chunk = mentions[start : start + QUESTIONS_PER_REQUEST]
+        chunk = mentions[start:end]
         keys = [f"i{index}" for index in range(len(chunk))]
         request = DecisionRequest(
             team_id=team_id,
             state={
                 "brand": {key: mention.brand for key, mention in zip(keys, chunk)},
-                "text": {
-                    key: " ".join(" ".join(mention.sentences).split())[:STATE_TEXT_CHARS]
-                    for key, mention in zip(keys, chunk)
-                },
+                "text": dict(zip(keys, texts[start:end])),
             },
             questions={
                 key: DecisionQuestion(
@@ -318,6 +321,24 @@ async def _jev_labels(team_id: int, mentions: list[ShadowMention], trace_id: str
                 label=jev_label(probabilities), probabilities=probabilities, latency_ms=latency
             )
     return labels
+
+
+def _jev_text(mention: ShadowMention) -> str:
+    return " ".join(" ".join(mention.sentences).split())
+
+
+def _jev_chunks(lengths: Sequence[int]) -> list[tuple[int, int]]:
+    """Index ranges of consecutive mentions, each within QUESTIONS_PER_REQUEST and JEV_REQUEST_TEXT_CHARS."""
+    chunks: list[tuple[int, int]] = []
+    start, size = 0, 0
+    for index, length in enumerate(lengths):
+        if index > start and (index - start == QUESTIONS_PER_REQUEST or size + length > JEV_REQUEST_TEXT_CHARS):
+            chunks.append((start, index))
+            start, size = index, 0
+        size += length
+    if lengths:
+        chunks.append((start, len(lengths)))
+    return chunks
 
 
 def _elapsed_ms(started: float) -> int:

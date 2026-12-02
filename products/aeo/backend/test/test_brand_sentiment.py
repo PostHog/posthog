@@ -422,6 +422,41 @@ async def test_jev_shadow_returns_at_its_deadline_while_the_request_is_still_run
     assert [(label.label, label.error) for label in labels] == [(None, "TimeoutError")]
 
 
+@pytest.mark.asyncio
+async def test_jev_shadow_reads_every_scored_sentence_of_a_long_mention() -> None:
+    request_texts: list[dict] = []
+
+    def recording_decide(request: DecisionRequest, timeout_seconds: float | None = None) -> DecisionResult:
+        assert isinstance(request.state, dict) and isinstance(request.state["text"], dict)
+        request_texts.append(request.state["text"])
+        return _fake_decide(request, timeout_seconds)
+
+    def mention(check_id: str, *sentences: str) -> ShadowMention:
+        return ShadowMention(
+            check_id=check_id,
+            brand="Rival",
+            kind="competitor",
+            sentences=sentences,
+            live_label="negative",
+            live_score=0.8,
+        )
+
+    late_evidence = "Reviewers say Rival loses data after every update."
+    mentions = [
+        mention("short", "Rival is listed."),
+        mention("long", "Rival offers dashboards. " * 20, late_evidence),
+        mention("longest", "Rival supports exports. " * 250),
+        mention("after", "Rival is listed again."),
+    ]
+    with patch(f"{_SHADOW}.ml_inference.decide_when_available", side_effect=recording_decide):
+        labels = await _jev_labels(1, mentions, "trace", deadline=time.monotonic() + 5)
+
+    assert late_evidence in request_texts[0]["i1"]
+    # A mention past the request's text budget goes alone, so the requests stay small.
+    assert [len(texts) for texts in request_texts] == [2, 1, 1]
+    assert [label.error for label in labels] == [None] * len(mentions)
+
+
 def _seed_an_unscorable_row_before_a_scorable_one(team: Team) -> tuple[AEOCitationCheck, AEOCitationCheck]:
     _, recent, _ = _seed_competitor_answers(team)
     with team_scope(team.pk):
