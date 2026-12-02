@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
-from posthog.api.fields import LengthFirstListField
+from posthog.api.fields import BatchListField, refused_items_message
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.utils import action
 from posthog.event_usage import report_user_action
@@ -34,7 +34,6 @@ from products.warehouse_sources.backend.facade.models import ExternalDataSchema,
 from . import base
 
 CATALOG_HINTS_SAVED_EVENT = "data warehouse catalog hints saved"
-MAX_LISTED_REFUSALS = 20
 
 
 class CatalogHintsSourceThrottle(SimpleRateThrottle):
@@ -79,7 +78,7 @@ class CatalogDescriptionHintSerializer(serializers.Serializer):
 
 
 class CatalogHintsRequestSerializer(serializers.Serializer):
-    descriptions = LengthFirstListField(
+    descriptions = BatchListField(
         child=CatalogDescriptionHintSerializer(),
         allow_empty=False,
         max_length=MAX_HINTS_PER_CALL,
@@ -92,15 +91,6 @@ class CatalogHintsRequestSerializer(serializers.Serializer):
 
 class CatalogHintsResponseSerializer(serializers.Serializer):
     saved = serializers.IntegerField(help_text="How many descriptions the call stored.")
-
-
-def _refusal_message(reasons: dict[int, str]) -> str:
-    # The API error response carries only the first error it finds, so every refusal goes into one message.
-    # Without that, an agent learns about one bad description per call.
-    listed = [f"descriptions[{index}]: {reason}" for index, reason in sorted(reasons.items())[:MAX_LISTED_REFUSALS]]
-    if len(reasons) > MAX_LISTED_REFUSALS:
-        listed.append(f"{len(reasons) - MAX_LISTED_REFUSALS} more descriptions are refused.")
-    return f"Nothing was stored. Fix or remove these descriptions and send the batch again. {' '.join(listed)}"
 
 
 class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
@@ -149,7 +139,7 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
                 team_id=source.team_id, source_id=source.id, hints=hints, user=cast(User, request.user)
             )
         except HintsRefused as refused:
-            raise ValidationError({"descriptions": [_refusal_message(refused.reasons)]})
+            raise ValidationError({"descriptions": [refused_items_message("descriptions", refused.reasons)]})
         except TooManyHints as error:
             raise ValidationError({"descriptions": [str(error)]})
         report_user_action(
