@@ -38,7 +38,11 @@ from posthog.caching.insight_result import InsightResult
 from posthog.event_usage import AnalyticsProps, EventSource
 from posthog.exceptions_capture import capture_exception
 from posthog.hogql_queries.query_runner import ExecutionMode
-from posthog.query_creator_access import creator_access_revoked, report_creator_access_revoked
+from posthog.query_creator_access import (
+    creator_access_revoked,
+    object_ids_creator_cannot_view,
+    report_creator_access_revoked,
+)
 from posthog.schema_migrations.upgrade_manager import upgrade_insight
 from posthog.tasks.exporter import EXPORT_TIMER
 from posthog.utils import absolute_uri
@@ -1041,9 +1045,12 @@ def warm_image_export(exported_asset: ExportedAsset, source: Optional[EventSourc
                 .filter(insight__isnull=False, insight__deleted=False)
                 .all()
             )
+            hidden_insight_ids = object_ids_creator_cannot_view(
+                exported_asset.created_by, exported_asset.team, [tile.insight for tile in tiles if tile.insight]
+            )
             for tile in tiles:
                 insight = tile.insight
-                if not insight or not insight.query:
+                if not insight or not insight.query or insight.pk in hidden_insight_ids:
                     continue
 
                 with upgrade_insight(insight):
