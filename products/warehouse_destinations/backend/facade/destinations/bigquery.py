@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from decimal import Decimal
 from typing import IO, Literal, Protocol
 
+import pyarrow as pa
 from dateutil.relativedelta import relativedelta
 
 from posthog.dataclasses import frozen
@@ -33,6 +34,12 @@ def quote_identifier(name: str) -> str:
 class BigQueryLoadResult:
     job_id: str
     output_rows: int | None
+
+
+@frozen
+class BigQueryUploadResult:
+    rows_loaded: int
+    bytes_uploaded: int
 
 
 type BigQueryValue = (
@@ -98,6 +105,28 @@ class BigQueryClient(Protocol):
     async def get_table(self, table: BigQueryTable | TableReference) -> BigQueryTable: ...
     async def get_table_if_exists(self, table: BigQueryTable | TableReference) -> BigQueryTable | None: ...
     async def update_table_labels(self, table: BigQueryTable | TableReference, labels: dict[str, str]) -> None: ...
+    async def add_columns(self, table: BigQueryTable | TableReference, fields: Sequence[BigQueryField]) -> None: ...
+    async def drop_column(self, table: BigQueryTable | TableReference, column: str) -> None: ...
+    async def delete_rows(self, table: BigQueryTable | TableReference, *, column: str, value: int) -> None: ...
+    async def merge_tables(
+        self,
+        target: BigQueryTable | TableReference,
+        source: BigQueryTable | TableReference,
+        *,
+        columns: Sequence[str],
+        primary_keys: Sequence[str],
+    ) -> None: ...
+    async def prepare_load(
+        self, target: BigQueryTable, data: pa.Table, *, allow_widening: bool = False
+    ) -> pa.Table: ...
+    async def load_arrow(
+        self,
+        data: pa.Table,
+        table: BigQueryTable | TableReference,
+        *,
+        write_disposition: WriteDisposition = "append",
+        infer_schema: bool = False,
+    ) -> BigQueryUploadResult: ...
     async def copy_table(
         self,
         source: BigQueryTable | TableReference,

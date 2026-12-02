@@ -48,6 +48,7 @@ from products.warehouse_destinations.backend.facade.destinations.bigquery import
     BigQueryLoadResult,
     BigQueryNotFound,
     BigQueryPermissionDenied,
+    BigQueryUploadResult,
     DatasetReference,
 )
 
@@ -538,6 +539,86 @@ async def test_native_table_metadata_and_label_updates_preserve_other_labels() -
 
 
 @pytest.mark.asyncio
+async def test_table_operations_submit_google_sql_for_the_supplied_tables_and_fields() -> None:
+    source = TableReference("stage", TARGET.parents)
+    target = BigQueryTable.from_bigquery_table(
+        bigquery.Table(
+            TARGET.fully_qualified_name,
+            schema=[bigquery.SchemaField("price", "INTEGER"), bigquery.SchemaField("id", "INTEGER")],
+        )
+    )
+    addition = BigQueryTable.from_bigquery_table(
+        bigquery.Table(
+            source.fully_qualified_name,
+            schema=[
+                bigquery.SchemaField("tax amount", "NUMERIC", precision=18, scale=2),
+                bigquery.SchemaField("rate", "FLOAT"),
+            ],
+        )
+    )
+    sql: list[dict] = []
+
+    def submit(request: requests.PreparedRequest) -> tuple[int, dict[str, str], str]:
+        assert request.body is not None
+        body = json.loads(request.body)
+        sql.append(body["configuration"]["query"])
+        return 200, {}, json.dumps({**body, "status": {"state": "DONE"}})
+
+    with responses.RequestsMock() as google:
+        google.get(f"{TABLES}/events", json=bigquery.Table(TARGET.fully_qualified_name).to_api_repr())
+        google.add_callback(responses.POST, JOBS, callback=submit, content_type="application/json")
+        google.get(re.compile(rf"{API}/job-project/queries/"), json={"jobComplete": True})
+        async with open_client() as client:
+            await client.add_columns(TARGET, ())
+            await client.add_columns(TARGET, addition.fields)
+            await client.drop_column(target, "old name")
+            await client.delete_rows(target, column="chunk index", value=37)
+            await client.prepare_load(target, pa.table({"price": [1.5]}), allow_widening=True)
+            await client.merge_tables(
+                target, source, columns=["id", "account", "tax amount"], primary_keys=["account", "id"]
+            )
+            await client.merge_tables(target, source, columns=["id"], primary_keys=["id"])
+
+    assert [query["query"] for query in sql] == [
+        "ALTER TABLE `target-project.ds.events` ADD COLUMN IF NOT EXISTS `tax amount` NUMERIC(18, 2), ADD COLUMN IF NOT EXISTS `rate` FLOAT64",
+        "ALTER TABLE `target-project.ds.events` DROP COLUMN IF EXISTS `old name`",
+        "DELETE FROM `target-project.ds.events` WHERE `chunk index` = @value",
+        "ALTER TABLE `target-project.ds.events` ALTER COLUMN `price` SET DATA TYPE FLOAT64",
+        "MERGE `target-project.ds.events` T USING `target-project.ds.stage` S ON T.`account` = S.`account` AND T.`id` = S.`id` "
+        "WHEN MATCHED THEN UPDATE SET T.`tax amount` = S.`tax amount` "
+        "WHEN NOT MATCHED THEN INSERT (`id`, `account`, `tax amount`) VALUES (S.`id`, S.`account`, S.`tax amount`)",
+        "MERGE `target-project.ds.events` T USING `target-project.ds.stage` S ON T.`id` = S.`id` "
+        "WHEN NOT MATCHED THEN INSERT (`id`) VALUES (S.`id`)",
+    ]
+    assert sql[2]["queryParameters"] == [
+        {"name": "value", "parameterType": {"type": "INT64"}, "parameterValue": {"value": "37"}}
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("output_rows,expected_rows", [(0, 0), (None, 2)])
+async def test_load_arrow_reports_the_delivered_rows_and_the_encoded_upload_size(
+    output_rows: int | None, expected_rows: int
+) -> None:
+    data = pa.table({"value": ["one", "two"]})
+    job = make_load_job_response("DONE")
+    if output_rows is not None:
+        job["statistics"] = {"load": {"outputRows": str(output_rows)}}
+
+    with responses.RequestsMock() as google:
+        google.get(f"{TABLES}/events", json=bigquery.Table(TARGET.fully_qualified_name).to_api_repr())
+        google.post(UPLOAD, headers={"Location": SESSION})
+        google.put(SESSION, json=job)
+        async with open_client() as client:
+            result = await client.load_arrow(data, TARGET, write_disposition="overwrite")
+
+        payload = google.calls[2].request.body
+        assert pq.read_table(io.BytesIO(payload)).equals(data)
+        assert json.loads(google.calls[1].request.body)["configuration"]["load"]["writeDisposition"] == "WRITE_TRUNCATE"
+        assert result == BigQueryUploadResult(rows_loaded=expected_rows, bytes_uploaded=len(payload))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "reason,replayed,disposition,expected_disposition",
     [("invalid", False, "append", "WRITE_APPEND"), ("backendError", True, "overwrite", "WRITE_TRUNCATE")],
@@ -659,7 +740,7 @@ async def test_ambiguous_submission_resumes_or_resubmits_the_same_job(operation:
         ) as client:
             table = await client.get_table(TARGET)
             if operation == "query":
-                await client.execute_query("DELETE FROM ds.events WHERE id = 1", table=table)
+                await client.delete_rows(table, column="id", value=1)
             elif operation == "load":
                 result = await client.load_file(io.BytesIO(b"payload"), "Parquet", table)
                 assert result == BigQueryLoadResult(job_id=submitted[0], output_rows=5)
