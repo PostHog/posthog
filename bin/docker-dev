@@ -3,4 +3,10 @@
 set -e
 python manage.py migrate
 
+if [[ "$PLUGIN_SERVER_IDLE" != "1" && "$PLUGIN_SERVER_IDLE" != "true" ]]; then
+  # bin/start-worker runs ingestion through the PersonHog leader, so runserver's person deletes go through it too.
+  export PERSONHOG_WRITE_PATH=leader
+  export PERSONHOG_LIFECYCLE_ADDR=127.0.0.1:50054
+fi
+
 python manage.py runserver 0.0.0.0:8000 & ./bin/start-worker & ./bin/docker-frontend
