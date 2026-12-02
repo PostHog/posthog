@@ -217,6 +217,7 @@ class TaskProfile:
     # True gives the agent a finish tool that moves the task to done.
     finish_tool: bool
     done_on_turn_close: bool
+    done_when_pull_requests_close: bool
 
     # How long the sandbox stays up after a turn closes, in case someone replies. After that the
     # task snapshots, releases the sandbox and goes idle. TaskRunOptions.idle_minutes can lower it.
