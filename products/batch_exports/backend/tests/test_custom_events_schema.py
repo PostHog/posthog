@@ -168,6 +168,21 @@ class TestSerializeEventsQuerySchema(BaseTest):
         assert fields[0]["expression"] == expected_expression
         assert values == expected_values
 
+    @override_settings(BATCH_EXPORTS_NEW_EVENTS_TABLE_ROLLOUT_PERCENTAGE=0)
+    def test_native_recompile_keeps_the_stored_alias_of_a_timestamp_in_the_team_timezone(self):
+        self.team.timezone = "Europe/Lisbon"
+        self.team.save()
+        schema = serialize_events_query_schema(
+            self.team.pk, None, prepare_query("SELECT event, timestamp FROM events", self.team.pk)
+        )
+
+        fields, values = recompile_stored_schema(self.team.pk, schema, schema["hogql_query"])
+
+        assert [field["alias"] for field in fields] == ["event", "timestamp"]
+        assert fields[1]["expression"].startswith("toTimeZone("), fields
+        assert "events.timestamp" in fields[1]["expression"], fields
+        assert set(values.values()) == {"Europe/Lisbon"}, values
+
     @parameterized.expand([("unrestricted", False), ("restricted", True)])
     @override_settings(BATCH_EXPORTS_NEW_EVENTS_TABLE_ROLLOUT_PERCENTAGE=0)
     def test_saving_a_materialized_property_reads_it_from_properties(self, _name: str, restricted: bool):

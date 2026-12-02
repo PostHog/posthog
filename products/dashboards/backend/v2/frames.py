@@ -12,6 +12,7 @@ import re
 import json
 import hashlib
 import datetime as dt
+import dataclasses
 from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
@@ -31,8 +32,10 @@ from products.dashboards.backend.facade.contracts import Frame, FrameField, Fram
 from products.dashboards.backend.facade.enums import QueryBatchLanguage, QueryBatchTargetFormat
 
 # Trends displays that draw one value per interval. The others show one number per series.
-_TIME_SERIES_DISPLAYS = {
+# Metric returns the interval values for its sparkline and change pill, so it is framed as a time series.
+TIME_SERIES_DISPLAYS = {
     None,
+    ChartDisplayType.METRIC,
     ChartDisplayType.ACTIONS_LINE_GRAPH,
     ChartDisplayType.ACTIONS_LINE_GRAPH_CUMULATIVE,
     ChartDisplayType.ACTIONS_AREA_GRAPH,
@@ -201,6 +204,8 @@ def frame_json(frame: Frame) -> dict[str, Any]:
         meta["previous"] = True
     if frame.meta.truncated:
         meta["truncated"] = True
+    if frame.meta.total is not None:
+        meta["total"] = frame.meta.total
     # Encoded as the response encodes it, so a fresh Decimal and the float a cache hit reads back hash alike.
     content = orjson.dumps(
         {"name": frame.name, "labels": frame.labels, "fields": fields},
@@ -226,7 +231,7 @@ def trends_frames(query: TrendsQuery, result: Mapping[str, Any]) -> Optional[lis
     display = query.trendsFilter.display if query.trendsFilter else None
     if display in _AGGREGATED_DISPLAYS:
         return trends_aggregated_frames(query, result)
-    if display not in _TIME_SERIES_DISPLAYS:
+    if display not in TIME_SERIES_DISPLAYS:
         return None
     timezone = ZoneInfo(result.get("timezone") or "UTC")
     interval = query.interval.value if query.interval else "day"
@@ -237,6 +242,12 @@ def trends_frames(query: TrendsQuery, result: Mapping[str, Any]) -> Optional[lis
         trends_filter and (trends_filter.formula or trends_filter.formulas or trends_filter.formulaNodes)
     )
     action_names = {int(key): name for key, name in (result.get("action_names") or {}).items() if str(key).isdigit()}
+    breakdown = query.breakdownFilter.breakdown if query.breakdownFilter else None
+    breakdown_type = (
+        query.breakdownFilter.breakdown_type.value
+        if query.breakdownFilter and query.breakdownFilter.breakdown_type
+        else None
+    )
     frames: list[Frame] = []
     for index, series in enumerate(rows):
         is_previous = series.get("compare_label") == "previous"
@@ -244,15 +255,22 @@ def trends_frames(query: TrendsQuery, result: Mapping[str, Any]) -> Optional[lis
         frames.append(
             Frame(
                 name=f"{name} (previous)" if is_previous else name,
-                labels=_trends_series_labels(series, index),
+                labels=trends_series_labels(series, index, breakdown, breakdown_type),
                 fields=[
                     FrameField(name="time", type="time", values=_wall_clock_ms(series["days"], timezone)),
                     FrameField(name="value", type="number", values=list(series["data"])),
                 ],
-                meta=previous if is_previous else current,
+                meta=metric_total_meta(previous if is_previous else current, query, series),
             )
         )
     return frames
+
+
+def metric_total_meta(meta: FrameMeta, query: TrendsQuery, series: Mapping[str, Any]) -> FrameMeta:
+    if not query.trendsFilter or query.trendsFilter.display != ChartDisplayType.METRIC:
+        return meta
+    count = series.get("count")
+    return dataclasses.replace(meta, total=float(count)) if isinstance(count, int | float) else meta
 
 
 def _trends_series_name(
@@ -282,12 +300,18 @@ def _label_breakdown(series: Mapping[str, Any], label: str, query: TrendsQuery, 
     return _breakdown_label(series["breakdown_value"])
 
 
-def _trends_series_labels(series: Mapping[str, Any], index: int) -> dict[str, str]:
+def trends_series_labels(
+    series: Mapping[str, Any], index: int, breakdown: Any = None, breakdown_type: str | None = None
+) -> dict[str, str]:
     # Enough to find the series again: its position in the query and its breakdown value.
     labels = {"series_index": str(series.get("order", index))}
     breakdown_value = series.get("breakdown_value")
     if breakdown_value is not None:
         labels["breakdown_value"] = breakdown_value if isinstance(breakdown_value, str) else json.dumps(breakdown_value)
+        if isinstance(breakdown, str) and breakdown:
+            labels["breakdown"] = breakdown
+            if breakdown_type:
+                labels["breakdown_type"] = breakdown_type
     return labels
 
 
@@ -309,6 +333,12 @@ def trends_aggregated_frames(query: TrendsQuery, result: Mapping[str, Any]) -> l
         trends_filter and (trends_filter.formula or trends_filter.formulas or trends_filter.formulaNodes)
     )
     action_names = {int(key): name for key, name in (result.get("action_names") or {}).items() if str(key).isdigit()}
+    breakdown = query.breakdownFilter.breakdown if query.breakdownFilter else None
+    breakdown_type = (
+        query.breakdownFilter.breakdown_type.value
+        if query.breakdownFilter and query.breakdownFilter.breakdown_type
+        else None
+    )
     current = _meta(result.get("resolved_date_range"), None, previous=False)
     previous = _meta(result.get("resolved_compare_date_range"), None, previous=True)
     frames: list[Frame] = []
@@ -318,7 +348,7 @@ def trends_aggregated_frames(query: TrendsQuery, result: Mapping[str, Any]) -> l
         frames.append(
             Frame(
                 name=f"{name} (previous)" if is_previous else name,
-                labels=_trends_series_labels(series, index),
+                labels=trends_series_labels(series, index, breakdown, breakdown_type),
                 fields=[FrameField(name="value", type="number", values=[series.get("aggregated_value")])],
                 meta=previous if is_previous else current,
             )
@@ -341,7 +371,7 @@ def stickiness_frames(result: Mapping[str, Any]) -> Optional[list[Frame]]:
         frames.append(
             Frame(
                 name=f"{name} (previous)" if is_previous else name,
-                labels=_trends_series_labels(series, index),
+                labels=trends_series_labels(series, index),
                 fields=[
                     FrameField(name="intervals", type="number", values=list(series.get("days") or [])),
                     FrameField(name="value", type="number", values=list(series.get("data") or [])),
@@ -363,7 +393,7 @@ def lifecycle_frames(
     meta = _meta(result.get("resolved_date_range"), source.get("interval") or "day", previous=False)
     frames: list[Frame] = []
     for index, series in enumerate(rows):
-        labels = _trends_series_labels(series, index)
+        labels = trends_series_labels(series, index)
         if series.get("status"):
             labels["status"] = str(series["status"])
         frames.append(

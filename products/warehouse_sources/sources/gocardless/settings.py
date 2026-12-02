@@ -142,6 +142,23 @@ GOCARDLESS_ENDPOINTS: dict[str, GoCardlessEndpointConfig] = {
         path="/outbound_payments",
         data_key="outbound_payments",
     ),
+    "creditor_bank_accounts": GoCardlessEndpointConfig(
+        name="creditor_bank_accounts",
+        path="/creditor_bank_accounts",
+        data_key="creditor_bank_accounts",
+    ),
+    "scheme_identifiers": GoCardlessEndpointConfig(
+        name="scheme_identifiers",
+        path="/scheme_identifiers",
+        data_key="scheme_identifiers",
+    ),
+    # A tax rate has start_date and end_date but no created_at, so the table is not partitioned.
+    "tax_rates": GoCardlessEndpointConfig(
+        name="tax_rates",
+        path="/tax_rates",
+        data_key="tax_rates",
+        partition_key=None,
+    ),
     # Transactions are listed per payment account only, so they fan out over /payment_accounts.
     # A transaction has a value_date but no created_at, so the table is not partitioned.
     "payment_account_transactions": GoCardlessEndpointConfig(

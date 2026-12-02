@@ -34,7 +34,6 @@
         "@types/react-dom": "*",
         "ansi-colors": "*",
         "clsx": "*",
-        "eslint": "*",
         "fast-equals": "catalog:",
         "jest": "*",
         "papaparse": "*",

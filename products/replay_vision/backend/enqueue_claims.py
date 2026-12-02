@@ -13,14 +13,12 @@ import structlog
 
 from posthog import redis
 
-from products.replay_vision.backend.temporal.constants import (
+from products.replay_vision.backend.core.constants import (
     MAX_IN_FLIGHT_APPLIES_PER_BACKFILL,
-    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
-    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
-    ON_DEMAND_RESERVED_SCANNER_SLOTS,
-    ON_DEMAND_RESERVED_TEAM_SLOTS,
+    scanner_in_flight_cap,
+    team_in_flight_cap,
 )
-from products.replay_vision.backend.temporal.metrics import record_enqueue_claim_failure
+from products.replay_vision.backend.core.metrics import record_enqueue_claim_failure
 
 logger = structlog.get_logger(__name__)
 
@@ -75,6 +73,48 @@ def _backfill_key(backfill_id: UUID) -> str:
     return f"{_BACKFILL_KEY_PREFIX}:{backfill_id}"
 
 
+def _claim(
+    *,
+    team_id: int,
+    scanner_id: UUID,
+    workflow_id: str,
+    team_in_flight_rows: int,
+    scanner_in_flight_rows: int,
+    backfill_id: UUID | None = None,
+    backfill_in_flight_rows: int = 0,
+    scheduled: bool = False,
+) -> bool:
+    """Atomically claim one enqueue slot against every in-flight cap; True when the scan may start, raising when Redis fails.
+
+    Passing `backfill_id` also holds the claim against that backfill's sub-cap, so successive ticks
+    see the slots an earlier tick took before its children persisted their rows. `scheduled` claims
+    stop at the reserved ceilings, so racing scheduled dispatchers cannot eat the on-demand reserve.
+    """
+    keys = [_team_key(team_id), _scanner_key(scanner_id)]
+    allowances = [
+        team_in_flight_cap(scheduled=scheduled) - team_in_flight_rows,
+        scanner_in_flight_cap(scheduled=scheduled) - scanner_in_flight_rows,
+    ]
+    if backfill_id is not None:
+        keys.append(_backfill_key(backfill_id))
+        allowances.append(MAX_IN_FLIGHT_APPLIES_PER_BACKFILL - backfill_in_flight_rows)
+    allowed = redis.get_client().eval(
+        _CLAIM_LUA,
+        len(keys),
+        *keys,
+        time.time(),
+        workflow_id,
+        _CLAIM_TTL_SECONDS,
+        *allowances,
+    )
+    return bool(allowed)
+
+
+def _record_claim_failed_open(team_id: int) -> None:
+    record_enqueue_claim_failure("claim")
+    logger.warning("replay_vision.enqueue_claim.failed_open", team_id=team_id, exc_info=True)
+
+
 def try_claim_enqueue_slot(
     *,
     team_id: int,
@@ -86,36 +126,19 @@ def try_claim_enqueue_slot(
     backfill_in_flight_rows: int = 0,
     scheduled: bool = False,
 ) -> bool:
-    """Atomically claim one enqueue slot against every in-flight cap; True when the scan may start.
-
-    Passing `backfill_id` also holds the claim against that backfill's sub-cap, so successive ticks
-    see the slots an earlier tick took before its children persisted their rows. `scheduled` claims
-    stop at the reserved ceilings, so racing scheduled dispatchers cannot eat the on-demand reserve.
-    """
-    team_cap = MAX_IN_FLIGHT_APPLIES_PER_TEAM - (ON_DEMAND_RESERVED_TEAM_SLOTS if scheduled else 0)
-    scanner_cap = MAX_IN_FLIGHT_APPLIES_PER_SCANNER - (ON_DEMAND_RESERVED_SCANNER_SLOTS if scheduled else 0)
-    keys = [_team_key(team_id), _scanner_key(scanner_id)]
-    allowances = [
-        team_cap - team_in_flight_rows,
-        scanner_cap - scanner_in_flight_rows,
-    ]
-    if backfill_id is not None:
-        keys.append(_backfill_key(backfill_id))
-        allowances.append(MAX_IN_FLIGHT_APPLIES_PER_BACKFILL - backfill_in_flight_rows)
     try:
-        allowed = redis.get_client().eval(
-            _CLAIM_LUA,
-            len(keys),
-            *keys,
-            time.time(),
-            workflow_id,
-            _CLAIM_TTL_SECONDS,
-            *allowances,
+        return _claim(
+            team_id=team_id,
+            scanner_id=scanner_id,
+            workflow_id=workflow_id,
+            team_in_flight_rows=team_in_flight_rows,
+            scanner_in_flight_rows=scanner_in_flight_rows,
+            backfill_id=backfill_id,
+            backfill_in_flight_rows=backfill_in_flight_rows,
+            scheduled=scheduled,
         )
-        return bool(allowed)
     except Exception:
-        record_enqueue_claim_failure("claim")
-        logger.warning("replay_vision.enqueue_claim.failed_open", team_id=team_id, exc_info=True)
+        _record_claim_failed_open(team_id)
         return True
 
 
@@ -141,16 +164,22 @@ def claim_enqueue_slot_prefix(
     retry the rest, rather than stepping over sessions that were never dispatched.
     """
     for admitted, workflow_id in enumerate(workflow_ids):
-        if not try_claim_enqueue_slot(
-            team_id=team_id,
-            scanner_id=scanner_id,
-            workflow_id=workflow_id,
-            team_in_flight_rows=team_in_flight_rows,
-            scanner_in_flight_rows=scanner_in_flight_rows,
-            backfill_id=backfill_id,
-            backfill_in_flight_rows=backfill_in_flight_rows,
-            scheduled=scheduled,
-        ):
+        try:
+            claimed = _claim(
+                team_id=team_id,
+                scanner_id=scanner_id,
+                workflow_id=workflow_id,
+                team_in_flight_rows=team_in_flight_rows,
+                scanner_in_flight_rows=scanner_in_flight_rows,
+                backfill_id=backfill_id,
+                backfill_in_flight_rows=backfill_in_flight_rows,
+                scheduled=scheduled,
+            )
+        except Exception:
+            # Admits the rest unclaimed, because each further call would wait out the same Redis timeout and overrun the activity deadline.
+            _record_claim_failed_open(team_id)
+            return len(workflow_ids)
+        if not claimed:
             return admitted
     return len(workflow_ids)
 
@@ -182,18 +211,18 @@ def release_enqueue_claim(
         logger.warning("replay_vision.enqueue_claim.release_failed", team_id=team_id, exc_info=True)
 
 
-def pending_enqueue_claims_for_team(team_id: int) -> int:
-    """Live claims for scans enqueued but not yet persisted."""
-    return _pending(_team_key(team_id))
-
-
 def pending_enqueue_claims_for_scanner(scanner_id: UUID) -> int:
+    """Live claims for one scanner's scans enqueued but not yet persisted."""
     return _pending(_scanner_key(scanner_id))
 
 
-def pending_enqueue_claims(team_id: int, scanner_id: UUID, backfill_id: UUID | None = None) -> dict[str, int]:
-    """The three claim counts a cap check needs, in one round-trip instead of three."""
-    keys = {"team": _team_key(team_id), "scanner": _scanner_key(scanner_id)}
+def pending_enqueue_claims(
+    team_id: int, scanner_id: UUID | None = None, backfill_id: UUID | None = None
+) -> dict[str, int]:
+    """The claim counts a cap check needs, keyed by the scopes asked for, in one round-trip."""
+    keys = {"team": _team_key(team_id)}
+    if scanner_id is not None:
+        keys["scanner"] = _scanner_key(scanner_id)
     if backfill_id is not None:
         keys["backfill"] = _backfill_key(backfill_id)
     try:

@@ -342,11 +342,12 @@ def _fan_out_source(
             {
                 "name": endpoint,
                 "include_from_parent": ["id"],
+                "resume_parent_pagination": config.resume_parent_pagination,
                 "endpoint": {
                     "path": config.path,
                     "params": {
                         "parent_id": {"type": "resolve", "resource": parent_name, "field": "id"},
-                        "limit": PAGE_SIZE,
+                        **_collection_params(config),
                     },
                     "data_selector": "data",
                     # A parent deleted between enumeration and this fetch 404s; treat that child page

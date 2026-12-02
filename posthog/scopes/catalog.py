@@ -72,6 +72,7 @@ APIScopeObject = Literal[
     "external_data_schema",
     "external_data_source",
     "feature_flag",
+    "feature_request",
     "file_system",
     "file_system_shortcut",
     "group",

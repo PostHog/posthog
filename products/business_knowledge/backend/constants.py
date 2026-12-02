@@ -258,8 +258,7 @@ MAX_OPEN_RUNS_PER_OWNER = 3
 
 BK_MCP_SCOPE = "business_knowledge:read"
 # The PostHog MCP server reads /api/users/@me/ to start a session, so without user:read it never connects.
-# It reads the project to find its organization, and the business knowledge tools sit behind a flag
-# targeted by organization, so without project:read the search tool is hidden.
+# It reads the project to find its organization, which it needs to evaluate feature flags.
 BK_MCP_SCOPES = [BK_MCP_SCOPE, "user:read", "project:read"]
 
 DOCS_SEARCH_TOOL = "docs-search"
