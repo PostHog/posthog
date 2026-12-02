@@ -35,9 +35,9 @@ from products.replay_vision.backend.embeddings import (
     OBSERVATION_EMBEDDING_MODEL,
 )
 from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
-from products.replay_vision.backend.watch_rank import RankRequest, rank_observation
-from products.replay_vision.backend.watch_semantics import SemanticAssignment, assign_semantics
-from products.replay_vision.backend.watch_themes import name_theme
+from products.replay_vision.backend.highlight_rank import RankRequest, rank_observation
+from products.replay_vision.backend.highlight_semantics import SemanticAssignment, assign_semantics
+from products.replay_vision.backend.highlight_themes import name_theme
 
 logger = structlog.get_logger(__name__)
 
@@ -148,7 +148,7 @@ class BatchConsumer(Protocol):
     def seek(self, partition: TopicPartition, /) -> None: ...
 
 
-class WatchRankConsumer:
+class HighlightRankConsumer:
     def __init__(self, liveness: LivenessTracker) -> None:
         self._liveness = liveness
         self._stop = asyncio.Event()

@@ -63,6 +63,8 @@ from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_
 from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
 from products.replay_vision.backend.error_kinds import ERROR_REASON_HELP_TEXT
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
+from products.replay_vision.backend.highlight_rank import ISSUE_CATEGORIES, current_ranks
+from products.replay_vision.backend.highlight_themes import MAX_SUGGESTED_QUERIES, theme_suggestions
 from products.replay_vision.backend.models.replay_observation import (
     IN_FLIGHT_STATUSES,
     ObservationStatus,
@@ -111,8 +113,6 @@ from products.replay_vision.backend.search import (
 )
 from products.replay_vision.backend.semantic_clusters import ClusterKind, cluster_members
 from products.replay_vision.backend.temporal.types import ScannerResult, ScannerSnapshot
-from products.replay_vision.backend.watch_rank import ISSUE_CATEGORIES, current_ranks
-from products.replay_vision.backend.watch_themes import MAX_SUGGESTED_QUERIES, theme_suggestions
 from products.signals.backend.facade.api import get_reports_for_signal_source_slice
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import get_task_profile
@@ -783,14 +783,14 @@ class ReplayObservationFilter(django_filters.FilterSet):
         help_text="Filter to observations whose person email contains this value (case-insensitive).",
     )
     watch_group = django_filters.UUIDFilter(
-        method="_filter_watch_group",
+        method="_filter_highlight_group",
         help_text=(
             "Only observations the highlight feed groups with this observation as near duplicates, including itself. "
             "Pair it with the feed's `date_from` to list the sessions a feed card counts."
         ),
     )
     watch_category = django_filters.CharFilter(
-        method="_filter_watch_category",
+        method="_filter_highlight_category",
         help_text=(
             "Only observations the watch feed ranks under any of these kinds (comma-separated: "
             "failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`."
@@ -955,7 +955,7 @@ class ReplayObservationFilter(django_filters.FilterSet):
         # Read by `_filter_group`; on its own it narrows nothing.
         return queryset
 
-    def _filter_watch_group(
+    def _filter_highlight_group(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: uuid.UUID
     ) -> QuerySet[ReplayObservation]:
         if self._team is None:
@@ -972,7 +972,7 @@ class ReplayObservationFilter(django_filters.FilterSet):
         )
         return queryset.filter(id__in=members.values("observation_id"))
 
-    def _filter_watch_category(
+    def _filter_highlight_category(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: str
     ) -> QuerySet[ReplayObservation]:
         categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), "watch_category")
