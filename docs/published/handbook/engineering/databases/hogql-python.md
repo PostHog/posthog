@@ -346,6 +346,8 @@ Two events that hold the same object therefore hold the same string, so grouping
 A single-property read returns that text, and a constant starting with `[` or `{` compares with it like any other constant.
 A read of a value inside an object or an array extracts it from the property's text, as the legacy table extracts it from the raw document.
 `IS NULL` and `IS NOT NULL` on a String or untyped property test the path without reading its value.
+On a Numeric, Boolean or DateTime property they test the converted value, so a stored value that does not convert counts as missing.
+The exception is a key that the legacy table keeps in a property group, when property groups are in optimized mode: the legacy table answers that test with `has(map, key)`, so the native table tests the path and returns the same rows.
 Whole-document reads put each stored object and array back and still remove declared defaults.
 A string that is a valid JSON object or array reads as that object or array, because nothing records whether the cleaner stored it or the SDK sent that text.
 An empty property name uses a bound `getSubcolumn` call because ClickHouse rejects empty SQL identifiers.

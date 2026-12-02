@@ -1977,16 +1977,54 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
     def _native_json_null_test(self, operand: ast.Expr, *, present: bool) -> ast.Expr | None:
         """The NULL test of a native property read, as a test of its path, or None to test the value read.
 
-        Only a property that reads as text qualifies. A typed property arrives here inside its cast, and the NULL test
-        of a cast also depends on whether the value converts.
+        A property that reads as text qualifies. A typed property arrives here inside its cast, and the NULL test of a
+        cast also depends on whether the value converts, so it qualifies only where the legacy table tests the key and
+        not the converted value.
         """
         if not self.context.uses_new_events_schema():
             return None
         prop = self._native_property(operand)
         if prop is None:
-            return None
+            return self._typed_native_null_test_in_property_group(operand, present=present)
         _record_property_usage(self.context, prop.source.kind)
         return _json_property_presence_expr(prop.field_type, prop.key, source=prop.source, present=present)
+
+    def _typed_native_null_test_in_property_group(self, operand: ast.Expr, *, present: bool) -> ast.Expr | None:
+        """The NULL test of the native property inside the type cast `operand`, as a test of its stored path.
+
+        None unless the legacy table keeps the key in a property group. Under OPTIMIZED the legacy table answers the
+        NULL test of such a property with `has(map, key)`. That test is true for a stored value that the cast cannot
+        convert, such as text in a Numeric property or a variant name in a Boolean flag property. The native table has
+        no property-group maps, so it tests the stored path to return the same rows under the same mode.
+        """
+        if self.context.modifiers.propertyGroupsMode != PropertyGroupsMode.OPTIMIZED:
+            return None
+        if self._lowered_property_operand(operand) is not None:
+            # A bare property read is text, and its NULL test already tests the stored value.
+            return None
+        # `_single_key_property` leaves out a virtual feature-flag property, and the legacy table keeps those keys in a
+        # property group too.
+        single = self._single_key_property(operand) or self._property_operand(operand)
+        if single is None:
+            return None
+        field_type, key = single
+        field = field_type.resolve_database_field(self.context)
+        if not isinstance(field, DatabaseField):
+            return None
+        if not any(property_groups.get_property_group_definitions("events", field.name, key)):
+            return None
+        if self._is_virtual_feature_flag_property(field_type, key):
+            flag = _single_feature_flag(field_type, [key], self.context)
+            if flag is None:
+                return None
+            _record_property_usage(self.context, "json_subcolumn")
+            flag_present = _feature_flag_present(*flag)
+            return flag_present if present else _call("not", [flag_present])
+        source = resolve_materialized_property_source(field_type, key, self.context)
+        if source is None or source.kind != "json_subcolumn":
+            return None
+        _record_property_usage(self.context, source.kind)
+        return _json_property_presence_expr(field_type, key, source=source, present=present)
 
     def _optimize_native_json_null_compare(self, node: ast.CompareOperation) -> ast.Expr | None:
         """`properties.x IS [NOT] NULL` on the native table."""
