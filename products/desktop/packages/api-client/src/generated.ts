@@ -13934,6 +13934,11 @@ export namespace Schemas {
          */
         needs_webhook_reconnect: boolean | null;
     };
+    export type LastMessageFromEnum =
+        | "customer"
+        | "teammate"
+        | "ai"
+        | "workflow";
     /**
      * * `burst` - burst
      * * `sustained` - sustained
@@ -19692,6 +19697,14 @@ export namespace Schemas {
         message_count: number;
         last_message_at: string | null;
         last_message_text: string | null;
+        /**
+         * Who wrote the latest customer-visible message: customer, teammate, ai, or workflow. Private notes are skipped. Null when the ticket has no public messages.
+         */
+        last_message_from: LastMessageFromEnum | NullEnum;
+        /**
+         * User ID of the teammate who wrote the latest customer-visible message. Null otherwise.
+         */
+        last_message_author_id: number | null;
         unread_team_count: number;
         unread_customer_count: number;
         session_id: string | null;
