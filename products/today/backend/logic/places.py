@@ -44,15 +44,28 @@ def replace_places(
 
 
 def set_rail_display(*, team: Team, user_id: int, rail_display: RailDisplay) -> contracts.Places:
-    with transaction.atomic():
-        row = _row(team, user_id, lock=True)
-        return _save(team, user_id, row, _from_row(row).places, rail_display)
+    def apply() -> contracts.Places:
+        with transaction.atomic():
+            row = _row(team, user_id, lock=True)
+            return _save(team, user_id, row, _from_row(row).places, rail_display)
+
+    return _retry_first_write(apply)
 
 
 def reset_places(*, team: Team, user_id: int) -> contracts.Places:
-    with transaction.atomic():
-        row = _row(team, user_id, lock=True)
-        return _save(team, user_id, row, None, _from_row(row).rail_display)
+    def apply() -> contracts.Places:
+        with transaction.atomic():
+            row = _row(team, user_id, lock=True)
+            return _save(team, user_id, row, None, _from_row(row).rail_display)
+
+    return _retry_first_write(apply)
+
+
+def _retry_first_write(apply: Callable[[], contracts.Places]) -> contracts.Places:
+    try:
+        return apply()
+    except contracts.PlacesConflict:
+        return apply()
 
 
 def create_place(
@@ -193,6 +206,10 @@ def delete_for_teams(team_ids: list[int]) -> None:
     TodayPlaces.objects.unscoped().filter(team_id__in=team_ids).delete()
 
 
+def delete_for_user(user_id: int) -> None:
+    TodayPlaces.objects.unscoped().filter(user_id=user_id).delete()
+
+
 def _change_place(
     team: Team, user_id: int, place_id: str, apply: Callable[[contracts.Place], contracts.Place]
 ) -> contracts.Place:
@@ -225,6 +242,8 @@ def _check(places: list[contracts.Place]) -> None:
     for place in places:
         if len(place.items) > MAX_ITEMS_PER_PLACE:
             raise contracts.PlacesInvalid(f"A place holds at most {MAX_ITEMS_PER_PLACE} items.")
+        if len({item.id for item in place.items}) != len(place.items):
+            raise contracts.PlacesInvalid(f"Two items in {place.name} share an id.")
         if place.link is not None:
             _check_href(place.link.href)
         for item in place.items:

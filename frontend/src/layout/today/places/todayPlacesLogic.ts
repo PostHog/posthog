@@ -338,15 +338,23 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             if (!values.placesEnabled || cache.saving) {
                 return
             }
+            if (cache.unsaved) {
+                actions.savePlaces()
+                return
+            }
+            const editsAtStart = cache.edits ?? 0
             try {
                 const response = await todayPlacesRetrieve(String(values.currentProjectId))
+                if ((cache.edits ?? 0) !== editsAtStart || cache.saving || cache.unsaved) {
+                    return
+                }
                 if (response.places) {
                     actions.receivePlaces(response)
                     return
                 }
                 const seeded = await todayPlacesUpdate(String(values.currentProjectId), {
                     places: (response.version === 0 ? values.places : defaultPlaces()).map(placeToApi),
-                    rail_display: values.railDisplay,
+                    rail_display: response.version === 0 ? values.railDisplay : response.rail_display,
                     base_version: response.version,
                 })
                 actions.receivePlaces(seeded)
@@ -364,6 +372,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
         },
         setRailDisplay: ({ display }) => {
             if (values.placesVersion !== null && display !== cache.serverDisplay) {
+                cache.edits = (cache.edits ?? 0) + 1
                 actions.savePlaces()
             }
         },
@@ -388,19 +397,35 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                     cache.serverDisplay = saved.rail_display
                     actions.setPlacesVersion(saved.version)
                 } while (cache.dirty)
+                cache.unsaved = false
+                cache.saveFailures = 0
             } catch (error) {
                 if (error instanceof ApiError && error.status === 409) {
+                    cache.unsaved = false
                     lemonToast.info('Your rail changed somewhere else, so it now shows the latest version')
                     cache.saving = false
                     actions.loadPlaces()
                     return
                 }
-                lemonToast.error("Couldn't save your rail. Check your connection and try again.")
+                cache.unsaved = true
+                cache.saveFailures = (cache.saveFailures ?? 0) + 1
+                if (cache.saveFailures === 1) {
+                    lemonToast.error("Couldn't save your rail. PostHog keeps trying while this tab is open.")
+                }
+                const delay = Math.min(60_000, 2_000 * 2 ** (cache.saveFailures - 1))
+                cache.disposables.add(() => {
+                    const timer = window.setTimeout(() => actions.savePlaces(), delay)
+                    return () => window.clearTimeout(timer)
+                }, 'placesSaveRetry')
             } finally {
                 cache.saving = false
             }
         },
         setPlaces: ({ undoLabel }, _, __, previousState) => {
+            cache.edits = (cache.edits ?? 0) + 1
+            if (values.placesVersion !== null) {
+                cache.unsaved = true
+            }
             actions.savePlaces()
             if (!undoLabel) {
                 return
@@ -640,6 +665,10 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             actions.setPlaces(next, `${copy ? 'Copied' : 'Moved'} to ${to.name}`)
         },
         resetPlaces: (_, __, ___, previousState) => {
+            cache.edits = (cache.edits ?? 0) + 1
+            if (values.placesVersion !== null) {
+                cache.unsaved = true
+            }
             actions.savePlaces()
             const previous = todayPlacesLogic.selectors.storedPlaces(previousState)
             actions.setActivePlaceId('home')

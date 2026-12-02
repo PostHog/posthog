@@ -497,11 +497,60 @@ export function isPlaceReorder(event: React.DragEvent): boolean {
     return Array.from(event.dataTransfer.types).includes(TODAY_PLACE_MIME)
 }
 
+function isInternalPath(href: unknown): href is string {
+    return typeof href === 'string' && href.startsWith('/') && !href.startsWith('//') && !href.includes('\\')
+}
+
+function optionalString(value: unknown, max: number): string | undefined {
+    return typeof value === 'string' && value.length <= max ? value : undefined
+}
+
+function validDragItem(value: unknown): TodayPlaceDragItem | null {
+    if (!value || typeof value !== 'object') {
+        return null
+    }
+    const { item, fromPlaceId, itemId } = value as Record<string, unknown>
+    if (!item || typeof item !== 'object') {
+        return null
+    }
+    const draft = item as Record<string, unknown>
+    const label = optionalString(draft.label, 200)?.trim()
+    if (!label) {
+        return null
+    }
+    const source = {
+        fromPlaceId: optionalString(fromPlaceId, 64),
+        itemId: optionalString(itemId, 64),
+    }
+    if (draft.kind === 'section') {
+        return { item: { kind: 'section', label }, ...source }
+    }
+    if (draft.kind !== 'link' || !isInternalPath(draft.href) || draft.href.length > 2000) {
+        return null
+    }
+    const iconColor = Array.isArray(draft.iconColor)
+        ? draft.iconColor.filter((color): color is string => typeof color === 'string').slice(0, 2)
+        : undefined
+    return {
+        item: definedOnly({
+            kind: 'link' as const,
+            href: draft.href,
+            label,
+            type: optionalString(draft.type, 100),
+            iconType: optionalString(draft.iconType, 100),
+            iconColor: iconColor as TodayPlaceLink['iconColor'],
+            name: optionalString(draft.name, 200),
+            icon: optionalString(draft.icon, 40),
+        }),
+        ...source,
+    }
+}
+
 export function readPlaceDrop(event: React.DragEvent): TodayPlaceDragItem | null {
     const raw = event.dataTransfer.getData(TODAY_PLACE_ITEM_MIME)
     if (raw) {
         try {
-            return JSON.parse(raw) as TodayPlaceDragItem
+            return validDragItem(JSON.parse(raw))
         } catch {
             return null
         }
@@ -522,7 +571,7 @@ export function readPlaceDrop(event: React.DragEvent): TodayPlaceDragItem | null
     const href = `${url.pathname}${url.search}`
     const page = productPageForHref(href)
     if (page && placePath(page.href ?? '') === placePath(href)) {
-        return { item: productLink(page) }
+        return { item: { ...productLink(page), href } }
     }
     const html = event.dataTransfer.getData('text/html')
     const text = html ? new DOMParser().parseFromString(html, 'text/html').body.textContent : ''
@@ -566,19 +615,24 @@ function itemFromApi(item: PlaceItemApi): TodayPlaceItem {
     })
 }
 
+function nonBlank(value: string | undefined | null): string | null {
+    const trimmed = value?.trim()
+    return trimmed ? trimmed : null
+}
+
 function itemToApi(item: TodayPlaceItem): PlaceItemApi {
     if (item.kind === 'section') {
-        return { id: item.id, kind: 'section', label: item.label }
+        return { id: item.id, kind: 'section', label: nonBlank(item.label) ?? 'Section' }
     }
     return {
         id: item.id,
         kind: 'link',
-        label: item.label,
+        label: nonBlank(item.label) ?? item.href,
         href: item.href,
         type: item.type ?? null,
         icon_type: item.iconType ?? null,
         icon_color: item.iconColor ? [...item.iconColor] : null,
-        name: item.name ?? null,
+        name: nonBlank(item.name),
         icon: item.icon ?? null,
     }
 }
@@ -609,7 +663,7 @@ export function placeFromApi(place: PlaceApi): TodayPlace {
 export function placeToApi(place: TodayPlace): PlaceApi {
     return {
         id: place.id,
-        name: place.name,
+        name: nonBlank(place.name) ?? 'Untitled',
         icon: place.icon,
         builtin: place.builtin ?? null,
         home_href: place.homeHref ?? null,

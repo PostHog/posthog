@@ -71,6 +71,18 @@ const TodayPlaceHeaderActions = lazyWithRetry(() =>
         default: m.TodayPlaceHeaderActions,
     }))
 )
+const TodayPlacesAgentListener = lazyWithRetry(() =>
+    import('products/today/frontend/places/TodayPlacesAgentListener').then((m) => ({
+        default: m.TodayPlacesAgentListener,
+    }))
+)
+function TodayPlaceHeaderActionsSlot(): JSX.Element {
+    return (
+        <Suspense fallback={null}>
+            <TodayPlaceHeaderActions />
+        </Suspense>
+    )
+}
 const TodaySettingsSidebar = lazyWithRetry(() =>
     import('./TodaySettingsSidebar').then((m) => ({ default: m.TodaySettingsSidebar }))
 )
@@ -181,13 +193,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
         placeMode && activePlace
             ? {
                   title: activePlace.name,
-                  action: chatsPlace
-                      ? TODAY_PANES.spaces.action
-                      : () => (
-                            <Suspense fallback={null}>
-                                <TodayPlaceHeaderActions />
-                            </Suspense>
-                        ),
+                  action: chatsPlace ? TODAY_PANES.spaces.action : TodayPlaceHeaderActionsSlot,
               }
             : TODAY_PANES[shownPane]
     const pane = (
@@ -228,6 +234,11 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
 
     const overlays = (
         <>
+            {placesEnabled && (
+                <Suspense fallback={null}>
+                    <TodayPlacesAgentListener />
+                </Suspense>
+            )}
             {/* Mounted here so the sidebar and the spaces page open the same dialog. */}
             {(activePane === 'spaces' || chatsPlace) && (
                 <Suspense fallback={null}>

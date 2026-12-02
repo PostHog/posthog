@@ -32,6 +32,7 @@ from products.signals.backend.facade import api as signals
 from products.signals.backend.models import SignalActorKind, SignalReport, SignalReportArtefact
 from products.today.backend.logic import highlights, pinned
 from products.today.backend.logic.jev import JevPick
+from products.today.backend.models import TodayPlaces
 from products.today.backend.temporal.inputs import (
     ComputeHighlightsInputs,
     FinalizeHighlightsInputs,
@@ -656,6 +657,54 @@ class TestTodayPlacesAPI(TodayTeamScopedTestMixin, APIBaseTest):
 
         assert stale.status_code == status.HTTP_409_CONFLICT
         assert [place["name"] for place in stale.json()["places"]] == ["Analytics", "People", "Growth"]
+
+    def test_a_key_scoped_only_to_an_environment_cannot_reach_the_project_rail(self) -> None:
+        self._seed()
+        environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        raw_key = "today_places_environment_key"
+        PersonalAPIKey.objects.create(
+            user=self.user,
+            label="Today",
+            secure_value=hash_key_value(raw_key),
+            scopes=["today:read", "today:write"],
+            scoped_teams=[environment.id],
+        )
+        self.client.logout()
+        url = f"/api/projects/{environment.id}/today/places/"
+        auth = f"Bearer {raw_key}"
+
+        with patch("products.today.backend.feature_flags.feature_enabled_or_false", return_value=True):
+            read = self.client.get(url, HTTP_AUTHORIZATION=auth)
+            reset = self.client.post(f"{url}reset/", HTTP_AUTHORIZATION=auth)
+
+        assert (read.status_code, reset.status_code) == (status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN)
+        assert TodayPlaces.objects.unscoped().get(user_id=self.user.id).places is not None
+
+    def test_a_place_with_two_items_sharing_an_id_is_refused(self) -> None:
+        self._seed()
+        item = {"id": "same", "kind": "link", "label": "Docs", "href": "/insights"}
+
+        response = self._call(
+            "put",
+            body={
+                "places": [{**SEED_PLACES[1], "items": [item, {**item, "label": "Other"}]}],
+                "rail_display": "icons-labels",
+                "base_version": 1,
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert self._call("get").json()["places"][1]["items"] == []
+
+    def test_deleting_a_user_removes_only_their_rail(self) -> None:
+        self._seed()
+        leaving = User.objects.create_and_join(self.organization, "today-places-leaving@example.com", "password")
+        self.client.force_login(leaving)
+        self._seed()
+
+        leaving.delete()
+
+        assert list(TodayPlaces.objects.unscoped().values_list("user_id", flat=True)) == [self.user.id]
 
     @parameterized.expand(
         [

@@ -85,7 +85,7 @@ function AddRow({
 function currentPageDraft(pathname: string, search: string): TodayPlaceItemDraft | null {
     const page = productPageForHref(pathname)
     if (page && placePath(page.href ?? '') === placePath(pathname)) {
-        return productLink(page)
+        return { ...productLink(page), href: `${pathname}${search}` }
     }
     const title = document.title.split(/ • | \| /)[0]?.trim()
     if (!title) {

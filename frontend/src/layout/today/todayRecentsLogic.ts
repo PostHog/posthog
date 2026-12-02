@@ -91,7 +91,9 @@ export const todayRecentsLogic = kea<todayRecentsLogicType>([
             { ...TODAY_USER_PERSIST_OPTIONS, storageKey: 'layout.today.todayPeopleRecentsLogic.recents' },
             {
                 addRecent: (state, { recent }) =>
-                    isPaneRecent(recent, 'people') ? addTodayRecent(state, recent) : state,
+                    isPaneRecent(recent, 'people')
+                        ? addTodayRecent(state, { ...recent, viewedAt: Date.now() } as typeof recent)
+                        : state,
             },
         ],
         // pinned: storage key for the saved Monitor Recents. Renaming it empties everyone's Monitor Recents.
@@ -100,7 +102,9 @@ export const todayRecentsLogic = kea<todayRecentsLogicType>([
             TODAY_USER_PERSIST_OPTIONS,
             {
                 addRecent: (state, { recent }) =>
-                    isPaneRecent(recent, 'monitor') ? addTodayRecent(state, recent) : state,
+                    isPaneRecent(recent, 'monitor')
+                        ? addTodayRecent(state, { ...recent, viewedAt: Date.now() } as typeof recent)
+                        : state,
             },
         ],
         // pinned: storage key for the saved Automate Recents. Renaming it empties everyone's Automate Recents.
@@ -126,7 +130,9 @@ export const todayRecentsLogic = kea<todayRecentsLogicType>([
             TODAY_USER_PERSIST_OPTIONS,
             {
                 addRecent: (state, { recent }) =>
-                    isPaneRecent(recent, 'data') ? addTodayRecent(state, recent) : state,
+                    isPaneRecent(recent, 'data')
+                        ? addTodayRecent(state, { ...recent, viewedAt: Date.now() } as typeof recent)
+                        : state,
             },
         ],
         releaseRecents: [

@@ -58,28 +58,12 @@ import { TodayPreviewTrigger } from '~/layout/today/TodayPreviewTrigger'
 import { TodayRecentRow } from '~/layout/today/TodayRecentRow'
 import { todayRecentsLogic } from '~/layout/today/todayRecentsLogic'
 
-import { useToolStreamListener } from 'products/posthog_ai/frontend/api/logics'
-
 import { todayHomeLogic } from '../home/todayHomeLogic'
-import { HomeObjectRow, homeObjectRows } from '../home/todayHomeObjects'
-import { localRecentEntry } from '../rail/todayRailPreviewItems'
+import { HomeObjectRow, homeObjectRows, homeRecentEntries } from '../home/todayHomeObjects'
 import { TodayPlaceRemoveButton } from './TodayPlaceRemoveButton'
 import { TodayPlaceSectionTitle } from './TodayPlaceSectionTitle'
 
 const RECENTS_SHOWN = 8
-const PLACES_WRITE_TOOLS = [
-    'places-create',
-    'places-update',
-    'places-delete',
-    'places-items-add',
-    'places-items-update',
-    'places-items-remove',
-    'places-items-move',
-    'places-icon-update',
-    'places-display-update',
-    'places-reset',
-]
-
 function stopRowMouseDown(event: React.MouseEvent | React.PointerEvent): void {
     if (event.button === 0) {
         event.stopPropagation()
@@ -157,36 +141,31 @@ export function TodayPlaceSidebar(): JSX.Element | null {
         toggleCollapsed,
         createPlace,
         updateItem,
-        loadPlaces,
         startRemovableDrag,
         endRemovableDrag,
     } = useActions(todayPlacesLogic)
-    useToolStreamListener({
-        tools: PLACES_WRITE_TOOLS,
-        onEvent: (event) => {
-            if (event.phase === 'completed') {
-                loadPlaces()
-            }
-        },
-    })
-    const { matchingRecentRows: homeRecentRows } = useValues(todayHomeLogic)
+    const { recentsPage } = useValues(todayHomeLogic)
     const { shortcutData } = useValues(projectTreeDataLogic)
     const pinnedRows = useMemo(() => homeObjectRows(shortcutData), [shortcutData])
-    const { monitorRecents, dataRecents, peopleRecents, releaseRecents } = useValues(todayRecentsLogic)
+    const { automateRecents, monitorRecents, dataRecents, peopleRecents, releaseRecents } = useValues(todayRecentsLogic)
     const matchingRecentRows = useMemo(() => {
         const pinned = new Set(pinnedRows.map((row) => row.href))
-        const localRows = homeObjectRows(
-            [...releaseRecents, ...monitorRecents, ...dataRecents, ...peopleRecents].map(localRecentEntry)
-        )
+        const entries = homeRecentEntries(recentsPage.entries, recentsPage.hasNext, [
+            ...automateRecents,
+            ...releaseRecents,
+            ...monitorRecents,
+            ...dataRecents,
+            ...peopleRecents,
+        ])
         const seen = new Set<string>()
-        return [...homeRecentRows, ...localRows].filter((row) => {
+        return homeObjectRows(entries).filter((row) => {
             if (pinned.has(row.href) || seen.has(row.href)) {
                 return false
             }
             seen.add(row.href)
             return true
         })
-    }, [homeRecentRows, pinnedRows, monitorRecents, dataRecents, peopleRecents, releaseRecents])
+    }, [recentsPage, pinnedRows, automateRecents, monitorRecents, dataRecents, peopleRecents, releaseRecents])
     const { loadRecents } = useActions(todayHomeLogic)
     const { location } = useValues(router)
     useEffect(() => {
@@ -234,12 +213,12 @@ export function TodayPlaceSidebar(): JSX.Element | null {
         }
         return previews
     }, [place?.items])
+    const groups = useMemo(() => groupItems(place?.items ?? [], linkAvailable), [place?.items, linkAvailable])
 
     if (!place) {
         return null
     }
 
-    const groups = groupItems(place.items, linkAvailable)
     const activePath = placePath(location.pathname)
     const activeItemId = place.items
         .filter((item): item is TodayPlaceLink => item.kind === 'link')
@@ -268,10 +247,13 @@ export function TodayPlaceSidebar(): JSX.Element | null {
         event.preventDefault()
         event.dataTransfer.dropEffect = event.altKey ? 'copy' : 'move'
         const zone = (event.target as HTMLElement).closest<HTMLElement>('[data-place-empty]')
-        setDropTop(
-            zone
-                ? { index: Number(zone.dataset.placeEmptyIndex), top: 0, zone: zone.dataset.placeEmpty }
-                : indexAt(event.clientY)
+        const next: { index: number; top: number; zone?: string } = zone
+            ? { index: Number(zone.dataset.placeEmptyIndex), top: 0, zone: zone.dataset.placeEmpty }
+            : indexAt(event.clientY)
+        setDropTop((current) =>
+            current && current.index === next.index && current.top === next.top && current.zone === next.zone
+                ? current
+                : next
         )
     }
 

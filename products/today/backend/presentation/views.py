@@ -182,6 +182,8 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         user = cast(User, self.request.user)
         if not api.is_places_enabled_for(user, self.team):
             raise NotFound()
+        if not self._project_owner_access(self.request):
+            raise PermissionDenied()
         return user
 
     def _jev_user(self) -> User:
