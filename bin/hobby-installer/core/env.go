@@ -33,6 +33,7 @@ type EnvConfig struct {
 	DedicatedSecrets     map[string]string
 	EncryptionSaltKeys   string
 	CdpSealedStateKeys   string
+	OIDCPrivateKey       string
 	Domain               string
 	TLSBlock             string
 	RegistryURL          string
@@ -66,6 +67,11 @@ func NewEnvConfig(domain, version string) (*EnvConfig, error) {
 		return nil, fmt.Errorf("failed to generate CDP seal key: %w", err)
 	}
 
+	oidcKey, err := GenerateOIDCKey()
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate OIDC signing key: %w", err)
+	}
+
 	registryURL := os.Getenv("REGISTRY_URL")
 	if registryURL == "" {
 		registryURL = "posthog/posthog"
@@ -83,6 +89,7 @@ func NewEnvConfig(domain, version string) (*EnvConfig, error) {
 		DedicatedSecrets:     dedicatedSecrets,
 		EncryptionSaltKeys:   encryptionKey,
 		CdpSealedStateKeys:   sealKey,
+		OIDCPrivateKey:       oidcKey,
 		Domain:               domain,
 		TLSBlock:             tlsBlock,
 		RegistryURL:          registryURL,
@@ -119,6 +126,7 @@ SESSION_RECORDING_V2_METADATA_SWITCHOVER=%s
 		content += fmt.Sprintf("%s=%s\n", key, c.DedicatedSecrets[key])
 	}
 	content += fmt.Sprintf("CDP_SEALED_STATE_KEYS=%s\n", c.CdpSealedStateKeys)
+	content += fmt.Sprintf("OIDC_RSA_PRIVATE_KEY=\"%s\"\n", c.OIDCPrivateKey)
 
 	return os.WriteFile(".env", []byte(content), 0600)
 }
@@ -129,6 +137,7 @@ func LoadExistingEnv() map[string]string {
 		"POSTHOG_SECRET",
 		"ENCRYPTION_SALT_KEYS",
 		"CDP_SEALED_STATE_KEYS",
+		"OIDC_RSA_PRIVATE_KEY",
 		"DOMAIN",
 		"TLS_BLOCK",
 		"CADDY_HOST",
@@ -214,6 +223,19 @@ func UpdateEnvForUpgrade(version string) error {
 			return err
 		}
 		if err := UpdateEnvValue(key, value); err != nil {
+			return err
+		}
+	}
+
+	// OAuth clients (toolbar sign-in, MCP, dynamic client registration) need a signing key, and
+	// installs from before the installers wrote one have none. Never replace a key that is set:
+	// that invalidates every token signed with it.
+	if existing["OIDC_RSA_PRIVATE_KEY"] == "" {
+		value, err := GenerateOIDCKey()
+		if err != nil {
+			return err
+		}
+		if err := UpdateEnvValue("OIDC_RSA_PRIVATE_KEY", `"`+value+`"`); err != nil {
 			return err
 		}
 	}
