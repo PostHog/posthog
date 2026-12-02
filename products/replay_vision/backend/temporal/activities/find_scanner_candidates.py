@@ -426,7 +426,7 @@ def _priming_pass(scanner: ReplayScanner, query: RecordingsQuery, headroom: int)
                 "session_id", flat=True
             )[:PRIMING_SCAN_SESSIONS]
         )
-        # Every earlier priming dispatch is still a claim or already a row, so counting both caps the scanner's total priming at PRIMING_SCAN_SESSIONS.
+        # Priming only tops a scanner up to PRIMING_SCAN_SESSIONS observations from any source, counting dispatches still in flight, so retries cannot prime past that.
         owed = PRIMING_SCAN_SESSIONS - len(observed) - pending_enqueue_claims_for_scanner(scanner.id)
         if owed <= 0:
             return []

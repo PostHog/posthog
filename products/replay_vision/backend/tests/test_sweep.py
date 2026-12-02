@@ -1741,6 +1741,27 @@ def test_sweep_ticks_racing_on_one_team_admit_no_more_than_the_team_headroom() -
     assert (second_tick.dispatch.keyset_end, second_tick.dispatch.keyset_session_id) == (batch[1].session_end, "sess-1")
 
 
+@pytest.mark.django_db(transaction=True)
+def test_priming_asks_only_for_what_rows_and_pending_dispatches_leave() -> None:
+    scanner = _make_scanner(name="unprimed", primed_at=None)
+    get_client().delete(_team_key(scanner.team_id), _scanner_key(scanner.id))
+    _seed_in_flight_observations(scanner, count=1)
+    assert try_claim_enqueue_slot(
+        team_id=scanner.team_id,
+        scanner_id=scanner.id,
+        workflow_id="dispatched-without-a-row-yet",
+        team_in_flight_rows=1,
+        scanner_in_flight_rows=1,
+        scheduled=True,
+    )
+
+    with _patched_queries() as (_, MockPriming), unsynced_allowance(credit_limit=1_000_000):
+        MockPriming.return_value.run.return_value = []
+        sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=scanner.id, team_id=scanner.team_id))
+
+    assert MockPriming.call_args.kwargs["candidate_limit"] == PRIMING_SCAN_SESSIONS - 2
+
+
 @pytest.mark.parametrize("race", ["rival_takes_last_slot", "recount_fails", "none", "already_scanned_in_full"])
 @pytest.mark.django_db(transaction=True)
 def test_priming_refused_by_a_racing_claim_stays_armed(race: str) -> None:
