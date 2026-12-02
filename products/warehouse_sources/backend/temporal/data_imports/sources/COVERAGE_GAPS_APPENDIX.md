@@ -1760,7 +1760,7 @@ Note: The WAF SDK model was compared with the four existing list and get pairs, 
 
 ## Axiom — gaps
 
-Today (8): `annotations`, `dashboards`, `datasets`, `groups`, `monitor_history`, `monitors`, `saved_queries`, `users`
+Today (12): `annotations`, `dashboards`, `dataset_fields`, `datasets`, `groups`, `labels`, `monitor_history`, `monitors`, `roles`, `saved_queries`, `users`, `views`
 
 Diffed against: <https://raw.githubusercontent.com/axiomhq/docs/main/content/docs/(api-reference)/restapi/versions/v2.json>
 
@@ -1773,10 +1773,10 @@ Note: The official documentation repository provides the v2, v1, and v1-edge-que
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/axiomhq/docs/main/content/docs/(api-reference)/restapi/versions/v2.json>
 
-- [ ] `Labels (GET /labels; POST /labels/assignments)` — resolve labels attached to datasets, monitors and dashboards, to group resources by team or purpose (medium)
-- [ ] `Roles (GET /rbac/roles)` — resolve role ids on users and groups to permission sets, for access reviews (medium)
-- [ ] `Dataset fields (GET /datasets/{dataset_id}/fields)` — see the schema, types and units of every field per dataset we sync (medium)
-- [ ] `Views (GET /views)` — list saved dataset views, which hold filters and APL for shared use (low)
+- [x] `Labels (GET /labels; POST /labels/assignments)` — resolve labels attached to datasets, monitors and dashboards, to group resources by team or purpose (medium). Added as `labels`. The assignments call is not needed: `datasets`, `monitors` and `dashboards` rows already carry `labelIds` and `labelNames`.
+- [x] `Roles (GET /rbac/roles)` — resolve role ids on users and groups to permission sets, for access reviews (medium). Added as `roles`.
+- [x] `Dataset fields (GET /datasets/{dataset_id}/fields)` — see the schema, types and units of every field per dataset we sync (medium). Added as `dataset_fields`, one request per dataset, keyed by `datasetId` and `name`; metrics datasets are skipped because the endpoint rejects them.
+- [x] `Views (GET /views)` — list saved dataset views, which hold filters and APL for shared use (low). Added as `views`, keyed by `name`.
 - [ ] `Virtual fields (GET /vfields)` — list computed fields defined on datasets (low)
 
 Note (2026-11-19): Parsed the v2 OpenAPI spec from the docs repo and diffed every GET collection route against the 8 synced tables and the existing appendix. Skipped notifiers (properties hold webhook URLs and secrets), tokens, orgs, and the APL query endpoint already skipped in the appendix. Dataset fields need one request per dataset. Labels assignments is a POST that takes resource targets, so it needs the synced resource ids as input.
