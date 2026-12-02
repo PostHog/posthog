@@ -13,7 +13,7 @@ from rest_framework.exceptions import ValidationError
 from posthog.models.activity_logging.activity_log import ActivityLog
 
 from products.experiments.backend.experiment_service import ExperimentService
-from products.experiments.backend.health.registry import EXPERIMENT_HEALTH_CHECKS
+from products.experiments.backend.health.skips import NOT_ON_FLAG_RULE
 from products.experiments.backend.metric_calculation.config import ExperimentCalculationSettings
 from products.experiments.backend.models.experiment import (
     Experiment,
@@ -400,7 +400,7 @@ class TestRuleLinkedLaunch(RuleLinkedExperimentTestCase):
         health = self.client.get(f"{self.url}{experiment.id}/health/")
         assert health.status_code == status.HTTP_200_OK, health.json()
         [compile_check] = [check for check in health.json()["checks"] if check["key"] == "metric_cannot_compile"]
-        assert compile_check["reason"] == "Couldn't check because the exposure criteria can't be built into a query"
+        assert compile_check["reason"] == "Couldn't check because the experiment's feature flag rule can't be read"
 
     def test_no_write_starts_an_experiment_without_its_snapshot(self) -> None:
         experiment = self._draft()
@@ -432,12 +432,22 @@ class TestRuleLinkedLaunch(RuleLinkedExperimentTestCase):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert [finding["check"] for finding in response.json()["findings"]] == ["no_metric"]
         statuses = {check["key"]: (check["status"], check["reason"]) for check in response.json()["checks"]}
-        for check in EXPERIMENT_HEALTH_CHECKS:
-            skip = check.skip_on_flag_rule
-            if skip is None:
-                assert statuses[check.key][0] != "not_checked", statuses[check.key]
-            else:
-                assert statuses[check.key] == (skip.status, skip.reason)
+        assert {key for key, (status, _) in statuses.items() if status != "not_checked"} == {
+            "flag_shared",
+            "forced_variant_release_condition",
+            "no_metric",
+            "metric_event_not_ingested",
+            "metric_uses_feature_flag_called",
+            "metric_cannot_compile",
+            "metric_calculation_failed",
+            "metric_all_zero",
+            "early_significance",
+            "pre_exposure_difference",
+            "metrics_not_matured",
+            "result_ready",
+            "stale_experiment",
+        }
+        assert {reason for status, reason in statuses.values() if status == "not_checked"} == {NOT_ON_FLAG_RULE}
 
     @patch("products.experiments.backend.experiment_service.report_user_action")
     def test_launch_reports_the_findings_of_the_checks_that_read_no_flag(

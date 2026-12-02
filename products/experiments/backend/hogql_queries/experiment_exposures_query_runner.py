@@ -57,6 +57,7 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.analytics_platform.backend.lazy_computation.lazy_computation_executor import LazyComputationResult
 from products.experiments.backend.facade.contracts import (
     ExperimentHealth,
+    ExperimentHealthCheckKey,
     ExperimentHealthCheckRule,
     ExperimentHealthReaderAccess,
     ExperimentHealthRuleTest,
@@ -477,6 +478,7 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
 
     def _evaluate_health(self, exposures: ExposureTotals, exposure_params: ExposureQueryParams) -> ExperimentHealth:
         on_flag_rule = self._rule is not None
+        runs = {check.key for check in EXPOSURE_HEALTH_CHECKS if not on_flag_rule or check.skip_on_flag_rule is None}
         reader_access = self._reader_access()
         # The cache key carries the reader's property access rules, so an answer that depends on them is not shared
         # with a reader who has other rules.
@@ -487,18 +489,20 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             can_read_flag_calls=reader_access is not None and flag_calls_readable(reader_access),
             billing_limits=self._billing_limits,
         )
-        # The flag history, the segments and the count for `zero_exposures` feed only checks that don't run on a rule.
-        if not on_flag_rule and reads_flag_history(context) and reader_access is not None:
+        if ExperimentHealthCheckKey.SRM in runs and reads_flag_history(context) and reader_access is not None:
             context = replace(context, flag_history=load_split_history(self.experiment, reader_access=reader_access))
         # These queries run for every reader, a userless run included. The findings depend on them, and the cache key
         # doesn't say who computed the answer, so every reader with the same key shares it.
-        if not on_flag_rule and reads_segments(context):
+        if ExperimentHealthCheckKey.SRM in runs and reads_segments(context):
             segments = self._segments(exposure_params, segments_first_exposed_after(context))
             exposures = replace(exposures, segments=segments)
             context = replace(context, exposures=exposures)
         if exposures.filters_test_accounts and (
-            (not on_flag_rule and reads_exposed_without_test_account_filter(context))
-            or reads_share_kept_by_test_account_filter(context)
+            (ExperimentHealthCheckKey.ZERO_EXPOSURES in runs and reads_exposed_without_test_account_filter(context))
+            or (
+                ExperimentHealthCheckKey.TEST_ACCOUNT_FILTER_REMOVES_EXPOSURES in runs
+                and reads_share_kept_by_test_account_filter(context)
+            )
         ):
             exposed = self._exposed_without_test_account_filter(exposure_params)
             context = replace(context, exposures=replace(exposures, exposed_without_test_account_filter=exposed))
