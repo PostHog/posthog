@@ -86,10 +86,7 @@ export type FeatureFlagValues = Record<string, boolean | string | undefined>
 
 export interface ApiToolLibraryOptions {
     catalog?: unknown
-    /**
-     * Gets the user's values for the flags the catalog's tools name. A tool behind a flag shows only when its
-     * value turns it on, as in an MCP session. Without it, every tool behind a flag stays hidden.
-     */
+    /** Gets the values of the flags the catalog's tools name. Without it, every tool behind a flag stays hidden. */
     featureFlags?: (keys: string[]) => Promise<FeatureFlagValues>
     // Takes each analytics event, such as `$mcp_tool_call`, instead of the library sending it. The
     // caller sends it under its own identity, after its opt-outs and without making the call wait.
@@ -240,10 +237,7 @@ export interface SkillsLibraryOptions {
     responseTimeoutMs?: number
     downloadTimeoutMs?: number
     now?: () => number
-    /**
-     * Gets the user's values for the flags the downloaded skills name, after each download. A skill behind a
-     * flag is served only when its value is `true`. Without it, every skill behind a flag stays hidden.
-     */
+    /** Gets the values of the flags the downloaded skills name. Without it, every skill behind a flag stays hidden. */
     featureFlags?: (keys: string[]) => Promise<FeatureFlagValues>
 }
 

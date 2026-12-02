@@ -202,7 +202,6 @@ function servedNames(
     )
 }
 
-// Every omnibus skill. `servedOmnibus` keeps the ones the CLI serves, which depends on feature flags.
 function omnibusCatalog(release: Uint8Array): SkillCatalog | undefined {
     try {
         const files = omnibusSkillFiles(unzipOmnibusArchives(release))

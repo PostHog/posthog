@@ -42,9 +42,8 @@ interface State {
     cache: LoginCache<Entry>
 }
 
-// The user's flags in PostHog's own project, evaluated as the MCP server evaluates them and kept per
-// login's project. Callers pass the keys that the files they downloaded name, such as the tool catalog
-// or the skill archives, so a key that a new download adds is asked for at once.
+// The user's flags in PostHog's own project, evaluated as the MCP server evaluates them. Callers pass
+// the keys their downloaded files name, so a key a new download adds is asked for at once.
 export class FeatureFlags {
     private state: Promise<State | undefined> | undefined
     // Checks run one at a time, so callers in one command send one request and save one answer.
@@ -55,8 +54,7 @@ export class FeatureFlags {
         private readonly loggedInKey: () => Promise<AccessKey | undefined>
     ) {}
 
-    // Asks PostHog when the last answer is due or lacks one of `keys`. On a failure, the last answer
-    // serves, so gated items it has no value for stay hidden.
+    // On a failure the last answer serves, so gated items it has no value for stay hidden.
     values(keys: string[]): Promise<Flags> {
         if (keys.length === 0) {
             return Promise.resolve({})

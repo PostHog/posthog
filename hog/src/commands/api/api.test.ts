@@ -990,7 +990,6 @@ describe('hog api feature flags', () => {
     test('a skills command adds its flags to the saved answer in one request, so the next api command asks nothing', async () => {
         const skillsLibrary = (options: SkillsLibraryOptions): SkillsLibrary => ({
             search: async () => {
-                // Two lookups at once, as `hog setup` makes.
                 await Promise.all([options.featureFlags?.(['skill-gate']), options.featureFlags?.(['skill-gate'])])
                 return { ok: true, value: { skills: [], assets: [] } }
             },

@@ -43,7 +43,6 @@ interface FakeSkills {
     library: (options: SkillsLibraryOptions) => SkillsLibrary
     calls: readonly (SkillReadRequest | string)[]
     options: SkillsLibraryOptions[]
-    // The flag values each search got back for the flags its downloaded skills name.
     flags: FeatureFlagValues[]
 }
 
@@ -104,7 +103,6 @@ function fakeSkills(
 
 const FLAGS_URL = 'https://us.i.posthog.com/flags/?v=2'
 
-// Every flag the request names is on.
 function flagsOn(body: unknown): Record<string, { enabled: boolean }> {
     const { flag_keys_to_evaluate: keys } = body as { flag_keys_to_evaluate: string[] }
     return Object.fromEntries(keys.map((key) => [key, { enabled: true }]))
