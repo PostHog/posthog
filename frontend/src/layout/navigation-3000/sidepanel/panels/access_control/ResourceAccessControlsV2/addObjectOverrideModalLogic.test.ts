@@ -21,7 +21,7 @@ describe('addObjectOverrideModalLogic', () => {
             get: {
                 '/api/projects/:id/access_control_member_objects': { results: [] },
                 '/api/projects/:id/access_control_member_properties': { results: [] },
-                '/api/projects/:id/access_control_defaults': {
+                '/api/organizations/:organization_id/projects/:id/access_control_defaults/': {
                     object_rule_resources: [
                         {
                             resource: 'action',

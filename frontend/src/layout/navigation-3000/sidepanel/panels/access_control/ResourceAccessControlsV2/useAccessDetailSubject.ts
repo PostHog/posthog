@@ -9,7 +9,7 @@ import type { AccessControlSettingsEntry } from './types'
 
 export interface AccessDetailSubjectInfo {
     subjectId: string
-    subjectNoun: 'role' | 'member'
+    subjectNoun: 'role' | 'member' | 'service account'
     /** One gate for every control, so the whole detail greys out together. */
     cannotEditReason: string | undefined
 }
@@ -24,7 +24,7 @@ export function useAccessDetailSubject(
 
     return {
         subjectId: getEntryId(entry),
-        subjectNoun: scopeType === 'role' ? 'role' : 'member',
+        subjectNoun: scopeType === 'service_account' ? 'service account' : scopeType,
         cannotEditReason: terraformDisabledReason ?? subjectDisabledReason(entry, canEdit, user?.uuid),
     }
 }

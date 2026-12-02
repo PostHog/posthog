@@ -5,13 +5,7 @@ import { APIScopeObject, AccessControlLevel, EffectiveAccessControlEntry } from 
 import type { ScopeObjectEnumApi } from 'products/access_control/frontend/generated/api.schemas'
 
 import { accessControlsLogic } from './accessControlsLogic'
-import {
-    getEntryId,
-    getInheritedReasonTooltip,
-    getLevelOptionsForResource,
-    inheritedReasonOf,
-    isMemberEntry,
-} from './helpers'
+import { getEntryId, getInheritedReasonTooltip, getLevelOptionsForResource, inheritedReasonOf } from './helpers'
 import { FormAccessLevel, GroupedAccessControlRuleModalLogicProps } from './types'
 import type { AccessControlSettingsEntry, ScopeType } from './types'
 
@@ -110,8 +104,7 @@ export interface groupedAccessControlRuleModalLogicMeta {
         scopeType: (scopeType: ScopeType) => ScopeType
         entryId: (entry: AccessControlSettingsEntry) => string
         modalTitle: (
-            scopeType: ScopeType,
-            entry: AccessControlSettingsEntry
+            scopeType: ScopeType
         ) => 'Update default access' | 'Update member access' | 'Update role access' | 'Update service account access'
         isOrgAdmin: (entry: AccessControlSettingsEntry) => boolean
         productsDisabledReason: (
@@ -231,17 +224,17 @@ export const groupedAccessControlRuleModalLogic = kea<groupedAccessControlRuleMo
         entryId: [(_, p) => [p.entry], (entry: import('./types').AccessControlSettingsEntry) => getEntryId(entry)],
 
         modalTitle: [
-            (s) => [s.scopeType, s.entry],
-            (scopeType: ScopeType, entry: AccessControlSettingsEntry) => {
+            (s) => [s.scopeType],
+            (scopeType: ScopeType) => {
                 switch (scopeType) {
                     case 'default':
                         return 'Update default access'
                     case 'role':
                         return 'Update role access'
                     case 'member':
-                        return isMemberEntry(entry) && entry.user.type === 'service_account'
-                            ? 'Update service account access'
-                            : 'Update member access'
+                        return 'Update member access'
+                    case 'service_account':
+                        return 'Update service account access'
                 }
             },
         ],

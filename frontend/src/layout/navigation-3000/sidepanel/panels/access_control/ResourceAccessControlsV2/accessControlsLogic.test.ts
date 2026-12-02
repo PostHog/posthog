@@ -72,6 +72,21 @@ const emptyFilters: AccessControlFilters = {
 }
 
 describe('accessControlsLogic', () => {
+    beforeEach(() => {
+        useMocks({
+            get: {
+                '/api/organizations/:organization_id/projects/:id/access_control_defaults/': {
+                    project_access_level: 'member',
+                    resource_access_levels: {},
+                    object_rule_resources: [],
+                    available_project_levels: ['none', 'member', 'admin'],
+                    available_resource_levels: ['none', 'viewer', 'editor', 'manager'],
+                    can_edit: true,
+                    is_managed_by_terraform: false,
+                },
+            },
+        })
+    })
     describe('matchesFilters', () => {
         const roleEntry: AccessControlRoleEntry = {
             role_id: 'role-1',
@@ -248,7 +263,7 @@ describe('accessControlsLogic', () => {
         beforeEach(() => {
             useMocks({
                 get: {
-                    '/api/projects/:id/access_control_members': {
+                    '/api/organizations/:organization_id/projects/:id/access_control_members/': {
                         results: [
                             {
                                 organization_membership_id: 'member-1',
@@ -257,6 +272,10 @@ describe('accessControlsLogic', () => {
                                 project: makeEffectiveEntry(AccessControlLevel.Member),
                                 resources: {},
                             },
+                        ],
+                    },
+                    '/api/organizations/:organization_id/projects/:id/access_control_service_accounts/': {
+                        results: [
                             {
                                 organization_membership_id: 'service-1',
                                 user: {
@@ -282,12 +301,17 @@ describe('accessControlsLogic', () => {
             logic.unmount()
         })
 
-        it('separates service accounts from humans and ignores the hidden member filter', async () => {
+        it('loads each tab separately and ignores the member filter for service accounts', async () => {
             await expectLogic(logic, () => logic.actions.setActiveTab('service_accounts'))
-                .toDispatchActions(['loadMembersSuccess'])
-                .toMatchValues({ filteredMembers: [partial({ organization_membership_id: 'service-1' })] })
+                .toDispatchActions(['loadServiceAccountsSuccess'])
+                .toMatchValues({
+                    membersData: null,
+                    filteredMembers: [partial({ organization_membership_id: 'service-1' })],
+                })
 
-            logic.actions.setActiveTab('members')
+            await expectLogic(logic, () => logic.actions.setActiveTab('members')).toDispatchActions([
+                'loadMembersSuccess',
+            ])
             expect(logic.values.filteredMembers.map((entry) => entry.organization_membership_id)).toEqual(['member-1'])
             logic.actions.setFilters({ memberIds: ['member-1'] })
             logic.actions.setActiveTab('service_accounts')
@@ -301,22 +325,91 @@ describe('accessControlsLogic', () => {
             expect(logic.values.filteredMembers).toEqual([])
         })
 
-        it('reloads the entry when the already-open subject is opened again', async () => {
+        it.each(['detail', 'modal'] as const)(
+            'refreshes service account access after saving from the %s',
+            async (editor) => {
+                let level = AccessControlLevel.Member
+                useMocks({
+                    get: {
+                        '/api/organizations/:organization_id/projects/:id/access_control_service_accounts/': () => ({
+                            results: [
+                                {
+                                    organization_membership_id: 'service-1',
+                                    user: {
+                                        uuid: 's1',
+                                        first_name: 'Release automation',
+                                        email: 'automation@example.com',
+                                        type: 'service_account',
+                                    },
+                                    organization_level: 1,
+                                    project: makeEffectiveEntry(level),
+                                    resources: {},
+                                },
+                            ],
+                        }),
+                        '/api/projects/:id/access_controls/': { access_controls: [] },
+                    },
+                    put: {
+                        '/api/projects/:id/access_controls/': async ({ request }) => {
+                            const body = (await request.json()) as {
+                                organization_member: string
+                                access_level: AccessControlLevel
+                            }
+                            if (body.organization_member !== 'service-1') {
+                                return [400, { detail: 'Expected the service account membership' }]
+                            }
+                            level = body.access_level
+                            return body
+                        },
+                    },
+                })
+                await expectLogic(logic, () => logic.actions.setActiveTab('service_accounts')).toDispatchActions([
+                    'loadServiceAccountsSuccess',
+                ])
+                await expectLogic(logic, () =>
+                    logic.actions.openAccessDetail('service_account', 'service-1')
+                ).toDispatchActions(['loadPanelEntrySuccess'])
+                await expectLogic(logic, () => {
+                    if (editor === 'detail') {
+                        logic.actions.setSubjectProjectAccess('service_account', 'service-1', AccessControlLevel.Admin)
+                    } else {
+                        logic.actions.saveGroupedRules({
+                            scopeType: 'service_account',
+                            scopeId: 'service-1',
+                            projectLevel: AccessControlLevel.Admin,
+                            resourceLevels: {} as Record<APIScopeObject, AccessControlLevel>,
+                        })
+                    }
+                }).toDispatchActions([
+                    'updateAccessControlMembersSuccess',
+                    'loadServiceAccountsSuccess',
+                    'loadPanelEntrySuccess',
+                ])
+                expect(logic.values.filteredMembers[0].project.effective_access_level).toEqual(AccessControlLevel.Admin)
+                expect(logic.values.panelEntry?.project.effective_access_level).toEqual(AccessControlLevel.Admin)
+                expect(logic.values.membersData).toBeNull()
+            }
+        )
+
+        it.each([
+            ['member', 'member-1'],
+            ['service_account', 'service-1'],
+        ] as const)('reloads an already-open %s detail', async (scopeType, subjectId) => {
             // A member row click dispatches both of these (AccessControls.tsx)
             const clickMemberRow = (): void => {
-                logic.actions.openAccessDetail('member', 'member-1')
-                sidePanelStateLogic.actions.openSidePanel(SidePanelTab.AccessDetail, 'member:member-1')
+                logic.actions.openAccessDetail(scopeType, subjectId)
+                sidePanelStateLogic.actions.openSidePanel(SidePanelTab.AccessDetail, `${scopeType}:${subjectId}`)
             }
 
             await expectLogic(logic, clickMemberRow)
                 .toDispatchActions(['loadPanelEntry', 'loadPanelEntrySuccess'])
-                .toMatchValues({ panelEntry: partial({ organization_membership_id: 'member-1' }) })
+                .toMatchValues({ panelEntry: partial({ organization_membership_id: subjectId }) })
 
             // Re-clicking the open row nulls the entry without changing the subject or the panel
             // options: the reload must fire again or the panel is stuck on "not found"
             await expectLogic(logic, clickMemberRow)
                 .toDispatchActions(['loadPanelEntry', 'loadPanelEntrySuccess'])
-                .toMatchValues({ panelEntry: partial({ organization_membership_id: 'member-1' }) })
+                .toMatchValues({ panelEntry: partial({ organization_membership_id: subjectId }) })
         })
     })
     describe('deep links', () => {
@@ -326,8 +419,11 @@ describe('accessControlsLogic', () => {
         beforeEach(() => {
             useMocks({
                 get: {
-                    '/api/projects/:id/access_control_members': { results: [] },
-                    '/api/projects/:id/access_control_roles': { results: [] },
+                    '/api/organizations/:organization_id/projects/:id/access_control_members/': { results: [] },
+                    '/api/organizations/:organization_id/projects/:id/access_control_roles/': { results: [] },
+                    '/api/organizations/:organization_id/projects/:id/access_control_service_accounts/': {
+                        results: [],
+                    },
                 },
             })
             initKeaTests()
@@ -342,15 +438,16 @@ describe('accessControlsLogic', () => {
         it.each(['members', 'service_accounts'] as const)(
             'opens the subject once from %s and drops the deep link params',
             async (tab) => {
+                const scopeType = tab === 'service_accounts' ? 'service_account' : 'member'
                 router.actions.push(settingsPath, { access_tab: tab, access_member_id: 'member-1' })
 
                 await expectLogic(logic).toMatchValues({
                     activeTab: tab,
-                    activePanelSubject: { scopeType: 'member', subjectId: 'member-1' },
+                    activePanelSubject: { scopeType, subjectId: 'member-1' },
                 })
                 expect(sidePanelStateLogic.values.sidePanelOpen).toBe(true)
                 expect(router.values.searchParams).toEqual({})
-                expect(router.values.hashParams).toEqual({ panel: 'access-detail:member:member-1' })
+                expect(router.values.hashParams).toEqual({ panel: `access-detail:${scopeType}:member-1` })
             }
         )
 
@@ -420,25 +517,31 @@ describe('accessControlsLogic', () => {
             await expectLogic(logic, () => {
                 logic.actions.setSubjectProjectAccess('role', 'role-1', AccessControlLevel.Admin)
                 logic.actions.setSubjectProjectAccess('member', 'member-1', null)
+                logic.actions.setSubjectProjectAccess('service_account', 'service-1', AccessControlLevel.Member)
             }).toDispatchActions([
                 logic.actionCreators.updateAccessControlRoles(
                     [{ role: 'role-1', level: AccessControlLevel.Admin }],
                     'v2'
                 ),
                 logic.actionCreators.updateAccessControlMembers([{ member: 'member-1', level: null }], 'v2'),
+                logic.actionCreators.updateAccessControlMembers(
+                    [{ member: 'service-1', level: AccessControlLevel.Member }],
+                    'v2'
+                ),
             ])
         })
 
         it.each([
             ['role', { role: 'subject-1', organization_member: null }],
             ['member', { role: null, organization_member: 'subject-1' }],
+            ['service_account', { role: null, organization_member: 'subject-1' }],
         ] as const)('scopes a %s product rule to that subject', async (scopeType, subject) => {
             await expectLogic(logic, () => {
                 logic.actions.setSubjectResourceAccess(scopeType, 'subject-1', 'dashboard', AccessControlLevel.Viewer)
             }).toDispatchActions([
                 logic.actionCreators.updateResourceAccessControls(
                     [{ resource: 'dashboard', access_level: AccessControlLevel.Viewer, ...subject }],
-                    scopeType
+                    scopeType === 'service_account' ? 'member' : scopeType
                 ),
             ])
         })

@@ -47,7 +47,8 @@ export function AccessControls({
     const { setActiveTab, setSearchText, setFilters, openAccessDetail, openRuleModal } = useActions(logic)
     const quillSurface = useQuillSurface()
 
-    const scopeType: ScopeType = activeTab === 'roles' ? 'role' : 'member'
+    const scopeType: ScopeType =
+        activeTab === 'roles' ? 'role' : activeTab === 'service_accounts' ? 'service_account' : 'member'
 
     const openInPanelId = openDetailSubject?.scopeType === scopeType ? openDetailSubject.subjectId : null
 
