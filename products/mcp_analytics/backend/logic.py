@@ -752,14 +752,19 @@ def _activity_clients_sql(custom_rules: Sequence[CustomHarnessRule]) -> str:
     return f"""
 SELECT
     {mcp_harness.harness_label_or_token_sql("h", custom_rules=custom_rules)} AS client,
-    count() AS calls
+    sum(calls) AS calls
 FROM (
     SELECT
-        {mcp_harness.HARNESS_TOKEN_SQL} AS h,
-        {mcp_harness.HARNESS_DISPLAY_NAME_SQL} AS client_display
-    FROM events
-    WHERE event = {{tool_call_event}} AND timestamp >= {{date_from}}
-        AND {{shared_filters}}
+        {mcp_harness.HARNESS_TOKEN_FROM_INPUTS_SQL} AS h,
+        {mcp_harness.HARNESS_DISPLAY_NAME_FROM_INPUTS_SQL} AS client_display,
+        count() AS calls
+    FROM (
+        SELECT {mcp_harness.HARNESS_INPUTS_SQL}
+        FROM events
+        WHERE event = {{tool_call_event}} AND timestamp >= {{date_from}}
+            AND {{shared_filters}}
+    )
+    GROUP BY {", ".join(mcp_harness.HARNESS_INPUT_COLUMNS)}
 )
 GROUP BY client
 ORDER BY calls DESC
