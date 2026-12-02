@@ -389,6 +389,35 @@ describe("AgentAuthAdapter", () => {
     },
   );
 
+  it("keeps another server on the PostHog MCP origin", async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          results: [
+            {
+              id: "inst-search",
+              url: "https://mcp.posthog.com/search",
+              proxy_url: "https://proxy.posthog.com/inst-search/",
+              name: "Search",
+              auth_type: "oauth",
+              is_enabled: true,
+              pending_oauth: false,
+              needs_reauth: false,
+            },
+          ],
+        }),
+    });
+
+    await adapter.buildMcpServers(baseCredentials);
+
+    expect(deps.mcpProxy.register).toHaveBeenCalledWith(
+      "installation-inst-search",
+      "https://proxy.posthog.com/inst-search/",
+      { credentialOwner: "installation" },
+    );
+  });
+
   it("fetches tool approval states for installations", async () => {
     mockFetch
       .mockResolvedValueOnce({

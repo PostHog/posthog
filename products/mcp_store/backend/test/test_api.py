@@ -40,6 +40,7 @@ from products.mcp_store.backend.facade.api import (
     connect_slack_mcp_from_slack_link,
     slack_mcp_user_scopes,
 )
+from products.mcp_store.backend.gateway import link_installation_to_gateway
 from products.mcp_store.backend.models import (
     MCPAuditEvent,
     MCPGatewayServer,
@@ -5356,6 +5357,13 @@ class TestMCPInstallationScopeAccess(ClickhouseTestMixin, APIBaseTest, QueryMatc
         retrieved = self.client.get(self._api_url(f"{installation.id}/")).json()
 
         assert retrieved["url"] == "https://mcp.redact.example.com:8443"
+
+    def test_unnamed_registration_is_named_after_its_origin(self) -> None:
+        installation = self._create_installation(url=SECRET_SERVER_URL, display_name="")
+
+        server = link_installation_to_gateway(installation, created_by=self.user)
+
+        assert server.name == "https://mcp.redact.example.com:8443"
 
     def test_scope_returned_in_serializer(self) -> None:
         self._create_installation(scope="shared")

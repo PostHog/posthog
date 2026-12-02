@@ -56,6 +56,7 @@ from ..gateway import (
     is_project_admin,
     link_installation_to_gateway,
     mcp_url_for_viewer,
+    mcp_url_origin,
     members_can_manage_agent_access,
     server_disabled_reason,
 )
@@ -664,7 +665,7 @@ def _installation_display_name(installation: MCPServerInstallation) -> str:
         return installation.display_name
     if installation.template and installation.template.name:
         return installation.template.name
-    return installation.url
+    return mcp_url_origin(installation.url)
 
 
 def _server_slug_base(name: str, url: str) -> str:
@@ -2397,7 +2398,7 @@ def _installation_name(installation: MCPServerInstallation) -> str:
         return installation.display_name
     if installation.template:
         return installation.template.name
-    return installation.url
+    return mcp_url_origin(installation.url)
 
 
 class MCPOAuthRedirectViewSet(viewsets.ViewSet):

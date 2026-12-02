@@ -194,8 +194,12 @@ export class AgentAuthAdapter {
     const mcpOrigin = mcpUrl ? urlOrigin(mcpUrl) : null;
 
     for (const installation of installations) {
-      // Teammates see only the origin of a shared installation's URL.
-      if (mcpOrigin && urlOrigin(installation.url) === mcpOrigin) continue;
+      // A teammate's shared installation reports only its origin, so a bare origin can't be told apart from PostHog MCP.
+      if (
+        installation.url === mcpUrl ||
+        (mcpOrigin !== null && installation.url === mcpOrigin)
+      )
+        continue;
 
       const name =
         installation.name || installation.display_name || installation.url;

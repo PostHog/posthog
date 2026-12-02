@@ -58,8 +58,11 @@ def mcp_url_for_viewer(url: str, *, may_see_full_url: bool) -> str:
     A custom server URL can carry a credential in its userinfo, path or query,
     so a viewer who did not supply it and is not a project admin gets only the
     origin, which is enough to derive a brand icon."""
-    if may_see_full_url:
-        return url
+    return url if may_see_full_url else mcp_url_origin(url)
+
+
+def mcp_url_origin(url: str) -> str:
+    """Scheme, host and port of an MCP server URL, safe to show anyone and to use as a fallback name."""
     parts = urlsplit(url)
     return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
 
@@ -104,7 +107,7 @@ def link_installation_to_gateway(installation: MCPServerInstallation, created_by
         url=installation.url,
         defaults={
             "team_id": installation.team_id,
-            "name": (installation.display_name or (template.name if template else installation.url))[
+            "name": (installation.display_name or (template.name if template else mcp_url_origin(installation.url)))[
                 :_GATEWAY_SERVER_NAME_MAX_LENGTH
             ],
             "description": installation.description,
