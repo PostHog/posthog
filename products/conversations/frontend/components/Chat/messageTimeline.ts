@@ -1,3 +1,5 @@
+import { isThreadItemContinuation } from '@posthog/quill'
+
 import type { AiFeedbackReasonEnumApi } from '../../generated/api.schemas'
 import type { AITriageSource, AiReplyFeedbackRating, ChatMessage, MessageDeliveryStatus } from '../../types'
 import type { MessageProps } from './Message'
@@ -110,21 +112,21 @@ export function orderTimeline(messages: ChatMessage[], extras: TimelineExtra[]):
     return entries.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime() || rank(a) - rank(b))
 }
 
-const CONTINUATION_WINDOW_MS = 5 * 60 * 1000
-
 /**
  * Whether a message reads as a follow-up to the entry before it, so it drops its avatar and header.
- * It must come from the same author, with the same visibility, within a few minutes.
+ * A private note never continues a public reply, or the other way round, so the note keeps its badge.
  */
 export function isContinuation(previous: TimelineEntry | undefined, message: ChatMessage): boolean {
-    if (previous?.kind !== 'message') {
+    if (previous?.kind !== 'message' || !!previous.message.isPrivate !== !!message.isPrivate) {
         return false
     }
-    const before = previous.message
-    const sameAuthor =
-        before.authorType === message.authorType &&
-        before.authorName === message.authorName &&
-        (before.createdBy?.id ?? null) === (message.createdBy?.id ?? null)
-    const gap = new Date(message.createdAt).getTime() - new Date(before.createdAt).getTime()
-    return sameAuthor && !!before.isPrivate === !!message.isPrivate && gap >= 0 && gap < CONTINUATION_WINDOW_MS
+    return isThreadItemContinuation(
+        { authorKey: messageAuthorKey(previous.message), createdAt: previous.message.createdAt },
+        { authorKey: messageAuthorKey(message), createdAt: message.createdAt }
+    )
+}
+
+/** Customers and the assistant have no user id, so their name stands in for one. */
+function messageAuthorKey(message: ChatMessage): string {
+    return `${message.authorType}:${message.createdBy?.id ?? message.authorName}`
 }

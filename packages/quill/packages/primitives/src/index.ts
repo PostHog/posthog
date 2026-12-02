@@ -100,6 +100,11 @@ export {
     ThreadItemRepliesLabel,
     ThreadItemRepliesMeta,
 } from './chat/thread-item'
+export {
+    THREAD_ITEM_CONTINUATION_WINDOW_MS,
+    isThreadItemContinuation,
+    type ThreadItemContinuationEntry,
+} from './chat/thread-item-grouping'
 export { ButtonGroup, ButtonGroupSeparator, ButtonGroupText, buttonGroupVariants } from './button-group'
 export {
     Callout,
