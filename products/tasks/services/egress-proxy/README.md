@@ -307,13 +307,15 @@ Neither process accepts CONNECT or general upstream destinations.
 | `listen_address`           | `:8443`          | `127.0.0.1:8080` |
 | `admin_address`            | `127.0.0.1:9090` | `127.0.0.1:9090` |
 | `metrics_address`          | disabled         | disabled         |
-| `request_timeout_seconds`  | 30               | 300              |
+| `request_timeout_seconds`  | 30               | 330              |
 | `shutdown_timeout_seconds` | 10               | 10               |
 
 The relay's request budget includes connecting to the proxy and forwarding its response.
 The proxy's budget covers lookup, request handling and any upstream transfer.
 The relay also waits at most 30 seconds for response headers.
-Before adding streaming adapters, set and test these budgets together, leaving room in the relay's budget for connection and forwarding time.
+The worker provisions a 330-second relay budget for the default 300-second Git transfer budget.
+If increasing the Git timeout, update the provisioned relay budget too, retaining room for connection and forwarding time.
+Deploy the worker change before using long transfers; existing relays retain their launch configuration.
 
 Listener addresses must use IP literals. Administration must bind to loopback.
 It exposes `GET /livez`, `/readyz` and `/metrics` on its own listener; those routes do not exist on the request listener.
@@ -423,7 +425,8 @@ upstream errors have generic responses. Successful pack data streams to the gues
 
 The listener applies the existing per-relay rate limit and reserves both audit records before lookup or forwarding.
 Git records include the credential version and transferred byte counts, without repository paths or tokens.
-Admission records authorization; completion records the transfer outcome. A partial response is marked `interrupted` and aborted.
+Admission records authorization; completion records the transfer outcome. A partial response is marked `interrupted` and aborted. If renewal caused the failure, completion also includes `failure_reason` as `authorization_denied` or `authorization_unavailable`. Failure before response headers uses the corresponding denial or unavailable outcome instead of blaming the upstream.
+An authorization failure can reset the stream before the proxy sends its HTTP error. In that case the relay returns 502; the audit event retains the authorization failure.
 
 Add this block to the proxy configuration to enable Git reads:
 
@@ -449,18 +452,51 @@ Reload builds new clients and swaps them only after all material validates; a fa
 Upload-pack requests accept plain or gzip bodies, with a 4 MiB limit on both wire
 and decoded sizes. Partial-clone checkouts can request tens of thousands of blobs
 at once. The adapter buffers this bounded negotiation before forwarding
-it uncompressed. Pack responses stream without whole-response buffering.
-Transfer deadlines cannot exceed either
-registration lease, credential expiry, the caller deadline or the configured timeout.
-This first slice supports small transfers that fit within the current lease;
-long clones need continued authorization before this restriction can be relaxed.
-Prepare a fresh operation for each request so rotation takes effect on the next call.
+it uncompressed. The client must finish sending the body within the initial
+authorization lease, capped by the earlier of the request's hard deadline and the
+caller's deadline. Renewal starts after the body is complete. Pack responses stream
+without whole-response buffering.
+During a transfer, the proxy schedules the next run-identity and repository-grant
+check within ten seconds, or halfway through the remaining lease if sooner.
+It starts earlier when needed to leave time for both lookup budgets.
+Once the hard deadline is the limiting bound, checks stay at the ten-second
+cadence until that deadline ends the request; they cannot extend it.
+Only a newly fetched lease can extend the transfer. During a registry outage,
+the existing cache can keep using an unexpired lease; it cannot extend it.
+The repository-grant check is uncached. A failed grant check, an authorization
+denial or the loss of a usable registry lease aborts the stream. An expired lease
+cannot be revived.
+
+`git_read.request_timeout_seconds` defaults to 300 and accepts up to 3600 seconds.
+It is separate from the general request timeout. The original capability,
+certificate chain, injected credential and caller deadline remain hard limits,
+even when later checks return longer-lived credentials. Each check uses the
+current verifier key and client CA bundle. Credential rotation affects the next
+request; it does not replace authentication on an existing upstream connection.
+The grant endpoint allows a burst of 60 lookups and refills at two per second,
+shared by all repositories in an execution. This covers ten parallel transfers
+renewing every five seconds, with the burst available for setup and shorter
+renewal intervals. It remains a lookup-rate limit, not a transfer-capacity guarantee.
+Each replica admits at most four Git requests per execution, eight per team and
+16 in total. Admission uses verified identity, before credential lookup or body
+buffering, and refuses excess requests with `429`, `Retry-After: 1` and the audit
+and metric outcome `concurrency_limited`. There is no waiting queue. Completion,
+cancellation and errors release the slot; key reloads preserve active counts.
+The worker starts a run's initial clones in waves of at most four to stay inside the
+per-execution limit, and a clone refused with `429` retries on the longer capacity
+budget instead of the ordinary clone delays.
+These initial limits bound retained negotiation bodies to 64 MiB of payload per
+replica, excluding allocation overhead and stream buffers. Slow-reader capacity
+and backpressure still need measurement before raising them. The caps bound
+retention; they do not guarantee fair scheduling when several teams fill a replica.
+Deploy this endpoint budget before enabling long transfers.
 The response writer must support read/write deadlines. A failed response stream is
 aborted rather than reported as a complete pack.
 
 Tests run actual `git clone`, `fetch` and denied operations against a local
 [`git-http-backend`](https://git-scm.com/docs/git-http-backend), using synthetic tokens.
 They exercise token replacement, scope checks, stripped headers and cancellation.
+Slow-stream tests cover lease renewal, withdrawal, expiry and signing-key retirement.
 Listener tests also cover TLS grant lookup, CONNECT routing, copied-capability denial, audit failure and partial responses.
 They do not prove cloud transport or sandbox credential removal.
 
@@ -564,7 +600,7 @@ The grant endpoint has its own `posthog:agent_egress_credentials` audience and `
 Provision separate values per region; there is no default or fallback to the registration key.
 Tokens last at most 30 seconds and bind team, run, execution, region, repository and the `git_read_grant` operation.
 The endpoint requires HTTPS and returns `Cache-Control: no-store` on every response.
-After authentication and claim validation, an atomic Redis budget limits each team's execution to a burst of 60 lookups, refilling at 600 per hour.
+After authentication and claim validation, an atomic Redis budget limits each team's execution to a burst of 60 lookups, refilling at 7,200 per hour.
 Rotating the lookup JWT does not reset the budget. Exhaustion returns `429` with `Retry-After`; an unavailable budget store returns `503` without reading the grant.
 The Go client refuses HTTP and redirects, checks the returned binding, and distinguishes denial from unavailability.
 Neither endpoint nor client mints an upstream token.
@@ -651,7 +687,11 @@ Set both the maximum cached entries and concurrent registry lookups.
 The cache uses team, run and execution as its key, evicts the least recently used entry at capacity, and shares concurrent lookups for one key.
 Each cache belongs to one regional client.
 
-Active entries refresh on the first request after 19–21 seconds.
+Active entries refresh on the first request after 19–21 seconds, or earlier when
+needed to leave two lookup budgets before the cache's local expiry cutoff, but never
+sooner than one second after the lookup that filled them. A margin larger than the
+cache's own lifetime is capped, so `lookup_timeout_seconds=14` still serves reads from
+cache instead of refreshing on every request.
 That request waits for the lookup; other requests can use the still-valid entry.
 An unavailable registry leaves the current lease usable and schedules the next refresh attempt at least one second later.
 That retry delay survives lease expiry; requests then return unavailable until the retry is due.

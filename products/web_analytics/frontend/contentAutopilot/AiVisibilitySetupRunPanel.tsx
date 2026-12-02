@@ -78,7 +78,9 @@ export const AiVisibilitySetupRunPanel = (): JSX.Element | null => {
                               ? "Stopping. The checks already under way finish and are kept, and the rest don't run."
                               : settingUp
                                 ? 'This takes a few minutes, and you can leave this page. What PostHog saves shows below as it goes.'
-                                : 'This takes a few minutes, and you can leave this page. The first results open when every check is in.'}
+                                : jobRef?.onlyFirstRun
+                                  ? 'This takes a few minutes, and you can leave this page. The first results open when every check is in.'
+                                  : 'This takes a few minutes, and you can leave this page. Click Next for the first results once every check is in.'}
                     </CardDescription>
                     {cancelled ? null : (
                         <CardAction>

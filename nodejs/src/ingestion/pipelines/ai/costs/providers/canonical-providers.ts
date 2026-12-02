@@ -1,5 +1,5 @@
 // Auto-generated from OpenRouter API - Do not edit manually
-// Generated at: 2026-11-30 20:02:20 UTC
+// Generated at: 2026-12-01 20:03:09 UTC
 
 export type CanonicalProvider =
     | 'default'
@@ -136,7 +136,6 @@ export type CanonicalProvider =
     | 'mistral-eu'
     | 'mistral-fp8'
     | 'mistral-nvfp4-eu'
-    | 'mistral-us'
     | 'mistral-zdr'
     | 'modal'
     | 'modal-fp4'
@@ -166,7 +165,7 @@ export type CanonicalProvider =
     | 'nvidia'
     | 'nvidia-bf16'
     | 'nvidia-nvfp4'
-    | 'open-inference-fp4'
+    | 'open-inference-bf16'
     | 'openai'
     | 'openai-default'
     | 'openai-fast'
@@ -186,6 +185,7 @@ export type CanonicalProvider =
     | 'particle-ai-nvfp4'
     | 'particle-ai-us'
     | 'particle-ai-us-flex'
+    | 'pearl-research-fp4'
     | 'pearl-research-fp8'
     | 'perceptron'
     | 'perplexity'
@@ -204,7 +204,6 @@ export type CanonicalProvider =
     | 'reka'
     | 'reka-fp8'
     | 'relace-bf16'
-    | 'relace-fast'
     | 'relace-fp4'
     | 'relace-fp8'
     | 'respan'
@@ -224,6 +223,7 @@ export type CanonicalProvider =
     | 'streamlake-fp8'
     | 'tencent-fp4'
     | 'tencent-fp8'
+    | 'tenstorrent-fast'
     | 'tenstorrent-fp8'
     | 'together'
     | 'together-fast'
@@ -238,7 +238,6 @@ export type CanonicalProvider =
     | 'venice-fp4'
     | 'venice-fp8'
     | 'venice-int4'
-    | 'venice-ultrafast'
     | 'voyageai'
     | 'wafer'
     | 'wafer-fast'

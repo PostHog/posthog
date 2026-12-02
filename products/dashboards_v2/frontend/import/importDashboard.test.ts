@@ -1,5 +1,6 @@
 import type { Tile } from '../dashboard/document/dashboardTypes'
 import { validateDashboard } from '../dashboard/document/validateDashboard'
+import { TIME_FILTER_SPEC, timeFilter } from '../filters/time/timeFilterSpec'
 import { DEFAULT_PANELS } from '../panels/defaultPanels'
 import { type ImportResult, importDashboard } from './importDashboard'
 import { grafanaClassic, grafanaV2, newRelic } from './importFixtures'
@@ -35,12 +36,27 @@ describe('importDashboard', () => {
     ])('turns a %s export into a valid board', (_name, input, source) => {
         const result = imported(input, 'Exported dashboard ')
         expect(result.report.source).toBe(source)
-        expect(validateDashboard(result.dashboard, DEFAULT_PANELS)).toEqual([])
+        expect(validateDashboard(result.dashboard, DEFAULT_PANELS, [TIME_FILTER_SPEC])).toEqual([])
     })
 
     test.each([
         ['not JSON', 'dashboard', "This isn't JSON"],
         ['JSON of another tool', '{"widgets": []}', "doesn't look like"],
+        [
+            'a board too large to save',
+            JSON.stringify({ panels: [{ type: 'text', title: 'Notes', options: { content: 'é'.repeat(200_000) } }] }),
+            'too large to save',
+        ],
+        [
+            'a null character',
+            JSON.stringify({ panels: [{ type: 'text', title: 'Notes', options: { content: 'a\u0000b' } }] }),
+            "can't be saved",
+        ],
+        [
+            'an unpaired surrogate',
+            JSON.stringify({ panels: [{ type: 'text', title: 'Notes', options: { content: 'a\ud800b' } }] }),
+            "can't be saved",
+        ],
     ])('explains input it can not read: %s', (_name, text, error) => {
         expect(importDashboard(text)).toEqual({ error: expect.stringContaining(error) })
     })
@@ -49,7 +65,7 @@ describe('importDashboard', () => {
         const result = imported(grafanaClassic)
         const tiles = byTitle(result)
 
-        expect(result.dashboard.time).toEqual({ from: 'now-24h', to: 'now' })
+        expect(result.dashboard.filters).toEqual([timeFilter({ from: 'now-24h', to: 'now' })])
         expect(tiles['Success rate'].panel.config).toEqual({
             query: { language: 'promql', query: 'sum(rate(checkout_ok_total)) / sum(rate(checkout_total))' },
             viz: { type: 'metric', options: { format: 'percentage' } },
@@ -132,7 +148,7 @@ describe('importDashboard', () => {
             reasons: [expect.stringContaining('quantiles()')],
         })
         expect(statuses(result)['Worker logs']).toBe('unsupported')
-        expect(result.dashboard.time).toEqual({ from: 'now-6h', to: 'now' })
+        expect(result.dashboard.filters).toEqual([timeFilter({ from: 'now-6h', to: 'now' })])
     })
 
     const panelWith = (overrides: Record<string, any>): Record<string, any> => ({
@@ -209,7 +225,7 @@ describe('importDashboard', () => {
         })
         expect(result.report.requires.metrics).toEqual(['requests_total'])
         expect(byTitle(result)['SQL'].panel.config.text).toContain('````sql\n-- A')
-        expect(result.dashboard.time).toBeUndefined()
+        expect(result.dashboard.filters).toEqual([timeFilter()])
     })
 
     it('keeps refIds unique when shortening them to the board limit', () => {
@@ -225,7 +241,7 @@ describe('importDashboard', () => {
                 }),
             ],
         })
-        expect(validateDashboard(result.dashboard, DEFAULT_PANELS)).toEqual([])
+        expect(validateDashboard(result.dashboard, DEFAULT_PANELS, [TIME_FILTER_SPEC])).toEqual([])
     })
 
     test.each([
@@ -276,7 +292,7 @@ describe('importDashboard', () => {
         const tiles = byTitle(result)
 
         expect(result.dashboard.tabs.map((tab) => tab.title)).toEqual(['Orders', 'Refunds'])
-        expect(result.dashboard.time).toEqual({ from: 'now-1w', to: 'now' })
+        expect(result.dashboard.filters).toEqual([timeFilter({ from: 'now-1w', to: 'now' })])
         expect(tiles['Buyers'].place).toEqual({ x: 6, y: 0, w: 18, h: 15 })
         expect(tiles['Orders'].panel.config).toEqual({
             query: {
@@ -309,15 +325,33 @@ describe('importDashboard', () => {
         expect(JSON.stringify(result.dashboard)).not.toContain('1234567')
     })
 
-    it('keeps a New Relic widget whose visualization is named like an object property as a note', () => {
-        const widget = {
-            title: 'Odd',
-            visualization: { id: '__proto__' },
-            rawConfiguration: { nrqlQueries: [{ query: 'SELECT count(*) FROM OrderPlaced TIMESERIES' }] },
-        }
-        const result = imported({ name: 'Odd', pages: [{ name: 'Page', widgets: [widget] }] })
-
-        expect(statuses(result)).toEqual({ Odd: 'unsupported' })
+    test.each([
+        [
+            'New Relic widget',
+            {
+                name: 'Odd',
+                pages: [
+                    {
+                        name: 'Page',
+                        widgets: [
+                            {
+                                title: 'Odd',
+                                visualization: { id: '__proto__' },
+                                rawConfiguration: {
+                                    nrqlQueries: [{ query: 'SELECT count(*) FROM OrderPlaced TIMESERIES' }],
+                                },
+                            },
+                        ],
+                    },
+                ],
+            },
+        ],
+        [
+            'Grafana panel',
+            { title: 'Odd', panels: [{ type: '__proto__', title: 'Odd', targets: [{ refId: 'A', expr: 'up' }] }] },
+        ],
+    ])('keeps a %s whose type is named like an object property as a note', (_name, input) => {
+        expect(statuses(imported(input))).toEqual({ Odd: 'unsupported' })
     })
 
     it('leaves a New Relic query out when its SQL is longer than a board query can be', () => {

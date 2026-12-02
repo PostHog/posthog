@@ -5107,7 +5107,9 @@
         },
         "input": {
             "aliases": {},
-            "casts": {},
+            "casts": {
+                "dateRange": "castObjectToJsonString"
+            },
             "validators": []
         }
     },
@@ -5184,7 +5186,9 @@
         },
         "input": {
             "aliases": {},
-            "casts": {},
+            "casts": {
+                "dateRange": "castObjectToJsonString"
+            },
             "validators": []
         }
     },
@@ -5835,6 +5839,7 @@
                     "effective_agent_reasoning_effort",
                     "training_phase",
                     "next_research_at",
+                    "research_backoff_failed_runs",
                     "last_scored_at",
                     "created_at",
                     "updated_at"
@@ -7995,7 +8000,10 @@
             "textInclude": []
         },
         "input": {
-            "aliases": {},
+            "aliases": {
+                "id": ["document_id"],
+                "around_ordinal": ["ordinal"]
+            },
             "casts": {},
             "validators": []
         }
@@ -10278,6 +10286,10 @@
                 {
                     "param": "overwrite",
                     "key": "overwrite"
+                },
+                {
+                    "param": "expected_draft_updated_at",
+                    "key": "expected_draft_updated_at"
                 }
             ],
             "injectBody": {},
@@ -10744,6 +10756,83 @@
                 "kind": "list",
                 "baseUrl": "/code-review"
             },
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "code-review-approvals-project-settings-get": {
+        "name": "code-review-approvals-project-settings-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/code_review/approvals/project_settings/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "code-review-approvals-project-settings-update": {
+        "name": "code-review-approvals-project-settings-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/code_review/approvals/project_settings/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "broadcast_enabled",
+                    "key": "broadcast_enabled"
+                },
+                {
+                    "param": "broadcast_slack_channel_id",
+                    "key": "broadcast_slack_channel_id"
+                },
+                {
+                    "param": "broadcast_slack_channel_name",
+                    "key": "broadcast_slack_channel_name"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
             "agentNote": null,
             "informational": null,
             "textInclude": []
@@ -11670,7 +11759,17 @@
             "list": true,
             "filter": {
                 "kind": "pick",
-                "fields": ["id", "name", "description", "count", "is_static", "created_at"],
+                "fields": [
+                    "id",
+                    "name",
+                    "description",
+                    "count",
+                    "is_static",
+                    "created_at",
+                    "realtime_enabled",
+                    "realtime.state",
+                    "realtime.reason"
+                ],
                 "selectable": false
             },
             "stripNulls": false,
@@ -12921,6 +13020,57 @@
                 "source": "result"
             },
             "agentNote": "The PostHog Assistant may have investigated this ticket and written self-driving reports into the Inbox. To surface them, call inbox-reports-list with source_id set to this ticket's `id` and source_product=conversations (add include_all_statuses=true to include dismissed ones). Those reports hold the investigation and findings; the ticket's own messages do not.",
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "conversations-tickets-tags-list": {
+        "name": "conversations-tickets-tags-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/conversations/tickets/tags/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "limit",
+                    "key": "limit",
+                    "csv": false
+                },
+                {
+                    "param": "offset",
+                    "key": "offset",
+                    "csv": false
+                },
+                {
+                    "param": "search",
+                    "key": "search",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": true,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": {
+                "kind": "list",
+                "baseUrl": "/support/tickets"
+            },
+            "agentNote": null,
             "informational": null,
             "textInclude": []
         },
@@ -18876,6 +19026,10 @@
                 {
                     "param": "description",
                     "key": "description"
+                },
+                {
+                    "param": "resolved_until",
+                    "key": "resolved_until"
                 }
             ],
             "injectBody": {},
@@ -19051,6 +19205,102 @@
         "response": {
             "list": false,
             "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "error-tracking-releases-list": {
+        "name": "error-tracking-releases-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/error_tracking/releases/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "limit",
+                    "key": "limit",
+                    "csv": false
+                },
+                {
+                    "param": "offset",
+                    "key": "offset",
+                    "csv": false
+                },
+                {
+                    "param": "project",
+                    "key": "project",
+                    "csv": false
+                },
+                {
+                    "param": "version",
+                    "key": "version",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": true,
+            "filter": {
+                "kind": "omit",
+                "fields": ["team_id", "metadata.git.remote_url"],
+                "expandable": []
+            },
+            "stripNulls": false,
+            "enrich": {
+                "kind": "list",
+                "baseUrl": "/error-tracking"
+            },
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "error-tracking-releases-retrieve": {
+        "name": "error-tracking-releases-retrieve",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/error_tracking/releases/{id}/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": {
+                "kind": "omit",
+                "fields": ["team_id", "metadata.git.remote_url"],
+                "expandable": []
+            },
             "stripNulls": false,
             "enrich": null,
             "agentNote": null,
@@ -19483,7 +19733,7 @@
             "list": true,
             "filter": {
                 "kind": "pick",
-                "fields": ["id", "ref", "created_at", "last_used", "failure_reason", "has_uploaded_file", "release"],
+                "fields": ["id", "ref", "created_at", "last_used", "failure_reason", "has_uploaded_file", "release.id"],
                 "selectable": false
             },
             "stripNulls": false,
@@ -19522,7 +19772,7 @@
             "list": false,
             "filter": {
                 "kind": "pick",
-                "fields": ["id", "ref", "created_at", "last_used", "failure_reason", "has_uploaded_file", "release"],
+                "fields": ["id", "ref", "created_at", "last_used", "failure_reason", "has_uploaded_file", "release.id"],
                 "selectable": false
             },
             "stripNulls": false,
@@ -41827,7 +42077,7 @@
             "list": false,
             "filter": {
                 "kind": "pick",
-                "fields": ["results"],
+                "fields": ["results", "hasMore", "nextCursor"],
                 "selectable": false
             },
             "stripNulls": false,
@@ -43786,7 +44036,15 @@
             "list": false,
             "filter": null,
             "stripNulls": false,
-            "enrich": null,
+            "enrich": {
+                "kind": "item",
+                "baseUrl": "/inbox",
+                "joiner": "/",
+                "prefix": "scouts/",
+                "field": "skill_name",
+                "suffix": "",
+                "source": "result"
+            },
             "agentNote": null,
             "informational": null,
             "textInclude": []
@@ -43956,8 +44214,8 @@
                 "kind": "item",
                 "baseUrl": "/inbox",
                 "joiner": "/",
-                "prefix": "",
-                "field": "id",
+                "prefix": "scouts/",
+                "field": "skill_name",
                 "suffix": "",
                 "source": "result"
             },
@@ -45791,6 +46049,67 @@
             "validators": []
         }
     },
+    "scout-slack-channel-create": {
+        "name": "scout-slack-channel-create",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/signals/slack_channel_scouts/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "display_name",
+                    "key": "display_name"
+                },
+                {
+                    "param": "source_id",
+                    "key": "source_id"
+                },
+                {
+                    "param": "channel_ids",
+                    "key": "channel_ids"
+                },
+                {
+                    "param": "steer",
+                    "key": "steer"
+                },
+                {
+                    "param": "instructions",
+                    "key": "instructions"
+                },
+                {
+                    "param": "description",
+                    "key": "description"
+                },
+                {
+                    "param": "run_cron_schedule",
+                    "key": "run_cron_schedule"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "scout-trial-archive": {
         "name": "scout-trial-archive",
         "kind": "http",
@@ -46960,8 +47279,8 @@
                 "kind": "item",
                 "baseUrl": "/inbox",
                 "joiner": "/",
-                "prefix": "",
-                "field": "id",
+                "prefix": "scouts/",
+                "field": "skill_name",
                 "suffix": "",
                 "source": "result"
             },

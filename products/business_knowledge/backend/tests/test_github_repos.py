@@ -210,6 +210,16 @@ class TestBusinessKnowledgeGithubRepos(APIBaseTest):
         self.installation_repos.return_value = []
         assert self.client.get(f"{self.base}/search/", {"query": "billing"}).status_code == 400
 
+    def test_search_is_empty_when_no_repository_is_selected(self, _capture, _flag) -> None:
+        response = self.client.get(f"{self.base}/search/", {"query": "billing"})
+        assert response.status_code == 200, response.json()
+        assert response.json() == {"results": [], "repositories": []}
+
+        self._connect()
+        connected = self.client.get(f"{self.base}/search/", {"query": "billing"})
+        assert connected.status_code == 200, connected.json()
+        assert connected.json() == {"results": [], "repositories": []}
+
     def test_search_returns_the_description_when_no_file_matches(self, _capture, _flag) -> None:
         self._connect()
         assert self._select([BILLING], listed=[BILLING]).status_code == 200

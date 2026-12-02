@@ -81,6 +81,10 @@ class TestPagination:
             ),
             ("credit_notes", "https://www.ruddr.io/api/workspace/credit-notes"),
             ("companies", "https://www.ruddr.io/api/workspace/companies"),
+            ("contacts", "https://www.ruddr.io/api/workspace/contacts"),
+            ("project_service_items", "https://www.ruddr.io/api/workspace/project-service-items"),
+            ("expense_reports", "https://www.ruddr.io/api/workspace/expense-reports"),
+            ("time_off_types", "https://www.ruddr.io/api/workspace/time-off-types"),
         ]
     )
     def test_request_targets_endpoint_path(self, endpoint: str, expected_url: str) -> None:

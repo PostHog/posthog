@@ -41,6 +41,7 @@ from products.slack_app.backend.logic.onboarding.work_focus import (
     WorkFocusSummaryItem,
     send_agent_daily_focus,
 )
+from products.slack_app.backend.services.slack_messages import normalize_labeled_mentions_to_bare
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
 from products.slack_app.backend.task_profiles import DAILY_FOCUS
 from products.tasks.backend.facade.agents import CustomPromptSandboxContext, MultiTurnSession
@@ -169,7 +170,7 @@ def to_work_focus(output: DailyFocusAgentOutput, slack_user_id: str, *, workspac
     ]
     summary = [
         WorkFocusSummaryItem(
-            text=item.text.strip()[:MAX_SUMMARY_CHARS],
+            text=_mrkdwn_text(item.text)[:MAX_SUMMARY_CHARS],
             channel_id=item.channel_id,
             permalink=_slack_link(item.permalink, workspace_host),
             section=kind,
@@ -179,7 +180,7 @@ def to_work_focus(output: DailyFocusAgentOutput, slack_user_id: str, *, workspac
     ]
     suggestions = [
         WorkFocusSuggestion(
-            offer=item.offer.strip()[:MAX_OFFER_CHARS],
+            offer=_mrkdwn_text(item.offer)[:MAX_OFFER_CHARS],
             request=item.request.strip()[:MAX_REQUEST_CHARS],
             source_permalink=_slack_link(item.source_permalink, workspace_host),
             source_author_id=_matching(_USER_ID, item.source_author_id),
@@ -192,7 +193,13 @@ def to_work_focus(output: DailyFocusAgentOutput, slack_user_id: str, *, workspac
         and item.request.strip()
         and item.source_author_id != slack_user_id
     ][:MAX_SUGGESTIONS]
-    return WorkFocus(intro=output.intro.strip()[:MAX_INTRO_CHARS], suggestions=suggestions, summary=summary)
+    return WorkFocus(intro=_mrkdwn_text(output.intro)[:MAX_INTRO_CHARS], suggestions=suggestions, summary=summary)
+
+
+def _mrkdwn_text(value: str) -> str:
+    # The Slack MCP shows people as `<@U…|name>`, and the agent copies that form. The DM keeps only bare `<@U…>`
+    # mentions live and escapes the rest, so a labeled one would print as raw text.
+    return normalize_labeled_mentions_to_bare(value).strip()
 
 
 def _slack_link(value: str | None, workspace_host: str | None) -> str | None:

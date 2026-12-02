@@ -86,6 +86,12 @@ ENDED_RUN_CREDENTIAL_USED_TOTAL = Counter(
     labelnames=["surface"],
 )
 
+ENDED_RUN_TOKENS_REVOKED_AT_CLEANUP_TOTAL = Counter(
+    "posthog_tasks_ended_run_gateway_tokens_revoked_at_cleanup_total",
+    "Gateway tokens of an ended TaskRun that the sandbox cleanup revoked",
+    labelnames=["profile"],
+)
+
 TASK_STATUS_OUTSIDE_TRANSITIONS_TOTAL = Counter(
     "posthog_tasks_status_outside_transitions_total",
     "Task status changes mirrored from a run that the task status transition table does not allow",
@@ -678,6 +684,10 @@ def observe_task_run_refused_beside_live_run(*, profile: str, source: str) -> No
 
 def observe_ended_run_credential_used(*, surface: str) -> None:
     ENDED_RUN_CREDENTIAL_USED_TOTAL.labels(surface=surface).inc()
+
+
+def observe_ended_run_tokens_revoked_at_cleanup(*, profile: str, count: int) -> None:
+    ENDED_RUN_TOKENS_REVOKED_AT_CLEANUP_TOTAL.labels(profile=profile).inc(count)
 
 
 def observe_task_status_outside_transitions(*, from_status: str, to_status: str) -> None:

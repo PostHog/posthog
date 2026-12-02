@@ -5,6 +5,7 @@ import { Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, 
 import { AiVisibilityDateFilter } from './AiVisibilityDateFilter'
 import type { AiVisibilityFilter, AiVisibilityFilterTab } from './aiVisibilityFilters'
 import { ContentAutopilotBrandedSegmentControl } from './ContentAutopilotBrandedSegmentControl'
+import { ContentAutopilotDataFreshness } from './ContentAutopilotDataFreshness'
 import { contentAutopilotFilterBarLogic, type FilterOption } from './contentAutopilotFilterBarLogic'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
 
@@ -96,6 +97,7 @@ export const ContentAutopilotFilterBar = ({
                 )
             ) : null}
             {filters.includes('branded') ? <ContentAutopilotBrandedSegmentControl tab={tab} /> : null}
+            <ContentAutopilotDataFreshness />
         </div>
     )
 }
