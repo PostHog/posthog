@@ -8,7 +8,7 @@ They are not taste. Each one catches a defect a reviewer would never accept with
 - The pre-push preflight (`hogli ci:preflight`) reports new findings as an advisory. Only CI blocks.
 - Each rule matches the shapes its "Fails on" line names, not every form of the defect. A pass is not proof the code is right.
 
-To see the findings in a file or a folder, run the scope script. It uses the semgrep version CI pins:
+To see the findings in a file or a folder, run the scope script. It runs the semgrep version CI pins from the local cache and never downloads it. When it says semgrep is not cached, run `hogli ci:preflight --prepare-semgrep` once:
 
 ```sh
 python3 .agents/skills/designing-ui/scripts/ui_scope.py component <file or folder>

@@ -21,6 +21,7 @@ import sys
 import json
 import shutil
 import argparse
+import tempfile
 import subprocess
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -54,6 +55,7 @@ UI_RULES = (
 SEMGREP_WORKFLOW = ".github/workflows/ci-security.yaml"
 APP_ROUTER = "frontend/src/scenes/App.tsx"
 LARGE_CHANGESET = 200
+SEMGREP_TIMEOUT_SECONDS = 120
 # The scene skeleton, from frontend/src/layout/scenes/components/. See references/page-structure.md.
 SKELETON_PARTS = ("SceneContent", "SceneTitleSection", "SceneSection", "SceneDivider")
 STYLE_SUFFIXES = (".scss", ".css")
@@ -316,13 +318,16 @@ def page_stories(root: Path, target: Path) -> list[str]:
 
 
 def semgrep_command(root: Path) -> list[str] | None:
-    """The semgrep version CI pins, run through uv, or a semgrep on PATH when that cannot be built."""
+    """The semgrep version CI pins, run from uv's cache. None when it cannot be built.
+
+    `--offline` means this script never downloads anything. The pre-push preflight uses the same
+    command and the same tool directory, so `hogli ci:preflight --prepare-semgrep` fills the cache for both.
+    """
     workflow = root / SEMGREP_WORKFLOW
-    if shutil.which("uv") and workflow.is_file():
-        pin = re.search(r"^\s*SEMGREP_IMAGE:\s*semgrep/semgrep:(\d+\.\d+\.\d+)@", workflow.read_text(), re.MULTILINE)
-        if pin:
-            return ["uv", "tool", "run", "--from", f"semgrep=={pin.group(1)}", "semgrep"]
-    return ["semgrep"] if shutil.which("semgrep") else None
+    if not shutil.which("uv") or not workflow.is_file():
+        return None
+    pin = re.search(r"^\s*SEMGREP_IMAGE:\s*semgrep/semgrep:(\d+\.\d+\.\d+)@", workflow.read_text(), re.MULTILINE)
+    return ["uv", "tool", "run", "--offline", "--from", f"semgrep=={pin.group(1)}", "semgrep"] if pin else None
 
 
 def rules_dir(root: Path) -> Path:
@@ -346,22 +351,37 @@ def run_lint(root: Path, scope: Scope) -> None:
         scope.lint_note = "no source files in scope"
         return
     if command is None or not all(c.is_file() for c in configs):
-        scope.lint_note = "skipped: semgrep or the ui-* rules are not available here"
+        scope.lint_note = "skipped: uv, the pinned semgrep version or the ui-* rules are not available here"
         return
     args = [*command, "--json", "--quiet", "--metrics=off"]
     for config in configs:
         args += ["--config", str(config)]
-    result = subprocess.run(
-        [*args, *targets],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        env={**os.environ, "SEMGREP_ENABLE_VERSION_CHECK": "false"},
-    )
+    with tempfile.TemporaryDirectory() as state:
+        try:
+            result = subprocess.run(
+                [*args, *targets],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=SEMGREP_TIMEOUT_SECONDS,
+                env={
+                    **os.environ,
+                    "UV_TOOL_DIR": str(root / ".flox/cache/uv-tools"),
+                    "SEMGREP_LOG_FILE": str(Path(state) / "semgrep.log"),
+                    "SEMGREP_SETTINGS_FILE": str(Path(state) / "settings.yml"),
+                    "SEMGREP_ENABLE_VERSION_CHECK": "false",
+                },
+            )
+        except (subprocess.TimeoutExpired, OSError) as error:
+            scope.lint_note = f"skipped: semgrep did not run ({type(error).__name__})"
+            return
     try:
         results = json.loads(result.stdout)["results"]
     except (json.JSONDecodeError, KeyError):
-        scope.lint_note = f"skipped: semgrep failed ({result.stderr.strip()[:200]})"
+        # A tool that is missing from the offline cache exits non-zero with no JSON.
+        scope.lint_note = (
+            "skipped: semgrep is not cached. Run `hogli ci:preflight --prepare-semgrep` once, then run this again"
+        )
         return
     changed = {f.path: f.changed_lines for f in scope.files}
     findings = set()
