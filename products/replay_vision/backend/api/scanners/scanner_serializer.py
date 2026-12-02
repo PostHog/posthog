@@ -21,6 +21,7 @@ from posthog.api.tagged_item import TaggedItemSerializerMixin
 from posthog.event_usage import EventSource, get_event_source, report_user_action
 from posthog.models.integer_field_bounds import INTEGER_FIELD_MAX
 from posthog.models.tag import tagify
+from posthog.models.team import Team
 from posthog.permissions import get_authenticator_scopes, scopes_caller_lacks
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
@@ -159,6 +160,21 @@ _MAX_DESCRIPTION_LENGTH = 1_000
 
 # Each tag costs get_or_create round trips in set_tags_on_object, so cap the list.
 _MAX_TAGS = 32
+
+
+def _consume_the_launch_marker(instance: ReplayScanner, validated_data: dict[str, Any], *, was_enabled: bool) -> None:
+    """Clear a scope's launch marker on the enable that honours it.
+
+    The launch receiver clears the marker when it starts a scanner, so a later turn-off and
+    relaunch does not start it again. An enable by hand has to do the same. Written into
+    `validated_data` rather than into the validated attrs, because a scope in the attrs would also
+    retire the row's legacy store.
+    """
+    scope = validated_data.get("scope", instance.scope)
+    if was_enabled or not validated_data.get("enabled"):
+        return
+    if isinstance(scope, dict) and scope.get("start_on_launch"):
+        validated_data["scope"] = {k: v for k, v in scope.items() if k != "start_on_launch"}
 
 
 class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerializerMixin, serializers.ModelSerializer):
@@ -906,6 +922,68 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         ):
             attrs.pop("scope")
 
+    def _refuse_turning_on_a_scope_waiting_for_launch(self, attrs: dict[str, Any]) -> None:
+        """Refuse enabling a scope-based scanner whose experiment has not launched.
+
+        `_validate_scope` returns early when the scope is unchanged, which an enable leaves it, so
+        the launch check there never runs for this edit. The experiment type refuses the same
+        transition in `_validate_experiment_scanner`.
+        """
+        if self.instance is None or self.instance.enabled or not attrs.get("enabled"):
+            return
+        stored = self.instance.scope if isinstance(self.instance.scope, dict) else None
+        if not stored or stored.get("kind") != ExperimentScope.kind:
+            return
+        # The read path redacts a scope this caller cannot view, so answering with the experiment's
+        # launch status here would disclose what that redaction hides. Such a caller takes the same
+        # path as a scanner with no scope.
+        if not self._can_view_scope(stored):
+            return
+        experiment_id = stored.get("experiment_id")
+        if not isinstance(experiment_id, int):
+            return
+        get_team = self.context.get("get_team")
+        if get_team is None:  # no request context; the endpoint path always has one
+            return
+        from products.experiments.backend.facade.replay import experiment_status  # noqa: PLC0415
+
+        status = experiment_status(get_team(), experiment_id=experiment_id)
+        if status is not None and status.start_date is None:
+            raise serializers.ValidationError(
+                {"enabled": "This experiment hasn't launched. Turn the scanner on after launch."}
+            )
+
+    def _check_the_scope_is_watchable(
+        self, attrs: dict[str, Any], scope: dict[str, Any], *, team: Team, experiment_id: int
+    ) -> None:
+        """Refuse a scope whose experiment cannot be watched, and hold the launch marker.
+
+        A draft has no exposures to read, so a scope waiting for launch takes the checks a draft
+        can answer. The rule `_validate_experiment_scanner` applies, so both stores agree.
+        """
+        # Deferred for the same reason as in `_validate_experiment_scanner`: the experiments replay
+        # facade circles back into this package's importers.
+        from products.experiments.backend.facade.replay import (  # noqa: PLC0415
+            experiment_status,
+            resolve_exposure_linkage,
+            validate_draft_experiment_scope,
+        )
+
+        enabled = attrs.get("enabled", self.instance.enabled if self.instance is not None else True)
+        status = experiment_status(team, experiment_id=experiment_id)
+        waits_for_launch = (
+            status is not None and status.start_date is None and not enabled and scope.get("start_on_launch") is True
+        )
+        # Rejects a variant the experiment's flag does not define, so an unwatchable scope cannot be stored.
+        if waits_for_launch:
+            validate_draft_experiment_scope(team, experiment_id=experiment_id, variants=scope.get("variants"))
+            return
+        resolve_exposure_linkage(team, experiment_id=experiment_id, variants=scope.get("variants"))
+        if scope.get("start_on_launch"):
+            # Only a draft has a launch to wait for. A stale key would turn the scanner on at a
+            # later relaunch.
+            attrs["scope"] = {k: v for k, v in scope.items() if k != "start_on_launch"}
+
     def _validate_scope(self, attrs: dict[str, Any]) -> None:
         """Access-check a written scope, and hold the keys that are fixed after creation.
 
@@ -915,6 +993,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         """
         self._refuse_a_legacy_write_that_moves_the_scope(attrs)
         self._refuse_clearing_the_store_a_scope_mirrors(attrs)
+        self._refuse_turning_on_a_scope_waiting_for_launch(attrs)
         if "scope" not in attrs:
             return
         if attrs["scope"] is None:
@@ -937,12 +1016,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         # so a caller cannot probe for an experiment they may not see.
         if not is_experiment_accessible(self.user_access_control, team.id, experiment_id):
             raise serializers.ValidationError({"scope": "Experiment not found."})
-        # Deferred for the same reason as in `_validate_experiment_scanner`: the experiments replay
-        # facade circles back into this package's importers.
-        from products.experiments.backend.facade.replay import resolve_exposure_linkage  # noqa: PLC0415
-
-        # Rejects a variant the experiment's flag does not define, so an unwatchable scope cannot be stored.
-        resolve_exposure_linkage(team, experiment_id=experiment_id, variants=scope.get("variants"))
+        self._check_the_scope_is_watchable(attrs, scope, team=team, experiment_id=experiment_id)
         if self.instance is None:
             return
         stored = self.instance.scope if isinstance(self.instance.scope, dict) else None
@@ -1451,6 +1525,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         # The UI PATCHes the whole form on save, so edits are detected by comparing values, not keys.
         before = {field: getattr(instance, field) for field in validated_data}
         was_enabled = instance.enabled
+        _consume_the_launch_marker(instance, validated_data, was_enabled=was_enabled)
         if takes_over:
             # Set after `before`, so the handover is not reported as an edit.
             validated_data["created_by"] = acting_user(self.context)
