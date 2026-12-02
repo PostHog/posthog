@@ -113,6 +113,13 @@ class Row:
     notable: bool = False
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Edits:
+    assign: dict[str, dict[str, str]]
+    disable: dict[str, set[str]]
+    remove: dict[str, set[str]]
+
+
 @dataclass(frozen=True)
 class Plan:
     rows: tuple[Row, ...]
@@ -229,7 +236,7 @@ def tasks_setup(
     writes: tuple[Write, ...] = ()
     if plan.changes:
         _confirm(plan.changes, interactive=not unattended and _terminal(), yes=yes, force=force)
-        assign, disable, remove = _edits(plan.changes)
+        edits = _edits(plan.changes)
         mint_files = [
             row.file
             for row in plan.changes
@@ -239,9 +246,14 @@ def tasks_setup(
             token = mint_token(remaining)
             if token is not None:
                 for file in mint_files:
-                    assign[file][TOKEN_KEY] = token
+                    edits.assign[file][TOKEN_KEY] = token
         writes = write_env(
-            root, texts, assign, disable, remove=remove, on_write=_ignore_write if as_json else print_write
+            root,
+            texts,
+            edits.assign,
+            edits.disable,
+            remove=edits.remove,
+            on_write=_ignore_write if as_json else print_write,
         )
 
     final = parsed_env(read_env(root))
@@ -580,20 +592,20 @@ def _confirm(changes: tuple[Row, ...], *, interactive: bool, yes: bool, force: b
         raise click.ClickException("Aborted, nothing changed")
 
 
-def _edits(
-    changes: tuple[Row, ...],
-) -> tuple[dict[str, dict[str, str]], dict[str, set[str]], dict[str, set[str]]]:
-    assign: dict[str, dict[str, str]] = {ENV: {}, ENV_LOCAL: {}}
-    disable: dict[str, set[str]] = {ENV: set(), ENV_LOCAL: set()}
-    remove: dict[str, set[str]] = {ENV: set(), ENV_LOCAL: set()}
+def _edits(changes: tuple[Row, ...]) -> Edits:
+    edits = Edits(
+        assign={ENV: {}, ENV_LOCAL: {}},
+        disable={ENV: set(), ENV_LOCAL: set()},
+        remove={ENV: set(), ENV_LOCAL: set()},
+    )
     for row in changes:
         if row.action == "disable":
-            disable[row.file].add(row.key)
+            edits.disable[row.file].add(row.key)
         elif row.action == "remove":
-            remove[row.file].add(row.key)
+            edits.remove[row.file].add(row.key)
         elif row.new is not None:
-            assign[row.file][row.key] = row.new
-    return assign, disable, remove
+            edits.assign[row.file][row.key] = row.new
+    return edits
 
 
 def _checks(
