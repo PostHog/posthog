@@ -28,12 +28,13 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.organization import Organization
-from posthog.permissions import APIScopePermission
+from posthog.permissions import AccessControlPermission, APIScopePermission, scopes_caller_lacks
 from posthog.rate_limit import ExportCreateBurstRateThrottle, ExportCreateSustainedRateThrottle
 from posthog.slo.types import SloArea, SloConfig, SloOperation
 from posthog.temporal.common.client import async_connect
 from posthog.temporal.exports.workflows import ExportAssetWorkflow, ExportAssetWorkflowInputs
 
+from products.access_control.backend.facade.user_access_control import AccessControlLevel
 from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
@@ -48,7 +49,9 @@ from products.exports.backend.models.exported_asset import (
 )
 from products.exports.backend.source_authentication import (
     get_export_source_authentication,
+    is_saved_target_image,
     required_scopes_for_export_target,
+    saved_target_read_scope,
 )
 from products.exports.backend.stuck_exports import STUCK_EXPORT_MESSAGE, is_stuck_export
 from products.exports.backend.url_security import is_heatmap_url_allowed
@@ -600,6 +603,21 @@ class ExportSourceScopePermission(APIScopePermission):
         return super().has_permission(request, view)
 
 
+class ExportCreateAccessPermission(AccessControlPermission):
+    # AccessControlPermission reads the access level from the request's scopes, and a dashboard or
+    # insight image needs only a read scope, which maps to viewer. Creating any export needs editor.
+    def has_permission(self, request: Request, view: object) -> bool:
+        if getattr(view, "action", None) != "create":
+            return True
+        return super().has_permission(request, view)
+
+    def has_object_permission(self, request: Request, view: object, obj: object) -> bool:
+        return True
+
+    def _get_required_access_level(self, request: Request, view: object) -> AccessControlLevel:
+        return "editor"
+
+
 @extend_schema(extensions={"x-product": "core"})
 class ExportedAssetViewSet(
     TeamAndOrgViewSetMixin,
@@ -613,9 +631,13 @@ class ExportedAssetViewSet(
     # Both FKs are read on every retrieve to authorize the asset, so fetch them with it.
     queryset = ExportedAsset.objects.select_related("dashboard", "insight").order_by("-created_at")
     serializer_class = ExportedAssetSerializer
-    permission_classes = [ExportSourceScopePermission]
+    permission_classes = [ExportSourceScopePermission, ExportCreateAccessPermission]
+
+    request_dependent_scope_actions = frozenset({"create", "retrieve", "content"})
 
     def dangerously_get_required_scopes(self, request: Request, view) -> list[str] | None:
+        if self.action in ("retrieve", "content"):
+            return self._required_scopes_for_stored_asset(request)
         if self.action != "create":
             return None
         context_field = ExportedAssetCreateSerializer(context=self.get_serializer_context()).fields["export_context"]
@@ -623,10 +645,42 @@ class ExportedAssetViewSet(
         if export_context is not serializers.empty:
             export_context = context_field.run_validation(export_context)
         return required_scopes_for_export_target(
+            export_format=request.data.get("export_format") if isinstance(request.data, dict) else None,
             insight_id=request.data.get("insight") if isinstance(request.data, dict) else None,
             dashboard_id=request.data.get("dashboard") if isinstance(request.data, dict) else None,
-            export_context=export_context if isinstance(export_context, dict) else None,
+            export_context=None if export_context is serializers.empty else export_context,
         )
+
+    def _required_scopes_for_stored_asset(self, request: Request) -> list[str]:
+        cached: list[str] | None = getattr(self, "_stored_asset_required_scopes", None)
+        if cached is not None:
+            return cached
+        scopes = ["export:read"]
+        pk = str(getattr(self, "kwargs", {}).get("pk", ""))
+        user = getattr(request, "user", None)
+        if pk.isdigit() and user is not None and user.is_authenticated:
+            # Only the creator can read a dashboard or insight export, so other users' assets keep the
+            # default scope, and the scope error does not reveal what another user's asset holds.
+            asset = (
+                ExportedAsset.objects.filter(team_id=self.team_id, pk=int(pk), created_by_id=user.pk)
+                .only("export_format", "insight_id", "dashboard_id", "export_context")
+                .first()
+            )
+            if (
+                asset is not None
+                and is_saved_target_image(
+                    export_format=asset.export_format,
+                    insight_id=asset.insight_id,
+                    dashboard_id=asset.dashboard_id,
+                    export_context=asset.export_context,
+                )
+                and scopes_caller_lacks(request, scopes)
+            ):
+                # export:read or the target's read scope can read this asset. APIScopePermission requires every
+                # scope in the list, so the list names the target scope only when the caller lacks export:read.
+                scopes = [saved_target_read_scope(insight_id=asset.insight_id)]
+        self._stored_asset_required_scopes = scopes
+        return scopes
 
     def get_serializer_class(self) -> type[serializers.BaseSerializer]:
         return ExportedAssetCreateSerializer if self.action == "create" else ExportedAssetSerializer
@@ -677,7 +731,7 @@ class ExportedAssetViewSet(
         return instance
 
     # TODO: This should be removed as it is only used by frontend exporter and can instead use the api/sharing.py endpoint
-    @action(methods=["GET"], detail=True, required_scopes=["export:read"])
+    @action(methods=["GET"], detail=True)
     def content(self, request: Request, *args: Any, **kwargs: Any) -> HttpResponse:
         instance = self.get_object()
         if is_product_export(export_format=instance.export_format, kind=instance.export_kind):
