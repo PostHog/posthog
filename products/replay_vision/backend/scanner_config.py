@@ -10,9 +10,9 @@ from pydantic import ValidationError as PydanticValidationError
 from posthog.event_usage import AnalyticsProps, EventSource
 from posthog.models.user import User
 
+from products.replay_vision.backend.core.scanners import validate_scanner_config
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.tags import slugify_tag
-from products.replay_vision.backend.temporal.scanners import validate_scanner_config
 
 MAX_PROMPT_LENGTH = 20_000
 MAX_TAGS = 100

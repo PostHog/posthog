@@ -147,6 +147,23 @@ AUTUMN_ENDPOINTS: dict[str, AutumnEndpointConfig] = {
         customer_feature_fan_out=True,
         unsupported_api_versions=(AUTUMN_API_VERSION_2_3_0,),
     ),
+    # licenses.list_assignments defaults to active=true; we keep that default because the docs don't
+    # say whether active=false returns ended assignments only or every assignment.
+    "LicenseAssignments": AutumnEndpointConfig(
+        name="LicenseAssignments",
+        path="/v1/licenses.list_assignments",
+        primary_keys=["customer_id", "id"],
+        paginated=False,
+        partition_key="started_at",
+        customer_fan_out=True,
+    ),
+    "ReferralPrograms": AutumnEndpointConfig(
+        name="ReferralPrograms",
+        path="/v1/referral_programs.list",
+        primary_keys=["id"],
+        paginated=False,
+        partition_key="created_at",
+    ),
 }
 
 ENDPOINTS = tuple(AUTUMN_ENDPOINTS.keys())

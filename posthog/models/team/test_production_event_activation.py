@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
 
+from posthog.models.team import production_event_activation
 from posthog.models.team.production_event_activation import (
     MOBILE_LIB_USERS_THRESHOLD,
     SERVER_LIB_USERS_THRESHOLD,
@@ -451,6 +452,50 @@ class TestEvaluateAndMarkTeamBatch(ClickhouseTestMixin, BaseTest):
             self.team.ingested_production_event_last_checked_at,
             datetime(2026, 6, 5, 12, 0, 0, tzinfo=UTC),
         )
+
+    def test_batch_larger_than_a_chunk_evaluates_every_team(self) -> None:
+        second_team = Team.objects.create(organization=self.organization, name="second")
+        _seed_event(self.team.id, properties={"$host": PRODUCTION_HOST})
+        _seed_event(second_team.id, properties={"$host": PRODUCTION_HOST})
+
+        with (
+            patch("posthog.models.team.production_event_activation.SWEEP_CHUNK_SIZE", 1),
+            time_machine.travel("2026-06-05T12:00:00Z", tick=False),
+            _mock_capture(),
+        ):
+            result = evaluate_and_mark_team_batch([self.team.id, second_team.id], now=_FIXED_NOW)
+
+        self.assertEqual(result, (2, 2))
+        self.assertEqual(
+            Team.objects.filter(id__in=[self.team.id, second_team.id], ingested_production_event=True).count(), 2
+        )
+
+    def test_failed_chunk_does_not_stop_the_rest_of_the_batch(self) -> None:
+        second_team = Team.objects.create(organization=self.organization, name="second")
+        _seed_event(second_team.id, properties={"$host": PRODUCTION_HOST})
+        teams_meeting_criterion = production_event_activation._teams_meeting_criterion
+
+        def fail_for_first_team(batch: list[int]) -> Any:
+            if self.team.id in batch:
+                raise Exception("ClickHouse timeout")
+            return teams_meeting_criterion(batch)
+
+        with (
+            patch("posthog.models.team.production_event_activation.SWEEP_CHUNK_SIZE", 1),
+            patch(
+                "posthog.models.team.production_event_activation._teams_meeting_criterion",
+                side_effect=fail_for_first_team,
+            ),
+            time_machine.travel("2026-06-05T12:00:00Z", tick=False),
+            _mock_capture(),
+        ):
+            result = evaluate_and_mark_team_batch([self.team.id, second_team.id], now=_FIXED_NOW)
+            with self.assertRaises(Exception):
+                evaluate_and_mark_team_batch([self.team.id], now=_FIXED_NOW)
+
+        self.assertEqual(result, (1, 1))
+        self.team.refresh_from_db()
+        self.assertIsNone(self.team.ingested_production_event_last_checked_at)
 
     def test_web_qualifier_emits_at_conversion_time(self) -> None:
         # End-to-end through the batch: the activation event is stamped at the

@@ -2,12 +2,10 @@ from products.slack_app.backend.temporal.activities.billing import enforce_posth
 from products.slack_app.backend.temporal.activities.classifiers import (
     CLASSIFIER_THREAD_HISTORY_MESSAGES,
     classify_message_is_agent_directed,
-    classify_posthog_code_task_needs_repo_activity,
     classify_slack_app_model_override,
     classify_slack_app_model_override_activity,
     classify_slack_app_project_route,
     classify_slack_app_project_route_activity,
-    classify_task_needs_repo,
     classify_untagged_followup_activity,
 )
 from products.slack_app.backend.temporal.activities.connect_tool import offer_slack_app_tool_connections_activity
@@ -47,6 +45,7 @@ from products.slack_app.backend.temporal.activities.slack_app_work_focus import 
     claim_due_slack_app_daily_focus_activity,
     find_slack_app_work_focus_activity,
     index_slack_app_daily_summary_activity,
+    run_slack_app_daily_focus_agent_activity,
 )
 from products.slack_app.backend.temporal.activities.task_creation import (
     create_posthog_code_task_for_repo_activity,
@@ -74,12 +73,10 @@ __all__ = [
     "block_posthog_code_task_if_no_personal_github_activity",
     "cascade_posthog_code_repository_activity",
     "classify_message_is_agent_directed",
-    "classify_posthog_code_task_needs_repo_activity",
     "classify_slack_app_model_override",
     "classify_slack_app_model_override_activity",
     "classify_slack_app_project_route",
     "classify_slack_app_project_route_activity",
-    "classify_task_needs_repo",
     "classify_untagged_question_activity",
     "classify_untagged_followup_activity",
     "request_untagged_question_confirmation_activity",
@@ -105,6 +102,7 @@ __all__ = [
     "run_posthog_slack_inbox_onboarding",
     "edit_slack_app_onboarding_message_activity",
     "find_slack_app_work_focus_activity",
+    "run_slack_app_daily_focus_agent_activity",
     "claim_due_slack_app_daily_focus_activity",
     "index_slack_app_daily_summary_activity",
     "offer_slack_app_tool_connections_activity",

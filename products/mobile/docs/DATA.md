@@ -84,6 +84,7 @@ A change made on the report screen (resolve, dismiss, reviewers, priority, hand-
 
 `inboxFromReports(reports)`:
 
+- `description` uses the list response's plain-text `summary_lead`. Settings → Inbox view → Detailed shows up to three lines when available. Compact is the default. The offline cache does not store descriptions;
 - `needsInput` is `status === 'pending_input'`; `agent` is the PostHog badge when `assignee.kind` is `task` or `agent`;
 - `state` is `done` for resolved, `dismissed` for suppressed or deleted, else `open`;
 - `sourceProduct` is the first source that is not `signals_scout` or `signals_check`, else the first;

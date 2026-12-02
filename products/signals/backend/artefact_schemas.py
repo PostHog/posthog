@@ -417,7 +417,7 @@ class SourceSuggestion(BaseModel):
 # A scoring pass runs several models over one report (one served, the rest challengers), and every
 # one of them lands in a single row. The cap bounds that row, so a manifest that grew past what a
 # reader could order cannot make every report read expensive.
-MAX_RANKING_MODEL_RESULTS = 5
+MAX_RANKING_MODEL_RESULTS = 6
 # The serving manifest owns the role vocabulary, so `roles` stays free text. This is the one role
 # a reader of these rows acts on: the model whose scores the inbox would order on.
 RANKING_SERVED_ROLE = "served"
@@ -563,9 +563,27 @@ DISMISSAL_REASON_WRONG_ASSIGNEE = "wrong_assignee"
 DISMISSAL_REASON_WRONG_REPO = "wrong_repo"
 # Reason codes that claim the issue is fixed, rather than stating a preference about the report.
 # A later matching signal contradicts the claim, so the grouping stage treats these dismissals the
-# way it treats a resolved report: the recurrence gets a fresh report (see `recurrence.py`). The
-# `wrong_repo` can also start a fresh report, but does not claim a previous fix.
+# way it treats a resolved report: the recurrence gets a fresh report (see `recurrence.py`). Only
+# these give research the context of a previous fix.
 FIXED_DISMISSAL_REASONS = frozenset({"already_fixed", "fixed_outside_posthog", "pr_merged"})
+# Reason codes that reject this report's repository, wording, analysis or routing, or that record
+# no verdict at all. None of them says the issue is unwanted, so a later matching signal also gets a
+# fresh report rather than joining the dismissed one.
+REOPENABLE_DISMISSAL_REASONS = frozenset(
+    {
+        DISMISSAL_REASON_WRONG_REPO,
+        DISMISSAL_REASON_WRONG_ASSIGNEE,
+        "report_unclear",
+        "analysis_wrong",
+        "no_action_needed",
+        "verified_manually",
+        "other",
+    }
+)
+# Every reason whose dismissal forks the next matching signal into a fresh report. A reason outside
+# this set (`wontfix_*`, the server-written `merged` and `refunded`, a missing or unknown code) keeps
+# the dismissed report absorbing later signals.
+RECURRENCE_DISMISSAL_REASONS = FIXED_DISMISSAL_REASONS | REOPENABLE_DISMISSAL_REASONS
 # Bounds shared by the state API and this schema, so the generic artefact endpoint cannot store a
 # dismissal the state API would reject. Readers scan these rows in bulk (`repo_corrections`), so an
 # unbounded row is a cost on every repository selection, not just on the write.

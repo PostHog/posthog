@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
+import { TZLabel } from 'lib/components/TZLabel'
 import { dayjs } from 'lib/dayjs'
 import { useResizeObserver } from 'lib/hooks/useResizeObserver'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
@@ -11,6 +12,7 @@ import {
     BillingAlertConfigurationStateEnumApi as PlatformAlertStateApi,
     PlatformAlertStateIntervalApi,
 } from './generated/api.schemas'
+import { STATUS_LABELS } from './platformAlertFormat'
 
 // Snap the hairline to the nearest state-transition boundary when the cursor is within
 // this many pixels — users care about "when did it change" far more than arbitrary mid-
@@ -34,14 +36,7 @@ type TimelineState = PlatformAlertStateApi | 'pending_resolve'
 
 type AlertStateInterval = Omit<PlatformAlertStateIntervalApi, 'state'> & { state: TimelineState }
 
-const STATE_LABELS: Record<TimelineState, string> = {
-    [PlatformAlertStateApi.NotFiring]: 'OK',
-    [PlatformAlertStateApi.Firing]: 'Firing',
-    pending_resolve: 'Resolving',
-    [PlatformAlertStateApi.Errored]: 'Errored',
-    [PlatformAlertStateApi.Snoozed]: 'Snoozed',
-    [PlatformAlertStateApi.Broken]: 'Broken',
-}
+const STATE_LABELS: Record<TimelineState, string> = { ...STATUS_LABELS, pending_resolve: 'Resolving' }
 
 const STATE_BG: Record<TimelineState, string> = {
     [PlatformAlertStateApi.NotFiring]: 'bg-success',
@@ -113,7 +108,7 @@ const QUILL_TONE: TimelineTone = {
 
 function labelForInterval(state: TimelineState, enabled: boolean): string {
     if (!enabled) {
-        return 'Disabled'
+        return STATUS_LABELS.disabled
     }
     return STATE_LABELS[state] ?? state
 }
@@ -128,7 +123,7 @@ export interface PlatformAlertStateTimelineProps {
     timeline: readonly AlertStateInterval[] | undefined
     className?: string
     // Render a time axis below the bar — HH:mm labels at a responsive hour granularity,
-    // falling back to "24h ago" / "Now" when the bar is too narrow for multiple labels.
+    // falling back to the start and end times when the bar is too narrow for more labels.
     showAxis?: boolean
 }
 
@@ -381,17 +376,22 @@ export function PlatformAlertStateTimeline({
                                 // eslint-disable-next-line react/forbid-dom-props
                                 style={{ left: `${t.ratio * 100}%`, transform }}
                             >
-                                {dayjs(t.ts).format('HH:mm')}
+                                <AxisTime time={t.ts} />
                             </span>
                         )
                     })}
                 </div>
-            ) : (
+            ) : bounds ? (
                 <div className={cn('flex justify-between', tone.axis)}>
-                    <span>24h ago</span>
-                    <span>Now</span>
+                    <AxisTime time={bounds.startMs} />
+                    <AxisTime time={bounds.endMs} />
                 </div>
-            )}
+            ) : null}
         </div>
     )
+}
+
+// Exact times only: a relative label such as "24h ago" stops being true while the page stays open.
+function AxisTime({ time }: { time: number }): JSX.Element {
+    return <TZLabel time={dayjs(time)} formatDate="HH:mm" formatTime="" timestampStyle="absolute" />
 }

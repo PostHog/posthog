@@ -5,7 +5,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
-from posthog.models import User
+from posthog.models import Organization, Team, User
 from posthog.models.organization import OrganizationMembership
 from posthog.models.user_integration import UserIntegration, user_slack_integration_from_identity
 
@@ -21,9 +21,12 @@ from products.mcp_store.backend.facade.api import (
     get_active_installations,
     get_installations_for_sandbox,
     get_sandbox_mcp_server_names,
+    has_slack_mcp_connected,
+    member_server_hosts,
     member_server_tools,
     resolve_agent_gateway_server_ids,
     resolve_installations_for_sandbox,
+    slack_mcp_installation_id,
     slack_mcp_user_scopes,
     team_tools_not_connected,
 )
@@ -58,6 +61,12 @@ class TestGetActiveInstallations(BaseTest):
         }
         defaults.update(kwargs)
         return MCPServerInstallation.objects.create(**defaults)
+
+    def test_another_active_server_is_not_the_slack_mcp(self) -> None:
+        self._create_installation()
+
+        assert get_active_installations(self.team.id, self.user.id) != []
+        assert has_slack_mcp_connected(self.team.id, self.user.id) is False
 
     def test_returns_active_installations(self) -> None:
         installation = self._create_installation()
@@ -290,6 +299,7 @@ class TestConnectSlackMcpFromSlackLink(BaseTest):
         connected = connect_slack_mcp_from_slack_link(self.team.id, self.user, slack_link_id=str(link.id))
 
         assert connected is connects
+        assert has_slack_mcp_connected(self.team.id, self.user.id) is connects
         assert slack_mcp_user_scopes(self.team.id, self.user.id) == (
             tuple(self.SCOPES) if source == "slack_app" and team_enabled else ()
         )
@@ -299,6 +309,11 @@ class TestConnectSlackMcpFromSlackLink(BaseTest):
             return
         assert installation is not None
         assert [active.id for active in get_active_installations(self.team.id, self.user.id)] == [str(installation.id)]
+        # A run mounts only a connection that shows whose Slack it reads, so a token of its own never counts.
+        mounted = slack_mcp_installation_id(self.team.id, self.user.id, slack_team_id="T1", slack_user_id="U1")
+        assert mounted == (None if existing_token else str(installation.id))
+        assert slack_mcp_installation_id(self.team.id, self.user.id, slack_team_id="T2", slack_user_id="U1") is None
+        assert slack_mcp_installation_id(self.team.id, self.user.id, slack_team_id="T1", slack_user_id="U2") is None
         if existing_token:
             assert installation.sensitive_configuration == {"access_token": existing_token}
             return
@@ -315,6 +330,7 @@ class TestConnectSlackMcpFromSlackLink(BaseTest):
         # The installation keeps no copy of the token, so an unlink also ends its access.
         link.delete()
         assert get_active_installations(self.team.id, self.user.id) == []
+        assert has_slack_mcp_connected(self.team.id, self.user.id) is False
 
     def test_a_relink_does_not_turn_on_a_slack_mcp_the_member_turned_off(self) -> None:
         self._slack_template()
@@ -460,6 +476,7 @@ class TestGetInstallationsForSandbox(BaseTest):
             ("revoked", None, "revoked"),
             ("replaced_by_personal", None, "replaced_by_personal"),
             ("owner_only", None, "owner_only"),
+            ("owner_left", None, "owner_left"),
             ("needs_reconnect", [], "not_selected"),
             ("server_disabled", [], "not_selected"),
             ("revoked", [], "not_selected"),
@@ -477,7 +494,7 @@ class TestGetInstallationsForSandbox(BaseTest):
         left_out = self._create_installation(
             scope="shared",
             user=User.objects.create_and_join(self.organization, "teammate@posthog.com", "password")
-            if reason in ("teammate_needs_reconnect", "owner_only")
+            if reason in ("teammate_needs_reconnect", "owner_only", "owner_left")
             else self.user,
             display_name="Linear",
             url=server.url,
@@ -493,6 +510,9 @@ class TestGetInstallationsForSandbox(BaseTest):
             )
         if reason == "replaced_by_personal":
             self._create_installation(scope="personal", url=server.url, display_name="My Linear")
+        if reason == "owner_left":
+            left_out.user.is_active = False
+            left_out.user.save()
 
         resolution = resolve_installations_for_sandbox(
             self.team.id,
@@ -504,6 +524,18 @@ class TestGetInstallationsForSandbox(BaseTest):
         assert str(left_out.id) not in {installation.id for installation in resolution.mounted}
         assert resolution.unmounted == (
             UnmountedInstallation(id=str(left_out.id), name="Linear", scope="shared", reason=expected_reason),
+        )
+
+    def test_member_run_skips_personal_connections_of_a_user_who_lost_access(self) -> None:
+        personal = self._create_installation(sensitive_configuration={"api_key": "tok"})
+        self.user.is_active = False
+        self.user.save()
+
+        resolution = resolve_installations_for_sandbox(self.team.id, user_id=self.user.id, include_personal=True)
+
+        assert resolution.mounted == ()
+        assert resolution.unmounted == (
+            UnmountedInstallation(id=str(personal.id), name="Server", scope="personal", reason="owner_left"),
         )
 
     def test_shared_visible_to_any_team_member(self) -> None:
@@ -1063,18 +1095,57 @@ class TestGetInstallationsForSandbox(BaseTest):
 
         assert [result.id for result in results] == [str(teammate_installation.id)]
 
-    @parameterized.expand([("nobodys_run", False), ("owners_own_run", True)])
-    def test_revoked_members_team_share_is_not_mounted(self, _name: str, run_has_owner: bool) -> None:
+    @parameterized.expand(
+        [
+            (f"{loss}_{run}", loss, run_has_owner)
+            for loss in ("server_revoked", "deactivated", "removed_from_org")
+            for run, run_has_owner in (("nobodys_run", False), ("teammates_run", True))
+        ]
+    )
+    def test_team_share_of_member_who_lost_access_is_not_mounted(
+        self, _name: str, loss: str, run_has_owner: bool
+    ) -> None:
         account = self._support_agent()
-        server = self._create_gateway_server(name="Revoked", url="https://revoked.example.com/mcp")
-        installation = self._create_installation(gateway_server=server, url=server.url)
-        self._grant(account, server, user=self.user, installation=installation, scope="team")
-        admin = User.objects.create_and_join(self.organization, "revoking-admin@posthog.com", "password")
-        MCPMemberServerRevocation.objects.for_team(self.team.id).create(
-            team_id=self.team.id, gateway_server=server, user=self.user, revoked_by=admin
-        )
+        member = User.objects.create_and_join(self.organization, "leaving-member@posthog.com", "password")
+        server = self._create_gateway_server(name="Lost access", url="https://lost-access.example.com/mcp")
+        installation = self._create_installation(user=member, gateway_server=server, url=server.url)
+        self._grant(account, server, user=member, installation=installation, scope="team")
+        if loss == "server_revoked":
+            MCPMemberServerRevocation.objects.for_team(self.team.id).create(
+                team_id=self.team.id, gateway_server=server, user=member, revoked_by=self.user
+            )
+        elif loss == "deactivated":
+            member.is_active = False
+            member.save()
+        else:
+            OrganizationMembership.objects.filter(user=member, organization=self.organization).delete()
 
         assert self._agent_results(self.user.id if run_has_owner else None) == []
+
+    @parameterized.expand([("nobodys_run", False), ("teammates_run", True)])
+    def test_departed_members_connections_and_team_share_are_removed(self, _name: str, run_has_owner: bool) -> None:
+        account = self._support_agent()
+        departing = User.objects.create_and_join(self.organization, "departing@posthog.com", "password")
+        other_org = Organization.objects.create(name="Other Org")
+        departing.join(organization=other_org)
+        other_team = Team.objects.create(organization=other_org, name="Other Team")
+        server = self._create_gateway_server(name="Granted", url="https://granted.example.com/mcp")
+        connection = self._create_installation(user=departing, gateway_server=server, url=server.url)
+        self._grant(account, server, user=departing, installation=connection, scope="team")
+        self._create_installation(user=departing, scope="shared", url="https://shared.example.com/mcp")
+        teammates_shared = self._create_installation(scope="shared", url="https://teammate.example.com/mcp")
+        other_org_connection = self._create_installation(user=departing, team=other_team)
+        credential_owner_id = self.user.id if run_has_owner else None
+        assert [result.id for result in self._agent_results(credential_owner_id)] == [str(connection.id)]
+
+        departing.leave(organization=self.organization)
+
+        assert self._agent_results(credential_owner_id) == []
+        assert not MCPServiceAccountServerAccess.objects.unscoped().filter(user=departing).exists()
+        assert set(MCPServerInstallation.objects.values_list("id", flat=True)) == {
+            teammates_shared.id,
+            other_org_connection.id,
+        }
 
     def test_team_scoped_grant_without_a_user_is_never_mounted(self) -> None:
         account = self._support_agent()
@@ -1298,6 +1369,17 @@ class TestCallMemberServerTool(BaseTest):
         assert pending.status == "needs_approval"
         assert self._call(approval_token=pending.approval_token).status == "ok"
         assert mock_call.call_args.args[0].id == shared.id
+
+    @patch("products.mcp_store.backend.facade.api.call_upstream_tool")
+    def test_never_borrows_a_shared_connection_whose_owner_was_deactivated(self, mock_call) -> None:
+        other_user = User.objects.create_and_join(self.organization, "other@posthog.com", "password")
+        self._tool(self._installation(user=other_user, scope="shared"))
+        other_user.is_active = False
+        other_user.save()
+
+        assert self._call().status == "not_connected"
+        assert member_server_hosts(self.team.id, self.user.id) == []
+        mock_call.assert_not_called()
 
     @patch("products.mcp_store.backend.facade.api.call_upstream_tool")
     def test_never_borrows_a_teammates_personal_connection(self, mock_call) -> None:

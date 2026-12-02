@@ -1,12 +1,14 @@
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import Any
 
 from unittest import TestCase as UnitTestCase
 from unittest.mock import MagicMock, patch
 
 from django.apps import apps
 from django.test import SimpleTestCase, TestCase
+from django.utils import timezone
 
 from parameterized import parameterized
 from slack_sdk.errors import SlackApiError
@@ -71,6 +73,14 @@ def _make_slack_file(**overrides: object) -> dict[str, object]:
 def _make_file_ref(**overrides: object) -> SlackFileRef:
     """The same file as it reaches a thread snapshot."""
     return parse_slack_file_refs([_make_slack_file(**overrides)])[0]
+
+
+def _missing_file_scope_notices(mock_slack_instance: MagicMock) -> list[dict[str, Any]]:
+    return [
+        call.kwargs
+        for call in mock_slack_instance.client.chat_postMessage.call_args_list
+        if "missing required permissions: `files:read`" in str(call.kwargs.get("text", ""))
+    ]
 
 
 def _assert_quota_denial_posted(mock_slack_instance: MagicMock, channel: str, thread_ts: str) -> None:
@@ -245,11 +255,31 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
         bot_id_patcher.start()
         self.addCleanup(bot_id_patcher.stop)
 
+    @parameterized.expand(
+        [
+            ("setting_unavailable", False, None, None, None),
+            ("never_picked", True, None, None, True),
+            ("off", True, "off", None, True),
+            ("until_someone_joins", True, "until_join", None, None),
+            # Replies already in the thread reach the task's context, so their authors have joined.
+            ("until_someone_joins_in_a_thread_others_wrote_in", True, "until_join", "U_CAROL", True),
+            # Another app's post has no Slack user, and someone may have written its text.
+            ("until_someone_joins_in_a_thread_an_app_wrote_in", True, "until_join", "", True),
+            ("always", True, "always", "U_CAROL", None),
+        ]
+    )
     @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
     @patch("posthog.models.integration.SlackIntegration")
     def test_a_codex_model_from_the_saved_default_bills_the_mentioners_plan(
-        self, mock_slack_cls, mock_execute_workflow
+        self, _name, setting_flag, apps_mode, others_wrote, apps_disabled, mock_slack_cls, mock_execute_workflow
     ):
+        UserIntegration.objects.create(
+            user=self.user, kind="slack", integration_id="U_ALICE", config={"slack_team_id": "T_SLACK"}
+        )
+        if apps_mode is not None:
+            SlackSettings.objects.create(
+                slack_workspace_id="T_SLACK", slack_user_id="U_ALICE", chatgpt_apps_mode=apps_mode
+            )
         # Slack leaves the triple empty when a saved default exists, so the runtime is only
         # known once `create_run` applies that default.
         ai_run_defaults.update_user_ai_run_preferences(
@@ -271,6 +301,10 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
                 ),
             ),
             patch("products.slack_app.backend.feature_flags.is_slack_app_byos_enabled", return_value=True),
+            patch(
+                "products.slack_app.backend.feature_flags.is_slack_app_chatgpt_apps_setting_enabled",
+                return_value=setting_flag,
+            ),
         ):
             create_posthog_code_task_for_repo_activity(
                 inputs,
@@ -279,16 +313,32 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
                 "U_ALICE",
                 self.user.id,
                 inputs.event,
-                [SlackThreadMessage(user="U_ALICE", text="fix the tests")],
+                [
+                    SlackThreadMessage(user="Alert bot", user_id="", text="checkout errors are up", ts="1234.5678"),
+                    *(
+                        [
+                            SlackThreadMessage(
+                                user="Carol", user_id=others_wrote, text="the build is red", ts="1234.56785"
+                            )
+                        ]
+                        if others_wrote is not None
+                        else []
+                    ),
+                    SlackThreadMessage(user="Alice", user_id="U_ALICE", text="fix the tests", ts="1234.5679"),
+                ],
                 None,
             )
 
+        mapping = SlackThreadTaskMapping.objects.get(channel="C123", thread_ts="1234.5678")
+        # The alert at the thread's root is what the owner started the task on, so it is not a join.
+        assert (mapping.others_joined_at is not None) is (others_wrote is not None)
         latest_run = self.Task.objects.get(team=self.team).latest_run
         assert latest_run is not None
         state = latest_run.state
         assert state["runtime_adapter"] == "codex"
         assert state["codex_model_access"] == "own-subscription"
         assert state["codex_subscription_user_id"] == self.user.id
+        assert state.get("codex_apps_disabled") is apps_disabled
 
     @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
     @patch("posthog.models.integration.SlackIntegration")
@@ -666,6 +716,58 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
         mock_write.assert_called_once()
         assert mock_write.call_args.args[1] == b"log bytes"
         mock_execute_workflow.assert_called_once()
+        assert not _missing_file_scope_notices(mock_slack_instance)
+
+    @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
+    @patch("posthog.models.integration.SlackIntegration")
+    def test_initial_task_without_files_read_asks_to_reconnect_and_still_runs(
+        self, mock_slack_cls, mock_execute_workflow
+    ) -> None:
+        self.integration.config = {"scope": "app_mentions:read,chat:write"}
+        self.integration.save()
+        mock_slack_instance = MagicMock()
+        mock_slack_instance.client.token = "xoxb-test"
+        mock_slack_instance.client.chat_getPermalink.return_value = {
+            "ok": True,
+            "permalink": "https://slack.example.com/thread",
+        }
+        mock_slack_cls.return_value = mock_slack_instance
+
+        event = {
+            "channel": "C123",
+            "ts": "1234.5678",
+            "user": "U_ALICE",
+            "text": "<@BOT> what does this chart show",
+            "files": [_make_slack_file(name="chart.png", mimetype="image/png", filetype="png")],
+        }
+        inputs = PostHogCodeSlackMentionWorkflowInputs(
+            event=event,
+            integration_id=self.integration.id,
+            slack_team_id="T_SLACK",
+            user_id=self.user.id,
+        )
+
+        with patch("products.slack_app.backend.temporal.attachments._download_slack_file", return_value=b"png"):
+            create_posthog_code_task_for_repo_activity(
+                inputs,
+                "C123",
+                "1234.5678",
+                "U_ALICE",
+                self.user.id,
+                event,
+                [SlackThreadMessage(user="U_ALICE", text="what does this chart show", ts="1234.5678")],
+                None,
+            )
+
+        mock_execute_workflow.assert_called_once()
+        run = self.TaskRun.objects.get(task__team=self.team)
+        assert "`files:read`" in run.state["pending_user_message"]
+        assert run.artifacts == []
+        notices = _missing_file_scope_notices(mock_slack_instance)
+        assert len(notices) == 1
+        assert "can't read the files you attached" in notices[0]["text"]
+        assert "reconnect Slack" in notices[0]["text"]
+        assert notices[0]["thread_ts"] == "1234.5678"
 
     @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
     @patch("posthog.models.integration.SlackIntegration")
@@ -1156,13 +1258,9 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         assert result is True
         _assert_quota_denial_posted(mock_slack_instance, "C123", "1234.5678")
 
-    @patch(
-        "products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload",
-        return_value={"slack": "enforce"},
-    )
     @patch("products.tasks.backend.facade.api.signal_task_run_user_message")
     @patch("posthog.models.integration.SlackIntegration")
-    def test_followup_to_a_done_task_is_refused_before_delivery(self, mock_slack_cls, mock_signal, _mock_payload):
+    def test_followup_to_a_done_task_is_refused_before_delivery(self, mock_slack_cls, mock_signal):
         self._create_mapping()
         self.Task.objects.filter(pk=self.task.pk).update(profile="slack", status="done", status_reason="closed")
         mock_slack_cls.return_value = MagicMock()
@@ -1439,6 +1537,7 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         # flag (the "PR opened" card is deduped on the Task).
         assert "gh pr checkout https://github.com/org/repo/pull/1" in new_run.state.get("initial_prompt_override", "")
         assert "gh pr checkout https://github.com/org/repo/pull/1" in new_run.state.get("pending_user_message", "")
+        assert "Except for a security fix" in new_run.state.get("initial_prompt_override", "")
         assert "slack_pr_opened_notified" not in new_run.state
         assert "slack_notified_pr_url" not in new_run.state
 
@@ -1681,6 +1780,13 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         self.task_run.save()
         self._create_mapping(mentioning_user="U_ALICE")
         bob = User.objects.create(email="bob@test.com", first_name="Bob")
+        # The plan owner's linked Slack user decides. The joiner and the thread's original mentioner, who
+        # differ from the owner after a handoff, both allowed apps, and neither may turn on the owner's.
+        UserIntegration.objects.create(
+            user=self.user, kind="slack", integration_id="U_OWNER", config={"slack_team_id": "T_SLACK"}
+        )
+        SlackSettings.objects.create(slack_workspace_id="T_SLACK", slack_user_id="U_ALICE", chatgpt_apps_mode="always")
+        SlackSettings.objects.create(slack_workspace_id="T_SLACK", slack_user_id="U_BOB", chatgpt_apps_mode="always")
         mock_slack_cls.return_value = MagicMock()
         mock_resolve.return_value = SlackUserContext(user=bob, slack_email="bob@test.com")
         preference_patch: AbstractContextManager[object]
@@ -1706,6 +1812,9 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
                 ),
             ),
             patch("products.slack_app.backend.feature_flags.is_slack_app_byos_enabled", return_value=True),
+            patch(
+                "products.slack_app.backend.feature_flags.is_slack_app_chatgpt_apps_setting_enabled", return_value=True
+            ),
         ):
             forward_posthog_code_followup_activity(
                 inputs=_make_inputs(self.integration.id, self.user.id),
@@ -1721,6 +1830,178 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         assert new_run.state["codex_model_access"] == "own-subscription"
         assert new_run.state["codex_subscription_user_id"] == self.user.id
         assert new_run.state["slack_actor_user_id"] == bob.id
+        assert new_run.state["codex_apps_disabled"] is True
+
+    @parameterized.expand(
+        [
+            ("owner_alone_keeps_the_apps", False, None),
+            ("a_join_turns_them_off_for_good", True, True),
+        ]
+    )
+    @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
+    @patch("posthog.models.integration.SlackIntegration")
+    def test_until_join_keeps_the_owners_apps_only_while_nobody_else_joined(
+        self, _name, others_joined, apps_disabled, mock_slack_cls, mock_execute_workflow
+    ):
+        self.task_run.status = self.TaskRun.Status.COMPLETED
+        self.task_run.save()
+        mapping = self._create_mapping(mentioning_user="U_OWNER")
+        if others_joined:
+            mapping.others_joined_at = timezone.now()
+            mapping.save()
+        self._own_plan_with_apps_mode("until_join")
+        mock_slack_cls.return_value = MagicMock()
+
+        with self._own_plan_patches():
+            forward_posthog_code_followup_activity(
+                inputs=_make_inputs(self.integration.id, self.user.id),
+                channel="C123",
+                thread_ts="1234.5678",
+                slack_user_id="U_OWNER",
+                event_text="<@BOT> fix the tests",
+                user_message_ts="1234.5679",
+            )
+
+        new_run = self.TaskRun.objects.get(id=mock_execute_workflow.call_args.kwargs["run_id"])
+        assert new_run.state["codex_model_access"] == "own-subscription"
+        assert new_run.state.get("codex_apps_disabled") is apps_disabled
+
+    @parameterized.expand(
+        [
+            ("owner_stays_on_the_live_run", "U_OWNER", None, False, "accepted", True, False),
+            ("joiner_moves_the_thread_to_a_run_without_apps", "U_BOB", None, False, "accepted", False, True),
+            ("joiner_is_held_when_the_run_cannot_stop", "U_BOB", None, False, "refused", False, False),
+            ("joiner_after_the_run_finished", "U_BOB", None, True, None, False, True),
+            # An untagged reply reaches the agent in the owner's next turn, so it counts as a join.
+            ("untagged_reply_in_the_owners_turn", "U_OWNER", "U_CAROL", False, "accepted", False, True),
+        ]
+    )
+    @patch("products.tasks.backend.facade.cancellation.cancel_task_run")
+    @patch("products.tasks.backend.facade.api.signal_task_run_user_message", return_value=True)
+    @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
+    @patch("products.slack_app.backend.api.resolve_slack_user")
+    @patch("posthog.models.integration.SlackIntegration")
+    def test_a_join_takes_a_live_run_off_the_owners_apps(
+        self,
+        _name,
+        speaker,
+        untagged_author,
+        run_finished,
+        cancel_outcome,
+        delivered_live,
+        resumed,
+        mock_slack_cls,
+        mock_resolve,
+        mock_execute_workflow,
+        mock_signal,
+        mock_cancel,
+    ):
+        self.task_run.state = {
+            **self.task_run.state,
+            "runtime_adapter": "codex",
+            "codex_model_access": "own-subscription",
+            "codex_subscription_user_id": self.user.id,
+        }
+        if run_finished:
+            self.task_run.status = self.TaskRun.Status.COMPLETED
+        self.task_run.save()
+        mapping = self._create_mapping(mentioning_user="U_OWNER")
+        self._own_plan_with_apps_mode("until_join")
+        bob = User.objects.create(email="bob@test.com", first_name="Bob")
+        mock_slack = MagicMock()
+        mock_slack_cls.return_value = mock_slack
+        mock_resolve.return_value = SlackUserContext(user=bob, slack_email="bob@test.com")
+
+        def cancel(run_id, *_args, **_kwargs):
+            # An accepted cancel marks the run, so the task can take a new run beside it.
+            if cancel_outcome == "accepted":
+                run = self.TaskRun.objects.get(id=run_id)
+                run.state = {**run.state, "cancel_requested_at": timezone.now().isoformat()}
+                run.save()
+            return cancel_outcome, None
+
+        mock_cancel.side_effect = cancel
+
+        thread = [
+            SlackThreadMessage(user="Owner", user_id="U_OWNER", text="check the inbox", ts="1234.5678"),
+            *(
+                [SlackThreadMessage(user="Carol", user_id=untagged_author, text="me too", ts="1234.56785")]
+                if untagged_author
+                else []
+            ),
+        ]
+
+        with (
+            self._own_plan_patches(),
+            patch("products.slack_app.backend.services.slack_messages.collect_thread_messages", return_value=thread),
+        ):
+            result = forward_posthog_code_followup_activity(
+                inputs=_make_inputs(self.integration.id, self.user.id),
+                channel="C123",
+                thread_ts="1234.5678",
+                slack_user_id=speaker,
+                event_text="<@BOT> what is in the inbox?",
+                user_message_ts="1234.5679",
+            )
+
+        assert result is True
+        assert mock_signal.called is delivered_live
+        mapping.refresh_from_db()
+        assert (mapping.others_joined_at is not None) is (speaker == "U_BOB" or untagged_author is not None)
+        if resumed:
+            new_run = self.TaskRun.objects.get(id=mock_execute_workflow.call_args.kwargs["run_id"])
+            assert new_run.state["codex_apps_disabled"] is True
+            # The session that had the apps holds what they returned, so the new run starts from the Slack thread.
+            assert "resume_from_run_id" not in new_run.state
+            assert "check the inbox" in new_run.state["initial_prompt_override"]
+        else:
+            mock_execute_workflow.assert_not_called()
+        replies = [c.kwargs.get("text", "") for c in mock_slack.client.chat_postMessage.call_args_list]
+        if speaker == "U_BOB" and not resumed:
+            assert any("couldn't turn off the ChatGPT apps" in text for text in replies)
+        # Only the owner hears that the join turned their apps off, once a run without them took over. The thread
+        # never does.
+        notices = [
+            c.kwargs["user"]
+            for c in mock_slack.client.chat_postEphemeral.call_args_list
+            if "your ChatGPT apps" in c.kwargs.get("text", "")
+        ]
+        assert notices == (["U_OWNER"] if resumed else [])
+        assert not any("your ChatGPT apps" in text for text in replies)
+
+    def _own_plan_with_apps_mode(self, mode: str) -> None:
+        UserIntegration.objects.create(
+            user=self.user, kind="slack", integration_id="U_OWNER", config={"slack_team_id": "T_SLACK"}
+        )
+        SlackSettings.objects.create(slack_workspace_id="T_SLACK", slack_user_id="U_OWNER", chatgpt_apps_mode=mode)
+
+    def _own_plan_patches(self) -> AbstractContextManager[object]:
+        stack = ExitStack()
+        stack.enter_context(
+            patch(
+                "products.slack_app.backend.temporal.activities.task_creation._run_preference_state",
+                return_value={"runtime_adapter": "codex", "model": "gpt-5.5", "provider": "openai"},
+            )
+        )
+        stack.enter_context(
+            patch(
+                "products.tasks.backend.facade.api.unattended_model_access_state",
+                side_effect=lambda user, runtime_adapter: (
+                    {"codex_model_access": "own-subscription"}
+                    if user == self.user and runtime_adapter == "codex"
+                    else {}
+                ),
+            )
+        )
+        stack.enter_context(
+            patch("products.slack_app.backend.feature_flags.is_slack_app_byos_enabled", return_value=True)
+        )
+        stack.enter_context(
+            patch(
+                "products.slack_app.backend.feature_flags.is_slack_app_chatgpt_apps_setting_enabled", return_value=True
+            )
+        )
+        return stack
 
     @parameterized.expand(
         [
@@ -2031,6 +2312,51 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         assert "Slack attachment(s) available to the agent as task files: trace.png." in content
         assert mock_signal.call_args.kwargs["artifact_ids"] == [str(self.task_run.artifacts[0]["id"])]
 
+    def test_followup_without_files_read_asks_to_reconnect_and_still_forwards_the_text(self) -> None:
+        self.integration.config = {}
+        self.integration.save()
+        self._create_mapping()
+        event = {
+            "channel": "C123",
+            "ts": "1234.5679",
+            "thread_ts": "1234.5678",
+            "user": "U_ALICE",
+            "text": "<@BOT> compare with this export",
+            "files": [_make_slack_file(name="export.csv", mimetype="text/csv", filetype="csv")],
+        }
+        inputs = PostHogCodeSlackMentionWorkflowInputs(
+            event=event,
+            integration_id=self.integration.id,
+            slack_team_id="T_SLACK",
+            user_id=self.user.id,
+        )
+
+        with (
+            patch("posthog.models.integration.SlackIntegration") as mock_slack_cls,
+            patch("products.tasks.backend.facade.api.signal_task_run_user_message", return_value=True) as mock_signal,
+            patch("products.slack_app.backend.temporal.attachments._download_slack_file", return_value=b"csv"),
+            patch("products.slack_app.backend.services.slack_messages.collect_thread_messages", return_value=[]),
+        ):
+            mock_slack_instance = MagicMock()
+            mock_slack_instance.client.token = "xoxb-test"
+            mock_slack_instance.client.auth_test.return_value = {"bot_id": "B123"}
+            mock_slack_instance.integration = self.integration
+            mock_slack_cls.return_value = mock_slack_instance
+
+            result = forward_posthog_code_followup_activity(
+                inputs, "C123", "1234.5678", "U_ALICE", "<@BOT> compare with this export", "1234.5679"
+            )
+
+        assert result is True
+        assert mock_signal.call_args.kwargs["artifact_ids"] in (None, [])
+        content = mock_signal.call_args.kwargs["content"]
+        assert "compare with this export" in content
+        assert "`files:read`" in content
+        notices = _missing_file_scope_notices(mock_slack_instance)
+        assert len(notices) == 1
+        assert "reconnect Slack" in notices[0]["text"]
+        assert notices[0]["thread_ts"] == "1234.5678"
+
     @parameterized.expand(
         [
             ("live_run", False),
@@ -2082,6 +2408,7 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         assert "no attachment was accepted" in notice
         assert "`files:read`" in notice
         assert "reconnect Slack" in notice
+        assert not _missing_file_scope_notices(mock_slack_instance)
 
     @patch("products.tasks.backend.facade.api.signal_task_run_user_message", return_value=False)
     @patch("posthog.models.integration.SlackIntegration")

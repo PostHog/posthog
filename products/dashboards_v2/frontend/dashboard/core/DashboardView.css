@@ -1,0 +1,39 @@
+.DashboardV2 {
+    --dv2-interaction-color: var(--color-blue-500);
+
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    gap: 1rem;
+    min-height: 100%;
+    padding: 1rem;
+    color: var(--foreground);
+    background: var(--background);
+}
+
+.DashboardView__filters {
+    display: flex;
+    gap: 0.5rem;
+    align-items: flex-start;
+}
+
+.DashboardView__filter-bar {
+    flex: 1;
+    min-width: 0;
+}
+
+.DashboardView__empty-tab {
+    padding-block: 4rem;
+    border: none;
+}
+
+.DashboardView__canvas {
+    min-width: 0;
+
+    /* Room below the last row, so a tile can be dragged under everything. */
+    padding-bottom: 30vh;
+
+    .DashboardView--capturing & {
+        padding-bottom: 0;
+    }
+}
