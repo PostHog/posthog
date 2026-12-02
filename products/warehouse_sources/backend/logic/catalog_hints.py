@@ -70,7 +70,8 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 # so a description such as "token: refreshed hourly" passes.
 # The value is a lookahead, so a match does not consume a value that is itself the next name, as in
 # `config: SECRET_KEY = ...`.
-_ASSIGNMENT = re.compile(r"([\w-]{1,64})\s*[:=](?=\s*['\"]?[A-Za-z0-9+/_\-]{12,})")
+# The quote after the name covers JSON and Python dictionary keys, and the backslash covers JSON inside a string.
+_ASSIGNMENT = re.compile(r"([\w-]{1,64})\\?['\"]?\s*[:=](?=\s*\\?['\"]?[A-Za-z0-9+/_\-]{12,})")
 _SECRET_NAME = re.compile(r"(?i)password|passwd|secret|token|(?:api|access|private|signing|encryption|master)[_-]?key")
 
 

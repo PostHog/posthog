@@ -44,8 +44,8 @@ class CatalogHintsSourceThrottle(SimpleRateThrottle):
     rate = "30/hour"
 
     def get_cache_key(self, request: Request, view: APIView) -> str | None:
-        # The throttle runs before the source lookup. The project in the key keeps a caller from charging
-        # another project's source, and the parsed UUID gives every spelling of an id the same bucket.
+        # The project in the key keeps a caller from charging another project's source, and the parsed UUID gives
+        # every spelling of an id the same bucket.
         try:
             source_id = uuid.UUID(str(view.kwargs.get("pk")))
         except ValueError:
@@ -122,7 +122,7 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
         detail=True,
         # Applied hints become column descriptions, which the annotations API guards with warehouse_table:write.
         required_scopes=["external_data_source:write", "warehouse_table:write"],
-        throttle_classes=[BurstRateThrottle, SustainedRateThrottle, CatalogHintsSourceThrottle],
+        throttle_classes=[BurstRateThrottle, SustainedRateThrottle],
     )
     def catalog_hints(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
         source: ExternalDataSource = self.get_object()
@@ -137,6 +137,11 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
                 name__in=candidate_table_names(hint.table_name for hint in hints),
             ).select_related("table", "source")
         )
+        # DRF runs `throttle_classes` before the access checks above, so a caller without access could use up the
+        # bucket that the source's editors share.
+        throttle = CatalogHintsSourceThrottle()
+        if not throttle.allow_request(request, self):
+            self.throttled(request, throttle.wait())
         try:
             saved = save_description_hints(
                 team_id=source.team_id, source_id=source.id, hints=hints, user=cast(User, request.user)
