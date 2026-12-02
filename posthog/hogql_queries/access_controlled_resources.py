@@ -334,6 +334,7 @@ def _may_read_cohort_membership(value: object, test_account_filters: object = No
         return True
     if (
         value.get("type") == "actions"
+        or value.get("event_type") == "actions"
         or str(value.get("kind") or "").endswith("ActionsNode")
         or value.get("actionId") is not None
     ):

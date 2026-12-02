@@ -221,10 +221,28 @@ class TestQueriedAccessControlledResources(BaseTest):
         [
             ("events", EventsQuery(select=["*"], actionId=1)),
             ("sessions", SessionsQuery(select=["*"], actionId=1)),
+            (
+                "behavioral_filter",
+                TrendsQuery.model_validate(
+                    {
+                        "series": [{"kind": "EventsNode", "event": "$pageview"}],
+                        "properties": [
+                            {
+                                "type": "behavioral",
+                                "key": "1",
+                                "value": "performed_event",
+                                "event_type": "actions",
+                                "time_value": 30,
+                                "time_interval": "day",
+                            }
+                        ],
+                    }
+                ),
+            ),
         ]
     )
     def test_query_naming_a_saved_action_partitions_on_cohort(
-        self, _name: str, query: EventsQuery | SessionsQuery
+        self, _name: str, query: EventsQuery | SessionsQuery | TrendsQuery
     ) -> None:
         assert queried_access_controlled_resources(query, self.team) == {"cohort"}
 
