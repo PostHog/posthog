@@ -115,8 +115,11 @@ metric as noncanonical and do not claim that `agent_context` makes it governed.
   required whenever you send `layouts`, because a write replaces the tile's whole layout. `sm` controls desktop
   placement, and the dashboard derives the mobile layout from the `sm` order and heights, so set only `sm`. The API
   stores only `x`, `y`, `w`, and `h`. It does not resolve overlaps, so plan the grid before you send it.
-- Verify with `dashboard-insights-run` to confirm the tiles return data, then summarize what you built and invite the
-  user to refine it.
+- Verify with `dashboard-insights-run` to confirm the tiles return data.
+- Look at the finished dashboard before you report it. Call `screenshot` with `type: dashboard` once, after the layout is final. Fix
+  what you see: an empty or failed tile, a chart type that hides the answer, clipped text, or a row with uneven heights.
+  Look again only after a fix. If the tool is not available, skip this step.
+- Then summarize what you built and invite the user to refine it.
 
 ## Add explanatory text cards
 

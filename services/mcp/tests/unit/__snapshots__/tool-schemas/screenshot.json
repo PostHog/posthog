@@ -1,0 +1,26 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "id": {
+            "anyOf": [
+                {
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer"
+                },
+                {
+                    "minLength": 1,
+                    "type": "string"
+                }
+            ],
+            "description": "Numeric id of the dashboard, or numeric id or 8-character `short_id` of the insight."
+        },
+        "type": {
+            "description": "What to render.",
+            "enum": ["dashboard", "insight"],
+            "type": "string"
+        }
+    },
+    "required": ["type", "id"],
+    "type": "object"
+}

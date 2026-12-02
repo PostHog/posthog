@@ -48,9 +48,11 @@ pnpm --filter=@posthog/mcp run generate:ui-apps
 MCP tools should be **basic capabilities** – atomic CRUD operations and simple actions.
 Agents compose these primitives into higher-level workflows.
 
-For tools that save a visual artifact, briefly suggest checking the rendered result after substantial visual changes
-when browser access is already available. Skip browser checks for small edits. Check the final saved artifact once after
-all edits, rather than after every tool call. The tool can save the artifact, but it cannot give an agent browser access.
+For tools that save a visual artifact, briefly suggest checking the rendered result after substantial visual changes.
+Dashboard and insight tools point to the `screenshot` tool, which renders the saved item as images.
+Other visual artifacts suggest a check in a browser when browser access is already available,
+because those tools can save the artifact but cannot give an agent browser access.
+Skip the check for small edits, and check the final saved artifact once after all edits, rather than after every tool call.
 
 **Good tools**:
 
