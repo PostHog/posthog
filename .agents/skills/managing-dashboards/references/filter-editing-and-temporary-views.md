@@ -198,8 +198,8 @@ Use one local dashboard with at least two working insight tiles and three SQL va
 ## Source files
 
 - `products/dashboards/frontend/DashboardFilters.tsx`
-- `frontend/src/scenes/dashboard/DashboardUnsavedChangesIndicator.tsx`
-- `frontend/src/scenes/dashboard/dashboardChanges.ts`
+- `products/dashboards/frontend/dashboardSettings/DashboardUnsavedChangesIndicator.tsx`
+- `products/dashboards/frontend/dashboardSettings/dashboardChanges.ts`
 - `frontend/src/scenes/dashboard/dashboardLogic.tsx`
 - `products/dashboards/frontend/DashboardItems.tsx`
 - `products/dashboards/frontend/DashboardSceneMenuBar.tsx`

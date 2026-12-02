@@ -208,7 +208,6 @@ from products.workflows.backend.facade.broadcast_conversion import (
 )
 from products.workflows.backend.facade.content import DRAFT_CONTENT_FIELDS, deep_merge, snapshot_content
 from products.workflows.backend.facade.contracts import (
-    EMAIL_FROM_CODE_FLAG,
     EmailDesignRenderFailed,
     EmailDesignRenderingNotConfigured,
     StaffPausedError,
@@ -466,17 +465,6 @@ def cohort_conditions_rolled_out(user: Any, organization_id: str) -> bool:
 LISTED_ORIGIN_PRODUCTS: list[str] = [
     origin for origin in HogFlowOriginProduct.values if origin != HogFlowOriginProduct.TRANSACTIONAL_EMAIL_KEYS
 ]
-
-
-def _code_sends_rolled_out(team: Any) -> bool:
-    organization_id = str(team.organization_id)
-    return feature_enabled_or_false(
-        EMAIL_FROM_CODE_FLAG,
-        str(team.uuid),
-        groups={"organization": organization_id},
-        group_properties={"organization": {"id": organization_id}},
-        send_feature_flag_events=False,
-    )
 
 
 def _authored_condition(condition: Optional[dict]) -> Optional[dict]:
@@ -6455,7 +6443,7 @@ class HogFlowViewSet(
             team_id=self.team_id,
             function_kind="hog_flow",
             function_id=str(hog_flow.id),
-            payload={**serializer.data, "replay_code_sends": _code_sends_rolled_out(self.team)},
+            payload={**serializer.data, "replay_code_sends": True},
         )
 
         if res.status_code != 200:

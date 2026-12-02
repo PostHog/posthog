@@ -2,6 +2,8 @@
 
 from enum import StrEnum
 
+from posthog.dataclasses import frozen
+
 
 class IneligibleSessionKind(StrEnum):
     """Reason a scanner couldn't be applied to a session — not a failure, the session doesn't qualify."""
@@ -45,6 +47,44 @@ class FailureKind(StrEnum):
     def is_retryable(self) -> bool:
         """Whether Temporal should re-run the activity that raised this. Only the two transient kinds recover on their own."""
         return self in (FailureKind.PROVIDER_TRANSIENT, FailureKind.INFRA_TRANSIENT)
+
+
+class ConsentKind(StrEnum):
+    # Kept out of IneligibleSessionKind on purpose: this is a policy abort, not a session-eligibility reason,
+    # so it stays off the DB `error_reason` help text / OpenAPI taxonomy. Surfaced as INELIGIBLE all the same.
+    NO_AI_CONSENT = "no_ai_consent"
+
+
+ErrorKind = FailureKind | IneligibleSessionKind | ConsentKind
+
+# Every kind a row marked INELIGIBLE can carry, so telemetry labels consent aborts instead of calling them unknown.
+INELIGIBLE_KINDS: frozenset[ErrorKind] = frozenset((*IneligibleSessionKind, *ConsentKind))
+
+_KINDS_BY_VALUE: dict[str, ErrorKind] = {
+    kind.value: kind for kind in (*FailureKind, *IneligibleSessionKind, *ConsentKind)
+}
+
+
+@frozen
+class ErrorReason:
+    """A stored `error_reason` split at its first colon, as the frontend splits it."""
+
+    # None when the text has no colon, or the part before it names no kind this code knows.
+    kind: ErrorKind | None
+    # The text before the first colon, or the whole text when there is no colon.
+    raw_kind: str
+    message: str
+
+
+# Takes `str` because the workflow passes the kind it reads back off a Temporal error payload.
+def encode_error_reason(kind: str, message: str) -> str:
+    """`kind:message`; the frontend splits on the first colon to render the kind as a badge."""
+    return f"{kind}:{message}"
+
+
+def parse_error_reason(error_reason: str) -> ErrorReason:
+    raw_kind, separator, message = error_reason.partition(":")
+    return ErrorReason(kind=_KINDS_BY_VALUE.get(raw_kind) if separator else None, raw_kind=raw_kind, message=message)
 
 
 # Shared by the model field and the API serializer so the documented vocabulary can't drift from the enums.

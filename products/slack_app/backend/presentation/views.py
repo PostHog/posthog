@@ -461,6 +461,14 @@ class SlackAppChannelSettingsSerializer(serializers.Serializer):
         help_text="First name of the person who last changed this channel's settings. Null when unknown.",
     )
     updated_at = serializers.DateTimeField(allow_null=True, help_text="When this channel's settings last changed.")
+    approved_at = serializers.DateTimeField(
+        allow_null=True,
+        help_text="When someone in this channel approved PostHog to answer in it. Only externally shared channels need approval. Null when nobody approved it.",
+    )
+    approved_by_name = serializers.CharField(
+        allow_null=True,
+        help_text="First name of the person who approved PostHog in this channel. Null when nobody approved it or the name is unknown.",
+    )
 
 
 class SlackAppRepositoryOptionsSerializer(serializers.Serializer):
