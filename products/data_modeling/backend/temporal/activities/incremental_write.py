@@ -64,6 +64,11 @@ class DuplicateUniqueKeyError(IncrementalWriteError, NonReportableError):
     failed window read, so a retry or a full refresh fails on the same repeat, after a longer scan."""
 
 
+class UniqueKeyCapError(IncrementalWriteError):
+    """The run produced more distinct keys than the check can hold on disk. A smaller window of the
+    incremental key produces fewer keys, so a windowed build retries the window at half its span."""
+
+
 class _TrackerClosed(Exception):
     """The run closed the tracker while a check was still running on its thread."""
 
@@ -192,7 +197,7 @@ class UniqueKeyTracker:
         if (directory / _SPILL_FILE).stat().st_size > MAX_UNIQUE_KEY_SPILL_BYTES or (
             shutil.disk_usage(directory).free < MIN_FREE_SPILL_DISK_BYTES
         ):
-            raise IncrementalWriteError(
+            raise UniqueKeyCapError(
                 "This query returns too many unique keys to verify. Reduce the rows the query returns, or "
                 "turn off incremental materialization for this view to fall back to a full refresh."
             )
