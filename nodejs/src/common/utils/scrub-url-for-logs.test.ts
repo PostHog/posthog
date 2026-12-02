@@ -449,6 +449,16 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com/?page+code=500&x=1 done',
         ],
         [
+            'bearer_token_after_a_short_word_and_plus_in_url',
+            'GET https://example.com/?h=Bearer%20ab+cd3.ef4 done',
+            'GET https://example.com/?h=[REDACTED] done',
+        ],
+        [
+            'colon_in_a_parameter_name_kept',
+            'GET https://example.com/?filter:code=200&x=1 done',
+            'GET https://example.com/?filter:code=200&x=1 done',
+        ],
+        [
             'bearer_in_url_without_digit',
             'GET https://example.com/?h=Bearer%20onlyletterstoken done',
             'GET https://example.com/?h=[REDACTED] done',

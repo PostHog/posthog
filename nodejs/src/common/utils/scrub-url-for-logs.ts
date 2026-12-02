@@ -72,7 +72,14 @@ const hasDigit = (token: string): boolean => /[0-9]/.test(decodeEscapes(token))
 const looksLikeToken = (token: string): boolean => token.length >= 16 && hasDigit(token)
 const looksLikeTokenInUrl = (token: string): boolean =>
     token.length >= 16 || hasDigit(token) || /[._~+/=-]/.test(decodeEscapes(token))
-const startsLikeTokenInQuery = (token: string): boolean => looksLikeTokenInUrl(token.split('+')[0])
+const looksLikeTokenPart = (part: string): boolean => {
+    const decoded = decodeEscapes(part)
+    return part.length >= 16 || /[._~+/=-]/.test(decoded) || (/[0-9]/.test(decoded) && /[A-Za-z]/.test(decoded))
+}
+const looksLikeTokenInQuery = (token: string): boolean => {
+    const parts = token.split('+')
+    return parts.length === 1 ? looksLikeTokenInUrl(token) : parts.some(looksLikeTokenPart)
+}
 
 const redactSecretShapes = (text: string, bearer: RegExp, isToken: (token: string) => boolean): string =>
     text.replace(bearer, (match, token: string) => (isToken(token) ? REDACTED : match)).replace(SECRET_SHAPES, REDACTED)
@@ -189,7 +196,7 @@ const PLAIN_VALUE_END = /&/g
 const CREDENTIAL_VALUE_END = /&/g
 const REDIRECT_VALUE = /[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|[/\\]/y
 const TOKEN_VALUE = /(?:[A-Za-z0-9._~+/=:@*$?-]|%[0-9A-Fa-f]{2})*/y
-const NAME_CHARACTER = /[A-Za-z0-9_.%+-]/
+const NAME_CHARACTER = /[A-Za-z0-9_.%+:@!*$~-]/
 
 const safeValueEnd = (params: string, valueStart: number): number => {
     REDIRECT_VALUE.lastIndex = valueStart
@@ -258,7 +265,7 @@ const scrubUrl = (value: unknown, inText: boolean): string => {
     const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1), inText)}`
     return (
         redactSecretShapes(head, BEARER_TOKEN, looksLikeTokenInUrl) +
-        redactSecretShapes(`${query}${fragment}`, BEARER_TOKEN_IN_URL, startsLikeTokenInQuery)
+        redactSecretShapes(`${query}${fragment}`, BEARER_TOKEN_IN_URL, looksLikeTokenInQuery)
     )
 }
 
