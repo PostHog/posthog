@@ -53,6 +53,11 @@ import IconYouTubeAnalytics from 'public/services/youtube_analytics.png'
  * `integration_link_existing_offered`. `unnamed` counts entries shown by installation id because
  * their account name is missing, which is the case a reader cannot recognize.
  */
+export interface IntegrationStateMismatchDetails {
+    hasToken: boolean
+    otherFlowCookiePresent: boolean
+}
+
 export interface IntegrationLinkExistingCounts {
     discoveryId?: string
     installationIds?: string[]
