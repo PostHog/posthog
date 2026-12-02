@@ -585,10 +585,12 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
             }
         }
 
-        const loaded = new SkillCatalog([skill]).mapText(rewrite)
+        // Only the read entry is swapped, because a lookup by every name would also match the resource's aliases,
+        // and an alias may be another skill's own name.
+        const loaded = new SkillCatalog([skill]).mapText(rewrite).get(id)!
         return {
             ok: true,
-            value: new SkillCatalog(catalog.listNames().map((other) => loaded.get(other) ?? catalog.get(other)!)),
+            value: new SkillCatalog(catalog.listNames().map((other) => (other === id ? loaded : catalog.get(other)!))),
         }
     }
 
