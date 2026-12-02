@@ -272,6 +272,7 @@ Other cases to know:
 - **An edit races the finalizer.**
   The cohort row lock serializes them.
   If an edit that invalidates the run's kind commits first, the stamp's hash or composition check fails and the run is superseded.
+  The finalizer also refuses to stamp a cohort whose own tree the processor excludes, even when the hash and composition checks pass.
   If the stamp commits first, the edit clears it.
   Either way no stamp of an invalidated kind survives over the new definition.
   An edit that invalidates only the other kind leaves this run and its stamp valid.
@@ -292,7 +293,8 @@ Other cases to know:
   Code that saves a whole cohort row still can.
 - **A seeder-side failure.**
   A run the seeder fails keeps its stamp empty and frees its slot.
-  Nothing re-creates it.
+  Nothing re-creates it on its own.
+  A person can ask for the build again with "Try again" on the cohort page, which calls the cohort API's `realtime` action with `enabled: true`.
 - **A cohort is too large to build.**
   When the save path refuses a behavioral run on the scan limit, or because the count hit its time cap, it stores the refusal in `cohort_backfill_refusals`, one row per cohort, with the numbers or the timeout in `message`.
   A count that times out while the ClickHouse kill switch lowers that cap is an error instead, which the trigger task retries.
@@ -338,12 +340,12 @@ At 10:17 the task creates R2 for the 14-day window, and R2 seeds all 14 days.
 
 ## Things that surprise people
 
-- A save that does not change the definition, such as a rename, triggers nothing.
+- A save that does not change the definition, such as a rename, triggers nothing, unless the processor excludes the cohort's own tree and the cohort still holds a stamp.
 - Readiness stamps are written with a queryset update that bypasses model signals, so the finalizer invalidates the flags cache explicitly after it stamps.
 - A `PATCH` or `PUT` that leaves any behavioral leaf in a cohort used by an active feature flag, directly or through a nested cohort, is refused.
   That covers every filter edit of a behavioral or mixed cohort, not only behavioral edits, and it keeps a live flag out of the window where the stamp is cleared.
   The refusal names the active flags that use the cohort, except flags the caller can't view and flags of another environment in the project, which it only counts.
   The exception is a save that resends the unchanged criteria of a realtime cohort, as the cohort page does on a rename.
-  The API does not recompile that cohort, so the save clears no stamp.
+  The API does not recompile that cohort, so the save clears no stamp, unless the processor excludes the cohort's own tree.
 - Copying a cohort to another project drops its stamps.
   The copy gets a run on its own only if the target team is trigger-allowlisted.

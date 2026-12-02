@@ -147,6 +147,17 @@ export const TicketMacroVisibilityEnumApi = {
 } as const
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -190,6 +201,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -655,6 +671,19 @@ export interface RoleTicketAssigneeRequestApi {
 export type TicketAssigneeRequestApi = UserTicketAssigneeRequestApi | RoleTicketAssigneeRequestApi
 
 /**
+ * * `add` - add
+ * * `remove` - remove
+ * * `set` - set
+ */
+export type BulkUpdateTagsActionEnumApi = (typeof BulkUpdateTagsActionEnumApi)[keyof typeof BulkUpdateTagsActionEnumApi]
+
+export const BulkUpdateTagsActionEnumApi = {
+    Add: 'add',
+    Remove: 'remove',
+    Set: 'set',
+} as const
+
+/**
  * Fields accepted when updating a ticket.
  */
 export interface TicketUpdateRequestApi {
@@ -694,8 +723,17 @@ export interface TicketUpdateRequestApi {
      * @nullable
      */
     snoozed_until?: string | null
-    /** Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags. */
+    /**
+     * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+     * @items.maxLength 255
+     */
     tags?: string[]
+    /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+     *
+     * * `add` - add
+     * * `remove` - remove
+     * * `set` - set */
+    tags_mode?: BulkUpdateTagsActionEnumApi
 }
 
 /**
@@ -738,8 +776,17 @@ export interface PatchedTicketUpdateRequestApi {
      * @nullable
      */
     snoozed_until?: string | null
-    /** Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags. */
+    /**
+     * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+     * @items.maxLength 255
+     */
     tags?: string[]
+    /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+     *
+     * * `add` - add
+     * * `remove` - remove
+     * * `set` - set */
+    tags_mode?: BulkUpdateTagsActionEnumApi
 }
 
 /**
@@ -751,6 +798,23 @@ export type RatingEnumApi = (typeof RatingEnumApi)[keyof typeof RatingEnumApi]
 export const RatingEnumApi = {
     Good: 'good',
     Bad: 'bad',
+} as const
+
+/**
+ * * `wrong_facts` - Wrong or made-up facts
+ * * `missed_question` - Missed the customer's question
+ * * `too_vague` - Too vague to act on
+ * * `wrong_tone` - Wrong tone or style
+ * * `should_not_run` - Should not have run on this ticket
+ */
+export type AiFeedbackReasonEnumApi = (typeof AiFeedbackReasonEnumApi)[keyof typeof AiFeedbackReasonEnumApi]
+
+export const AiFeedbackReasonEnumApi = {
+    WrongFacts: 'wrong_facts',
+    MissedQuestion: 'missed_question',
+    TooVague: 'too_vague',
+    WrongTone: 'wrong_tone',
+    ShouldNotRun: 'should_not_run',
 } as const
 
 /**
@@ -772,6 +836,11 @@ export interface AiFeedbackRequestApi {
      * @maxLength 2000
      */
     feedback_text?: string
+    /**
+     * Optional reasons for a bad rating. Ignored for a good rating.
+     * @maxItems 5
+     */
+    reasons?: AiFeedbackReasonEnumApi[]
 }
 
 /**
@@ -806,6 +875,14 @@ export interface TicketErrorApi {
     detail: string
     /** Machine-readable error code. */
     error_type?: string
+}
+
+/**
+ * Returned when a Support AI run was started for a ticket.
+ */
+export interface AiRerunResponseApi {
+    /** ID of the Support AI run that was started. */
+    workflow_id: string
 }
 
 export interface TicketAttachmentApi {
@@ -948,19 +1025,6 @@ export interface BulkUpdateStatusResponseApi {
 }
 
 /**
- * * `add` - add
- * * `remove` - remove
- * * `set` - set
- */
-export type BulkUpdateTagsActionEnumApi = (typeof BulkUpdateTagsActionEnumApi)[keyof typeof BulkUpdateTagsActionEnumApi]
-
-export const BulkUpdateTagsActionEnumApi = {
-    Add: 'add',
-    Remove: 'remove',
-    Set: 'set',
-} as const
-
-/**
  * Variant of ``BulkUpdateTagsRequestSerializer`` for resources keyed by UUID (e.g. event definitions).
  */
 export interface BulkUpdateTagsUUIDRequestApi {
@@ -1042,6 +1106,28 @@ export interface ComposeTicketResponseApi {
     id: string
     /** Human-readable ticket number. */
     ticket_number: number
+}
+
+export interface SetupTestTicketApi {
+    /**
+     * First customer message of the test ticket. Defaults to a short sample message.
+     * @maxLength 5000
+     */
+    message?: string
+}
+
+export interface TicketTagApi {
+    /** Tag name, as it appears on tickets. */
+    name: string
+}
+
+export interface PaginatedTicketTagListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: TicketTagApi[]
 }
 
 export interface TicketUnreadCountResponseApi {
@@ -1481,6 +1567,22 @@ export type ConversationsTicketsMessagesListParams = {
      * The initial index from which to return the results.
      */
     offset?: number
+}
+
+export type ConversationsTicketsTagsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
+    /**
+     * Only return tags whose name contains this text (case-insensitive).
+     */
+    search?: string
 }
 
 export type ConversationsViewsListParams = {

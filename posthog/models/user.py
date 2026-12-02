@@ -15,7 +15,7 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import ValidationError
 
 from posthog.cloud_utils import get_cached_instance_license, is_cloud
-from posthog.constants import AvailableFeature
+from posthog.constants import AvailableFeature, UserType
 from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import (
@@ -168,6 +168,9 @@ class UserManager(BaseUserManager):
             queryset = queryset.select_related("current_organization")
         return queryset
 
+    def humans(self) -> "models.QuerySet[Any]":
+        return self.get_queryset().filter(type=UserType.HUMAN)
+
     @contextmanager
     def joining_current_organization(self) -> Iterator[None]:
         # Authentication backends load the user through this manager, and we cannot pass them a queryset.
@@ -304,6 +307,10 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
         related_name="users_currently+",
     )
     current_team = models.ForeignKey("posthog.Team", models.SET_NULL, null=True, related_name="teams_currently+")
+    # `db_default` keeps raw INSERTs from the Node and Rust services valid, because they do not list this column.
+    type = models.CharField(
+        max_length=32, choices=UserType.choices, default=UserType.HUMAN.value, db_default=UserType.HUMAN.value
+    )
     email = models.EmailField(_("email address"), unique=True)
     pending_email = models.EmailField(_("pending email address awaiting verification"), null=True, blank=True)
     distinct_id = models.CharField(max_length=200, null=True, blank=True, unique=True)
@@ -442,6 +449,14 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
             super().save(*args, **kwargs)
         finally:
             self.is_staff = False
+
+    @property
+    def is_human(self) -> bool:
+        return self.type == UserType.HUMAN
+
+    @property
+    def is_service_account(self) -> bool:
+        return self.type == UserType.SERVICE_ACCOUNT
 
     @property
     def is_superuser(self) -> bool:  # type: ignore[override]

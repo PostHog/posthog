@@ -307,6 +307,7 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
             ("$logs_alert_incident_opened",),
             ("$metrics_alert_broken",),
             ("$traces_alert_incident_closed",),
+            ("$insight_alert_incident_opened",),
         ]
     )
     def test_generic_api_can_edit_an_alert_destination_of_an_editable_source(self, event_id):
@@ -387,6 +388,22 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
             ("edit with both write scopes", "patch", "", ["hog_function:write", "logs:write"], status.HTTP_200_OK),
             ("edit with hog function write only", "patch", "", ["hog_function:write"], status.HTTP_403_FORBIDDEN),
             ("edit with logs write only", "patch", "", ["logs:write"], status.HTTP_403_FORBIDDEN),
+            (
+                "edit insight destination with both write scopes",
+                "patch",
+                "",
+                ["hog_function:write", "alert:write"],
+                status.HTTP_200_OK,
+                ("$insight_alert_incident_opened",),
+            ),
+            (
+                "edit insight destination with hog function write only",
+                "patch",
+                "",
+                ["hog_function:write"],
+                status.HTTP_403_FORBIDDEN,
+                ("$insight_alert_incident_opened",),
+            ),
             ("restore revision", "post", "revisions/1/restore", ["hog_function:write"], status.HTTP_403_FORBIDDEN),
             ("publish", "post", "publish/", ["hog_function:write"], status.HTTP_403_FORBIDDEN),
             ("discard draft", "post", "discard_draft/", ["hog_function:write"], status.HTTP_403_FORBIDDEN),
@@ -3272,6 +3289,19 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
             assert response.json() == {"status": "error", "errors": expected}
 
+    def test_webhook_source_saves_inputs_reading_request_variables(self) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_functions/",
+            data={
+                **EXAMPLE_FULL,
+                "type": "source_webhook",
+                "hog": "return {'status': 200}",
+                "inputs_schema": [{"key": "order", "type": "string", "label": "Order", "required": True}],
+                "inputs": {"order": {"value": "{variables.order_id}"}},
+            },
+        )
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+
     # warehouse_source_webhook is intentionally omitted: it's excluded from the viewset queryset
     # entirely (see test_warehouse_source_webhook_excluded), so its rerun endpoint 404s before the
     # rerunnable-type guard is ever reached — it can't exercise the 400 this test asserts.
@@ -3659,6 +3689,21 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             },
         )
         assert response.status_code == status.HTTP_201_CREATED, response.json()
+
+    def test_destination_rejects_inputs_reading_workflow_variables(self) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_functions/",
+            data={
+                **EXAMPLE_FULL,
+                "inputs": {**EXAMPLE_FULL["inputs"], "url": {"value": "https://example.com/{variables.ticket_number}"}},
+            },
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "inputs__url"
+        assert response.json()["detail"] == (
+            "Invalid template: Variable not available in inputs: variables. Inputs can read event, person, "
+            "groups, project, source and inputs, and in a workflow also variables."
+        )
 
     @parameterized.expand(
         [
@@ -4380,6 +4425,17 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         assert HogFunction.objects.get(id=function_id).batch_export_id is None
 
 
+_LOG_FILTER_GROUP = {
+    "type": "AND",
+    "values": [
+        {
+            "type": "AND",
+            "values": [{"key": "service.name", "operator": "exact", "value": "api", "type": "log_resource_attribute"}],
+        }
+    ],
+}
+
+
 class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
     def setUp(self):
         super().setUp()
@@ -4432,6 +4488,326 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
             data={"name": "Renamed while flag off"},
         )
         assert response.status_code == status.HTTP_200_OK, response.json()
+
+    @parameterized.expand(
+        [
+            (
+                "filter_group_stored",
+                {"filter_group": _LOG_FILTER_GROUP},
+                status.HTTP_201_CREATED,
+                _LOG_FILTER_GROUP,
+            ),
+            (
+                "empty_filter_group_clears_filters",
+                {"filter_group": {"type": "AND", "values": [{"type": "AND", "values": []}]}},
+                status.HTTP_201_CREATED,
+                None,
+            ),
+            ("empty", {}, status.HTTP_201_CREATED, None),
+            (
+                "empty_or_group_rejected",
+                {"filter_group": {"type": "AND", "values": [{"type": "OR", "values": []}]}},
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "unwrapped_empty_group_rejected",
+                {"filter_group": {"type": "AND", "values": []}},
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "event_filters_rejected",
+                {"events": [{"id": "$pageview", "type": "events", "order": 0}]},
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            ("string_filter_group_rejected", {"filter_group": "bad"}, status.HTTP_400_BAD_REQUEST, None),
+            (
+                "null_leaf_rejected",
+                {"filter_group": {"type": "AND", "values": [None]}},
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "non_log_leaf_type_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [{"key": "email", "operator": "exact", "value": "a", "type": "person"}],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "unsupported_operator_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [{"key": "level", "operator": "is_date_before", "value": "x", "type": "log"}],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "missing_value_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {"type": "AND", "values": [{"key": "env", "operator": "exact", "type": "log_attribute"}]}
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "empty_list_value_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "env", "operator": "icontains", "value": [], "type": "log_attribute"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "empty_string_substring_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "env", "operator": "icontains", "value": "", "type": "log_attribute"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "multi_value_substring_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {
+                                        "key": "env",
+                                        "operator": "icontains",
+                                        "value": ["a", "b"],
+                                        "type": "log_attribute",
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "empty_key_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [{"key": "", "operator": "exact", "value": "prod", "type": "log_attribute"}],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "oversized_key_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "k" * 1025, "operator": "exact", "value": "prod", "type": "log_attribute"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "empty_exact_value_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [{"key": "env", "operator": "exact", "value": "", "type": "log_attribute"}],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "empty_string_in_list_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "env", "operator": "in", "value": ["prod", ""], "type": "log_attribute"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "multi_value_comparison_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "status", "operator": "gt", "value": [100, 200], "type": "log_attribute"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "re2_incompatible_regex_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "message", "operator": "regex", "value": "(?<=token=)\\S+", "type": "log"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "valid_regex_stored",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "message", "operator": "regex", "value": "token=\\S+", "type": "log"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_201_CREATED,
+                {
+                    "type": "AND",
+                    "values": [
+                        {
+                            "type": "AND",
+                            "values": [{"key": "message", "operator": "regex", "value": "token=\\S+", "type": "log"}],
+                        }
+                    ],
+                },
+            ),
+            (
+                "nested_empty_group_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {"type": "OR", "values": []},
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "env", "operator": "exact", "value": "prod", "type": "log_attribute"}
+                                ],
+                            },
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "malformed_filter_group_rejected",
+                {"filter_group": {"type": "AND", "values": [{"key": "service.name", "value": "api"}]}},
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+        ]
+    )
+    def test_log_transformation_filters(self, _name, filters, expected_status, expected_filter_group):
+        response = self._create_log_transformation(filters=filters)
+        assert response.status_code == expected_status, response.json()
+        if expected_status == status.HTTP_201_CREATED:
+            assert response.json()["filters"].get("filter_group") == expected_filter_group
+
+    def test_filter_group_rejected_for_event_transformations(self):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_functions/",
+            data={
+                "name": "Event transformation",
+                "type": "transformation",
+                "hog": "return event",
+                "enabled": False,
+                "filters": {"filter_group": _LOG_FILTER_GROUP},
+            },
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
 
     def test_execution_order_is_scoped_per_type(self):
         event_response = self.client.post(
@@ -4515,16 +4891,6 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
             },
         )
         assert response.status_code == status.HTTP_201_CREATED, response.json()
-
-    @parameterized.expand(
-        [
-            ("with_event_filter", {"events": [{"id": "$pageview", "type": "events", "order": 0}]}, 400),
-            ("empty", {}, 201),
-        ]
-    )
-    def test_filters_rejected_unless_empty(self, _name, filters, expected_status):
-        response = self._create_log_transformation(filters=filters)
-        assert response.status_code == expected_status, response.json()
 
     @parameterized.expand(
         [

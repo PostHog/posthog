@@ -147,6 +147,8 @@ The optional synthetic SQL adapter is not the production HogQL compiler and must
 
 `SameAggregationTopNRule` combines pairs with identical input, projection, grouping, and `HAVING`, but different output rankings and limits. It computes the aggregation once, ranks each consumer in ClickHouse, and returns only the requested rows with routing metadata. Each limit must be a positive literal no greater than 1,000. Output aliases must match; ordering must reference selected outputs. It supports a conservative function allowlist over `events`, including expanded deterministic projection/filter subqueries. Opaque views, joins, relative time, windowed inputs, nested limits, offsets, `WITH TIES`, settings, and unknown functions remain separate. Grouping keys must be `event`, a date bucket of `timestamp` such as `toDate(timestamp)`, or expressions built only from those. Other groupings, including properties and raw timestamps, remain separate, because the shared query sorts every group where a separate query keeps only its top rows.
 
+`BaseScanFusionRule` combines up to eight queries that read `events` in their innermost `SELECT`, such as the series of a trends insight. The innermost `SELECT` is either grouped and nested inside outer `SELECT`s, or a single ungrouped total. The queries must have the same read signature, grouping and table alias. Their innermost filters and aggregates may differ. The rule computes every aggregate in one materialized CTE, each with its own filter as an `-If` combinator, and each query reads its column from that CTE. A query only sees the groups where a row passes its own filter. ClickHouse computes a materialized CTE once only where every reference sits in one `SELECT`, so the queries are cross joined. Each query first packs its rows into one array of tuples, which keeps its column types and row order, so it must have its own `LIMIT` or return a single aggregate row. The shared query sets `enable_materialized_cte`. Without that setting ClickHouse ignores `MATERIALIZED`, returns the same results and scans once per query. The innermost filter may test membership of a subquery with `IN` or `NOT IN`, as a cohort filter does, because that subquery does not depend on the scanned row. A `WHERE` in an outer `SELECT` keeps a query separate, because a materialized CTE stops ClickHouse from pushing that filter into the scan. The exception is a null check on a column that is never null, which removes no row. Trends with a breakdown have that check, so they share. Joins, sampling, other subqueries outside `FROM`, parametric aggregates, random functions, `HAVING` and limits in the innermost `SELECT` remain separate.
+
 Try the standalone comparison against local ClickHouse:
 
 ```bash
@@ -170,7 +172,7 @@ Authenticated dashboard refreshes can opt into shared execution behind `hogql-qu
 
 The dashboard sends one streaming request with its effective filters and variable overrides. Up to four workers use the existing insight serializer and query runner, preserving per-insight permissions, cache keys, refresh modes, and rate limits. Cached tiles return without entering the planner. Eligible SQL queries wait up to 50 ms for a compatible partner; unsupported queries execute immediately. Matching is opportunistic within that window, not a global optimization across every tile.
 
-The adapter supports the planner's same-aggregation top-N pairs and scalar `count()` / `count(column)` pairs. It removes positive pagination limits only from supported scalar counts, which always return one row. Paginated daily counts remain separate. Other insight types continue through their normal query runners.
+The adapter supports the planner's same-aggregation top-N pairs and scalar `count()` / `count(column)` pairs. It removes positive pagination limits only from supported scalar counts, which always return one row. Paginated daily counts remain separate. SQL queries and trends series both reach the planner. Trends series that read the same events rows share one scan through `BaseScanFusionRule`. Other insight types continue through their normal query runners.
 
 Each tile streams as soon as it completes. A failed or incomplete shared query falls back to the original queries independently, and one tile's query error does not fail its siblings. A broken stream retries only undelivered tiles through the existing refresh path. Disconnecting or starting another refresh cancels queued work and requests ClickHouse cancellation for that batch.
 
@@ -203,6 +205,8 @@ For a query that a caller can correct, set `ErrorCodeMeta.user_safe` in `posthog
 For an internal failure, add guidance to `INTERNAL_CH_ERROR_USER_MESSAGES` when the code identifies a recovery step.
 The default response gives support the registered error name or, for a newer code, its number.
 Query polling can reconstruct this guidance from the stored error code.
+For incompatible operands, the SQL editor reports the comparison operator and both input types when ClickHouse identifies them.
+Use `toTypeName(expression)` in a separate SELECT to inspect an input's type.
 
 ClickHouse can append generated SQL, storage URLs, settings, and source values to any server exception.
 Build public explanations from fixed text. When adding context, use caller-visible query metadata or a bounded set of known values.
@@ -314,6 +318,21 @@ In practice, you should avoid both and access `person.properties.$browser`, whic
 A `FieldTraverser` can use `..` to reach its parent table, followed by the target field.
 The resolver raises a `QueryError` if there is no parent or if the chain ends at `..`.
 
+Direct reads of custom properties on `posthog.ai_events` use their event property definitions for Boolean, numeric, and DateTime conversions, as `events` does.
+Properties mapped to native String AI columns and unconverted Duration values stay strings.
+Direct property aliases in subqueries and CTEs expose their converted types.
+CTE comparisons on untyped person and group aliases use the original field even when another column changes type.
+Type inference also sees those converted types in `UNION ALL` projections and in direct arguments to `coalesce` and `ifNull`.
+
+On `posthog.ai_events`, direct property reads keep their stored strings in string-compatible `if` and `CASE` branches and in aggregates such as `any` and `max`.
+For numeric ordering, use an explicit conversion such as `max(toFloat(properties.score))`. A CTE column that already carries a converted type keeps that type through these expressions.
+
+`LIKE`, regex functions such as `match`, and other string-only functions can raise ClickHouse error 43 (`ILLEGAL_TYPE_OF_ARGUMENT`) when a property definition converts their input to another type.
+Use `toString(properties.score)` when a string comparison or function should read the converted value as text.
+
+When HogQL compiles to ClickHouse, `toFloatOrZero` and `toIntOrZero` stringify inputs HogQL identifies as non-strings. For example, `toIntOrZero(3.5)` parses `'3.5'` and returns `0`.
+Two-argument `toFloatOrDefault` and `toIntOrDefault` keep native numeric inputs, including decimal truncation for integer conversions.
+
 On the native JSON events table, HogQL compares non-empty string constants directly with declared String paths and casts Dynamic paths to Nullable(String) for properties with String or unknown definition types.
 This keeps equality and membership predicates visible to the JSON skip index without failing on mixed scalar types.
 An equality or inequality between a Boolean constant and a String or untyped property compares with the string `'true'` or `'false'`, because ClickHouse cannot compare text with a Boolean.
@@ -327,8 +346,6 @@ Two events that hold the same object therefore hold the same string, so grouping
 A single-property read returns that text, and a constant starting with `[` or `{` compares with it like any other constant.
 A read of a value inside an object or an array extracts it from the property's text, as the legacy table extracts it from the raw document.
 `IS NULL` and `IS NOT NULL` on a String or untyped property test the path without reading its value.
-`IS NULL`, `IS NOT NULL`, `isNull` and `isNotNull` on a Numeric, Boolean or DateTime property test the stored value on both tables, without the conversion to the definition type.
-A stored value that the conversion cannot read, such as text in a Numeric property, counts as set.
 Whole-document reads put each stored object and array back and still remove declared defaults.
 A string that is a valid JSON object or array reads as that object or array, because nothing records whether the cleaner stored it or the SDK sent that text.
 An empty property name uses a bound `getSubcolumn` call because ClickHouse rejects empty SQL identifiers.

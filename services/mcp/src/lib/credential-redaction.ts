@@ -11,10 +11,15 @@ export type CredentialNameRule = (name: string) => boolean
 export const isLogCredentialName: CredentialNameRule = (name) =>
     CREDENTIAL_NAMES.has(name) || CREDENTIAL_NAME_FRAGMENTS.some((part) => name.includes(part))
 
-const ASSIGNMENT_PATTERN =
-    /(?:^|(?<=[?&;\s{,("'\\]))(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([A-Za-z0-9_%.[\]-]+))\s*([=:])\s*/g
-const QUOTED_VALUE_PATTERN = /^("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/
-const URL_PASSWORD_PATTERN = /\b[a-z][a-z\d+.-]*:\/\/[^\s/"'<>\\]*@/gi
+const NAME_PREFIX_PATTERN = /[?&;\s{,("'\\]/
+const NAME_CHAR_PATTERN = /[A-Za-z0-9_%.[\]-]/
+const WHITESPACE_PATTERN = /\s/
+const EQUALS_VALUE_PATTERN = /(?:\\(?!["'])|[^&;\s"'\\#<>])+/y
+const COLON_VALUE_PATTERN = /[^\r\n,}\]]+/y
+// `\` escapes any character except these, matching `.` in a regex without the `s` flag.
+const LINE_TERMINATORS = new Set(['\n', '\r', '\u2028', '\u2029'])
+const URL_SCHEME_CHAR_PATTERN = /[a-z\d+.-]/i
+const URL_USER_INFO_PATTERN = /[^\s/"'<>\\]*/y
 // Project tokens (phc_) are public; these prefixes identify private tokens in posthog/models/utils.py.
 const POSTHOG_TOKEN_PATTERN = /\b(?:phx|phs|pha|phr)_([A-Za-z0-9_-]{16,})/g
 const BEARER_PATTERN = /\bBearer\s+([^\s"'\\,;}]+)/gi
@@ -69,46 +74,189 @@ interface RedactionRange {
     end: number
 }
 
-function containerLength(text: string): number {
-    let depth = 0
-    for (const match of text.matchAll(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}[\]]/g)) {
-        if (match[0] === '{' || match[0] === '[') {
-            depth++
-        } else if (match[0] === '}' || match[0] === ']') {
-            if (--depth === 0) {
-                return match.index + 1
+type StringEnd = (start: number) => number
+
+// A regex scan from every opening quote is quadratic on escaped JSON: no `\"` closes a string, so each scan runs to the
+// end of the text. One backward pass per quote character finds every closing quote in linear time.
+function stringEnds(text: string): StringEnd {
+    const closing = new Map<string, Int32Array>()
+    return (start) => {
+        const quote = text[start]!
+        let indexes = closing.get(quote)
+        if (!indexes) {
+            // indexes[i] is the closing quote for string content that starts at i.
+            indexes = new Int32Array(text.length + 2).fill(-1)
+            for (let i = text.length - 1; i >= 0; i--) {
+                const char = text[i]!
+                if (char === quote) {
+                    indexes[i] = i
+                } else if (char !== '\\') {
+                    indexes[i] = indexes[i + 1]!
+                } else if (i + 1 < text.length && !LINE_TERMINATORS.has(text[i + 1]!)) {
+                    indexes[i] = indexes[i + 2]!
+                }
+            }
+            closing.set(quote, indexes)
+        }
+        const end = indexes[start + 1]!
+        return end < 0 ? -1 : end + 1
+    }
+}
+
+type ContainerEnd = (start: number) => number
+
+// Scanning from each opening bracket is quadratic on nested containers. higher[i] is where the scan from i first rises
+// above its depth at i, and scans that meet share it, so one backward pass finds every container end.
+function containerEnds(text: string, stringEnd: StringEnd): ContainerEnd {
+    let higher: Int32Array | undefined
+    return (start) => {
+        if (!higher) {
+            higher = new Int32Array(text.length + 1).fill(-1)
+            for (let i = text.length - 1; i >= 0; i--) {
+                const char = text[i]!
+                const quoteEnd = char === '"' || char === "'" ? stringEnd(i) : -1
+                const next = quoteEnd >= 0 ? quoteEnd : i + 1
+                if (char === '}' || char === ']') {
+                    higher[i] = next
+                } else if (char === '{' || char === '[') {
+                    const level = higher[next]!
+                    higher[i] = level < 0 ? -1 : higher[level]!
+                } else {
+                    higher[i] = higher[next]!
+                }
+            }
+        }
+        const end = higher[start + 1]!
+        return end < 0 ? text.length : end
+    }
+}
+
+interface Assignment {
+    name: string
+    operator: string
+    valueStart: number
+}
+
+type WhitespaceEnd = (index: number) => number
+
+// Many quoted names can close at the same quote, so whitespace ends come from one backward pass.
+function whitespaceEnds(text: string): WhitespaceEnd {
+    let ends: Int32Array | undefined
+    return (index) => {
+        if (!ends) {
+            ends = new Int32Array(text.length + 1)
+            ends[text.length] = text.length
+            for (let i = text.length - 1; i >= 0; i--) {
+                ends[i] = WHITESPACE_PATTERN.test(text[i]!) ? ends[i + 1]! : i
+            }
+        }
+        return ends[index]!
+    }
+}
+
+function assignmentAt(
+    text: string,
+    start: number,
+    stringEnd: StringEnd,
+    whitespaceEnd: WhitespaceEnd
+): Assignment | null {
+    let name: string
+    let nameEnd: number
+    if (text[start] === '"' || text[start] === "'") {
+        nameEnd = stringEnd(start)
+        if (nameEnd < 0) {
+            return null
+        }
+        name = text.slice(start + 1, nameEnd - 1)
+    } else {
+        nameEnd = start
+        while (nameEnd < text.length && NAME_CHAR_PATTERN.test(text[nameEnd]!)) {
+            nameEnd++
+        }
+        if (nameEnd === start) {
+            return null
+        }
+        name = text.slice(start, nameEnd)
+    }
+    const operatorIndex = whitespaceEnd(nameEnd)
+    const operator = text[operatorIndex]
+    if (operator !== '=' && operator !== ':') {
+        return null
+    }
+    return { name, operator, valueStart: whitespaceEnd(operatorIndex + 1) }
+}
+
+function* findAssignments(text: string, stringEnd: StringEnd): Generator<Assignment> {
+    const whitespaceEnd = whitespaceEnds(text)
+    let index = 0
+    while (index < text.length) {
+        const assignment =
+            index === 0 || NAME_PREFIX_PATTERN.test(text[index - 1]!)
+                ? assignmentAt(text, index, stringEnd, whitespaceEnd)
+                : null
+        if (assignment) {
+            yield assignment
+            index = assignment.valueStart
+        } else {
+            index++
+        }
+    }
+}
+
+// Same matches as `/\b[a-z][a-z\d+.-]*:\/\/[^\s/"'<>\\]*@/gi`, which retries the scheme at every word boundary of a run
+// like `a.a.a` and is quadratic. Each run is walked once here, from the `://` that ends it.
+function* findUrlUserInfo(text: string): Generator<{ userInfoStart: number; end: number }> {
+    let previousEnd = 0
+    for (let colon = text.indexOf('://'); colon >= 0; colon = text.indexOf('://', colon + 1)) {
+        const userInfoStart = colon + 3
+        URL_USER_INFO_PATTERN.lastIndex = userInfoStart
+        const end = userInfoStart + URL_USER_INFO_PATTERN.exec(text)![0].lastIndexOf('@')
+        if (end < userInfoStart) {
+            continue
+        }
+        let schemeStart = colon
+        while (schemeStart > previousEnd && URL_SCHEME_CHAR_PATTERN.test(text[schemeStart - 1]!)) {
+            schemeStart--
+        }
+        for (let start = schemeStart; start < colon; start++) {
+            if (/[a-z]/i.test(text[start]!) && (start === 0 || !/\w/.test(text[start - 1]!))) {
+                yield { userInfoStart, end }
+                previousEnd = end + 1
+                break
             }
         }
     }
-    return text.length
 }
 
 function findCredentialRanges(text: string, rule: CredentialNameRule): RedactionRange[] {
     const ranges: RedactionRange[] = []
-    for (const match of text.matchAll(ASSIGNMENT_PATTERN)) {
-        if (!isCredentialName(match[1] ?? match[2] ?? match[3]!, rule)) {
+    const stringEnd = stringEnds(text)
+    const containerEnd = containerEnds(text, stringEnd)
+    // A value starting inside the last scanned value for its operator ends where that one does, so it is masked.
+    const scannedTo: Record<string, number> = { '=': 0, ':': 0 }
+    for (const { name, operator, valueStart: start } of findAssignments(text, stringEnd)) {
+        if (!isCredentialName(name, rule)) {
             continue
         }
-        const start = match.index + match[0].length
-        const rest = text.slice(start)
-        const quoted = rest.match(QUOTED_VALUE_PATTERN)
-        if (quoted) {
-            ranges.push({ start: start + 1, end: start + quoted[0].length - 1 })
-        } else if (/^[{[]/.test(rest)) {
-            ranges.push({ start, end: start + containerLength(rest) })
-        } else {
-            const value = rest.startsWith(REDACTED_VALUE)
-                ? REDACTED_VALUE
-                : rest.match(match[4] === '=' ? /^(?:\\(?!["'])|[^&;\s"'\\#<>])+/ : /^[^\r\n,}\]]+/)?.[0].trimEnd()
+        const quotedEnd = text[start] === '"' || text[start] === "'" ? stringEnd(start) : -1
+        if (quotedEnd >= 0) {
+            ranges.push({ start: start + 1, end: quotedEnd - 1 })
+        } else if (text[start] === '{' || text[start] === '[') {
+            ranges.push({ start, end: containerEnd(start) })
+        } else if (text.startsWith(REDACTED_VALUE, start)) {
+            ranges.push({ start, end: start + REDACTED_VALUE.length })
+        } else if (start >= scannedTo[operator]!) {
+            const pattern = operator === '=' ? EQUALS_VALUE_PATTERN : COLON_VALUE_PATTERN
+            pattern.lastIndex = start
+            const value = pattern.exec(text)?.[0].trimEnd()
             if (value) {
+                scannedTo[operator] = pattern.lastIndex
                 ranges.push({ start, end: start + value.length })
             }
         }
     }
-    for (const match of text.matchAll(URL_PASSWORD_PATTERN)) {
-        const userInfoStart = match.index + match[0].indexOf('://') + 3
+    for (const { userInfoStart, end } of findUrlUserInfo(text)) {
         const passwordStart = text.indexOf(':', userInfoStart)
-        const end = match.index + match[0].length - 1
         if (passwordStart >= userInfoStart && passwordStart < end) {
             ranges.push({ start: passwordStart + 1, end })
         }

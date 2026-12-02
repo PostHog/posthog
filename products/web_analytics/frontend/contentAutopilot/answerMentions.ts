@@ -37,6 +37,22 @@ const hostOf = (url: string): string | null => {
     }
 }
 
+// A markdown link, whose URL may hold one level of balanced parentheses, as the backend's matcher reads it.
+const MARKDOWN_LINK = /\[([^[\]\n]{1,300})\]\((https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\))+)\)/g
+
+/** The text with each citation link, one whose label is the host it links to or a parent of it, blanked to
+ *  spaces of the same length. The stored mentions leave those links out, so the answer view does too. */
+const withoutCitationLinks = (text: string): string =>
+    text.replace(MARKDOWN_LINK, (link: string, label: string, url: string) => {
+        const bareLabel = label
+            .trim()
+            .split('/')[0]
+            .toLowerCase()
+            .replace(/^www\./, '')
+        const host = hostOf(url)
+        return host && (host === bareLabel || host.endsWith(`.${bareLabel}`)) ? ' '.repeat(link.length) : link
+    })
+
 const citesDomain = (citedUrls: string[], domain: string): boolean => {
     const bare = domain.toLowerCase().replace(/^www\./, '')
     return citedUrls.some((url) => {
@@ -77,7 +93,7 @@ export function answerMentions(
     const counts = new Map<string, number>()
     const order: AnswerBrand[] = []
     let last = 0
-    for (const match of text.matchAll(regex)) {
+    for (const match of withoutCitationLinks(text).matchAll(regex)) {
         const brand = brandByTerm.get(match[0].toLowerCase())
         if (!brand) {
             continue
@@ -86,7 +102,7 @@ export function answerMentions(
         if (start > last) {
             segments.push({ text: text.slice(last, start), brandKey: null })
         }
-        segments.push({ text: match[0], brandKey: brand.key })
+        segments.push({ text: text.slice(start, start + match[0].length), brandKey: brand.key })
         last = start + match[0].length
         if (!counts.has(brand.key)) {
             order.push(brand)
@@ -106,3 +122,6 @@ export function answerMentions(
         })),
     }
 }
+
+/** Whether something an answer's brand list needs has loaded: the brand catalog, or the answer's whole text. */
+export type MentionSourceState = 'loading' | 'failed' | 'ready'

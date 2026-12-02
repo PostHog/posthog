@@ -1,10 +1,18 @@
 import os
+from typing import Any
 
 from django.core.exceptions import ImproperlyConfigured
 
 from posthog.settings.access import SECRET_KEY
-from posthog.settings.base_variables import CLOUD_DEPLOYMENT, DEBUG
+from posthog.settings.base_variables import CLOUD_DEPLOYMENT, DEBUG, IN_EVAL_TESTING, TEST
 from posthog.settings.utils import get_from_env, get_list, str_to_bool
+
+
+def _get_from_env_unless_test(key: str, default: Any, **kwargs: Any) -> Any:
+    if TEST and not IN_EVAL_TESTING:
+        return default
+    return get_from_env(key, default, **kwargs)
+
 
 TEMPORAL_NAMESPACE: str = os.getenv("TEMPORAL_NAMESPACE", "default")
 TEMPORAL_HOST: str = os.getenv("TEMPORAL_HOST", "temporal")
@@ -73,6 +81,12 @@ TEMPORAL_WORKFLOW_POLLER_AUTOSCALING_MAX: int | None = get_from_env(
     "TEMPORAL_WORKFLOW_POLLER_AUTOSCALING_MAX", None, optional=True, type_cast=int
 )
 
+# A worker that runs data warehouse syncs imports every source's vendor SDK when it starts. When
+# false, it imports only the sources that this instance has, which suits a host with little memory.
+TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES: bool = get_from_env(
+    "TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES", True, type_cast=str_to_bool
+)
+
 TEMPORAL_HEALTH_PORT: int | None = get_from_env("TEMPORAL_HEALTH_PORT", None, optional=True, type_cast=int)
 TEMPORAL_HEALTH_MAX_IDLE_SECONDS: float | None = get_from_env(
     "TEMPORAL_HEALTH_MAX_IDLE_SECONDS", None, optional=True, type_cast=float
@@ -93,10 +107,10 @@ TASK_RUN_STREAM_GENERATION_ROTATION_ENABLED: bool = get_from_env(
     "TASK_RUN_STREAM_GENERATION_ROTATION_ENABLED", False, type_cast=str_to_bool
 )
 
-SANDBOX_PROVIDER: str | None = get_from_env(
+SANDBOX_PROVIDER: str | None = _get_from_env_unless_test(
     "SANDBOX_PROVIDER", None, optional=True
-)  # When not set: defaults to "docker" in DEBUG mode, "modal" in production
-SANDBOX_API_URL: str | None = get_from_env("SANDBOX_API_URL", None, optional=True)
+)  # When not set: defaults to "modal"
+SANDBOX_API_URL: str | None = _get_from_env_unless_test("SANDBOX_API_URL", None, optional=True)
 AGENT_EGRESS_PROBE_CONFIG_DIR: str = get_from_env("AGENT_EGRESS_PROBE_CONFIG_DIR", "")
 AGENT_EGRESS_STAGING_PROBE_RUN_ID: str = get_from_env("AGENT_EGRESS_STAGING_PROBE_RUN_ID", "")
 AGENT_EGRESS_OBSERVATION_CONFIG: str = get_from_env("AGENT_EGRESS_OBSERVATION_CONFIG", "")
@@ -109,28 +123,27 @@ HOGLAND_API_TOKEN: str | None = get_from_env("HOGLAND_API_TOKEN", None, optional
 # Projected ServiceAccount token file (rotating JWT). When set and readable it wins
 # over the static HOGLAND_API_TOKEN, which stays as a local-dev/bake-only fallback.
 HOGLAND_API_TOKEN_FILE: str | None = get_from_env("HOGLAND_API_TOKEN_FILE", None, optional=True)
-SANDBOX_LLM_GATEWAY_URL: str | None = get_from_env("SANDBOX_LLM_GATEWAY_URL", None, optional=True)
-# The Go ai-gateway runs on its own host (ai-gateway.*, vs the Python gateway.*), so the
-# base URL is what selects it: no product slug on the path, attribution as one
-# X-PostHog-Properties blob. SANDBOX_AI_GATEWAY_PRODUCTS limits the switch to named
-# ai_product values so one product migrates without moving every other sandbox caller.
-# Both must be set; clearing either rolls back to the Python gateway.
-SANDBOX_AI_GATEWAY_URL: str | None = get_from_env("SANDBOX_AI_GATEWAY_URL", None, optional=True)
-SANDBOX_AI_GATEWAY_WORKER_URL: str | None = get_from_env("SANDBOX_AI_GATEWAY_WORKER_URL", None, optional=True)
-SANDBOX_AI_GATEWAY_PRODUCTS: str | None = get_from_env("SANDBOX_AI_GATEWAY_PRODUCTS", None, optional=True)
+# SANDBOX_AI_GATEWAY_PRODUCTS names the ai_product values the worker mints tokens for. A gateway-billed
+# run whose product is unlisted, or with either setting unset, fails with gateway_token_unavailable.
+SANDBOX_AI_GATEWAY_URL: str | None = _get_from_env_unless_test("SANDBOX_AI_GATEWAY_URL", None, optional=True)
+SANDBOX_AI_GATEWAY_WORKER_URL: str | None = _get_from_env_unless_test(
+    "SANDBOX_AI_GATEWAY_WORKER_URL", None, optional=True
+)
+SANDBOX_AI_GATEWAY_PRODUCTS: str | None = _get_from_env_unless_test("SANDBOX_AI_GATEWAY_PRODUCTS", None, optional=True)
 # Gateway credential (phs_) the worker uses to mint per-run phe_ scoped tokens for
-# gateway-routed sandbox runs. Unset: runs get no token and the agent server keeps them
-# on the Python gateway, so the routing allowlist above is inert without it.
-SANDBOX_AI_GATEWAY_MINT_KEY: str | None = get_from_env("SANDBOX_AI_GATEWAY_MINT_KEY", None, optional=True)
+# gateway-routed sandbox runs. Unset: runs fail at provisioning like an unset URL above.
+SANDBOX_AI_GATEWAY_MINT_KEY: str | None = _get_from_env_unless_test("SANDBOX_AI_GATEWAY_MINT_KEY", None, optional=True)
 # Per-run spend cap and token lifetime for minted scoped tokens. The cap bounds one
 # runaway run; the daily bound per team is cap x the scheduler's runs-per-day limit.
 # The cap must fit a run's real spend plus its in-flight admission holds: a cap near
 # typical spend ends runs after the work is written and before it is committed.
 # TTL 0 (the default) derives the run-duration cap that applies to the token's own product,
 # plus 1h, so a capped run never outlives its token; a positive value overrides.
-SANDBOX_AI_GATEWAY_TOKEN_CAP_USD: str = get_from_env("SANDBOX_AI_GATEWAY_TOKEN_CAP_USD", "10")
+SANDBOX_AI_GATEWAY_TOKEN_CAP_USD: str = _get_from_env_unless_test("SANDBOX_AI_GATEWAY_TOKEN_CAP_USD", "10")
 # Per-team per-run cap overrides as a JSON object of team id to dollars, e.g. {"2": "10"}.
-SANDBOX_AI_GATEWAY_TOKEN_CAP_USD_OVERRIDES: str = get_from_env("SANDBOX_AI_GATEWAY_TOKEN_CAP_USD_OVERRIDES", "")
+SANDBOX_AI_GATEWAY_TOKEN_CAP_USD_OVERRIDES: str = _get_from_env_unless_test(
+    "SANDBOX_AI_GATEWAY_TOKEN_CAP_USD_OVERRIDES", ""
+)
 # Per-product per-run cap overrides as a JSON object of ai_product to dollars. A product
 # entry beats the team override and the default: run cost tracks the kind of work, and
 # implementation runs regularly outspend every other stage. Each interactive cap and the
@@ -151,22 +164,28 @@ SANDBOX_AI_GATEWAY_TOKEN_CAP_USD_PRODUCT_DEFAULTS: dict[str, str] = {
 }
 # A JSON object merged onto the defaults per product. Malformed JSON is captured at mint and
 # leaves the defaults in force.
-SANDBOX_AI_GATEWAY_TOKEN_CAP_USD_PRODUCT_OVERRIDES: str = get_from_env(
+SANDBOX_AI_GATEWAY_TOKEN_CAP_USD_PRODUCT_OVERRIDES: str = _get_from_env_unless_test(
     "SANDBOX_AI_GATEWAY_TOKEN_CAP_USD_PRODUCT_OVERRIDES", ""
 )
-SANDBOX_AI_GATEWAY_TOKEN_TTL_SECONDS: int = get_from_env("SANDBOX_AI_GATEWAY_TOKEN_TTL_SECONDS", 0, type_cast=int)
+SANDBOX_AI_GATEWAY_TOKEN_TTL_SECONDS: int = _get_from_env_unless_test(
+    "SANDBOX_AI_GATEWAY_TOKEN_TTL_SECONDS", 0, type_cast=int
+)
 GATEWAY_COMPUTE_DEBIT_ENABLED: bool = get_from_env("GATEWAY_COMPUTE_DEBIT_ENABLED", False, type_cast=str_to_bool)
 GATEWAY_COMPUTE_SETTLE_SINCE: str | None = get_from_env("GATEWAY_COMPUTE_SETTLE_SINCE", None, optional=True)
 GATEWAY_COMPUTE_BILLABLE_SINCE: str | None = get_from_env("GATEWAY_COMPUTE_BILLABLE_SINCE", None, optional=True)
-SANDBOX_MCP_URL: str | None = get_from_env("SANDBOX_MCP_URL", None, optional=True)
+SANDBOX_MCP_URL: str | None = _get_from_env_unless_test("SANDBOX_MCP_URL", None, optional=True)
 
 # OTLP destinations for agent-server run telemetry (PostHog Logs/APM).
 # Full ingest URLs (e.g. https://us.i.posthog.com/i/v1/logs and .../i/v1/traces)
 # plus the project API key of the telemetry project. Telemetry stays off unless
 # URL + token are set; the traces URL additionally enables APM spans.
-SANDBOX_AGENT_OTEL_LOGS_URL: str | None = get_from_env("SANDBOX_AGENT_OTEL_LOGS_URL", None, optional=True)
-SANDBOX_AGENT_OTEL_LOGS_TOKEN: str | None = get_from_env("SANDBOX_AGENT_OTEL_LOGS_TOKEN", None, optional=True)
-SANDBOX_AGENT_OTEL_TRACES_URL: str | None = get_from_env("SANDBOX_AGENT_OTEL_TRACES_URL", None, optional=True)
+SANDBOX_AGENT_OTEL_LOGS_URL: str | None = _get_from_env_unless_test("SANDBOX_AGENT_OTEL_LOGS_URL", None, optional=True)
+SANDBOX_AGENT_OTEL_LOGS_TOKEN: str | None = _get_from_env_unless_test(
+    "SANDBOX_AGENT_OTEL_LOGS_TOKEN", None, optional=True
+)
+SANDBOX_AGENT_OTEL_TRACES_URL: str | None = _get_from_env_unless_test(
+    "SANDBOX_AGENT_OTEL_TRACES_URL", None, optional=True
+)
 
 # client_id of the OAuthApplication used to mint the access token the PostHog setup wizard
 # uses when it runs inside a task sandbox (the "run the wizard in the cloud" onboarding path).
@@ -190,6 +209,9 @@ TASKS_COMPUTE_QUOTA_ENFORCEMENT_ENABLED: bool = get_from_env(
     False,
     type_cast=str_to_bool,
 )
+
+# Task origins whose sandbox compute bills into `ai_credits`, e.g. "posthog_ai,slack". PostHog Desktop's are ignored.
+AI_CREDITS_COMPUTE_BILLED_ORIGINS: list[str] = get_list(os.getenv("AI_CREDITS_COMPUTE_BILLED_ORIGINS", ""))
 
 TASKS_SANDBOX_MEMORY_WATCHDOG_ENABLED: bool = get_from_env(
     "TASKS_SANDBOX_MEMORY_WATCHDOG_ENABLED",
@@ -363,6 +385,13 @@ DATA_WAREHOUSE_IMPORT_SHUTDOWN_GRACE_SECONDS: float = get_from_env(
 DATA_WAREHOUSE_APPEND_ROLLBACK_ENABLED: bool = get_from_env(
     "DATA_WAREHOUSE_APPEND_ROLLBACK_ENABLED", False, type_cast=str_to_bool
 )
+DATA_MODELING_MAX_CONCURRENT_CLICKHOUSE_QUERIES: int = get_from_env(
+    "DATA_MODELING_MAX_CONCURRENT_CLICKHOUSE_QUERIES", 7, type_cast=int
+)
+if DATA_MODELING_MAX_CONCURRENT_CLICKHOUSE_QUERIES <= 0:
+    raise ImproperlyConfigured(
+        "DATA_MODELING_MAX_CONCURRENT_CLICKHOUSE_QUERIES must be a positive integer, or no materialization can query ClickHouse"
+    )
 MAX_AI_TASK_QUEUE = _set_temporal_task_queue("max-ai-task-queue")
 BATCH_EXPORTS_TASK_QUEUE = _set_temporal_task_queue("batch-exports-task-queue")
 DATA_MODELING_TASK_QUEUE = _set_temporal_task_queue("data-modeling-task-queue")
@@ -396,6 +425,11 @@ EXPERIMENTS_RECALCULATION_PRECOMPUTE_TASK_QUEUE = _set_temporal_task_queue(
 EXPERIMENTS_RECALCULATION_BUILD_TASK_QUEUE = _set_temporal_task_queue("experiments-recalculation-build-task-queue")
 EXPERIMENTS_RECALCULATION_DIRECT_HEAVY_TASK_QUEUE = _set_temporal_task_queue(
     "experiments-recalculation-direct-heavy-task-queue"
+)
+# Each activity on this queue holds a worker slot until its scheduled recalculation run closes, so the worker's slot
+# count caps how many scheduled runs are in flight.
+EXPERIMENTS_SCHEDULED_RECALCULATION_TASK_QUEUE = _set_temporal_task_queue(
+    "experiments-scheduled-recalculation-task-queue"
 )
 HEALTH_CHECK_TASK_QUEUE = _set_temporal_task_queue("health-check-task-queue")
 DUCKLAKE_TASK_QUEUE = _set_temporal_task_queue("ducklake-task-queue")
@@ -489,14 +523,30 @@ if ALERTS_PLATFORM_LOGS_MAX_INFLIGHT_BATCHES <= 0:
     raise ImproperlyConfigured(
         "ALERTS_PLATFORM_LOGS_MAX_INFLIGHT_BATCHES must be a positive integer, or no platform logs check starts"
     )
-# The platform's metrics batches allowed to run at once, across every team. A batch runs its Snuffle
-# queries one after another, so this bounds the concurrent metrics alert queries.
+# The platform's metrics batches allowed to run at once, across every team. A batch holds an
+# evaluation worker slot while it runs, so this keeps metrics inside its share of the evaluation fleet.
 ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES: int = get_from_env(
     "ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES", 5, type_cast=int
 )
 if ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES <= 0:
     raise ImproperlyConfigured(
         "ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES must be a positive integer, or no platform metrics check starts"
+    )
+# The platform's metrics alert queries allowed to run at once, across every team.
+ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES: int = get_from_env(
+    "ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES", 5, type_cast=int
+)
+if ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES <= 0:
+    raise ImproperlyConfigured(
+        "ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES must be a positive integer, or no platform metrics check starts"
+    )
+# The queries one metrics batch runs at once. Each is a thread inside the batch's activity.
+ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH: int = get_from_env(
+    "ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH", 16, type_cast=int
+)
+if ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH <= 0:
+    raise ImproperlyConfigured(
+        "ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH must be a positive integer, or no platform metrics check starts"
     )
 # The platform's traces batches allowed to run at once, across every team. A batch runs its
 # `trace_spans` queries one after another, so this bounds the concurrent traces alert queries.
@@ -532,6 +582,9 @@ LLMA_EVAL_BACKFILL_BATCH_SIZE: int = get_from_env("LLMA_EVAL_BACKFILL_BATCH_SIZE
 # Evaluations one backfill runs at once. A run holds one of the shared CLICKHOUSE_LLM_ANALYTICS_MAX_CONCURRENT_QUERIES
 # slots only while it reads its unit, so most runs wait on the judge. Lower this if backfills crowd out live work.
 LLMA_EVAL_BACKFILL_MAX_IN_FLIGHT: int = get_from_env("LLMA_EVAL_BACKFILL_MAX_IN_FLIGHT", 16, type_cast=int)
+# Character budget for a trace judge's transcript. Every judge runs on the customer's own key, so this sets what
+# a long trace costs them. Set it to 150000 to undo the larger budget without a deploy: workers read it at boot.
+LLMA_JUDGE_TRACE_MAX_CHARS: int = get_from_env("LLMA_JUDGE_TRACE_MAX_CHARS", 300_000, type_cast=int)
 # Defaults to the general-purpose fleet so dispatch always has a live worker; set the env to
 # "mcp-analytics-task-queue" to route MCP analytics clustering to a dedicated, separately-scalable
 # worker once one is deployed.
@@ -540,7 +593,6 @@ ERROR_TRACKING_TASK_QUEUE = _set_temporal_task_queue("error-tracking-task-queue"
 ERROR_TRACKING_LIFECYCLE_TASK_QUEUE = _set_temporal_task_queue("error-tracking-lifecycle-task-queue")
 EVENT_SCREENSHOTS_TASK_QUEUE = _set_temporal_task_queue("event-screenshots-task-queue")
 WEB_ANALYTICS_TASK_QUEUE = _set_temporal_task_queue("web-analytics-task-queue")
-LOGS_ALERTING_TASK_QUEUE = _set_temporal_task_queue("logs-alerting-task-queue")
 # Polled by the temporal-worker-self-driving fleet. The default matches it, so a deploy without the
 # env var still registers the autoresearch coordinator schedule on the queue that fleet polls.
 AUTORESEARCH_TASK_QUEUE = _set_temporal_task_queue(os.getenv("AUTORESEARCH_TASK_QUEUE", "self-driving-task-queue"))

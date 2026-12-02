@@ -1,4 +1,6 @@
+import uuid
 import hashlib
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlparse, urlsplit
 
@@ -12,16 +14,17 @@ from django.core.cache import cache
 from django.core.signing import SignatureExpired
 from django.db import connection
 from django.http import HttpResponse
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from parameterized import parameterized
+import httpx
+from parameterized import param, parameterized
 from rest_framework import serializers, status
 from rest_framework.test import APIClient
+from structlog.testing import capture_logs
 
 from posthog.models import Organization, Team, User
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import OrganizationMembership
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
@@ -57,6 +60,7 @@ from products.mcp_store.backend.presentation.gateway_views import (
     ServiceAccountAccessUpdateSerializer,
 )
 from products.mcp_store.backend.presentation.views import (
+    RUN_INSTALL_DENIED,
     MCPOAuthRedirectViewSet,
     MCPServerInstallationViewSet,
     _is_valid_posthog_code_callback_url,
@@ -1950,6 +1954,31 @@ class TestMCPServiceAccountAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert mock_proxy.call_args.args[1].id == theirs.id
 
+    @patch("products.mcp_store.backend.presentation.agent_views.proxy_mcp_request")
+    def test_proxy_cost_does_not_grow_with_teammates_who_also_shared_the_server(self, mock_proxy) -> None:
+        mock_proxy.return_value = HttpResponse('{"jsonrpc": "2.0"}', content_type="application/json")
+        account = self._active_scout_account()
+        url = "https://mcp.many-shares.example.com/mcp"
+        server, _mine = self._server_granted_by(account, self.user, scope="team", url=url)
+        client = self._agent_client(account, create_gateway_agent_token(account, credential_owner_id=None))
+
+        def proxy_query_count() -> int:
+            with CaptureQueriesContext(connection) as queries:
+                response = client.post(
+                    f"/api/mcp_store/gateway/servers/{server.id}/proxy/?credential_owner={self.user.id}",
+                    data={"jsonrpc": "2.0", "method": "tools/list", "id": 1},
+                    format="json",
+                )
+            assert response.status_code == status.HTTP_200_OK
+            return len(queries)
+
+        alone = proxy_query_count()
+        for i in range(3):
+            teammate = User.objects.create_and_join(self.organization, f"many-shares-{i}@posthog.com", "password")
+            self._server_granted_by(account, teammate, scope="team", url=url)
+
+        assert proxy_query_count() <= alone
+
     def test_only_admin_can_update_member_agent_access_setting(self) -> None:
         self._make_member()
         config_url = f"/api/projects/{self.team.id}/mcp_gateway/config/"
@@ -2457,7 +2486,8 @@ class TestMCPServiceAccountAPI(APIBaseTest):
         assert revoked_catalog_response.status_code == status.HTTP_200_OK
         assert revoked_catalog_response.json()["results"] == []
 
-    def test_revoked_grant_owner_serializes_reachable_false_for_their_grant_only(self) -> None:
+    @parameterized.expand([("server_revoked",), ("deactivated",)])
+    def test_grant_owner_who_lost_access_serializes_reachable_false_for_their_grant_only(self, loss: str) -> None:
         account = self._active_scout_account()
         server = MCPGatewayServer.objects.for_team(self.team.id).create(
             team=self.team,
@@ -2474,12 +2504,16 @@ class TestMCPServiceAccountAPI(APIBaseTest):
                 scope="team",
                 granted_by=grant_user,
             )
-        MCPMemberServerRevocation.objects.for_team(self.team.id).create(
-            team=self.team,
-            gateway_server=server,
-            user=revoked_member,
-            revoked_by=self.user,
-        )
+        if loss == "server_revoked":
+            MCPMemberServerRevocation.objects.for_team(self.team.id).create(
+                team=self.team,
+                gateway_server=server,
+                user=revoked_member,
+                revoked_by=self.user,
+            )
+        else:
+            revoked_member.is_active = False
+            revoked_member.save()
 
         response = self.client.get(self._api_url())
 
@@ -2634,6 +2668,91 @@ class TestMCPServiceAccountAPI(APIBaseTest):
 
 
 class TestMCPServerInstallationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
+    def _sandbox_client(self, sandbox_task_id: uuid.UUID | None) -> tuple[APIClient, OAuthAccessToken]:
+        application = OAuthApplication.objects.create(
+            name="Sandbox run",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            redirect_uris="https://example.com/callback",
+            algorithm="RS256",
+            organization=self.organization,
+            user=self.user,
+        )
+        access_token = OAuthAccessToken.objects.create(
+            user=self.user,
+            application=application,
+            token=f"pha_sandbox_run_{'task' if sandbox_task_id else 'none'}",
+            expires=timezone.now() + timedelta(hours=1),
+            scope="project:read project:write",
+            scoped_teams=[self.team.id],
+            sandbox_task_id=sandbox_task_id,
+        )
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {access_token.token}")
+        return client, access_token
+
+    @parameterized.expand(
+        [
+            ("run_with_a_selection", True, True, False),
+            ("run_without_a_selection", True, False, True),
+            ("token_without_a_run", False, False, True),
+        ]
+    )
+    def test_a_run_token_reaches_only_the_connections_its_run_selected(
+        self, _name: str, from_a_run: bool, selected: bool, reaches_other: bool
+    ) -> None:
+        mounted, other = (
+            MCPServerInstallation.objects.create(
+                team=self.team,
+                user=self.user,
+                display_name=name,
+                url=f"https://mcp.{name}.example.com/mcp",
+                auth_type="api_key",
+                sensitive_configuration={"api_key": "test-key"},
+            )
+            for name in ("mounted", "other")
+        )
+        for installation in (mounted, other):
+            MCPServerInstallationTool.objects.create(
+                installation=installation, tool_name="search", last_seen_at=timezone.now()
+            )
+        base = f"/api/environments/{self.team.id}/mcp_server_installations/"
+        client, token = self._sandbox_client(uuid.uuid4() if from_a_run else None)
+
+        def resolver(_task_id: uuid.UUID, token_id: str) -> list[str] | None:
+            # The token resolves to its own run, never to the task as a whole.
+            return [str(mounted.id)] if selected and token_id == str(token.id) else None
+
+        with patch("products.mcp_store.backend.facade.run_scope_hooks._resolvers", [resolver]):
+            listed = {row["id"] for row in client.get(base).json()["results"]}
+            tools = {row["installation_id"] for row in client.get(f"{base}available_tools/").json()["servers"]}
+            retrieved = client.get(f"{base}{other.id}/")
+            proxied = client.post(f"{base}{other.id}/proxy/", data={"jsonrpc": "2.0", "id": 1}, format="json")
+            called = client.post(f"{base}{other.id}/call_tool/", data={"tool_name": "search"}, format="json")
+            # Empty requests, so a caller that may install stops at validation and never reaches an upstream.
+            gateway = client.get(f"/api/environments/{self.team.id}/mcp_gateway/servers/")
+            installs = [
+                client.get(f"{base}authorize/"),
+                client.post(f"{base}install_template/", data={}, format="json"),
+                client.post(f"{base}install_custom/", data={}, format="json"),
+            ]
+
+        # Every route that names a connection agrees with what the run mounted.
+        reachable = {str(mounted.id), str(other.id)} if reaches_other else {str(mounted.id)}
+        assert listed == tools == reachable
+        refused = [
+            response.status_code == 403 and response.json()["detail"] == RUN_INSTALL_DENIED for response in installs
+        ]
+        if not reaches_other:
+            assert [retrieved.status_code, proxied.status_code, called.status_code] == [404, 404, 404]
+            # These routes look installations up directly, so a narrowed run may not call them at all.
+            assert refused == [True, True, True]
+            assert gateway.status_code == 403
+        else:
+            assert retrieved.status_code == 200
+            assert refused == [False, False, False]
+            assert gateway.status_code == 200
+
     def test_create_not_allowed(self):
         response = self.client.post(
             f"/api/environments/{self.team.id}/mcp_server_installations/",
@@ -2742,7 +2861,9 @@ class TestMCPServerInstallationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchi
             "products.mcp_store.backend.presentation.views.exchange_oauth_token",
             return_value={"access_token": "xoxp-own-example"},
         ):
-            MCPOAuthRedirectViewSet._exchange_and_store_tokens(installation, "code", "verifier")
+            MCPOAuthRedirectViewSet._exchange_and_store_tokens(
+                installation, "code", "verifier", expected_token_endpoint="https://auth.example.com/token"
+            )
         response = self.client.post(
             f"/api/environments/{self.team.id}/mcp_server_installations/{installation.id}/share/"
         )
@@ -3267,12 +3388,14 @@ class TestOAuthCallback(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         from django.utils import timezone
 
         token_hash = hashlib.sha256(state_token.encode("utf-8")).hexdigest()
+        metadata = template.oauth_metadata if template else installation.oauth_metadata
         return MCPOAuthState.objects.create(
             token_hash=token_hash,
             installation=installation,
             team=self.team,
             template=template,
             pkce_verifier=pkce_verifier,
+            expected_token_endpoint=metadata["token_endpoint"],
             install_source=install_source,
             posthog_code_callback_url=posthog_code_callback_url,
             web_return_path=web_return_path,
@@ -3707,6 +3830,122 @@ class TestOAuthCallback(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
 
 class TestOAuthIssuerSpoofingProtection(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
+    @parameterized.expand(
+        [
+            param("matching_issuer", ["https://auth.example.com"]),
+            param("legacy_issuer_omitted", [], supports_issuer=False),
+            param("required_issuer_omitted", [], exchange_expected=False),
+            param(
+                "legacy_issuer_mismatch", ["https://other.example.com"], supports_issuer=False, exchange_expected=False
+            ),
+            param("duplicate_issuer", ["https://auth.example.com"] * 2, exchange_expected=False),
+            param("observe_mismatch", ["https://other.example.com"], log_only=True, issuer_warning=True),
+            param("reconnect_matching_issuer", ["https://auth.example.com"], reconnect=True),
+            param(
+                "token_endpoint_changed",
+                ["https://auth.example.com"],
+                change_token_endpoint=True,
+                exchange_expected=False,
+            ),
+            param(
+                "token_endpoint_changed_in_log_only_mode",
+                ["https://auth.example.com"],
+                change_token_endpoint=True,
+                log_only=True,
+                exchange_expected=False,
+            ),
+            param(
+                "authorization_without_pinned_endpoint",
+                ["https://auth.example.com"],
+                clear_pinned_endpoint=True,
+                exchange_expected=False,
+            ),
+        ]
+    )
+    @ALLOW_URL
+    @patch("products.mcp_store.backend.oauth.is_url_allowed", return_value=(True, None))
+    @patch("products.mcp_store.backend.oauth._oauth_client")
+    @patch("products.mcp_store.backend.presentation.views.discover_oauth_metadata")
+    def test_oauth_callback_checks_the_issuer_before_token_exchange(
+        self,
+        _name: str,
+        response_issuers: list[str],
+        discover: MagicMock,
+        oauth_client: MagicMock,
+        _allow_oauth: MagicMock,
+        _allow_url: MagicMock,
+        *,
+        supports_issuer: bool = True,
+        log_only: bool = False,
+        reconnect: bool = False,
+        change_token_endpoint: bool = False,
+        clear_pinned_endpoint: bool = False,
+        exchange_expected: bool = True,
+        issuer_warning: bool = False,
+    ) -> None:
+        url = "https://mcp.example.com/mcp"
+        token_endpoint = "https://auth.example.com/token"
+        discover.return_value = {
+            "issuer": "https://auth.example.com",
+            "authorization_endpoint": "https://auth.example.com/authorize",
+            "token_endpoint": token_endpoint,
+            "code_challenge_methods_supported": ["S256"],
+            "authorization_response_iss_parameter_supported": supports_issuer,
+        }
+        requested_endpoints: list[str] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            requested_endpoints.append(str(request.url))
+            return httpx.Response(200, json={"access_token": "example-token"})
+
+        oauth_client.side_effect = lambda _: httpx.Client(transport=httpx.MockTransport(respond))
+        installation_path = f"/api/environments/{self.team.id}/mcp_server_installations"
+
+        install = self.client.post(
+            f"{installation_path}/install_custom/",
+            {"name": "Example", "url": url, "auth_type": "oauth", "client_id": "example-client"},
+            format="json",
+        )
+        assert install.status_code == status.HTTP_200_OK
+        authorize_url = install.json()["redirect_url"]
+        installation = MCPServerInstallation.objects.get(url=url, user=self.user)
+        if reconnect:
+            authorize = self.client.get(f"{installation_path}/authorize/", {"installation_id": str(installation.id)})
+            assert authorize.status_code == status.HTTP_302_FOUND
+            authorize_url = authorize["Location"]
+        if change_token_endpoint:
+            installation.oauth_metadata = {**installation.oauth_metadata, "token_endpoint": f"{token_endpoint}/new"}
+            installation.save(update_fields=["oauth_metadata"])
+        state = parse_qs(urlparse(authorize_url).query)["state"][0]
+        if clear_pinned_endpoint:
+            MCPOAuthState.objects.filter(
+                installation=installation, token_hash=hashlib.sha256(state.encode()).hexdigest()
+            ).update(expected_token_endpoint="")
+
+        issuer_settings = (
+            override_settings(MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER=False) if log_only else nullcontext()
+        )
+        with issuer_settings, capture_logs() as logs:
+            callback = self.client.get(
+                "/api/mcp_store/oauth_redirect/",
+                {
+                    "state": state,
+                    "code": "example-code",
+                    "iss": response_issuers,
+                },
+            )
+
+        assert callback.status_code == status.HTTP_302_FOUND
+        assert ("oauth_complete=true" if exchange_expected else "oauth_error=true") in callback["Location"]
+        assert requested_endpoints == ([token_endpoint] if exchange_expected else [])
+        if issuer_warning:
+            assert any(
+                entry["event"] == "mcp_oauth_response_issuer_invalid"
+                and entry["reason"] == "issuer_mismatch"
+                and entry["enforced"] is False
+                for entry in logs
+            )
+
     def _create_template(self, **overrides) -> MCPServerTemplate:
         # Use a unique URL per call to avoid collisions with seeded curated templates
         import uuid as _uuid
@@ -4415,8 +4654,7 @@ class TestInstallTemplateAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest
         )
 
         with (
-            override_instance_config("SLACK_APP_CLIENT_ID", "slack-client"),
-            override_instance_config("SLACK_APP_CLIENT_SECRET", "slack-secret"),
+            override_settings(SLACK_APP_CLIENT_ID="slack-client", SLACK_APP_CLIENT_SECRET="slack-secret"),
         ):
             response = self.client.post(
                 f"/api/environments/{self.team.id}/mcp_server_installations/install_template/",
@@ -4436,8 +4674,7 @@ class TestInstallTemplateAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest
         )
 
         with (
-            override_instance_config("SLACK_APP_CLIENT_ID", ""),
-            override_instance_config("SLACK_APP_CLIENT_SECRET", ""),
+            override_settings(SLACK_APP_CLIENT_ID="", SLACK_APP_CLIENT_SECRET=""),
         ):
             response = self.client.post(
                 f"/api/environments/{self.team.id}/mcp_server_installations/install_template/",
@@ -4448,6 +4685,18 @@ class TestInstallTemplateAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["detail"] == "Template OAuth client is not configured"
         assert not MCPServerInstallation.objects.filter(url=template.url, user=self.user).exists()
+
+    @parameterized.expand(["install", "reconnect"])
+    def test_template_oauth_requires_a_token_endpoint_before_starting(self, flow: str) -> None:
+        template = self._template(oauth_metadata={"authorization_endpoint": "https://auth.test.example.com/authorize"})
+        path = f"/api/environments/{self.team.id}/mcp_server_installations"
+        if flow == "install":
+            response = self.client.post(f"{path}/install_template/", {"template_id": str(template.id)}, format="json")
+        else:
+            response = self.client.get(f"{path}/authorize/", {"template_id": str(template.id)})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert not MCPOAuthState.objects.filter(team=self.team, template=template).exists()
 
     def test_install_template_rejects_nonmatching_oauth_scope_allowlist(self):
         template = self._template(
@@ -4885,6 +5134,7 @@ class TestInstallDispatchesToolSync(ClickhouseTestMixin, APIBaseTest, QueryMatch
             installation=installation,
             team=self.team,
             pkce_verifier="verifier",
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
             install_source="posthog",
             posthog_code_callback_url="",
             expires_at=timezone.now() + timedelta(seconds=600),

@@ -122,6 +122,10 @@ def _with_default_limit(query: SharingQuery) -> ast.SelectQuery | ast.SelectSetQ
     return replace(query.query, limit=ast.Constant(value=query.default_limit))
 
 
+def uses_materialized_cte(query: ast.SelectQuery | ast.SelectSetQuery) -> bool:
+    return isinstance(query, ast.SelectQuery) and any(cte.materialized for cte in (query.ctes or {}).values())
+
+
 class MultiQueryPlanner:
     """Plan within caller-validated contexts; this class does not authorize or execute queries."""
 

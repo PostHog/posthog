@@ -6,7 +6,7 @@ import type { DateMappingOption } from '~/types'
 
 import { BrandedSegmentEnumApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
-export type AiVisibilityFilterTab = 'overview' | 'rankings' | 'prompts' | 'keywords'
+export type AiVisibilityFilterTab = 'overview' | 'rankings' | 'prompts' | 'keywords' | 'brand'
 
 export type AiVisibilityFilter = 'dateRange' | 'engine' | 'topic' | 'branded'
 
@@ -51,6 +51,7 @@ export const AI_VISIBILITY_TAB_FILTERS: Record<
     overview: ['dateRange', 'engine', 'topic', 'branded'],
     rankings: ['dateRange', 'engine', 'topic', 'branded'],
     keywords: ['dateRange', 'engine', 'topic', 'branded'],
+    brand: ['dateRange', 'engine', 'topic', 'branded'],
 }
 
 /** The prompts tab lists prompts, not answers, so the window and the engine only narrow the needs-improvement view. */
@@ -129,14 +130,14 @@ export const filtersToSearchParams = (filters: AiVisibilityFilters): Record<stri
     branded: filters.branded,
 })
 
-/** `searchParams` with the AI visibility params replaced by the filters' own. */
+// The open tab is an AI visibility param too, but no filter owns it, so a filter change keeps it.
+const FILTER_URL_PARAMS: readonly string[] = AI_VISIBILITY_URL_PARAMS.filter((key) => key !== 'tab')
+
 export const withFilterSearchParams = (
     searchParams: Record<string, unknown>,
     filters: AiVisibilityFilters
 ): Record<string, unknown> => {
-    const others = Object.fromEntries(
-        Object.entries(searchParams).filter(([key]) => !(AI_VISIBILITY_URL_PARAMS as readonly string[]).includes(key))
-    )
+    const others = Object.fromEntries(Object.entries(searchParams).filter(([key]) => !FILTER_URL_PARAMS.includes(key)))
     return { ...others, ...filtersToSearchParams(filters) }
 }
 

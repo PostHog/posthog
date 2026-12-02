@@ -1,4 +1,5 @@
 import datetime as dt
+from typing import Any
 
 from unittest.mock import MagicMock, patch
 
@@ -17,9 +18,19 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_observation_media import ReplayObservationMedia
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
-from products.replay_vision.backend.tests.helpers import create_experiment, snapshot_for, update_experiment
-from products.replay_vision.backend.tests.test_api import _VisionAPITestCase
+from products.replay_vision.backend.models.replay_scanner import (
+    ReplayScanner,
+    ScannerDisabledReason,
+    ScannerType,
+    SweepPauseReason,
+)
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
+from products.replay_vision.backend.tests.helpers import (
+    _VisionAPITestCase,
+    create_experiment,
+    snapshot_for,
+    update_experiment,
+)
 
 
 class _AccessControlTestCase(_VisionAPITestCase):
@@ -132,8 +143,8 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         )
         self.assertEqual(allowed.status_code, 200, allowed.json())
 
-    @patch("products.replay_vision.backend.api.trigger.sync_connect")
-    @patch("products.replay_vision.backend.api.trigger.async_to_sync")
+    @patch("products.replay_vision.backend.scan_trigger.sync_connect")
+    @patch("products.replay_vision.backend.scan_trigger.async_to_sync")
     def test_bulk_observe_requires_replay_scanner_editor_level(
         self, mock_async_to_sync: MagicMock, mock_sync_connect: MagicMock
     ) -> None:
@@ -154,8 +165,8 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         allowed = self.client.post(bulk_url, data={"session_ids": ["s1"]}, format="json")
         self.assertEqual(allowed.status_code, 202, allowed.json())
 
-    @patch("products.replay_vision.backend.api.trigger.sync_connect")
-    @patch("products.replay_vision.backend.api.trigger.async_to_sync")
+    @patch("products.replay_vision.backend.scan_trigger.sync_connect")
+    @patch("products.replay_vision.backend.scan_trigger.async_to_sync")
     def test_inline_scan_requires_resource_level_editor(
         self, mock_async_to_sync: MagicMock, mock_sync_connect: MagicMock
     ) -> None:
@@ -178,6 +189,57 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
 
         self._set_resource_default("replay_scanner", "editor")
         self.assertEqual(self.client.post(inline_url, data=body, format="json").status_code, 202)
+
+    @parameterized.expand(
+        [
+            ("create", "session_recording", "post", "", "Configuring a Replay Vision scanner"),
+            ("observe", "session_recording", "post", "{id}/observe/", "Triggering an on-demand observation"),
+            ("impact", "session_recording", "get", "{id}/impact/", "Reading scanner impact"),
+            ("estimate", "session_recording", "post", "estimate/", "Estimating scanner volume"),
+            ("highlight_feed", "session_recording", "get", "highlight_feed/", "Reading replay observations"),
+            ("self_driving_stats", "task", "get", "{id}/self_driving_stats/", "Reading self-driving stats"),
+            ("affected_cohort", "cohort", "post", "{id}/affected_cohort/", "Saving an affected cohort requires cohort"),
+            (
+                "create_dashboard",
+                "dashboard",
+                "post",
+                "{id}/create_dashboard/",
+                "Creating a scanner dashboard requires dashboard",
+            ),
+        ]
+    )
+    def test_actions_deny_a_member_without_the_resource_they_expose(
+        self, _name: str, resource: str, method: str, path: str, detail: str
+    ) -> None:
+        scanner = self._create_scanner()
+        self._set_resource_default(resource, "none")
+        self.client.force_login(self.other_user)
+
+        resp = getattr(self.client, method)(f"{self.scanners_url}{path.format(id=scanner.id)}", {}, format="json")
+
+        self.assertEqual(resp.status_code, 403, resp.json())
+        self.assertIn(detail, resp.json()["detail"])
+
+    @parameterized.expand([("session",), ("personal_api_key",)])
+    def test_every_principal_of_the_viewset_gets_its_own_access(self, principal: str) -> None:
+        self._create_scanner(name="visible")
+        hidden = self._create_scanner(name="hidden")
+        self._grant_object_access(self.other_user, "replay_scanner", str(hidden.id), "none")
+        if principal == "session":
+            self.client.force_login(self.other_user)
+        else:
+            key = self._personal_api_key(self.other_user, ["replay_scanner:read", "session_recording:read"])
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
+
+        stats = self.client.get(f"{self.scanners_url}stats/")
+        self.assertEqual(stats.status_code, 200, stats.json())
+        self.assertEqual(stats.json()["total"], 1)
+        allowed = self.client.get(f"{self.scanners_url}highlight_feed/")
+        self.assertEqual(allowed.status_code, 200, allowed.json())
+
+        self._set_resource_default("session_recording", "none")
+        denied = self.client.get(f"{self.scanners_url}highlight_feed/")
+        self.assertEqual(denied.status_code, 403, denied.json())
 
     def test_estimate_treats_denied_scanner_as_not_found(self) -> None:
         # A scanner_id the caller can't view must be rejected the same way as one that doesn't exist —
@@ -239,25 +301,59 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         self.assertEqual(resp.status_code, 400, resp.json())
         self.assertEqual(resp.json()["attr"], "experiment_targeting")
 
-    def test_experiment_targeting_hidden_from_a_viewer_without_experiment_access(self) -> None:
+    @parameterized.expand(
+        [
+            ("paused", {"enabled": True}, SweepPauseReason.EXPERIMENT_NOT_RUNNING),
+            ("paused", {"enabled": True}, SweepPauseReason.CREDIT_LIMIT),
+            ("off", {"enabled": False, "disabled_reason": ScannerDisabledReason.EXPERIMENT_DELETED}, ""),
+            ("running", {"enabled": True}, ""),
+        ]
+    )
+    def test_experiment_targeting_hidden_from_a_viewer_without_experiment_access(
+        self, status: str, state: dict[str, Any], pause_reason: str
+    ) -> None:
         # A scanner is viewable at a coarser grain than its targeted experiment; a viewer who can't
         # access the experiment must not learn its id or variants from the scanner payload.
         experiment = create_experiment(self.team, "hidden-flag", created_by=self.user)
         targeting = {"experiment_id": experiment.id, "variant": "test"}
         scanner = self._create_scanner(name="targeted", experiment_targeting=targeting)
+        # Swept since an edit a day ago and matched after it, so only a viewer shown no observations would read `no_matches`.
+        ReplayObservation.objects.create(scanner=scanner, session_id="matched", scanner_snapshot=snapshot_for(scanner))
+        edited = timezone.now() - dt.timedelta(days=2)
+        ReplayScanner.objects.filter(id=scanner.id).update(
+            **state, created_at=edited - dt.timedelta(days=1), updated_at=edited, version_changed_at=edited
+        )
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+            last_swept_at=timezone.now() - dt.timedelta(minutes=5),
+            sweep_paused_until=timezone.now() + dt.timedelta(hours=1) if pause_reason else None,
+            sweep_pause_reason=pause_reason,
+        )
         self._set_resource_default("replay_scanner", "viewer")
         self._set_resource_default("experiment", "none")
         self._grant_object_access(self.other_user, "experiment", str(experiment.id), "none")
+        self.team.session_recording_opt_in = True
+        self.team.save()
 
-        self.client.force_login(self.other_user)
-        resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
-        self.assertEqual(resp.status_code, 200, resp.json())
-        self.assertIsNone(resp.json()["experiment_targeting"])
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings", return_value=True
+        ):
+            self.client.force_login(self.other_user)
+            resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
+            self.assertEqual(resp.status_code, 200, resp.json())
+            self.assertIsNone(resp.json()["experiment_targeting"])
+            self.assertEqual(
+                (resp.json()["status"], resp.json()["status_reason"], resp.json()["disabled_reason"]),
+                (status, None, None),
+            )
 
-        # The creator, who can view the experiment, still sees it.
-        self.client.force_login(self.user)
-        resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
-        self.assertEqual(resp.json()["experiment_targeting"], targeting)
+            # The creator, who can view the experiment, still sees it.
+            self.client.force_login(self.user)
+            resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
+            self.assertEqual(resp.json()["experiment_targeting"], targeting)
+            self.assertEqual(
+                (resp.json()["status"], resp.json()["status_reason"], resp.json()["disabled_reason"]),
+                (status, pause_reason or state.get("disabled_reason"), state.get("disabled_reason")),
+            )
 
     @parameterized.expand([("column",), ("config",)])
     def test_list_hides_only_the_experiments_the_viewer_cannot_access(self, location: str) -> None:

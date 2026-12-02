@@ -26,6 +26,7 @@ from posthog.hogql.constants import DEFAULT_RETURNED_ROWS
 from posthog.api.test.test_personal_api_keys import PersonalAPIKeysBaseTest
 from posthog.constants import DEFAULT_SURVEY_APPEARANCE, AvailableFeature
 from posthog.models import Team
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user import User
@@ -35,7 +36,12 @@ from posthog.test.persons import create_person
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
 from products.approvals.backend.models import ApprovalPolicy, ChangeRequest
-from products.cohorts.backend.models.cohort import Cohort
+from products.cohorts.backend.models.cohort import Cohort, CohortType
+from products.cohorts.backend.models.team_access import (
+    RealtimeCohortAccessPurpose,
+    RealtimeCohortLevel,
+    RealtimeCohortTeamAccess,
+)
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.product_analytics.backend.facade.models import Insight
 from products.product_tours.backend.models import ProductTour
@@ -48,6 +54,7 @@ from products.surveys.backend.api.survey import (
     get_surveys_response,
     nh3_clean_with_allow_list,
     normalize_survey_appearance,
+    sync_survey_flags_active_state,
 )
 from products.surveys.backend.facade.api import existing_survey_ids
 from products.surveys.backend.models import MAX_ITERATION_COUNT, Survey, SurveyResponseArchive
@@ -1835,6 +1842,73 @@ class TestSurvey(APIBaseTest):
                 "To show the survey after someone does an event, add an event trigger to the survey's display conditions. "
                 "To keep this audience, duplicate the cohort as a static cohort and target that."
             ),
+            "attr": None,
+        }
+
+    @parameterized.expand(
+        [
+            (
+                "realtime_off",
+                None,
+                "Realtime is off for cohort 'Weekly visitors', so surveys can't target it. Open the cohort's page to "
+                "turn realtime on, or to see why it can't be turned on.",
+            ),
+            (
+                "realtime_not_ready",
+                datetime(2026, 1, 1, tzinfo=UTC),
+                "Cohort 'Weekly visitors' isn't ready for surveys yet. Preparing a cohort usually takes under 30 "
+                "minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows "
+                "as realtime.",
+            ),
+        ]
+    )
+    def test_survey_targeting_a_realtime_cohort_that_can_become_targetable_is_refused_without_static_copy_advice(
+        self, _name: str, realtime_enabled_at: datetime | None, expected_detail: str
+    ):
+        RealtimeCohortTeamAccess.objects.create(
+            team=self.team,
+            level=RealtimeCohortLevel.SERVING,
+            purpose=RealtimeCohortAccessPurpose.BETA,
+        )
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Weekly visitors",
+            cohort_type=CohortType.REALTIME,
+            realtime_enabled_at=realtime_enabled_at,
+            filters={
+                "properties": {
+                    "type": "AND",
+                    "values": [
+                        {
+                            "key": "$pageview",
+                            "event_type": "events",
+                            "time_value": 1,
+                            "time_interval": "week",
+                            "value": "performed_event",
+                            "type": "behavioral",
+                        }
+                    ],
+                }
+            },
+        )
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/surveys/",
+            data={
+                "name": "survey on a realtime cohort",
+                "type": "popover",
+                "targeting_flag_filters": {
+                    "groups": [{"properties": [{"key": "id", "value": cohort.pk, "operator": "in", "type": "cohort"}]}]
+                },
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json() == {
+            "type": "validation_error",
+            "code": "realtime_cohort_not_ready",
+            "detail": expected_detail,
             "attr": None,
         }
 
@@ -8172,6 +8246,18 @@ class TestSurveyLifecycleActions(APIBaseTest):
         # Verify the response includes the updated start_date
         self.assertIsNotNone(response.json()["start_date"])
 
+    def test_launch_persists_the_iteration_schedule_of_a_recurring_survey(self):
+        self.survey.iteration_count = 2
+        self.survey.iteration_frequency_days = 30
+        self.survey.save()
+
+        self.client.post(f"/api/projects/{self.team.id}/surveys/{self.survey.id}/launch/")
+
+        self.survey.refresh_from_db()
+        self.assertEqual(self.survey.current_iteration, 1)
+        self.assertEqual(self.survey.current_iteration_start_date, self.survey.start_date)
+        self.assertEqual(len(self.survey.iteration_start_dates or []), 2)
+
     def test_launch_is_idempotent_when_already_launched(self):
         original_start = datetime(2024, 1, 1, tzinfo=UTC)
         self.survey.start_date = original_start
@@ -8218,6 +8304,129 @@ class TestSurveyLifecycleActions(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.survey.refresh_from_db()
         self.assertEqual(self.survey.end_date, original_end)
+
+    def test_repeated_launch_activates_flags_left_inactive_on_a_running_survey(self):
+        original_start = datetime(2024, 1, 1, tzinfo=UTC)
+        targeting_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-repeat", created_by=self.user, active=False
+        )
+        internal_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-repeat-custom", created_by=self.user, active=False
+        )
+        self.survey.start_date = original_start
+        self.survey.targeting_flag = targeting_flag
+        self.survey.internal_targeting_flag = internal_flag
+        self.survey.save()
+
+        response = self.client.post(f"/api/projects/{self.team.id}/surveys/{self.survey.id}/launch/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        targeting_flag.refresh_from_db()
+        internal_flag.refresh_from_db()
+        self.survey.refresh_from_db()
+        self.assertTrue(targeting_flag.active)
+        self.assertTrue(internal_flag.active)
+        self.assertEqual(self.survey.start_date, original_start)
+        self.assertTrue(response.json()["internal_targeting_flag"]["active"])
+
+    @parameterized.expand([("launch",), ("patch_start",)])
+    def test_starting_leaves_an_archived_survey_flag_disabled(self, via: str):
+        internal_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-archived-custom", created_by=self.user, active=False, archived=True
+        )
+        self.survey.internal_targeting_flag = internal_flag
+        self.survey.save()
+        url = f"/api/projects/{self.team.id}/surveys/{self.survey.id}/"
+
+        if via == "launch":
+            response = self.client.post(f"{url}launch/")
+        else:
+            response = self.client.patch(
+                url, data={"start_date": datetime.now(UTC) - timedelta(hours=1)}, format="json"
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        internal_flag.refresh_from_db()
+        self.assertFalse(internal_flag.active)
+
+    def test_creating_a_running_survey_activates_its_targeting_flag(self):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/surveys/",
+            data={
+                "name": "Running at creation",
+                "type": "popover",
+                "start_date": datetime.now(UTC) - timedelta(hours=1),
+                "questions": [{"type": "open", "question": "Q?"}],
+                "targeting_flag_filters": {
+                    "groups": [
+                        {
+                            "properties": [{"key": "plan", "value": ["pro"], "operator": "exact", "type": "person"}],
+                            "rollout_percentage": None,
+                        }
+                    ]
+                },
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.json())
+        self.assertTrue(FeatureFlag.objects.get(id=response.json()["targeting_flag"]["id"]).active)
+
+    def test_launch_attributes_the_flag_change_to_the_launching_user(self):
+        other_user = User.objects.create_and_join(self.organization, "flag-editor@example.com", None)
+        targeting_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-attribution", created_by=other_user, active=False
+        )
+        targeting_flag.last_modified_by = other_user
+        targeting_flag.save()
+        self.survey.targeting_flag = targeting_flag
+        self.survey.save()
+
+        self.client.post(f"/api/projects/{self.team.id}/surveys/{self.survey.id}/launch/")
+
+        activation = ActivityLog.objects.filter(scope="FeatureFlag", item_id=str(targeting_flag.id)).latest(
+            "created_at"
+        )
+        self.assertEqual(activation.user, self.user)
+
+    def test_flag_sync_follows_a_lifecycle_change_committed_after_the_survey_loaded(self):
+        targeting_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-concurrent-stop", created_by=self.user, active=True
+        )
+        self.survey.start_date = datetime(2024, 1, 1, tzinfo=UTC)
+        self.survey.targeting_flag = targeting_flag
+        self.survey.save()
+        stale_survey = Survey.objects.select_related("targeting_flag").get(id=self.survey.id)
+        Survey.objects.filter(id=self.survey.id).update(end_date=datetime(2024, 2, 1, tzinfo=UTC))
+
+        sync_survey_flags_active_state(stale_survey, self.user)
+
+        targeting_flag.refresh_from_db()
+        self.assertFalse(targeting_flag.active)
+
+    def test_flag_sync_keeps_filters_written_after_the_flags_loaded(self):
+        targeting_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-stale", created_by=self.user, active=False
+        )
+        self.survey.start_date = datetime(2024, 1, 1, tzinfo=UTC)
+        self.survey.targeting_flag = targeting_flag
+        self.survey.save()
+        survey = Survey.objects.select_related("targeting_flag").get(id=self.survey.id)
+        edited_filters = {"groups": [{"properties": [], "rollout_percentage": 50}]}
+        FeatureFlag.objects.filter(id=targeting_flag.id).update(filters=edited_filters)
+
+        sync_survey_flags_active_state(survey, self.user)
+
+        targeting_flag.refresh_from_db()
+        self.assertTrue(targeting_flag.active)
+        self.assertEqual(targeting_flag.filters, edited_filters)
+        assert survey.targeting_flag is not None
+        self.assertTrue(survey.targeting_flag.active)
+        logged = ActivityLog.objects.filter(scope="FeatureFlag", item_id=str(targeting_flag.id)).latest("created_at")
+        assert logged.detail is not None
+        logged_fields = {change["field"] for change in logged.detail["changes"]}
+        self.assertIn("active", logged_fields)
+        self.assertNotIn("filters", logged_fields)
 
 
 class TestSurveyFlagWritesUnderApprovalPolicies(APIBaseTest):
@@ -8267,16 +8476,28 @@ class TestSurveyFlagWritesUnderApprovalPolicies(APIBaseTest):
         assert self.survey.internal_targeting_flag is not None
         return self.survey.targeting_flag.active, self.survey.internal_targeting_flag.active
 
-    @parameterized.expand([("feature_flag.enable",), ("feature_flag.disable",), ("feature_flag.update",)])
-    def test_start_and_stop_mirror_flag_state_without_a_change_request(self, action_key: str) -> None:
+    @parameterized.expand(
+        [
+            (action_key, via)
+            for action_key in ("feature_flag.enable", "feature_flag.disable", "feature_flag.update")
+            for via in ("patch", "lifecycle_endpoint")
+        ]
+    )
+    def test_start_and_stop_mirror_flag_state_without_a_change_request(self, action_key: str, via: str) -> None:
         self._create_policy(action_key)
         url = f"/api/projects/{self.team.id}/surveys/{self.survey.id}/"
 
-        response = self.client.patch(url, data={"start_date": datetime.now(UTC) - timedelta(days=1)}, format="json")
+        if via == "patch":
+            response = self.client.patch(url, data={"start_date": datetime.now(UTC) - timedelta(days=1)}, format="json")
+        else:
+            response = self.client.post(f"{url}launch/")
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert self._flag_states() == (True, True)
 
-        response = self.client.patch(url, data={"end_date": datetime.now(UTC) - timedelta(hours=1)}, format="json")
+        if via == "patch":
+            response = self.client.patch(url, data={"end_date": datetime.now(UTC) - timedelta(hours=1)}, format="json")
+        else:
+            response = self.client.post(f"{url}stop/")
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert self._flag_states() == (False, False)
 

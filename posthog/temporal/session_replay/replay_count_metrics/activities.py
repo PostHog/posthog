@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from prometheus_client import Gauge
 from temporalio import activity
 
@@ -31,8 +33,8 @@ select
 from (
     select any(team_id) as team_id, argMinMerge(first_url) as first_url, argMinMerge(snapshot_source) as snapshot_source
     from session_replay_events
-    where min_first_timestamp >= now() - interval 65 minute
-    and min_first_timestamp <= now() - interval 5 minute
+    where min_first_timestamp >= %(window_start)s
+    and min_first_timestamp <= %(window_end)s
     group by session_id
 )
 FORMAT JSONEachRow
@@ -46,8 +48,15 @@ async def collect_replay_count_metrics(input: ReplayCountMetricsInput) -> None:
 
     tag_queries(product=Product.REPLAY, feature=Feature.QUERY, name="replay_count_metrics")
 
+    scheduled_hour = input.scheduled_hour or activity.info().scheduled_time.replace(minute=0, second=0, microsecond=0)
     async with get_client() as client:
-        rows = await client.read_query_as_jsonl(QUERY)
+        rows = await client.read_query_as_jsonl(
+            QUERY,
+            query_parameters={
+                "window_start": scheduled_hour - timedelta(minutes=65),
+                "window_end": scheduled_hour - timedelta(minutes=5),
+            },
+        )
 
     if not rows:
         raise RuntimeError("ClickHouse returned empty result for replay count metrics")
