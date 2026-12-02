@@ -73,7 +73,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
         box.op_calls.append(kwargs)
         return subprocess.CompletedProcess(command, 0, box.op_accounts, "")
 
-    def token_status(_host: str, token: str) -> dict[str, Any]:
+    def token_status(_host: str, token: str, *, timeout_seconds: float) -> dict[str, Any]:
         expires = datetime.now(UTC) + (timedelta(days=7) if token == _NEW_TOKEN else box.token_expires_in)
         remaining_usd = None if token == _NEW_TOKEN else box.token_remaining_usd
         return {"status": "live", "expires_at": expires.isoformat(), "remaining_usd": remaining_usd}
