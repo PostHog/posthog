@@ -214,7 +214,7 @@ export function QuillTriggerGroupForm({
 
                     {isAddingUrl && (
                         <div className="flex flex-col gap-3 rounded-md border border-border p-3">
-                            <QuillUrlPatternHint />
+                            <QuillUrlPatternHint mentionScreenNames />
                             <Field>
                                 <FieldLabel htmlFor={newUrlId}>Matching regex:</FieldLabel>
                                 <div className="flex flex-wrap gap-2">

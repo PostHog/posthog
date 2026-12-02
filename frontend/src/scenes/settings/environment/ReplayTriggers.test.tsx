@@ -2,7 +2,7 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -69,6 +69,16 @@ describe('ReplayTriggers mobile tab', () => {
             expect(screen.getByText(/Trigger groups aren't available on mobile yet/)).toBeInTheDocument()
             expect(screen.queryByText(/Trigger groups apply to every platform/)).toBeNull()
             expect(screen.queryByText('Trigger groups')).toBeNull()
+        })
+
+        it('mentions screen names in the trigger group URL pattern hint', () => {
+            renderTab({ v2Enabled: true, todayRailNav })
+
+            fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+            const urlSection = screen.getByText('URL or screen name patterns (regex)').closest('div')?.parentElement
+            fireEvent.click(within(urlSection as HTMLElement).getByRole('button', { name: 'Add' }))
+
+            expect(screen.getByText(/CheckoutScreen/)).toBeInTheDocument()
         })
 
         it.each(['Legacy recording conditions', 'Event emitted', 'Sample rate', 'Duration threshold'])(

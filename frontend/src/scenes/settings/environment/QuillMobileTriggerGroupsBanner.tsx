@@ -1,4 +1,4 @@
-import { Item, ItemContent, ItemDescription } from '@posthog/quill'
+import { Button, Item, ItemContent, ItemDescription } from '@posthog/quill'
 
 import {
     REACT_NATIVE_PLUGIN_MIGRATION_GUIDE_URL,
@@ -20,9 +20,14 @@ export function QuillMobileTriggerGroupsBanner(): JSX.Element {
                 <ItemDescription>
                     On React Native, a group's minimum duration also needs @posthog/react-native-plugin{' '}
                     {reactNativePlugin} or later and a native rebuild. Older plugins ignore it.{' '}
-                    <LinkPrimitive to={REACT_NATIVE_PLUGIN_MIGRATION_GUIDE_URL} target="_blank" className="underline">
+                    <Button
+                        variant="link"
+                        size="inline"
+                        nativeButton={false}
+                        render={<LinkPrimitive to={REACT_NATIVE_PLUGIN_MIGRATION_GUIDE_URL} target="_blank" />}
+                    >
                         Plugin migration guide
-                    </LinkPrimitive>
+                    </Button>
                 </ItemDescription>
             </ItemContent>
         </Item>
