@@ -3359,6 +3359,11 @@ describe('CDP API', () => {
                     expect(await claimFingerprint(sent.body.invocation_id)).toEqual(
                         new EncryptedFields(hub.CDP_SEALED_STATE_KEYS).sign(FINGERPRINT_PURPOSE, unkeyedFingerprint())
                     )
+                    const published = encodedRuns
+                        .filter((run) => run.runId === sent.body.invocation_id)
+                        .flatMap((run) => parseJSON(run.message.value.toString()).alsoMatches)
+                    expect(published).toContain(await claimFingerprint(sent.body.invocation_id))
+                    expect(published).not.toContain(unkeyedFingerprint())
                 })
 
                 it.each([

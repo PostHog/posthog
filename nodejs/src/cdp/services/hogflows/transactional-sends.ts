@@ -80,7 +80,8 @@ const claimFor = (
         ? { runId: transactionalEmailRunId(teamId, idempotencyKey), fingerprint: fingerprint.current }
         : undefined
 
-type TransactionalEmailFingerprint = { current: string; alsoMatches: string[] }
+// `published` leaves out the unkeyed hash, which must never leave this process.
+type TransactionalEmailFingerprint = { current: string; alsoMatches: string[]; published: string[] }
 
 const claimedBySameRequest = (fingerprint: TransactionalEmailFingerprint, claimed: string | undefined): boolean =>
     claimed !== undefined && fingerprint.alsoMatches.includes(claimed)
@@ -111,7 +112,7 @@ const transactionalEmailFingerprint = (
           ]
         : [...request, ...schedule]
     const fingerprints = fingerprintsOf(encryptedFields, shape)
-    return { current: fingerprints[0], alsoMatches: fingerprints }
+    return { current: fingerprints[0], alsoMatches: fingerprints, published: fingerprints.slice(0, -1) }
 }
 
 const warnTelemetryFlushFailed = (error: unknown, invocationId: string): void => {
@@ -337,7 +338,7 @@ export class TransactionalSends {
             ? {
                   kind: 'transactional-email',
                   invocation,
-                  claim: { fingerprint: claim.fingerprint, alsoMatches: fingerprint.alsoMatches },
+                  claim: { fingerprint: claim.fingerprint, alsoMatches: fingerprint.published },
               }
             : { kind: 'transactional-email', invocation }
         if (sender.kind === 'refused') {
@@ -488,7 +489,7 @@ export class TransactionalSends {
                 {
                     kind: 'transactional-email',
                     invocation,
-                    claim: { fingerprint: fingerprint.current, alsoMatches: fingerprint.alsoMatches, reply },
+                    claim: { fingerprint: fingerprint.current, alsoMatches: fingerprint.published, reply },
                 },
             ]
         })
