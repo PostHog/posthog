@@ -346,7 +346,10 @@ class EndpointCrudService:
         old_bucket_overrides = target_version.bucket_overrides if was_materialized else None
         new_version = endpoint.create_new_version(query=new_query_dict, user=self.user)
         # The "current" version changed — its cached throttle readiness no longer applies.
-        clear_endpoint_materialization_cache(self.team.pk, endpoint.name)
+        transaction.on_commit(
+            lambda: clear_endpoint_materialization_cache(self.team.pk, endpoint.name),
+            robust=True,
+        )
         return new_version, True, old_bucket_overrides
 
     def _apply_version_field_updates(
@@ -488,8 +491,8 @@ class EndpointCrudService:
         except Exception as e:
             if not version_was_created:
                 raise
-            # The new version was already committed — don't fail the whole update.
-            # Materialization can be retried via a subsequent update.
+            # The failed enable rolls back to its own savepoint, so the outer transaction stays usable.
+            # The new version can commit without materialization, and a later update can retry the enable.
             logger.exception(
                 "Materialization failed after version creation",
                 endpoint_name=endpoint.name,

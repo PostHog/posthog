@@ -5,6 +5,7 @@ from rest_framework import status
 from posthog.models.activity_logging.activity_log import ActivityLog
 
 from products.endpoints.backend.models import Endpoint, EndpointVersion
+from products.endpoints.backend.rate_limit import is_endpoint_materialization_ready, set_endpoint_materialization_ready
 from products.endpoints.backend.tests.conftest import create_endpoint_with_version
 
 
@@ -80,6 +81,26 @@ class TestEndpointVersioning(ClickhouseTestMixin, APIBaseTest):
         v1 = endpoint.get_version(1)
         assert v1 is not None
         self.assertEqual("SELECT 1", v1.query["query"])
+
+    def test_query_change_defers_throttle_cache_clear_until_commit(self) -> None:
+        endpoint = create_endpoint_with_version(
+            name="version_cache_test",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "SELECT 1"},
+            created_by=self.user,
+        )
+        set_endpoint_materialization_ready(self.team.id, endpoint.name, True)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.put(
+                f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/",
+                {"query": {"kind": "HogQLQuery", "query": "SELECT 2"}},
+                format="json",
+            )
+            self.assertEqual(status.HTTP_200_OK, response.status_code)
+            self.assertTrue(is_endpoint_materialization_ready(self.team.id, endpoint.name))
+
+        self.assertIsNone(is_endpoint_materialization_ready(self.team.id, endpoint.name))
 
     def test_update_metadata_does_not_create_version(self):
         """Changing name/description shouldn't create new version."""
