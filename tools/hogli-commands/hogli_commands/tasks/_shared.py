@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import os
+import json
+import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, Literal
 
 import click
 
 from hogli_commands import env_file, gateway, posthog_auth
+from hogli_commands.devbox import coder
 
 ENV = ".env"
 ENV_LOCAL = ".env.local"
@@ -23,13 +27,59 @@ TOKEN_KEY = "SANDBOX_AI_GATEWAY_DEV_TOKEN"
 TOKEN_CAP_USD = 50.0
 TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
 TOKEN_REFRESH_WINDOW = timedelta(hours=2)
+TOKEN_STATUS_TIMEOUT_SECONDS = 30.0
+FUNNEL_API_PORT = 443
+FUNNEL_MCP_PORT = 10000
+DEVBOX_API_PORT = 28011
+DEVBOX_MCP_PORT = 28012
+DEVBOX_FORWARD_PORTS = (DEVBOX_API_PORT, DEVBOX_MCP_PORT)
+PROBE_TIMEOUT_SECONDS = 10
+PROBE_AUTHORIZATION = "Bearer pha_hogli-tasks-funnel-probe"
 MODAL_KEYS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
+LENT_MARKER = "DEVBOX_SECRETS_LENT"
+LENT_NAMES = "DEVBOX_SECRETS_NAMES"
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal")
 LEGACY_KEYS = ("SANDBOX_LLM_GATEWAY_URL", "SANDBOX_AI_GATEWAY_WORKER_URL")
 RESTART_COMMAND = "hogli start"
 RESTART_DETACHED_COMMAND = "hogli stop && hogli start -d"
 LENT_RESTART_COMMAND = "hogli stop && devbox-secrets run -- hogli up -d"
 OUTPUT_WIDTH = 100
+TAILSCALE_TIMEOUT_SECONDS = 30
+TAILSCALE_STEP = "Tailscale: install, join the PostHog tailnet, enable Funnel"
+
+TokenState = Literal["live", "expiring", "unchecked", "dead"]
+
+
+@dataclass(frozen=True)
+class TokenHealth:
+    state: TokenState
+    problem: str | None
+    expires_at: datetime | None = None
+    remaining_usd: float | None = None
+    cap_usd: float | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ProbeCheck:
+    name: str
+    method: str
+    url: str
+    authorized: bool
+    expected: int | None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Probe:
+    check: ProbeCheck
+    status: int | None
+
+    @property
+    def ok(self) -> bool:
+        if self.status is None:
+            return False
+        if self.check.expected is None:
+            return self.status != 404 and self.status < 500
+        return self.status == self.check.expected
 
 
 @dataclass(frozen=True)
@@ -65,6 +115,13 @@ def disable_reason(key: str, value: str) -> str | None:
     return None
 
 
+def lent_secrets(environ: Mapping[str, str]) -> dict[str, str]:
+    if environ.get(LENT_MARKER) != "1":
+        return {}
+    names = set(environ.get(LENT_NAMES, "").split())
+    return {key: environ[key] for key in (*MODAL_KEYS, TOKEN_KEY) if key in names and environ.get(key)}
+
+
 def product_entries(value: str | None) -> list[str]:
     return [entry.strip() for entry in (value or "").split(",") if entry.strip()]
 
@@ -79,38 +136,55 @@ def token_refresh_reason(current: str | None, refresh_token: bool) -> str | None
         return "--refresh-token was passed"
     if not current:
         return "none yet"
-    return _token_problem(current)
+    return token_health(current, timeout_seconds=TOKEN_STATUS_TIMEOUT_SECONDS).problem
 
 
-def _token_problem(token: str) -> str | None:
+def token_health(token: str, *, timeout_seconds: float) -> TokenHealth:
     if not token.startswith("phe_"):
-        return "not a phe_ token"
+        return TokenHealth("dead", "not a phe_ token")
     try:
-        status = gateway.token_status(posthog_auth.DEFAULT_HOST, token)
+        status = gateway.token_status(posthog_auth.DEFAULT_HOST, token, timeout_seconds=timeout_seconds)
+    except gateway.GatewayRefusal as error:
+        if error.status_code == 404:
+            return TokenHealth("dead", "unknown to the gateway")
+        return TokenHealth("unchecked", f"could not check the current one: {error.message}")
     except click.ClickException as error:
-        return f"unchecked ({error.message})"
+        return TokenHealth("unchecked", f"unchecked ({error.message})")
     if status.get("status") != "live":
-        return f"{status.get('status')}"
-    if _budget_spent(status.get("remaining_usd")):
-        return "budget spent"
+        return TokenHealth("dead", f"{status.get('status')}")
     try:
         expires_at = datetime.fromisoformat(str(status["expires_at"]))
     except (KeyError, ValueError):
-        return "no expiry"
+        return TokenHealth("dead", "no expiry")
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)
+    remaining_usd = _usd(status.get("remaining_usd"))
+    cap_usd = _usd(status.get("cap_usd"))
+    if remaining_usd is not None and remaining_usd <= 0:
+        return TokenHealth("dead", "budget spent", expires_at, remaining_usd, cap_usd)
     if expires_at - datetime.now(UTC) < TOKEN_REFRESH_WINDOW:
-        return "expires within 2 hours"
-    return None
+        return TokenHealth("expiring", "expires within 2 hours", expires_at, remaining_usd, cap_usd)
+    return TokenHealth("live", None, expires_at, remaining_usd, cap_usd)
 
 
-def _budget_spent(remaining_usd: object) -> bool:
-    if remaining_usd is None:
-        return False
+def _usd(raw: object) -> float | None:
+    if not isinstance(raw, int | float | str):
+        return None
     try:
-        return float(str(remaining_usd)) <= 0
+        return float(raw)
     except ValueError:
-        return False
+        return None
+
+
+def funnel_urls(dns: str) -> dict[str, str]:
+    return {"SANDBOX_API_URL": f"https://{dns}", "SANDBOX_MCP_URL": f"https://{dns}:{FUNNEL_MCP_PORT}/mcp"}
+
+
+def mask_secret(value: str) -> str:
+    if len(value) <= 12:
+        return "…"
+    prefix = value[: value.index("_") + 1] if "_" in value[:5] else ""
+    return f"{prefix}…{value[-4:]}"
 
 
 def token_step(problem: str) -> str:
@@ -213,3 +287,71 @@ def print_remaining(remaining: Mapping[str, str]) -> None:
 
 def print_done(text: str) -> None:
     echo(f"  {click.style('✓', fg='green')} {click.style(text, dim=True)}")
+
+
+def resolve_devbox(target: str) -> str:
+    from hogli_commands.devbox.cli import resolve_workspace_name
+
+    return resolve_workspace_name(target)[0]
+
+
+def port_open(port: int) -> bool:
+    from hogli_commands.devbox.cli import _local_port_is_available
+
+    return not _local_port_is_available(port)
+
+
+def probe(
+    check: ProbeCheck,
+    *,
+    timeout_seconds: float | tuple[float, float] = PROBE_TIMEOUT_SECONDS,
+) -> Probe:
+    import requests
+
+    headers = {"Authorization": PROBE_AUTHORIZATION} if check.authorized else {}
+    status: int | None
+    try:
+        status = requests.request(
+            check.method, check.url, headers=headers, timeout=timeout_seconds, allow_redirects=False
+        ).status_code
+    except requests.RequestException:
+        status = None
+    return Probe(check=check, status=status)
+
+
+def tailscale(
+    args: list[str], *, timeout_seconds: float = TAILSCALE_TIMEOUT_SECONDS
+) -> subprocess.CompletedProcess[str]:
+    cli = coder.tailscale_cli()
+    if cli is None:
+        raise click.ClickException(TAILSCALE_STEP)
+    path, env = cli
+    try:
+        completed = subprocess.run(
+            [path, *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise click.ClickException(f"`tailscale {' '.join(args)}` timed out")
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()
+        raise click.ClickException(f"`tailscale {' '.join(args)}` failed: {detail}")
+    return completed
+
+
+def funnel_config(*, timeout_seconds: float = TAILSCALE_TIMEOUT_SECONDS) -> dict[str, Any]:
+    output = tailscale(["funnel", "status", "--json"], timeout_seconds=timeout_seconds).stdout.strip()
+    if not output:
+        return {}
+    try:
+        config = json.loads(output)
+    except json.JSONDecodeError:
+        raise click.ClickException("`tailscale funnel status --json` is not JSON")
+    if not isinstance(config, dict):
+        raise click.ClickException("`tailscale funnel status --json` has an odd shape")
+    return config
