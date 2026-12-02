@@ -152,13 +152,14 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     let name = found.name("name").expect("the name group is set");
     let separator = found.name("separator").expect("the separator group is set");
     let lead = &found["lead"];
-    let decoded = percent_decode(name.as_str()).to_ascii_lowercase();
-    let ambiguous = is_listed(AMBIGUOUS_NAMES, &decoded)
+    let full = percent_decode(name.as_str()).to_ascii_lowercase();
+    let ambiguous = is_listed(AMBIGUOUS_NAMES, &full)
         && (matches!(lead, "?" | "&" | "#" | ";") || lead.starts_with('%'))
         && (separator.as_str() == "=" || separator.as_str().eq_ignore_ascii_case("%3d"));
-    if !ambiguous && !is_decoded_credential_name(&decoded) {
-        return Err(name.end());
-    }
+    let decoded = match ambiguous || is_decoded_credential_name(&full) {
+        true => full,
+        false => credential_suffix(name.as_str()).ok_or(name.end())?,
+    };
     let (value_start, kept_end) = match found.name("scheme") {
         Some(scheme) if !ambiguous && decoded == "authorization" => (scheme.end(), scheme.end()),
         Some(scheme) if !ambiguous => (scheme.end(), scheme.start()),
@@ -173,6 +174,16 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     }
     let kept = &text[name.start()..kept_end];
     Ok((end, format!("{lead}{kept}{REDACTED}")))
+}
+
+fn credential_suffix(name: &str) -> Option<String> {
+    name.char_indices()
+        .skip(1)
+        .filter(|&(at, ch)| {
+            ch.is_ascii_alphabetic() && matches!(name.as_bytes()[at - 1], b'-' | b'.')
+        })
+        .map(|(at, _)| percent_decode(&name[at..]).to_ascii_lowercase())
+        .find(|suffix| is_decoded_credential_name(suffix))
 }
 
 fn bearer(text: &str, found: &Captures) -> Result<(usize, String), usize> {

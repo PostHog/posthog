@@ -17,16 +17,14 @@ fn assert_scrubs_within(input: &str, expected: &str, limit: Duration) {
 
 #[test]
 fn scrubs_adversarial_text_in_linear_time() {
-    let inputs = ["abcdefghij".repeat(10_000), "a-".repeat(50_000)];
+    let inputs = [
+        "abcdefghij".repeat(10_000),
+        "a-".repeat(50_000),
+        format!("token{}x", " ".repeat(50_000)),
+    ];
     for input in inputs {
         assert_scrubs_within(&input, &input, Duration::from_millis(100));
     }
-    let spaces = " ".repeat(50_000);
-    assert_scrubs_within(
-        &format!("token{spaces}= x"),
-        &format!("token{spaces}= [REDACTED]"),
-        Duration::from_millis(100),
-    );
 }
 
 #[test]
@@ -42,6 +40,12 @@ fn scrubs_chains_of_rejected_candidates_in_linear_time() {
     assert_scrubs_within(&"password=".repeat(2_000), "password=[REDACTED]", limit);
     let token = format!("Bearer {}", "aB1".repeat(7_000));
     assert_scrubs_within(&token, "Bearer [REDACTED]", limit);
+    let spaces = " ".repeat(50_000);
+    assert_scrubs_within(
+        &format!("token{spaces}= x"),
+        &format!("token{spaces}= [REDACTED]"),
+        limit,
+    );
 }
 
 fn fastest_of_three(input: &str) -> Duration {

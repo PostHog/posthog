@@ -45,6 +45,11 @@ fn ends_each_value_where_the_scan_stops() {
             "Bearer Abcdefghijklmnopqr done",
         ),
         ("password: Bearer  ", "password: Bearer  "),
+        (
+            "Proxy-Authorization: Basic ZmFrZTpmYWtl1",
+            "Proxy-Authorization: Basic [REDACTED]",
+        ),
+        ("x-proxy-cache=on", "x-proxy-cache=on"),
     ];
     for (input, expected) in cases {
         assert_eq!(scrub_log_text(input), expected, "{input}");
