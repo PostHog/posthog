@@ -52,16 +52,14 @@ class Bucketing:
     def starts(self) -> list[datetime]:
         """Every bucket start across the window, oldest first."""
         end = self.start_of(self.date_to or datetime.now(tz=UTC))
-        # A DST change makes a local day or week an hour shorter or longer than its step. Half a step
-        # of overshoot lands inside the next bucket either way, and truncation finds its start.
         period = interval_spec(self.granularity).period
-        overshoot = period * 1.5
         starts: list[datetime] = []
         current = self.start_of(self.date_from)
         while current <= end:
             starts.append(current)
-            following = self.start_of(current + overshoot)
-            # A zone that sets its clock back most of a day repeats a local date, and truncation then
-            # returns the bucket it started from. Stepping one period keeps the loop finite.
-            current = following if following > current else current + period
+            # A clock change makes a local bucket shorter or longer than its period, so probe in half
+            # periods for the first instant that truncates to a later bucket. A zone that sets its clock
+            # back most of a day repeats a local date, and no probe moves on. One period keeps the loop finite.
+            probes = (self.start_of(current + period * half_periods / 2) for half_periods in (1, 2, 3))
+            current = next((start for start in probes if start > current), current + period)
         return starts

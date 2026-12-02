@@ -340,6 +340,17 @@ class TestCostPerMergeSeries(SimpleTestCase):
         assert starts == sorted(set(starts))
         assert starts[-1] == datetime(1969, 10, 2, 12, tzinfo=UTC)
 
+    def test_bucket_starts_keep_the_short_hour_of_a_half_hour_clock_change(self) -> None:
+        # Lord Howe moves its clock forward 30 minutes, so local 02:00 to 03:00 lasts half an hour.
+        zone = ZoneInfo("Australia/Lord_Howe")
+        bucketing = Bucketing(
+            date_from=datetime(2026, 10, 4, 1, tzinfo=zone),
+            date_to=datetime(2026, 10, 4, 3, tzinfo=zone),
+            granularity="hour",
+        )
+
+        assert bucketing.start_of(datetime(2026, 10, 4, 2, 45, tzinfo=zone)) in bucketing.starts()
+
     def test_empty_when_jobs_source_unsynced(self) -> None:
         curated = self._curated([], [], jobs_synced=False)
         buckets = query_cost_per_merge_series(
