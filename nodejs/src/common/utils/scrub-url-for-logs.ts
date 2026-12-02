@@ -11,7 +11,8 @@ const EXPLICIT_NAMES = new Set(
 const CREDENTIAL_SUFFIX = /[_.-](?:secret|token|password|passwd|signature|credential|api[_-]?key)$/
 
 const VALUE = /[^\s&#"'<>\\,;]+/y
-const SECOND_WORD = /[ \t]+[^\s&#"'<>\\,;]+/y
+const SECOND_WORD = /[ \t]+([^\s&#"'<>\\,;]+)/y
+const LEADING_NAME = /^([A-Za-z](?:[\w.-]|%[0-9A-F]{2})*)[:=]/i
 const USER_INFO = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\\?\/\\?\/)(?:\\[^\s/?#]|[^\s/?#"\\])*@/g
 const ASSIGNMENT =
     /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/gi
@@ -33,6 +34,13 @@ const looksLikeToken = (token: string): boolean => {
     return /[0-9]/.test(decoded) || (/[a-z]/.test(decoded) && /[A-Z]/.test(decoded.slice(1)))
 }
 
+const secondWordEnd = (text: string, from: number): number => {
+    SECOND_WORD.lastIndex = from
+    const word = SECOND_WORD.exec(text)
+    const name = word && LEADING_NAME.exec(word[1])
+    return word && !(name && isCredentialName(name[1])) ? SECOND_WORD.lastIndex : from
+}
+
 const redactAssignments = (text: string): string => {
     let output = ''
     let last = 0
@@ -46,9 +54,7 @@ const redactAssignments = (text: string): string => {
         }
         const isAuthorization = decodeOnce(match[1]).toLowerCase() === 'authorization'
         const keepsScheme = !match[2] || isAuthorization
-        SECOND_WORD.lastIndex = VALUE.lastIndex
-        const valueEnd =
-            isAuthorization && !match[2] && SECOND_WORD.test(text) ? SECOND_WORD.lastIndex : VALUE.lastIndex
+        const valueEnd = isAuthorization && !match[2] ? secondWordEnd(text, VALUE.lastIndex) : VALUE.lastIndex
         output += text.slice(last, keepsScheme ? end : end - match[2].length) + REDACTED
         last = ASSIGNMENT.lastIndex = valueEnd
     }
