@@ -377,7 +377,7 @@ jobs:
                   && (steps.filter.outputs.frontend_code || 'true') == 'true'
                   && (steps.exclude.outputs.outside_node_product_workspaces || 'true') == 'true' }}
               continue-on-error: true
-              timeout-minutes: 1
+              timeout-minutes: 2
               env:
                   GH_TOKEN: ${{ github.token }}
                   PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -393,7 +393,7 @@ jobs:
                       echo "A newer push is the head of this pull request, so run-ci-frontend stays for the runs of that push."
                       exit 0
                   fi
-                  if ! labeled=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/events" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "run-ci-frontend") | .created_at' 2>&1); then
+                  if ! labeled=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/events?per_page=100" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "run-ci-frontend") | .created_at' 2>&1); then
                       echo "$labeled"
                       echo "::warning::Could not read the label history of this pull request, so run-ci-frontend stays and the next push runs the full Jest and Storybook matrices too."
                       exit 0
