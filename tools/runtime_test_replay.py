@@ -64,7 +64,11 @@ class SnobRunner:
             return SnobSelection("error", (type(error).__name__,), frozenset())
         if result.returncode != 0:
             return SnobSelection("error", tuple((result.stderr.strip().splitlines() or ["unknown"])[-1:]), frozenset())
-        return SnobSelection.from_output(json.loads(result.stdout))
+        try:
+            output = json.loads(result.stdout)
+        except ValueError as error:
+            return SnobSelection("error", (type(error).__name__,), frozenset())
+        return SnobSelection.from_output(output)
 
 
 def seconds_by_test_file(durations_path: Path | None) -> dict[str, float]:
@@ -214,16 +218,18 @@ class Replay:
         }
 
     def run_snob(self, commits: list[ReplayCommit]) -> dict[str, SnobSelection]:
+        if not commits:
+            return {}
         jobs = max(1, self.args.jobs)
         slices = [commits[index::jobs] for index in range(jobs)]
         results: dict[str, SnobSelection] = {}
         with tempfile.TemporaryDirectory(prefix="snob-replay-") as scratch:
-            worktrees = []
-            for index in range(jobs):
-                worktree = Path(scratch) / f"wt-{index}"
-                git("worktree", "add", "--quiet", "--detach", str(worktree), commits[0].sha)
-                worktrees.append(worktree)
+            worktrees: list[Path] = []
             try:
+                for index in range(jobs):
+                    worktree = Path(scratch) / f"wt-{index}"
+                    git("worktree", "add", "--quiet", "--detach", str(worktree), commits[0].sha)
+                    worktrees.append(worktree)
                 with ProcessPoolExecutor(max_workers=jobs) as pool:
                     for chunk in pool.map(snob_slice, worktrees, slices, [self.args.snob_python] * jobs):
                         results.update(chunk)

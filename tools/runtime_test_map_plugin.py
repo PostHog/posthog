@@ -152,6 +152,14 @@ class RuntimeTestMapRecorder:
             self.target = self.global_units
 
     @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_teardown(
+        self, item: pytest.Item, nextitem: pytest.Item | None
+    ) -> Generator[None, object, object]:
+        if nextitem is None:
+            self.record_into(self.global_units)
+        return (yield)
+
+    @pytest.hookimpl(wrapper=True)
     def pytest_fixture_setup(
         self, fixturedef: FixtureDef[object], request: SubRequest
     ) -> Generator[None, object, object]:
@@ -168,14 +176,17 @@ class RuntimeTestMapRecorder:
         self.stop()
         if not self.units_by_test_file:
             return
-        self.output_dir.mkdir(parents=True, exist_ok=True)
         path = self.output_dir / f"record-{os.getpid()}-{uuid.uuid4().hex[:8]}.json.gz"
-        write_record(
-            path,
-            units=sorted(self.unit_ids, key=self.unit_ids.__getitem__),
-            global_units=self.global_units,
-            units_by_test_file=self.units_by_test_file,
-        )
+        try:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            write_record(
+                path,
+                units=sorted(self.unit_ids, key=self.unit_ids.__getitem__),
+                global_units=self.global_units,
+                units_by_test_file=self.units_by_test_file,
+            )
+        except OSError as error:
+            sys.stderr.write(f"runtime test map: could not write {path}: {error}\n")
 
 
 def pytest_configure(config: pytest.Config) -> None:
