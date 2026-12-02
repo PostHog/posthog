@@ -1,6 +1,5 @@
 import os
 import sys
-import time
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
@@ -14,6 +13,7 @@ from parameterized import parameterized
 
 from posthog.dags.common import bounded_batches, run_in_processes
 from posthog.dags.common.ops import get_all_team_ids_op
+from posthog.test.waiting import wait_until
 
 
 def _collect_batches(op_config: dict) -> list[list[int]]:
@@ -93,14 +93,22 @@ def _write_pid_or_wait_for_its_exit(pid_path: str) -> bool:
         partial_path.replace(pid_path)
         return True
     first_pid_path = Path(pid_path).with_name("first")
-    deadline = time.monotonic() + 60
-    while time.monotonic() < deadline:
-        if first_pid_path.exists():
-            try:
-                os.kill(int(first_pid_path.read_text()), 0)
-            except ProcessLookupError:
-                return True
-        time.sleep(0.1)
+    wait_until(
+        lambda: _process_has_exited(first_pid_path),
+        timeout=60,
+        interval=0.1,
+        message="the first item's process never exited",
+    )
+    return True
+
+
+def _process_has_exited(pid_path: Path) -> bool:
+    if not pid_path.exists():
+        return False
+    try:
+        os.kill(int(pid_path.read_text()), 0)
+    except ProcessLookupError:
+        return True
     return False
 
 
