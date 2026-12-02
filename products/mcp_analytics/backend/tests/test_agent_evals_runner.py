@@ -1,22 +1,26 @@
 import io
 import asyncio
 import logging
+import tempfile
 import dataclasses
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from unittest.mock import patch
 
+from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
-from mcp.types import CallToolResult, ImageContent, ListToolsResult, TextContent
+from mcp.types import CallToolResult, ImageContent, ListToolsResult, TextContent, Tool
 from parameterized import parameterized
 
 from products.mcp_analytics.backend.agent_evals import runner
 from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial, TrialUsage
-from products.mcp_analytics.backend.agent_evals.runner import RunConfig, tool_result_text
+from products.mcp_analytics.backend.agent_evals.runner import RunConfig, UnknownTools, tool_result_text
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
+from products.mcp_analytics.backend.management.commands import run_mcp_evals
 from products.mcp_analytics.backend.management.commands.run_mcp_evals import _headers, _url
 
 SCENARIO = Scenario(
@@ -197,3 +201,71 @@ class TestTrialFailureBoundary(SimpleTestCase):
 
         assert trial.outcome == "mcp_error"
         assert (seen["timeout"], seen["sse_read_timeout"]) == (runner.TOOL_CALL_TIMEOUT, runner.TOOL_CALL_TIMEOUT)
+
+
+class _Catalog:
+    def __init__(self, names: tuple[str, ...]) -> None:
+        self.names = names
+
+    async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
+        return ListToolsResult(tools=[Tool(name=name, inputSchema={"type": "object"}) for name in self.names])
+
+
+class TestToolAllowlist(SimpleTestCase):
+    def _run(self, allowlist: tuple[str, ...]) -> tuple[tuple[str, ...], list[str]]:
+        offered: list[str] = []
+
+        @asynccontextmanager
+        async def session(config: RunConfig) -> AsyncIterator[tuple[_Catalog, None]]:
+            yield _Catalog(("exec-read", "exec-write", "projects-get")), None
+
+        async def fake_run_scenario(config: RunConfig, client: object, system: object, tools: list, *args: object):
+            offered.extend(tool["name"] for tool in tools)
+            return ANSWERED
+
+        config = dataclasses.replace(CONFIG, tool_allowlist=allowlist)
+        with patch.object(runner, "_mcp_session", session), patch.object(runner, "_run_scenario", fake_run_scenario):
+            report = asyncio.run(runner.run_agent_evals(config, None))  # type: ignore[arg-type]
+        return report.tool_names, offered
+
+    @parameterized.expand(
+        [
+            ("no_allowlist_offers_every_tool", (), ("exec-read", "exec-write", "projects-get")),
+            ("an_allowlist_offers_only_its_tools", ("exec-read",), ("exec-read",)),
+        ]
+    )
+    def test_the_agent_is_offered_and_the_report_records_the_allowed_tools(
+        self, _name: str, allowlist: tuple[str, ...], expected: tuple[str, ...]
+    ) -> None:
+        recorded, offered = self._run(allowlist)
+
+        assert recorded == expected
+        assert tuple(offered) == expected
+
+    def test_every_requested_tool_the_server_does_not_list_is_named(self) -> None:
+        with self.assertRaisesMessage(UnknownTools, "tools the server does not list: exec, nope"):
+            self._run(("exec-read", "nope", "exec"))
+
+
+class TestRunCommandTools(SimpleTestCase):
+    @override_settings(ANTHROPIC_API_KEY="sk-ant-fake")
+    def test_an_unlisted_tool_fails_the_command_with_its_name(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            scenarios = Path(directory) / "scenarios.yaml"
+            scenarios.write_text(
+                "version: 1\nscenarios:\n"
+                "  - {id: a-scenario, intent: List the flags., success_criteria: Returns the flags.}\n"
+            )
+
+            async def unknown(config: RunConfig, client: object) -> None:
+                raise UnknownTools("tools the server does not list: nope")
+
+            with patch.object(run_mcp_evals, "run_agent_evals", unknown):
+                with self.assertRaisesMessage(CommandError, "tools the server does not list: nope"):
+                    call_command(
+                        "run_mcp_evals",
+                        url="http://localhost:8787/mcp",
+                        scenarios=scenarios,
+                        out=Path(directory) / "run.json",
+                        tool=["nope"],
+                    )

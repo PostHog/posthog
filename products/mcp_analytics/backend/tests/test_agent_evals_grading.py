@@ -78,6 +78,17 @@ class TestCalledTools(SimpleTestCase):
             ("a_tab_is_not_a_separator_on_the_server", _exec("call\tflag-x {}"), set()),
             ("a_control_character_js_trim_keeps_stays_in_the_verb", _exec("\x1ccall flag-x"), set()),
             ("a_newline_stays_in_the_tool_token", _exec("call flag-x\n{}"), {"flag-x\n{}"}),
+            (
+                "exec_read_call_is_the_inner_tool",
+                _call("exec-read", {"command": "call feature-flag-get-all {}"}),
+                {"feature-flag-get-all"},
+            ),
+            (
+                "exec_write_call_is_the_inner_tool",
+                _call("exec-write", {"command": "call --confirm flag-delete {}"}),
+                {"flag-delete"},
+            ),
+            ("exec_read_info_names_no_tool", _call("exec-read", {"command": "info feature-flag-get-all"}), set()),
             ("a_direct_tool_is_itself", _call("feature-flag-get-all"), {"feature-flag-get-all"}),
         ]
     )

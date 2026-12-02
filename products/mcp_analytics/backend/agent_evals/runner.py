@@ -49,6 +49,12 @@ class RunConfig:
     model: str
     effort: Effort | None
     max_turns: int
+    # Empty offers every tool the server lists.
+    tool_allowlist: tuple[str, ...] = ()
+
+
+class UnknownTools(ValueError):
+    pass
 
 
 @frozen
@@ -77,7 +83,7 @@ class AgentRunReport:
 async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -> AgentRunReport:
     started_at = _now_iso()
     async with _mcp_session(config) as (catalog, server_instructions):
-        tools = await _list_all_tools(catalog)
+        tools = _allowed_tools(await _list_all_tools(catalog), config.tool_allowlist)
     # MCP clients pass the server's instructions to the model, so the eval agent gets them too.
     system_prompt = f"{SYSTEM_PROMPT}\n\n{server_instructions}" if server_instructions else SYSTEM_PROMPT
     # A breakpoint on the system block caches the tools and system prompt, which every scenario
@@ -114,6 +120,15 @@ async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -
         finished_at=_now_iso(),
         trials=tuple(trials),
     )
+
+
+def _allowed_tools(tools: list[Tool], allowlist: tuple[str, ...]) -> list[Tool]:
+    if not allowlist:
+        return tools
+    listed = {tool.name for tool in tools}
+    if unknown := sorted(set(allowlist) - listed):
+        raise UnknownTools(f"tools the server does not list: {', '.join(unknown)}")
+    return [tool for tool in tools if tool.name in allowlist]
 
 
 async def _run_scenario(

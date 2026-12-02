@@ -8,7 +8,8 @@ from posthog.dataclasses import frozen
 from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
 
-EXEC_TOOL = "exec"
+# The names the dispatcher goes by, including the pair a server lists when it splits reads from writes.
+EXEC_TOOLS = frozenset({"exec", "exec-read", "exec-write"})
 # The flags the server's parseCallFlags strips before the inner tool name.
 EXEC_CALL_FLAGS = frozenset({"--json", "--confirm"})
 
@@ -35,14 +36,14 @@ class Verdict:
 
 
 def called_tools(trial: AgentTrial) -> frozenset[str]:
-    """The tools a trial called, with PostHog's `exec` dispatcher unwrapped to the tool behind `call`.
+    """The tools a trial called, with PostHog's `exec` dispatchers unwrapped to the tool behind `call`.
 
     Discovery verbs such as `learn` or `info` only describe a tool, so they name none. An attempt
     counts whether or not it errored, because the grader asks whether the agent reached for the tool.
     """
     tools: set[str] = set()
     for record in trial.tool_calls:
-        if record.name != EXEC_TOOL:
+        if record.name not in EXEC_TOOLS:
             tools.add(record.name)
         elif target := _exec_call_target(record.input):
             tools.add(target)
