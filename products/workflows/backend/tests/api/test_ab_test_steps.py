@@ -1,4 +1,3 @@
-from contextlib import nullcontext
 from copy import deepcopy
 from typing import Any
 
@@ -7,6 +6,7 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
+from products.experiments.backend.models.experiment import Experiment
 from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 
@@ -192,21 +192,54 @@ class TestABTestSteps(APIBaseTest):
         if change:
             assert "A/B test steps aren't available" in str(response.json())
 
-    @parameterized.expand([("checked_on_save", False), ("step_added_after_the_enable_validated", True)])
-    def test_a_workflow_with_an_ab_test_step_cannot_go_live_yet(self, _name: str, validated_before_the_step: bool):
-        # Skipping the view check stands in for an enable that validated the actions read before the step was added.
-        view_check = (
-            patch("products.workflows.backend.presentation.views.hog_flow.refuse_ab_test_go_live")
-            if validated_before_the_step
-            else nullcontext()
-        )
+    def _publish(self, graph: dict[str, Any]):
         with _flag(True):
-            flow_id = self._create(_graph()).json()["id"]
-            with view_check:
-                response = self.client.patch(
-                    f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "active"}, format="json"
-                )
+            flow_id = self._create(graph).json()["id"]
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "active"}, format="json"
+            )
+        return flow_id, response
+
+    def test_publishing_launches_the_experiment_and_leaves_the_step_its_id(self):
+        graph = _graph()
+        graph["actions"][2] = {"id": "exit_a", "name": "Wait", "type": "delay", "config": {"delay_duration": "3d"}}
+        graph["actions"].append({"id": "exit_c", "name": "Exit C", "type": "exit", "config": {}})
+        graph["edges"].append({"from": "exit_a", "to": "exit_c", "type": "continue"})
+
+        flow_id, response = self._publish(graph)
+
+        assert response.status_code == 200, response.json()
+        config = HogFlow.objects.get(id=flow_id).actions[1]["config"]
+        experiment = Experiment.objects.get(id=config["experiment_id"], team=self.team)
+        variants = experiment.feature_flag.filters["multivariate"]["variants"]
+        assert config == {"experiment_id": experiment.id}
+        assert experiment.start_date is not None and experiment.feature_flag.active
+        assert [(v["key"], v["rollout_percentage"]) for v in variants] == [("control", 50), ("test", 50)]
+        assert experiment.feature_flag.ensure_experience_continuity and experiment.only_count_matured_users
+        assert experiment.exposure_criteria["exposure_config"]["event"] == "$workflows_ab_test_assigned"
+        # The longer arm waits 3 days, and a click counts for a day after the email.
+        assert (experiment.metrics[0]["conversion_window"], experiment.metrics[0]["conversion_window_unit"]) == (
+            4,
+            "day",
+        )
+        assert len(experiment.metrics_secondary) == 3
+
+    def test_a_failed_launch_leaves_the_workflow_a_draft_with_no_experiment(self):
+        with patch("products.experiments.backend.facade.api.create_experiment", side_effect=RuntimeError("flag clash")):
+            _, response = self._publish(_graph())
+
+        assert response.status_code == 500
+        flow = HogFlow.objects.get(team=self.team)
+        assert flow.status == "draft" and "arms" in flow.actions[1]["config"]
+        assert not Experiment.objects.filter(team=self.team).exists()
+
+    def test_a_running_test_keeps_its_experiment(self):
+        flow_id, _ = self._publish(_graph())
+
+        with _flag(True):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"name": "Renamed", **_graph()}, format="json"
+            )
 
         assert response.status_code == 400
-        assert "can't go live yet" in str(response.json())
-        assert HogFlow.objects.get(id=flow_id).status == "draft"
+        assert "Change its split, metric and goal in its experiment" in str(response.json())
