@@ -1501,6 +1501,8 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 targets = self._scope_by_project_and_environment(targets)
                 # We're a folder, and we're moving into a folder with the same name. Delete one.
                 if any(target.type == "folder" for target in targets):
+                    if reject_merge:
+                        raise Conflict("A folder with this name already exists.", code="folder_exists")
                     # TODO: merge access controls once those are in place
                     instance.delete()
                 else:

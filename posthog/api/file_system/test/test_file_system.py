@@ -3618,6 +3618,21 @@ class TestFileSystemInputValidationAPI(APIBaseTest):
             sorted(FileSystem.objects.filter(team=self.team).values_list("path", flat=True)), expected_paths
         )
 
+    @patch("posthog.api.file_system.file_system.FileSystemViewSet._reject_folder_at", return_value=None)
+    def test_move_folder_with_reject_merge_rejects_a_path_taken_after_the_check(self, _mock: MagicMock) -> None:
+        folder = FileSystem.objects.create(team=self.team, path="Growth", type="folder", created_by=self.user)
+        FileSystem.objects.create(team=self.team, path="Growth/Flag", type="feature_flag", created_by=self.user)
+        FileSystem.objects.create(team=self.team, path="Finance", type="folder", created_by=self.user)
+
+        response = self.client.post(f"{self.url}{folder.pk}/move/", {"new_path": "Finance", "reject_merge": True})
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT, response.json())
+        self.assertEqual(response.json()["code"], "folder_exists")
+        self.assertEqual(
+            sorted(FileSystem.objects.filter(team=self.team).values_list("path", flat=True)),
+            ["Finance", "Growth", "Growth/Flag"],
+        )
+
     def test_move_to_a_blank_path_is_rejected(self):
         item_id = self.client.post(self.url, {"path": "Start", "type": "doc"}).json()["id"]
 
