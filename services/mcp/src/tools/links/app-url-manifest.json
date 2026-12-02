@@ -1634,6 +1634,11 @@
         "params": [],
         "scope": "project"
     },
+    "serviceAccount": {
+        "template": "/settings/organization-service-accounts/{id}",
+        "params": ["id"],
+        "scope": "project"
+    },
     "sessionAttributionExplorer": {
         "template": "/web/session-attribution-explorer",
         "params": [],

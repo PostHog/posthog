@@ -556,8 +556,8 @@ Re-audited 2026-11-19 against: <https://www.alphavantage.co/documentation/>
 - [x] `EARNINGS_CALL_TRANSCRIPT (GET /query?function=EARNINGS_CALL_TRANSCRIPT)` - speaker turns with sentiment for a configured fiscal quarter (medium)
 - [x] `HISTORICAL_OPTIONS (GET /query?function=HISTORICAL_OPTIONS)` - `previous_session_options` holds one trading session and replaces all rows on each sync (medium)
 - [x] `INFLATION, NONFARM_PAYROLL, RETAIL_SALES, DURABLES, REAL_GDP_PER_CAPITA (GET /query?function=...)` - five US economic series (medium)
-- [ ] `CONGRESS_TRADES (GET /query?function=CONGRESS_TRADES)` — stock trades disclosed by US legislators (low)
-- [ ] `INDEX_DATA and INDEX_CATALOG (GET /query?function=INDEX_DATA)` — index level history and the index catalog (low)
+- [x] `CONGRESS_TRADES (GET /query?function=CONGRESS_TRADES)` — stock trades disclosed by US legislators (low)
+- [x] `INDEX_DATA and INDEX_CATALOG (GET /query?function=INDEX_DATA)` — index level history and the index catalog (low)
 
 Note (2026-11-19): Listed all function= names on the documentation page. Skipped what the earlier note already names (intraday, adjusted weekly and monthly, FX, crypto, commodities, technical indicators) and ephemeral feeds (top gainers, market status, bulk quotes). All calls use the single /query endpoint with a function parameter, and the free tier has tight rate limits.
 
@@ -1340,16 +1340,16 @@ Re-audited 2026-11-19 against <https://docs.apilayer.com/aviationstack/docs/api-
 
 ## Aviator — gaps
 
-Today (8): `bot_pull_requests`, `branches`, `config_history`, `merge_queue_analytics`, `queue_stats`, `queued_pull_requests`, `repositories`, `user_actions`
+Today (9): `bot_pull_requests`, `branches`, `config_history`, `merge_queue_analytics`, `queue_stats`, `queued_pull_requests`, `repositories`, `repository_configs`, `user_actions`
 
 Diffed against: <https://docs.aviator.co/api/reference/json-api.md>
 
 - [x] `GET /api/v1/branches` — base branches with pause/active status - the lookup that resolves the base_branch carried on queued PRs and queue stats (high)
 - [x] `GET /api/v1/user_actions` — paginated action/audit history (actor, action, entity, target, timestamp) - the only transition history Aviator exposes (medium)
 - [x] `GET /api/v1/bot_pull_request` — the batch/draft PR Aviator creates in parallel mode, linking queued PRs to the batch that actually merged them (medium)
-- [ ] `GET /api/v1/pull_request` — full per-PR merge state (status, blocked reason) for PRs not currently in the queued list (medium) — **not listable.** It is a point lookup requiring `org`, `repo` and one of `branch`/`number`; the API exposes no way to enumerate PRs outside the queue, so the stated premise cannot be met. The PRs we can enumerate come from `GET /pull_request/queued`, which already returns the same per-PR fields, and its one extra field (`bot_pull_request`) is now covered by the `bot_pull_requests` table.
-- [ ] `GET /api/releases/{project}/environments/{env}/deployments` — deployment history per environment from the Releases product - complements merge-queue data with what shipped (medium)
-- [ ] `GET /api/v1/config` — current YAML config per repo; we sync config_history but not the current state it diffs against (low)
+- [ ] `GET /api/v1/pull_request` — full per-PR merge state (status, blocked reason) for PRs not currently in the queued list (medium) — **not listable.** It is a point lookup requiring `org`, `repo` and one of `branch`/`number`; the API exposes no way to enumerate PRs outside the queue, so the stated premise cannot be met. The PRs we can enumerate come from `GET /pull_request/queued`, which already returns the same per-PR fields, and its one extra field (`bot_pull_request`) is now covered by the `bot_pull_requests` table. Skipped: point lookup with no list form.
+- [ ] `GET /api/releases/{project}/environments/{env}/deployments` — deployment history per environment from the Releases product - complements merge-queue data with what shipped (medium) Skipped: needs a release project and environment name, and the REST API has no endpoint that lists either.
+- [x] `GET /api/v1/config` — current YAML config per repo; we sync config_history but not the current state it diffs against (low) — `repository_configs` table, one row per repository with the raw YAML text
 
 Note: Aviator also ships a GraphQL API for pull request data at https://app.aviator.co/graphql, but the schema is only introspectable behind auth so I could not enumerate it - it may expose richer PR/review objects than the JSON API. Runbooks and Releases have separate small REST references (docs.aviator.co/runbooks/api-reference.md, /releases-beta/api-reference.md); only the Releases deployments endpoint is a listable collection.
 
@@ -9824,10 +9824,10 @@ Diffed against: <https://docs.metronome.com/openapi.json>
 - [x] `Rate schedules (POST /v1/contract-pricing/rate-cards/getRateSchedule; POST /v1/contracts/getContractRateSchedule)` — resolve rate card IDs into prices and customer overrides to explain billed amounts (high)
 - [x] `List balances (POST /v1/contracts/customerBalances/list)` — measure remaining commitments and credits, including balances and transaction ledgers across contracts (high)
 - [x] `List invoice breakdowns (GET /v1/customers/{customer_id}/invoices/breakdowns)` — reconcile daily or hourly billed costs with usage, beyond invoice totals and unpriced usage aggregates (high)
-- [ ] `List historical balances (POST /v1/contracts/historicalBalances/list)` — analyze retired commitments, credit consumption, and historical ledger transactions (medium)
-- [ ] `Get subscription quantity history (POST /v1/contracts/getSubscriptionQuantityHistory)` — measure changes in recurring quantities and prices for seat-based revenue analysis (medium)
-- [ ] `Get subscription seats history (POST /v1/contracts/getSubscriptionSeatsHistory)` — track seat assignments and quantities over time for each subscription (medium)
-- [ ] `Get contract edit history (POST /v2/contracts/getEditHistory)` — explain changes to contract terms, discounts, and subscription quantities (medium)
+- [x] `List historical balances (POST /v1/contracts/historicalBalances/list)` — analyze retired commitments, credit consumption, and historical ledger transactions (medium)
+- [x] `Get subscription quantity history (POST /v1/contracts/getSubscriptionQuantityHistory)` — measure changes in recurring quantities and prices for seat-based revenue analysis (medium)
+- [x] `Get subscription seats history (POST /v1/contracts/getSubscriptionSeatsHistory)` — track seat assignments and quantities over time for each subscription (medium)
+- [x] `Get contract edit history (POST /v2/contracts/getEditHistory)` — explain changes to contract terms, discounts, and subscription quantities (medium)
 - [ ] `Get billable metrics for a customer (GET /v1/customers/{customer_id}/billable-metrics)` — connect each customer to available metrics and the metrics on the current plan (medium)
 
 Note: The official OpenAPI paths were compared with every configured GET and POST read operation. Contracts already contain commits and credits, so separate lists of those objects are excluded. Balance queries can add ledgers and balances that the current contract request does not request. Customer, contract, and subscription children need parent requests; event search requires known transaction IDs and cannot enumerate events.
@@ -13273,10 +13273,10 @@ Diffed against: <https://docs.sequenzy.com/openapi.yaml>
 - [x] `Sequence events (GET /api/v1/metrics/sequences/{sequenceId}/events)` — connect recipient engagement to individual automation steps and product behavior (high) → `sequence_events` (incremental merge on `eventTime`, fan-out over `sequences`)
 - [x] `Sequence enrollments (GET /api/v1/sequences/{sequenceId}/enrollments)` — measure automation participation, current steps, waiting contacts, and completion states (high) → `sequence_enrollments` (full refresh, fan-out over `sequences`)
 - [x] `Sent emails (GET /api/v1/email-sends)` — join individual delivery outcomes and recipient records to campaigns, sequences, and transactional sends (high) → `email_sends` (merge on `createdAt`, re-reads the 14-day retained window)
-- [ ] `Recipient engagement (GET /api/v1/metrics/recipients)` — compare opens, clicked URLs, and unsubscribe behavior across recipients and campaigns (medium)
-- [ ] `Accounts and account members (GET /api/v1/accounts; GET /api/v1/accounts/{externalId}/members)` — group subscriber engagement by business account and member role (medium)
-- [ ] `Account events (GET /api/v1/accounts/{externalId}/events)` — connect account activity to subscriber engagement and automation results (medium)
-- [ ] `Conversations (GET /api/v1/conversations)` — analyze replies to campaigns and automated messages, including conversation status (medium)
+- [ ] `Recipient engagement (GET /api/v1/metrics/recipients)` — compare opens, clicked URLs, and unsubscribe behavior across recipients and campaigns (medium) Skipped: a sliding-window rollup of the open, click, and unsubscribe events that `campaign_events` and `sequence_events` already store per event, keyed only by a nullable email.
+- [x] `Accounts and account members (GET /api/v1/accounts; GET /api/v1/accounts/{externalId}/members)` — group subscriber engagement by business account and member role (medium) → `accounts` (full refresh), `account_members` (full refresh, fan-out over `accounts`)
+- [x] `Account events (GET /api/v1/accounts/{externalId}/events)` — connect account activity to subscriber engagement and automation results (medium) → `account_events` (merge on `eventTime`, fan-out over `accounts`, keeps events past the 500-event cap)
+- [x] `Conversations (GET /api/v1/conversations)` — analyze replies to campaigns and automated messages, including conversation status (medium) → `conversations` (full refresh)
 - [ ] `Subscriber notes (GET /api/v1/subscribers/{email}/notes)` — add customer context and staff observations to subscriber analysis (medium)
 - [ ] `A/B tests and statistics (GET /api/v1/ab-tests; GET /api/v1/ab-tests/{abTestId}/stats)` — compare email variants, engagement results, and the statistical significance of winners (medium)
 
