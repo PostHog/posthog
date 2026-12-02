@@ -2099,15 +2099,13 @@ function buildDjangoShards(durations, ranNodeIds = {}, jsonTargets = []) {
     return result
 }
 
-// The pytest arguments of every product leg, run from the product's folder. They are the
-// part every backend:test script shared, with the whole folder as the target, so
+// Every product leg runs these from its folder. The target is the whole folder, so
 // products/conftest.py decides which subtrees a product run skips.
 // tools/hogli-commands/hogli_commands/test_runner.py holds the same list for
-// `hogli test products/<x>`, so a change here needs the same change there.
+// `hogli test products/<x>`, so change both.
 const PRODUCT_PYTEST_ARGV = Object.freeze(['-c', '../../pytest.ini', '--rootdir', '../..', '-v', '--tb=short', '.'])
 
-// product -> its folder, from the backend:test task list. The task list is where the
-// package lives, so the folder never comes from the product name.
+// The folder comes from where the backend:test task list puts the package, never from the product name.
 function getProductDirectories(testTasks) {
     return new Map(
         testTasks.filter((t) => isProductPackage(t.package)).map((t) => [packageToProduct(t.package), t.directory])
@@ -2149,10 +2147,7 @@ function productShard(group, splits) {
     }
 }
 
-// Refuses a matrix the CI loop would run wrong without noticing, so the discover job
-// fails loudly instead: a product that never runs, two legs writing one report, a split
-// product missing a shard, a leg with no pytest arguments, or a working directory outside
-// products/.
+// The CI loop would run these matrices wrong without noticing, so the discover job fails loudly instead.
 function checkMatrix(matrix, products, fileExists = fs.existsSync) {
     const legsByProduct = new Map()
     for (const entry of matrix) {

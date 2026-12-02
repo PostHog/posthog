@@ -33,9 +33,8 @@ _MCP_VITEST_CONFIGS_BY_DIR = (
 )
 _MCP_INTEGRATION_CONFIG = "vitest.integration.config.mts"
 
-# The pytest arguments CI runs each product with, from the product's folder (products/<name>/).
-# .github/scripts/turbo-discover.js holds the same list as PRODUCT_PYTEST_ARGV for the CI matrix,
-# so a change here needs the same change there.
+# CI runs each product with these arguments from products/<name>/. PRODUCT_PYTEST_ARGV in
+# .github/scripts/turbo-discover.js holds the same list for the CI matrix, so change both.
 PRODUCT_PYTEST_ARGV = ("-c", "../../pytest.ini", "--rootdir", "../..", "-v", "--tb=short", ".")
 
 

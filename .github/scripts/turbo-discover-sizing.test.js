@@ -83,7 +83,6 @@ test('calculateShards floors the work budget at half the overhead', () => {
 
 const O = PRODUCT_JOB_OVERHEAD_SECONDS
 
-// The folders the dry-run task list would report for these test products.
 function dirsOf(...products) {
     return new Map(products.map((product) => [product, `products/${product.replace(/-/g, '_')}`]))
 }
@@ -91,7 +90,6 @@ function dirsOf(...products) {
 // The fixture products have no folder on disk, so the package.json check passes them.
 const anyFolder = () => true
 
-// What a matrix runs, without the leg's argv: the job, then each leg's product and shard.
 function shape(matrix) {
     return matrix.map((entry) => [
         entry.group,
@@ -321,8 +319,7 @@ test("a split product's last shard absorbs a small product without leaking split
 
     const matrix = buildMatrix(['big-one', 'small-one'], union, true, dirsOf('big-one', 'small-one'))
 
-    // Two jobs, not three: small-one rides along in the lighter second shard. These
-    // group names and shard counts are what the matrix had before legs carried argv.
+    // Two jobs, not three: small-one rides along in the lighter second shard.
     assert.deepEqual(shape(matrix), [
         ['big-one (1/2)', [['big-one', '1/2']]],
         ['big-one (2/2), small-one', [['big-one', '2/2'], ['small-one', null]]],

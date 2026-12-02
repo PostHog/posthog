@@ -23,10 +23,9 @@ def _products_conftest():
 @pytest.mark.parametrize(
     "target,subtree,ignored",
     [
-        # A product run over its whole folder.
         ("signals", "signals/backend/emission", True),
         ("signals", "signals/dags", True),
-        # The jobs that run a subtree name it, or a path inside it, and keep it in their split plan.
+        # A job that names a subtree, or a path inside it, keeps that subtree in its split plan.
         ("growth/dags", "growth/dags", False),
         ("signals/backend/emission", "signals/backend/emission", False),
         ("stamphog/packages/pr-approval-agent", "stamphog/packages", False),

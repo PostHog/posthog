@@ -1494,12 +1494,9 @@ jobs:
             - name: Restore Temporal test servers
               uses: ./.depot/actions/temporal-test-servers
 
-            # Canvas tests run the canvas builder, whose node_modules is git-ignored. pytest does not run
-            # the prebackend:test script in products/canvas/package.json, so this step installs them.
-            # canvas/backend/build_service.py raises when they are missing, so a job without this step
-            # fails its canvas tests instead of skipping them.
-            # A single `npm ci` on an empty npm cache intermittently fails with EEXIST or ENOENT on a
-            # `_cacache/tmp` file, with no other process using the cache.
+            # pytest does not run the prebackend:test script in products/canvas/package.json, which installs the
+            # canvas builder's git-ignored node_modules. Without them, canvas/backend/build_service.py fails the canvas tests.
+            # retry: a single `npm ci` on an empty npm cache intermittently fails with EEXIST or ENOENT on a `_cacache/tmp` file.
             - name: Install canvas builder dependencies
               if: ${{ contains(matrix.legs.*.cwd, 'products/canvas') && hashFiles('products/canvas/packages/canvas_builder/package.json') != '' }}
               shell: bash
@@ -1511,20 +1508,13 @@ jobs:
               continue-on-error: true
               id: run-product-tests
               timeout-minutes: 20
-              # legs: one pytest run per product, from the product's folder, with the leg's argv and,
-              # for a shard of a split product, the shard's pytest-split flags. A job holds several legs
-              # when it packs small products together or when a split product's last shard had budget
-              # left over. Every leg runs even after an earlier leg failed, and pytest-split flags never
-              # reach a job-mate.
-              # non_test_failure: the quarantine gate and its rerun see only the failed tests in the
-              # JUnit reports. A leg that collected nothing, wrote no report, or crashed has
-              # none, so a quarantined failure in another leg would otherwise turn the shard green.
-              # A leg that pytest stopped early (any exit but 0, 1 and 5) can list failed tests and still miss
-              # the tests it never ran, so it is a non_test_failure too, whatever its report lists.
-              # The turbo fallback sets non_test_failure on any exit but 0 and 5, exit 1 included. turbo
-              # stops at the first failed package, so its report misses the packages that never ran, and
-              # some products' test scripts turn pytest's exit 2 into 1. So only a pytest leg can reach the
-              # quarantine rerun.
+              # legs: one pytest run per product from its folder, plus the shard's pytest-split flags for a split
+              # product. Every leg runs even after an earlier leg fails, and split flags never reach a job-mate.
+              # non_test_failure: the quarantine gate and its rerun see only the failed tests in the JUnit reports.
+              # A leg that collected nothing, wrote no report, crashed, or stopped early (any exit but 0, 1 and 5)
+              # can hide tests that never ran, so a quarantined failure in another leg must not turn the shard green.
+              # The turbo fallback also counts exit 1, because turbo stops at the first failed package and some
+              # product scripts turn pytest's exit 2 into 1. So only a pytest leg can reach the quarantine rerun.
               env:
                   PRODUCT_LEGS: ${{ toJSON(matrix.legs) }}
                   LEGACY_FILTERS: ${{ matrix.filters }}
@@ -1581,8 +1571,7 @@ jobs:
                       echo "::notice::Checked-out revision predates the person-on-events default, running product tests in legacy mode"
                       export PERSON_ON_EVENTS_V2_ENABLED=false
                   fi
-                  # A turbo-discover.js older than the legs puts {filters, pytest_args} on the matrix entry
-                  # itself. Turn that entry into one turbo leg, so that the turbo path below runs it.
+                  # A turbo-discover.js older than the legs puts {filters, pytest_args} on the entry itself.
                   if { [ -z "$PRODUCT_LEGS" ] || [ "$PRODUCT_LEGS" = "null" ]; } && [ -n "$LEGACY_FILTERS" ]; then
                       PRODUCT_LEGS=$(jq -cn --arg f "$LEGACY_FILTERS" --arg a "$LEGACY_PYTEST_ARGS" '[{filters: $f, pytest_args: $a}]')
                       echo "The matrix entry carries no legs, so its filters run as one turbo leg"
@@ -1595,11 +1584,9 @@ jobs:
                       exit 1
                   fi
                   deadline=$((SECONDS + ${TEST_RUN_TIMEOUT%s}))
-                  # A workflow edit reaches an open pull request before its branch merges master, so the
-                  # checked-out turbo-discover.js can predate the pytest legs. Its legs carry turbo
-                  # {filters, pytest_args} instead of argv, and only turbo can run them. Remove this path,
-                  # the flat-entry conversion above, the "Install turbo" step and the turbo rerun once open
-                  # branches have merged master.
+                  # A workflow edit reaches an open PR before its branch merges master, so the checked-out
+                  # turbo-discover.js can still emit turbo legs ({filters, pytest_args}, no argv). Remove this path,
+                  # the flat-entry conversion above, "Install turbo" and the turbo rerun once open branches have merged master.
                   if [ "$(jq -r '.[0].argv == null' <<< "$PRODUCT_LEGS")" = "true" ]; then
                       echo "::notice::The checked-out turbo-discover.js predates the pytest legs, so the product tests run through turbo. Merge master into the branch to run them with pytest."
                       for ((leg_index = 0; leg_index < leg_count; leg_index++)); do

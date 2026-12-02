@@ -960,8 +960,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 reruns: false,
                 verdictFails: true,
             },
-            // One leg's quarantined failure clears, but another leg collected nothing or crashed
-            // and has no failed test the gate or the rerun could see.
+            // The other leg collected nothing or crashed, so neither the gate nor the rerun sees a failed test there.
             {
                 name: 'masked failure the rerun clears beside a non-test failure',
                 tests: 'failure',
@@ -1740,7 +1739,6 @@ describe('CI workflow run plans', () => {
         expect(evaluateValue(step?.env?.RUN_LEGACY_MODE_LEG, { github }, functions)).toBe(runs)
     })
 
-    // Runs the product test step's script from a scratch directory, with a stub on PATH for each command it calls.
     function runProductTestStep(
         matrix: JsonValue,
         stubs: Record<string, string>
