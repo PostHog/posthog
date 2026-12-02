@@ -507,8 +507,8 @@ def test_gates_only_proxy_requests_that_carry_a_sandbox_token() -> None:
     lines = [line.strip() for line in gates.splitlines() if line.strip()]
     proxy = [
         "header_up -Cookie",
-        "header_up -X-Internal-Api-Secret",
-        "header_up -X_Internal_Api_Secret",
+        "header_up -X-Internal*",
+        "header_up -X_internal*",
         "flush_interval -1",
         "}",
         "}",
