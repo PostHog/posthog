@@ -51,11 +51,11 @@ function getScopeColumnsForTab(activeTab: AccessControlsTab): LemonTableColumns<
                                     {entry.user.first_name ? (
                                         <>
                                             <p className="font-medium mb-0 truncate">{fullName(entry.user)}</p>
-                                            <p className="text-secondary font-light mb-0 truncate text-xs">
-                                                {entry.user.type === 'service_account'
-                                                    ? 'Service account'
-                                                    : entry.user.email}
-                                            </p>
+                                            {entry.user.type !== 'service_account' && (
+                                                <p className="text-secondary font-light mb-0 truncate text-xs">
+                                                    {entry.user.email}
+                                                </p>
+                                            )}
                                         </>
                                     ) : (
                                         <p className="text-secondary mb-0 truncate">
