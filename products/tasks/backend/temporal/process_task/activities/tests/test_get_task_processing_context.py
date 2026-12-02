@@ -40,7 +40,12 @@ from products.tasks.backend.constants import (
     vm_sandbox_origin_in_rollout,
     vm_sandbox_origin_rollout_percentages,
 )
-from products.tasks.backend.exceptions import ProcessTaskFatalError, TaskInvalidStateError, TaskRunNotReadyError
+from products.tasks.backend.exceptions import (
+    ProcessTaskFatalError,
+    TaskInvalidStateError,
+    TaskRunEnrollmentUnavailableError,
+    TaskRunNotReadyError,
+)
 from products.tasks.backend.facade.profiles import get_task_profile
 from products.tasks.backend.logic.services.agent_egress_enrollment import AgentEgressEnrollmentConfig
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
@@ -794,6 +799,22 @@ class TestGetTaskProcessingContextActivity:
 
         with pytest.raises(TaskRunNotReadyError) as exc_info:
             async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+
+        assert exc_info.value.non_retryable is False
+
+    @pytest.mark.django_db(transaction=True)
+    def test_get_task_processing_context_reports_lost_git_egress_enrollment(self, activity_environment, test_task):
+        task_run = test_task.create_run(extra_state={"agent_egress_git_reads": True})
+        input_data = GetTaskProcessingContextInput(
+            run_id=str(task_run.id), launches_agent=True, supports_agent_egress_git_reads=True
+        )
+
+        with (
+            override_settings(AGENT_EGRESS_ENROLLMENT_CONFIG=""),
+            patch(ALL_FLAGS_TARGET, return_value=_flags()),
+        ):
+            with pytest.raises(TaskRunEnrollmentUnavailableError) as exc_info:
+                async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
 
         assert exc_info.value.non_retryable is False
 

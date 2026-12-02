@@ -50,7 +50,11 @@ The other half is `../inference/`, which consumes what this package produces and
   A stopped run keeps its iterations and still counts against the daily training run limit.
 - `promotion.py`
   Champion selection. `complete_training_run()` is the single entry point, used both by the training-run `complete` API action and by `ingestion.py`.
-  A challenger must beat the incumbent by `CHAMPION_PROMOTION_MARGIN` (0.005 holdout AUC) to be promoted — near-ties keep the incumbent rather than churning the champion on noise.
+  A challenger must beat the bar by `CHAMPION_PROMOTION_MARGIN` (0.005 holdout AUC) to be promoted — near-ties keep the incumbent rather than churning the champion on noise.
+  A holdout score compares only inside one materialization, so the bar is the run's baseline when it has one: the kept, scored iteration whose `baseline_of_model` is the current champion. It refits the champion's recipe, unchanged, on the run's materialization. The brief asks for it as iteration 0 when `needs_baseline()` is true for the champion. Recording accepts `baseline_of_model` only for the current champion, and on one iteration per run.
+  With a baseline, `_select_best_iteration()` selects the best other iteration when it beats the baseline by the margin (`promotion_reason` `beat_champion`), else the baseline itself (`refreshed`: the same recipe, fitted on fresh data). Either way the selected iteration becomes the champion, so after a run with a baseline the champion was fitted in that run. The new model records the baseline's score as `baseline_holdout_auc` in its metrics.
+  A `refreshed` run summary records `champion_promoted: false` and `champion_refreshed: true`, so the research schedule ends explore as for a run that found no better model. The fit, the scorability check and the rollback apply to a refresh as to any promotion, and a rollback sets both flags to false.
+  A run with no baseline compares the best iteration with the champion's stored `holdout_score`, as before, and logs `autoresearch_promotion_no_baseline`. A champion that any candidate replaces (`_replacement_reason()`: cold start, stub, unscorable, part-day anchors) needs no baseline, and the run ignores one.
   `_detect_uploaded_bundle()` decides whether the new model gets an `artifact_prefix` (bundle path) or only a recorded recipe (legacy path).
   The bundle is written once per run, so a losing iteration can overwrite it: the uploaded `features.sql` must match the `feature_sql` recorded by the selected iteration, whitespace aside, or promotion raises rather than publishing a champion whose recipe and score describe other code.
   `complete_training_run()` reads the bundle and enters the run's `team_scope()` before it opens the transaction, because the `TaskRun` safety net calls it from a worker thread with no request scope, and object-storage calls must not run under the row lock.
@@ -95,7 +99,7 @@ The agent proposes, the backend disposes.
 2. The agent explores with HogQL, tries a feature set plus a model spec, evaluates on holdout, and records the result as an `AutoresearchIteration` with `status` `kept` or `discarded` and its own `agent_confidence`.
    Recording is live — rows appear during the run, not in a batch at the end.
 3. When it is satisfied it uploads the bundle and calls complete.
-4. `complete_training_run()` reads the iterations, picks the best by holdout score, applies the promotion margin, and writes the `AutoresearchModel`.
+4. `complete_training_run()` reads the iterations, picks the best by holdout score, applies the promotion margin against the run's baseline (or the champion's stored score when the run has none), and writes the `AutoresearchModel`.
 
 The agent's `status` on an iteration and its confidence are _evidence_, not a decision. `_select_best_iteration()` is what actually chooses.
 

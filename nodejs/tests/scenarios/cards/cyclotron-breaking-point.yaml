@@ -54,3 +54,4 @@ measure:
     - name: step_role_busiest_cpu_cores
     - name: step_writer_backends
     - name: step_writer_active_waits
+    - name: step_dead_tuples_peak

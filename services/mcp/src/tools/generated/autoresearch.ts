@@ -864,6 +864,9 @@ const autoresearchTrainingRunsIterationsCreate = (): ToolBase<
         if (params.parent_suggestion !== undefined) {
             body['parent_suggestion'] = params.parent_suggestion
         }
+        if (params.baseline_of_model !== undefined) {
+            body['baseline_of_model'] = params.baseline_of_model
+        }
         const result = await context.api.request<Schemas.AutoresearchIteration>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/autoresearch/${encodeURIComponent(String(params.pipeline_id))}/training_runs/${encodeURIComponent(String(params.id))}/iterations/`,
@@ -878,6 +881,7 @@ const autoresearchTrainingRunsIterationsCreate = (): ToolBase<
             'holdout_score',
             'status',
             'parent_suggestion',
+            'baseline_of_model',
         ]) as typeof result
         return filtered
     },

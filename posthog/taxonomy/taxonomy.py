@@ -3151,6 +3151,11 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "label": "MCP session ID",
             "description": "Transport-level session handle the MCP SDK observed for this request (e.g. MCP `extra.sessionId` or a framework session cookie). Rotates per process restart, reconnect, or framework boundary — use $mcp_conversation_id when you need a stable identifier across reconnects.",
         },
+        "$mcp_session_source": {
+            "label": "MCP session source",
+            "description": "Where $session_id came from. 'client_metadata' means the MCP client named its own conversation in the tool call's `_meta` (such as ChatGPT's `openai/session` or Claude's `com.anthropic/session`), and the session was derived from it. Absent on events whose session came from the conversation handle or the transport session.",
+            "examples": ["client_metadata"],
+        },
         "$mcp_conversation_id": {
             "label": "MCP conversation ID",
             "description": "Stable, agent-echoed conversation identifier that stitches multiple tool calls into a single logical session. The MCP server mints a UUID when the agent omits one and prompts the agent to reuse it on subsequent calls; subsequent calls within the same conversation carry the same value. Unlike $mcp_session_id this survives reconnects and process restarts. Only present when the server has `enableConversationId` turned on.",

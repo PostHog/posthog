@@ -256,15 +256,21 @@ def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(answer, expect
 
     assert first == expected
     dispatch_state = start.call_args.kwargs["before_task_dispatch"]("run-id")
-    # Only the Slack MCP, on a small box instead of the default 4 CPU / 16 GB.
+    # Only the Slack MCP, on a small box, with the owner as the run's Slack actor.
     assert dispatch_state == {
         "config_snapshot": {"connectors": {"mcp_installation_ids": ["slack-installation"]}},
         "sandbox_cpu_cores": 2,
         "sandbox_memory_gb": 4,
+        "slack_actor_user_id": user.id,
     }
     context = start.call_args.kwargs["context"]
-    # Slack messages steer the run, so it never holds the person's GitHub credential.
-    assert (context.model, context.github_access) == ("zai-org/glm-5.3-flash", GithubAccess.NONE)
+    # Slack messages steer the run, so it never holds the person's GitHub credential. Without the Slack origin the AI
+    # gateway refuses to fund the run.
+    assert (context.model, context.github_access, context.interaction_origin) == (
+        "zai-org/glm-5.3-flash",
+        GithubAccess.NONE,
+        "slack",
+    )
     posts = bot.return_value.client.chat_postMessage.call_args_list
     if expected == "sent":
         assert retry == "already_sent" and start.call_count == 1 and len(posts) == 1

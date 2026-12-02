@@ -1604,7 +1604,7 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
             error=str(error),
             sandbox_error_type=error.error_type,
         )
-        if error.error_type == "RepositoryAccessError" or (
+        if error.error_type in {"RepositoryAccessError", "CredentialUnavailableError"} or (
             error.error_type == "RepositoryCloneError" and "GitHub rejected the repository credentials" in str(error)
         ):
             raise temporalio.exceptions.ApplicationError(

@@ -27,6 +27,7 @@ import { ScannerOverview } from './components/ScannerOverview'
 import { replayScannerLogic } from './replayScannerLogic'
 import { ReplayScannerTab, replayScannerSceneLogic } from './replayScannerSceneLogic'
 import { scannerEditUrl } from './scannerEditorSceneLogic'
+import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
 
 const ScannerAlertsTab = lazyWithRetry(() =>
     import('./components/ScannerAlertsTab').then((module) => ({ default: module.ScannerAlertsTab }))
@@ -53,6 +54,8 @@ export function ReplayScannerSceneComponent(): JSX.Element {
 
     const scannerLogic = replayScannerLogic({ id: scannerId })
     useAttachedLogic(scannerLogic, replayScannerSceneLogic)
+    // Keeps the in-flight poll and its grace window alive on tabs that never read the stats.
+    useAttachedLogic(scannerObservationStatsLogic({ id: scannerId }), replayScannerSceneLogic)
 
     const { scanner, scannerLoading } = useValues(scannerLogic)
     const experimentScanners = useFeatureFlag('VISION_EXPERIMENT_SCANNER')

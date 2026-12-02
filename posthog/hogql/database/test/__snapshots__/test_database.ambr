@@ -3236,6 +3236,17 @@
                   "table": null,
                   "type": "boolean"
               },
+              "prompt_branded": {
+                  "chain": null,
+                  "description": "The prompt names one of the project's own brands. Filter it out to count non-branded prompts. Null on older checks not yet filled in.",
+                  "fields": null,
+                  "hogql_value": "prompt_branded",
+                  "id": null,
+                  "name": "prompt_branded",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "boolean"
+              },
               "num_citations": {
                   "chain": null,
                   "description": "How many URLs the answer cited.",
@@ -20662,6 +20673,17 @@
                   "hogql_value": "names_brand",
                   "id": null,
                   "name": "names_brand",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "boolean"
+              },
+              "prompt_branded": {
+                  "chain": null,
+                  "description": "The prompt names one of the project's own brands. Filter it out to count non-branded prompts. Null on older checks not yet filled in.",
+                  "fields": null,
+                  "hogql_value": "prompt_branded",
+                  "id": null,
+                  "name": "prompt_branded",
                   "schema_valid": true,
                   "table": null,
                   "type": "boolean"

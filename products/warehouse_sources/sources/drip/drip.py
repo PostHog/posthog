@@ -1,5 +1,5 @@
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any, Optional
 
 from requests import Request, Response
@@ -103,9 +103,9 @@ def _base_params(endpoint: str) -> dict[str, Any]:
     return params
 
 
-def _client_config(api_token: str, account_id: str, per_page: Optional[int]) -> ClientConfig:
+def _client_config(api_token: str, account_id: Optional[str], per_page: Optional[int]) -> ClientConfig:
     return {
-        "base_url": f"{DRIP_BASE_URL}/{account_id}",
+        "base_url": f"{DRIP_BASE_URL}/{account_id}" if account_id is not None else DRIP_BASE_URL,
         "headers": {"Accept": "application/json"},
         # Drip uses HTTP Basic auth with the API token as the username and an empty password;
         # supplying it via the framework auth config keeps the token redacted from logs.
@@ -125,6 +125,43 @@ def _wrap_scalar_pages(pages: Iterator[Any], column: str) -> Iterator[list[dict[
         yield [{column: value} for value in page]
 
 
+def _dependent_resource(
+    config: DripEndpointConfig,
+    api_token: str,
+    account_id: str,
+    team_id: int,
+    job_id: str,
+    child_params: Optional[dict[str, Any]] = None,
+) -> Iterable[Any]:
+    assert config.fanout is not None
+    parent_config = DRIP_ENDPOINTS[config.fanout.parent_name]
+    return build_dependent_resource(
+        endpoint_configs=DRIP_ENDPOINTS,
+        child_endpoint=config.name,
+        fanout=dataclasses.replace(
+            config.fanout,
+            parent_params=_base_params(parent_config.name),
+            child_params={**_base_params(config.name), **(child_params or {})},
+        ),
+        client_config=_client_config(api_token, account_id, config.per_page),
+        path_format_values={},
+        team_id=team_id,
+        job_id=job_id,
+        db_incremental_field_last_value=None,
+        # Page sizes come from _base_params, so an unpaginated child gets no per_page param.
+        page_size_param=None,
+        # The paginator holds the page number, so parent and child each get their own.
+        parent_endpoint_extra={
+            "paginator": DripPaginator(per_page=parent_config.per_page),
+            "data_selector": parent_config.data_key,
+        },
+        child_endpoint_extra={
+            "paginator": DripPaginator(per_page=config.per_page),
+            "data_selector": config.data_key,
+        },
+    )
+
+
 def _campaign_subscriber_pages(
     config: DripEndpointConfig,
     api_token: str,
@@ -138,34 +175,8 @@ def _campaign_subscriber_pages(
     silently drop everyone who unsubscribed from or was removed from a campaign. The rows are
     subscriber objects and carry no campaign status of their own, hence the added column.
     """
-    assert config.fanout is not None
-    parent_config = DRIP_ENDPOINTS[config.fanout.parent_name]
-
     for status in CAMPAIGN_SUBSCRIBER_STATUSES:
-        resource = build_dependent_resource(
-            endpoint_configs=DRIP_ENDPOINTS,
-            child_endpoint=config.name,
-            fanout=dataclasses.replace(
-                config.fanout,
-                parent_params={"sort": parent_config.sort, "direction": parent_config.direction},
-                child_params={"status": status, "direction": config.direction},
-            ),
-            client_config=_client_config(api_token, account_id, config.per_page),
-            path_format_values={},
-            team_id=team_id,
-            job_id=job_id,
-            db_incremental_field_last_value=None,
-            page_size_param="per_page",
-            # The paginator holds the page number, so parent and child each get their own.
-            parent_endpoint_extra={
-                "paginator": DripPaginator(per_page=parent_config.per_page),
-                "data_selector": parent_config.data_key,
-            },
-            child_endpoint_extra={
-                "paginator": DripPaginator(per_page=config.per_page),
-                "data_selector": config.data_key,
-            },
-        )
+        resource = _dependent_resource(config, api_token, account_id, team_id, job_id, {"status": status})
         for page in resource:
             yield [{**row, CAMPAIGN_SUBSCRIBER_STATUS_FIELD: status} for row in page]
 
@@ -186,7 +197,11 @@ def drip_source(
         # is intentionally not threaded into this path.
         return SourceResponse(
             name=endpoint,
-            items=lambda: _campaign_subscriber_pages(config, api_token, account_id, team_id, job_id),
+            items=(
+                (lambda: _campaign_subscriber_pages(config, api_token, account_id, team_id, job_id))
+                if endpoint == "campaign_subscribers"
+                else (lambda: _dependent_resource(config, api_token, account_id, team_id, job_id))
+            ),
             primary_keys=config.primary_keys,
             partition_count=1,
             partition_size=1,
@@ -196,7 +211,7 @@ def drip_source(
         )
 
     rest_config: RESTAPIConfig = {
-        "client": _client_config(api_token, account_id, config.per_page),
+        "client": _client_config(api_token, account_id if config.account_scoped else None, config.per_page),
         "resources": [
             {
                 "name": endpoint,

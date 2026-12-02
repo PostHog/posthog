@@ -43,7 +43,6 @@ REPLAY = Owner(name="Replay", crest="replay")
 TOOL_KEY = "recording-deletions"
 CERTIFICATE_JSON = "certificate"
 CERTIFICATE_HTML = "certificate-html"
-TOOL_URL = f"/admin/console/tools/{TOOL_KEY}/"
 PANEL_KEY = "recordings"
 REFRESH_SECONDS_WHILE_RUNNING = 5
 REFRESH_SECONDS_WHILE_TEMPORAL_IS_AWAY = 30
@@ -214,7 +213,8 @@ def _form_nonce(request: HttpRequest) -> uuid.UUID:
 
 
 def recording_deletions_url(team: Team, **params: str) -> str:
-    return f"{TOOL_URL}?{urlencode({'team': team.pk, **params})}"
+    url = RecordingDeletionsTool.url_for(team)
+    return f"{url}?{urlencode(params)}" if params else url
 
 
 def _deletion_request(request: HttpRequest, team: Team, form: forms.Form, kind: str, scope: str) -> DeletionRequest:
@@ -415,8 +415,8 @@ def _seconds_since(started_at: str) -> float | None:
         return None
 
 
-def _download_url(download_key: str) -> str:
-    return reverse("admin_console_tool_download", kwargs={"tool_key": TOOL_KEY, "download_key": download_key})
+def _download_url(team: Team, download_key: str, workflow_id: str) -> str:
+    return f"{RecordingDeletionsTool.url_for(team)}download/{download_key}/?{urlencode({'certificate': workflow_id})}"
 
 
 def _certificate_html(team: Team, workflow_id: str, certificate: dict[str, Any]) -> str:
@@ -443,14 +443,13 @@ def _certificate_html(team: Team, workflow_id: str, certificate: dict[str, Any])
 def _run_row(team: Team, run: DeletionRun) -> Row:
     temporal_url = _temporal_url(run.workflow_id, run.run_id)
     completed = run.status == "COMPLETED"
-    query = urlencode({"team": team.pk, "certificate": run.workflow_id})
     certificate = (
-        Cell(text="HTML", href=f"{_download_url(CERTIFICATE_HTML)}?{query}")
+        Cell(text="HTML", href=_download_url(team, CERTIFICATE_HTML, run.workflow_id))
         if completed
         else Cell(text="-", muted=True)
     )
     download = (
-        Cell(text="JSON", href=f"{_download_url(CERTIFICATE_JSON)}?{query}")
+        Cell(text="JSON", href=_download_url(team, CERTIFICATE_JSON, run.workflow_id))
         if completed
         else Cell(text="-", muted=True)
     )
@@ -567,15 +566,15 @@ console.register_moved_action(
 console.register_moved_page(
     old_path="admin/posthog/team/<int:pk>/delete-recordings/workflows/",
     title="Recording deletion runs",
-    url="/admin/console/tools/recording-deletions/?team={pk}",
+    url=f"/admin/console/teams/{{pk}}/tools/{TOOL_KEY}/",
 )
 console.register_moved_page(
     old_path="admin/posthog/team/<int:pk>/delete-recordings/certificate/<str:workflow_id>/",
     title="Deletion certificate",
-    url="/admin/console/tools/recording-deletions/download/certificate-html/?team={pk}&certificate={workflow_id}",
+    url=f"/admin/console/teams/{{pk}}/tools/{TOOL_KEY}/download/{CERTIFICATE_HTML}/?certificate={{workflow_id}}",
 )
 console.register_moved_page(
     old_path="admin/posthog/team/<int:pk>/delete-recordings/certificate/<str:workflow_id>/download/",
     title="Deletion certificate download",
-    url="/admin/console/tools/recording-deletions/download/certificate/?team={pk}&certificate={workflow_id}",
+    url=f"/admin/console/teams/{{pk}}/tools/{TOOL_KEY}/download/{CERTIFICATE_JSON}/?certificate={{workflow_id}}",
 )

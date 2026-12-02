@@ -82,6 +82,7 @@ class TestAgentRecordedTraining(TeamScopedTestMixin, APIBaseTest):
         runs_url: str | None = None,
         summary: str | None = None,
         headline: str | None = None,
+        baseline_of_model: str | None = None,
     ) -> Any:
         return self.client.post(
             f"{runs_url or self.runs_url}/{run_id}/iterations/",
@@ -94,6 +95,7 @@ class TestAgentRecordedTraining(TeamScopedTestMixin, APIBaseTest):
                 "agent_description": "test iteration",
                 **({"summary": summary} if summary is not None else {}),
                 **({"headline": headline} if headline is not None else {}),
+                **({"baseline_of_model": baseline_of_model} if baseline_of_model is not None else {}),
             },
             format="json",
         )
@@ -193,6 +195,40 @@ class TestAgentRecordedTraining(TeamScopedTestMixin, APIBaseTest):
             format="json",
         )
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
+
+    @parameterized.expand(
+        [
+            ("current_champion", "champion", None, status.HTTP_201_CREATED),
+            # Promotion compares candidates with the baseline, so a refit of any other model would set a false bar.
+            ("challenger", "challenger", None, status.HTTP_400_BAD_REQUEST),
+            ("second_baseline_in_the_run", "champion", 0, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_record_iteration_accepts_only_one_baseline_of_the_current_champion(
+        self, _name, role, existing_baseline_number, expected_status
+    ):
+        models = {
+            name: AutoresearchModel.objects.create(
+                pipeline=self.pipeline, role=model_role, model_recipe={}, recipe_hash=name, holdout_score=0.9
+            )
+            for name, model_role in [
+                ("champion", AutoresearchModel.Role.CHAMPION),
+                ("challenger", AutoresearchModel.Role.CHALLENGER),
+            ]
+        }
+        run_id = self._open_run()
+        if existing_baseline_number is not None:
+            resp = self._record(run_id, number=existing_baseline_number, baseline_of_model=str(models["champion"].pk))
+            assert resp.status_code == status.HTTP_201_CREATED, resp.json()
+
+        resp = self._record(run_id, number=1, baseline_of_model=str(models[role].pk))
+
+        assert resp.status_code == expected_status, resp.json()
+        recorded = AutoresearchIteration.objects.filter(training_run_id=UUID(run_id), iteration_number=1).first()
+        if expected_status == status.HTTP_201_CREATED:
+            assert recorded is not None and recorded.baseline_of_model_id == models["champion"].pk
+        else:
+            assert recorded is None
 
     def test_record_iteration_accepts_any_model_class(self):
         # model_class is informational at recording time — the agent's real model runs

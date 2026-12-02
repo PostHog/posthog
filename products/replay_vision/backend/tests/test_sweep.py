@@ -1,7 +1,7 @@
 import uuid
 import datetime as dt
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 import pytest
@@ -26,6 +26,13 @@ from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counte
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.core.constants import (
+    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
+    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
+    ON_DEMAND_RESERVED_SCANNER_SLOTS,
+    ON_DEMAND_RESERVED_TEAM_SLOTS,
+)
+from products.replay_vision.backend.enqueue_claims import _scanner_key, _team_key, try_claim_enqueue_slot
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -50,7 +57,6 @@ from products.replay_vision.backend.queries.scanner_candidate_query import (
     CandidateSession,
     build_candidate_batch,
 )
-from products.replay_vision.backend.temporal import SweepScannerWorkflow
 from products.replay_vision.backend.temporal.activities.advance_scanner_watermark import (
     advance_scanner_watermark_activity,
 )
@@ -63,10 +69,6 @@ from products.replay_vision.backend.temporal.constants import (
     DEEP_SWEEP_INTERVAL,
     DEEP_SWEEP_MAX_WINDOW,
     DEEP_SWEEP_READ_BUDGET_BYTES_PER_DAY,
-    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
-    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
-    ON_DEMAND_RESERVED_SCANNER_SLOTS,
-    ON_DEMAND_RESERVED_TEAM_SLOTS,
     PRIMING_LOOKBACK,
     PRIMING_SCAN_SESSIONS,
     SWEEP_READ_BUDGET_BYTES_24H,
@@ -85,7 +87,9 @@ from products.replay_vision.backend.temporal.sweep_types import (
     FindScannerCandidatesOutput,
     SweepScannerInputs,
     SweepScannerTickOutput,
+    watermark_advance,
 )
+from products.replay_vision.backend.temporal.sweep_workflow import SweepScannerWorkflow
 from products.replay_vision.backend.tests.helpers import (
     create_experiment,
     seed_scanner_spend,
@@ -99,6 +103,7 @@ _OBSERVATION_CREDITS = observation_credits_for_model(ScannerModel.GEMINI_3_8_FLA
 
 
 _ACTIVITY = "products.replay_vision.backend.temporal.activities.find_scanner_candidates"
+_TICK = "products.replay_vision.backend.temporal.activities.sweep_scanner_tick"
 
 
 def _wire_batch(mock_query: MagicMock) -> None:
@@ -1084,6 +1089,28 @@ class TestAdvanceScannerWatermarkActivity:
         assert scanner.last_swept_at == new_watermark
         assert scanner.last_seen_session_id == "last-id"
 
+    @parameterized.expand([("re_enabled_mid_tick", True), ("untouched", False)])
+    def test_advance_applies_only_from_the_watermark_the_tick_started_at(self, _name: str, re_enabled: bool) -> None:
+        scanner = _make_scanner(last_swept_at=timezone.now() - dt.timedelta(hours=6))
+        swept_through = scanner.last_swept_at + dt.timedelta(hours=1)
+        with _patched_queries() as (MockQuery, _):
+            MockQuery.return_value.settle_cutoff = swept_through
+            found = find_scanner_candidates(FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id))
+        if re_enabled:
+            scanner.refresh_from_db()
+            scanner.enabled = False
+            scanner.save()
+            scanner.enabled = True
+            scanner.save()
+        reset_to = ReplayScanner.objects.get(pk=scanner.pk).last_swept_at
+
+        advance = watermark_advance(scanner.id, found)
+        assert advance is not None
+        advance_scanner_watermark_activity(advance)
+
+        scanner.refresh_from_db()
+        assert scanner.last_swept_at == (reset_to if re_enabled else swept_through)
+
     def test_a_full_save_does_not_clobber_metered_spend(self) -> None:
         # The API saves the whole row on edit. A PATCH landing while the meter writes would restore
         # stale buckets, and the scanner would run its expensive queries at a lower throttle factor.
@@ -1693,6 +1720,116 @@ def test_sweep_tick_gates_the_candidate_query(gate: str) -> None:
     assert MockQuery.return_value.run_batch.called is (gate in ("budget_check_fails", "in_flight_partial"))
     if gate == "in_flight_partial":
         assert MockQuery.call_args.kwargs["candidate_limit"] == 10
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sweep_ticks_racing_on_one_team_admit_no_more_than_the_team_headroom() -> None:
+    busy = _make_scanner()
+    first = _make_scanner(team=busy.team, name="first")
+    second = _make_scanner(team=busy.team, name="second")
+    get_client().delete(_team_key(busy.team_id), *(_scanner_key(s.id) for s in (busy, first, second)))
+    team_headroom = 5
+    _seed_in_flight_observations(
+        busy, count=MAX_IN_FLIGHT_APPLIES_PER_TEAM - ON_DEMAND_RESERVED_TEAM_SLOTS - team_headroom
+    )
+    start = timezone.now() - dt.timedelta(hours=1)
+    batch = [CandidateSession(session_id=f"sess-{i}", session_end=start + dt.timedelta(minutes=i)) for i in range(5)]
+
+    with _patched_queries() as (MockQuery, _), unsynced_allowance(credit_limit=1_000_000):
+        MockQuery.return_value.run.return_value = batch[:3]
+        first_tick = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=first.id, team_id=first.team_id))
+        MockQuery.return_value.run.return_value = batch
+        second_tick = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=second.id, team_id=second.team_id))
+
+    assert first_tick.dispatch is not None and second_tick.dispatch is not None
+    assert len(first_tick.dispatch.candidates) == 3
+    assert [c.session_id for c in second_tick.dispatch.candidates] == ["sess-0", "sess-1"]
+    # The refused tail sits past the watermark the workflow will advance to, so the next tick finds it.
+    assert (second_tick.dispatch.keyset_end, second_tick.dispatch.keyset_session_id) == (batch[1].session_end, "sess-1")
+
+
+@pytest.mark.parametrize("race", ["rival_takes_last_slot", "recount_fails", "none"])
+@pytest.mark.django_db(transaction=True)
+def test_priming_refused_by_a_racing_claim_stays_armed(race: str) -> None:
+    busy = _make_scanner()
+    rival = _make_scanner(team=busy.team, name="rival")
+    scanner = _make_scanner(team=busy.team, name="unprimed", primed_at=None)
+    get_client().delete(_team_key(busy.team_id), *(_scanner_key(s.id) for s in (busy, rival, scanner)))
+    seeded = MAX_IN_FLIGHT_APPLIES_PER_TEAM - ON_DEMAND_RESERVED_TEAM_SLOTS - 1
+    _seed_in_flight_observations(busy, count=seeded)
+    prime = CandidateSession(session_id="prime-a", session_end=timezone.now() - dt.timedelta(hours=1))
+
+    def priming_query() -> list[CandidateSession]:
+        if race == "rival_takes_last_slot":
+            assert try_claim_enqueue_slot(
+                team_id=busy.team_id,
+                scanner_id=rival.id,
+                workflow_id="rival-dispatch",
+                team_in_flight_rows=seeded,
+                scanner_in_flight_rows=0,
+                scheduled=True,
+            )
+        return [prime]
+
+    with (
+        _patched_queries() as (_, MockPriming),
+        unsynced_allowance(credit_limit=1_000_000),
+        patch(f"{_TICK}.count_in_flight_rows", side_effect=RuntimeError("db down"))
+        if race == "recount_fails"
+        else nullcontext(),
+    ):
+        MockPriming.return_value.run.side_effect = priming_query
+        tick = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=scanner.id, team_id=scanner.team_id))
+
+    scanner.refresh_from_db()
+    if race == "none":
+        assert tick.dispatch is not None
+        assert [c.session_id for c in tick.dispatch.priming_candidates] == ["prime-a"]
+        assert scanner.primed_at is not None
+    else:
+        assert tick.dispatch is None
+        assert scanner.primed_at is None
+
+
+@pytest.mark.parametrize(
+    "headroom, expected_deep, expected_deep_through",
+    [
+        (3, ["deep-0"], "deep-0"),
+        (1, [], None),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+def test_sweep_tick_stops_the_deep_watermark_at_the_admitted_prefix(
+    headroom: int, expected_deep: list[str], expected_deep_through: str | None
+) -> None:
+    scanner = _make_scanner()
+    get_client().delete(_team_key(scanner.team_id), _scanner_key(scanner.id))
+    _seed_in_flight_observations(scanner, count=_SCANNER_SCHEDULED_CAP - headroom)
+    start = timezone.now() - dt.timedelta(days=2)
+    fast = [
+        CandidateSessionPayload(session_id=f"fast-{i}", session_end=start + dt.timedelta(hours=i)) for i in range(2)
+    ]
+    deep = [
+        CandidateSessionPayload(session_id=f"deep-{i}", session_end=start + dt.timedelta(minutes=i)) for i in range(3)
+    ]
+    found = FindScannerCandidatesOutput(
+        candidates=fast,
+        saturated=False,
+        keyset_end=fast[-1].session_end,
+        keyset_session_id=fast[-1].session_id,
+        deep_candidates=deep,
+        deep_swept_through=timezone.now(),
+        deep_keyset_session_id="",
+    )
+
+    with patch(f"{_TICK}.find_scanner_candidates", return_value=found), unsynced_allowance(credit_limit=1_000_000):
+        tick = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=scanner.id, team_id=scanner.team_id))
+
+    assert tick.dispatch is not None
+    assert [c.session_id for c in tick.dispatch.deep_candidates] == expected_deep
+    by_id = {c.session_id: c.session_end for c in deep}
+    assert tick.dispatch.deep_swept_through == (by_id[expected_deep_through] if expected_deep_through else None)
+    assert tick.dispatch.deep_keyset_session_id == (expected_deep_through or "")
 
 
 _SCANNER_SCHEDULED_CAP = MAX_IN_FLIGHT_APPLIES_PER_SCANNER - ON_DEMAND_RESERVED_SCANNER_SLOTS

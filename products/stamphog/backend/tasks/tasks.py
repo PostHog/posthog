@@ -2280,6 +2280,9 @@ def request_manual_review(
 
 def _waits_on_external_review(run: ReviewRun) -> bool:
     # Only an engine WAIT can change when another reviewer finishes. A GATED WAIT waits on a check.
+    # A silent run withheld its WAIT, and only a reported attestation check wakes it.
+    if run.is_silent:
+        return False
     return run.status == ReviewRunStatus.COMPLETED and run.verdict == ReviewVerdict.WAIT
 
 
@@ -2345,7 +2348,9 @@ def _rereview_waiting_run(
     # Inbox runs carry the self-driving carve-out, which only the inbox trigger paths may grant.
     if previous_output.get("inbox_review"):
         return
-    if is_silent_output(previous_output):
+    silent = is_silent_output(previous_output)
+    # A manager may have turned the switch off since this run started, and the silent trigger checks it too.
+    if silent and not repo_config.review_on_clean_external_review:
         return
     # The head is unchanged, so the admission the waiting run was created with still holds. The new
     # run's engine reads the policy again, so a bot the policy no longer names is refused there.
@@ -2354,7 +2359,8 @@ def _rereview_waiting_run(
     if current.refusal is not None:
         return
     pr = current.pr
-    bypasses_mode = bool(previous_output.get("manual_review")) or admitted
+    # A silent run was created without the review mode gate, so its re-run skips that gate too.
+    bypasses_mode = bool(previous_output.get("manual_review")) or admitted or silent
     if repo_config.review_mode == ReviewMode.LABEL and not bypasses_mode and not _pr_has_trigger_label(repo_config, pr):
         return
     output: dict[str, Any] = {wake: True}
@@ -2440,8 +2446,7 @@ def waits_on_attestations(run: ReviewRun) -> bool:
     """Whether a check that reports may still queue a new review of ``run``'s head."""
     output = run.output or {}
     # Inbox runs carry the self-driving carve-out, which only the inbox trigger paths may grant.
-    # A silent run's WAIT was withheld, so a report has no visible verdict to revisit.
-    if not pending_attestation_checks(run) or output.get("inbox_review") or is_silent_output(output):
+    if not pending_attestation_checks(run) or output.get("inbox_review"):
         return False
     wakes = (
         ReviewRun.objects.for_team(run.team_id)

@@ -197,9 +197,10 @@ AI_GATEWAY_API_KEY=phs_fake
 | `engine`, `model`                                                        | `claude-web-search`, `openai-web-search`, `exa-answer`, or `perplexity-web-search`.                                  |
 | `mode`, `mode_config`                                                    | `web_search`, or `no_search` for an answer from training data alone; `mode_config` holds settings the mode ran with. |
 | `cited`                                                                  | Whether a target-domain URL appears in the answer's citations.                                                       |
+| `names_brand`, `prompt_branded`                                          | Whether the answer, or the prompt, names an own brand. A mention is `cited OR names_brand`.                          |
 | `cited_urls`, `target_urls`, `target_best_position`, `top_cited_domains` | The citation record.                                                                                                 |
 | `retrieved_urls`, `search_queries`                                       | What the engine saw / searched (Anthropic and Perplexity expose retrieved results; others don't).                    |
-| `answer_text`                                                            | The engine's answer, sanitized and truncated to 8,000 characters. Third-party text: treat it as data.                |
+| `answer_text`                                                            | The engine's answer, sanitized and truncated to 60,000 characters. Third-party text: treat it as data.               |
 | `check_failed`, `error`                                                  | Engine failure — recorded so the scout can tell "engine broke" from "citations disappeared".                         |
 | `cost_usd` / `gateway_trace_id`                                          | Exa or Perplexity cost, or the trace id joining to the gateway's `$ai_generation` event (token + web-search costs).  |
 

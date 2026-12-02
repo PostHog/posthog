@@ -23,6 +23,7 @@ from posthog.models.utils import generate_random_token_secret
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade.testing import hide_experiment_from_access_filter
+from products.replay_vision.backend.core.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -42,7 +43,6 @@ from products.replay_vision.backend.observation_requests import (
     request_progress,
     start_waiting_requests,
 )
-from products.replay_vision.backend.temporal.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 from products.replay_vision.backend.tests.helpers import create_experiment, snapshot_for
 
 
@@ -50,8 +50,8 @@ class TestObservationRequestAPI(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         # Started in setUp, not as class decorators, so @parameterized cases keep their argument order.
-        self.start_workflow = self._patch("products.replay_vision.backend.api.trigger.async_to_sync").return_value
-        self._patch("products.replay_vision.backend.api.trigger.sync_connect")
+        self.start_workflow = self._patch("products.replay_vision.backend.scan_trigger.async_to_sync").return_value
+        self._patch("products.replay_vision.backend.scan_trigger.sync_connect")
         self._patch("products.replay_vision.backend.api.observation_requests.posthoganalytics")
         self.organization.is_ai_data_processing_approved = True
         self.organization.save()
@@ -602,6 +602,18 @@ class TestCompleteSettledRequests(APIBaseTest):
         # Anyone who can add a destination receives the event, so it names no sessions.
         self.assertEqual((event.properties["skipped_count"], "sessions" in event.properties), (1, False))
 
+    @parameterized.expand([("workflow", "workflow", 1), ("assistant", "assistant", 0)])
+    @patch("products.replay_vision.backend.observation_requests.produce_internal_event")
+    def test_completes_a_settled_request_announcing_only_non_assistant_ones(
+        self, _name: str, source: str, announced: int, produce: MagicMock
+    ) -> None:
+        request = self._request({"s1": "skipped_quota"}, source=source)
+
+        complete_settled_requests()
+
+        request.refresh_from_db()
+        self.assertEqual((request.completed_at is not None, produce.call_count), (True, announced))
+
     @patch("products.replay_vision.backend.observation_requests.produce_internal_event")
     def test_announces_a_request_once(self, produce: MagicMock) -> None:
         self._request({"s1": "skipped_limit"})
@@ -681,7 +693,7 @@ class TestStartWaitingRequests(APIBaseTest):
         super().setUp()
         self.organization.is_ai_data_processing_approved = True
         self.organization.save()
-        for target in ("api.trigger.async_to_sync", "api.trigger.sync_connect"):
+        for target in ("scan_trigger.async_to_sync", "scan_trigger.sync_connect"):
             patcher = patch(f"products.replay_vision.backend.{target}")
             self.addCleanup(patcher.stop)
             patcher.start()

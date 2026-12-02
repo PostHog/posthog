@@ -435,6 +435,9 @@ class FrameMeta:
     previous: bool = False
     # The table had more rows than were returned, so the frame is cut.
     truncated: bool = False
+    # A Metric tile's whole-period number. Unique-user and formula math don't add up across intervals, so the
+    # client can't get it by summing the values.
+    total: float | None = None
 
 
 @frozen
@@ -671,6 +674,20 @@ class BoardVersionConflict(Exception):
         super().__init__(f"current={current_version} base={base_version}")
         self.current_version = current_version
         self.base_version = base_version
+
+
+class BoardVersionNotFound(Exception):
+    """The board has no saved version with this number."""
+
+
+@dataclass(frozen=True)
+class BoardVersionSummary:
+    """One saved document in a board's history, without the document."""
+
+    version: int
+    message: str
+    created_at: datetime
+    created_by_id: int | None
 
 
 @dataclass(frozen=True)

@@ -6,7 +6,11 @@ from unittest import mock
 
 import requests
 
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always
+from products.warehouse_sources.sources.wix._config import WixSourceConfig
+from products.warehouse_sources.sources.wix.source import WixSource
 from products.warehouse_sources.sources.wix.wix import (
+    WixRequestRejectedError,
     WixResumeConfig,
     _to_wix_datetime,
     check_endpoint_permissions,
@@ -245,18 +249,133 @@ class TestWixTransport:
         retried_body = session.post.call_args_list[1].kwargs["json"]["search"]
         assert "cursor" not in retried_body["cursorPaging"]
 
-    def test_a_400_on_the_first_page_is_not_swallowed(self) -> None:
-        session = mock.MagicMock()
-        response = _response(status_code=400)
-        response.text = "potentially sensitive upstream error"
-        session.post.return_value = response
+    @pytest.mark.parametrize(
+        "endpoint,resume_state,error_body,max_codes,expected_codes",
+        [
+            (
+                "bookings",
+                None,
+                {
+                    "message": "No metasite in call context",
+                    "details": {
+                        "applicationError": {
+                            "code": "NO_METASITE_IN_CALL_CONTEXT",
+                            "description": "No metasite in call context",
+                        }
+                    },
+                },
+                5,
+                "NO_METASITE_IN_CALL_CONTEXT",
+            ),
+            (
+                # A resumed run restarts from the first page, and Wix rejects that page too.
+                "bookings",
+                WixResumeConfig("stale"),
+                {
+                    "message": "query is invalid:\n`-- pagingMethod.cursorPaging is invalid:\n    `-- limit got 500, expected 100 or less",
+                    "details": {
+                        "validationError": {
+                            "fieldViolations": [
+                                {
+                                    "field": "query.pagingMethod.cursorPaging.limit",
+                                    "description": "got 500, expected 100 or less",
+                                    "violatedRule": "MAX",
+                                    "data": {"threshold": 100.0},
+                                }
+                            ]
+                        }
+                    },
+                },
+                5,
+                "query.pagingMethod.cursorPaging.limit:MAX",
+            ),
+            (
+                # Wix names each array item by index. The same violation on two items is one code.
+                "bookings",
+                None,
+                {
+                    "message": "query is invalid:\n|-- sort [at index 0] is invalid:\n    `-- fieldName has size 600, expected 512 or less\n`-- sort [at index 1] is invalid:\n    `-- fieldName has size 600, expected 512 or less",
+                    "details": {
+                        "validationError": {
+                            "fieldViolations": [
+                                {
+                                    "field": "query.sort[0].fieldName",
+                                    "description": "has size 600, expected 512 or less",
+                                    "violatedRule": "MAX_LENGTH",
+                                    "data": {"threshold": 512.0},
+                                },
+                                {
+                                    "field": "query.sort[1].fieldName",
+                                    "description": "has size 600, expected 512 or less",
+                                    "violatedRule": "MAX_LENGTH",
+                                    "data": {"threshold": 512.0},
+                                },
+                            ]
+                        }
+                    },
+                },
+                5,
+                "query.sort[].fieldName:MAX_LENGTH",
+            ),
+            (
+                "events",
+                None,
+                {
+                    "message": "query is invalid:\n|-- pagingMethod.paging is invalid:\n    |-- limit got 5000, expected 1000 or less\n    `-- offset got -1, expected 0 or more\n`-- sort [at index 0] is invalid:\n    `-- fieldName has size 600, expected 100 or less",
+                    "details": {
+                        "validationError": {
+                            "fieldViolations": [
+                                {
+                                    "field": "query.sort[0].fieldName",
+                                    "description": "has size 600, expected 100 or less",
+                                    "violatedRule": "MAX_LENGTH",
+                                    "data": {"threshold": 100.0},
+                                },
+                                {
+                                    "field": "query.pagingMethod.paging.limit",
+                                    "description": "got 5000, expected 1000 or less",
+                                    "violatedRule": "MAX",
+                                    "data": {"threshold": 1000.0},
+                                },
+                                {
+                                    "field": "query.pagingMethod.paging.offset",
+                                    "description": "got -1, expected 0 or more",
+                                    "violatedRule": "MIN",
+                                    "data": {"threshold": 0.0},
+                                },
+                            ]
+                        }
+                    },
+                },
+                2,
+                "query.sort[].fieldName:MAX_LENGTH, query.pagingMethod.paging.limit:MAX, +1 more",
+            ),
+            # Deliberately malformed, not a real Wix body: it reaches the fallback for a body with no codes.
+            ("events", None, {"message": "Bad request", "details": "not an object"}, 5, "unknown"),
+        ],
+    )
+    def test_a_400_names_the_wix_error_codes_without_the_free_text(
+        self,
+        endpoint: str,
+        resume_state: WixResumeConfig | None,
+        error_body: dict[str, Any],
+        max_codes: int,
+        expected_codes: str,
+    ) -> None:
         logger = mock.MagicMock()
 
-        with mock.patch(f"{_MODULE}._get_session", return_value=session):
-            with pytest.raises(requests.HTTPError):
-                list(get_rows("key", "site", "orders", logger, _manager()))
+        with mock.patch(f"{_MODULE}.MAX_ERROR_CODES", max_codes):
+            result = SourceDriver(WixSource(), WixSourceConfig(api_key="key", site_id="site")).run(
+                endpoint,
+                always(ScriptedResponse(status=400, json=error_body)),
+                resume_state=resume_state,
+                logger=logger,
+            )
 
-        assert "potentially sensitive upstream error" not in str(logger.error.call_args)
+        assert isinstance(result.raised, WixRequestRejectedError)
+        assert str(result.raised) == f"Wix rejected the request for {endpoint} (codes: {expected_codes})"
+        assert error_body["message"] not in str(logger.error.call_args)
+        assert "cursor" not in result.requests[-1].json()["query"].get("cursorPaging", {})
 
     @pytest.mark.parametrize(
         "endpoint,lookup_path,data_key,lookup_rows",

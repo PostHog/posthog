@@ -20,6 +20,7 @@ from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
+from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.permissions import is_scout_sandbox_request
 from posthog.rate_limit import PersonalApiKeyOrUserRateThrottle
 
@@ -185,6 +186,8 @@ class ReplayScannerBackfillViewSet(
     serializer_class = ReplayScannerBackfillSerializer
     # `objects` is fail-closed; `safely_get_queryset` re-scopes to the request team and scanner.
     queryset = ReplayScannerBackfill.objects.unscoped()
+    # Rows save under the project's main environment, so the URL environment is matched against the scanner's team.
+    filter_rewrite_rules = {"team_id": "scanner__team_id"}
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
@@ -233,7 +236,7 @@ class ReplayScannerBackfillViewSet(
 
     def safely_get_queryset(self, queryset: QuerySet[ReplayScannerBackfill]) -> QuerySet[ReplayScannerBackfill]:
         return (
-            queryset.filter(team_id=self.team_id, scanner=self._scanner_for_url())
+            queryset.filter(team_id=resolve_effective_team_id(self.team_id), scanner=self._scanner_for_url())
             .select_related("created_by")
             .annotate(
                 succeeded_count=Count("observations", filter=Q(observations__status=ObservationStatus.SUCCEEDED)),
@@ -444,7 +447,7 @@ class ReplayScannerBackfillViewSet(
         from products.replay_vision.backend.temporal.schedule import a_resume_backfill_schedule  # noqa: PLC0415
 
         try:
-            async_to_sync(a_resume_backfill_schedule)(backfill.pk, backfill.team_id, backfill.scanner_id)
+            async_to_sync(a_resume_backfill_schedule)(backfill.pk, self._scanner_for_url().team_id, backfill.scanner_id)
         except Exception:
             # A RUNNING row with a paused schedule would never tick again and nothing repairs it,
             # so roll the status back and surface the failure for a retry.

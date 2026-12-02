@@ -212,7 +212,9 @@ class TestRecordingDeletionTools(BaseTest):
         started = self.client.post(url, {"confirm_token": preview.context["confirm_token"]})
 
         assert started.status_code == 302
-        assert started["Location"].startswith(f"/admin/console/tools/recording-deletions/?team={self.team.pk}&started=")
+        assert started["Location"].startswith(
+            f"/admin/console/teams/{self.team.pk}/tools/recording-deletions/?started="
+        )
         workflow, workflow_input = sync_connect.return_value.start_workflow.call_args.args
         assert workflow == expected_workflow
         assert workflow_input.team_id == self.team.pk
@@ -306,9 +308,8 @@ class TestRecordingDeletionTools(BaseTest):
 
         with time_machine.travel(now, tick=False):
             live = self.client.get(
-                "/admin/console/tools/recording-deletions/live/runs/",
+                f"/admin/console/teams/{self.team.pk}/tools/recording-deletions/live/runs/",
                 {
-                    "team": str(self.team.pk),
                     "started": workflow_id,
                     "started_at": str(int(now.timestamp()) - seconds_ago),
                 },
@@ -350,11 +351,11 @@ class TestRecordingDeletionTools(BaseTest):
             },
             None,
         )
-        query = f"?team={self.team.pk}&certificate={workflow_id}"
-        html_url = f"/admin/console/tools/recording-deletions/download/certificate-html/{query}"
-        json_url = f"/admin/console/tools/recording-deletions/download/certificate/{query}"
+        tool_url = f"/admin/console/teams/{self.team.pk}/tools/recording-deletions/"
+        html_url = f"{tool_url}download/certificate-html/?certificate={workflow_id}"
+        json_url = f"{tool_url}download/certificate/?certificate={workflow_id}"
 
-        runs = self.client.get("/admin/console/tools/recording-deletions/", {"team": self.team.pk}).content.decode()
+        runs = self.client.get(tool_url).content.decode()
         printable = self.client.get(html_url)
         download = self.client.get(json_url)
         old_printable = self.client.get(

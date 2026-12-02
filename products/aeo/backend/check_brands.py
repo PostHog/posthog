@@ -17,12 +17,13 @@ import uuid
 import hashlib
 import datetime as dt
 import operator
-from collections.abc import Iterable, Sequence
-from functools import reduce
+from collections.abc import Callable, Iterable, Sequence
+from functools import partial, reduce
 from urllib.parse import urlparse
 
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Exists, OuterRef, Q, QuerySet, TextField
+from django.db.models.functions import Cast, Concat
 from django.utils import timezone
 
 import tldextract
@@ -33,7 +34,7 @@ from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.redis import get_client
 
 from products.aeo.backend.catalog import sync_brands_from_citations
-from products.aeo.backend.facade.contracts import BRAND_DOMAIN_MAX_LENGTH, MentionKind
+from products.aeo.backend.facade.contracts import BRAND_DOMAIN_MAX_LENGTH, MentionKind, is_findable_brand_name
 from products.aeo.backend.facts import backfill_facts, citation_rows, has_checks_without_facts
 from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck
 from products.aeo.backend.stored_results import bump_data_version_on_commit
@@ -41,7 +42,10 @@ from products.aeo.backend.stored_results import bump_data_version_on_commit
 # How many text mentions a row keeps. The first one decides the position; the rest show how the answer
 # named the brand.
 MAX_STORED_MENTIONS = 10
+WRITE_CHUNK_CHECKS = 50
 RESOLVE_BATCH_SIZE = 500
+# How many checks of the history a filtered pass reads past before it saves its place.
+SCAN_BATCH_SIZE = 5000
 
 _DOMAIN_PARTS = tldextract.TLDExtract(suffix_list_urls=())
 _WORD = re.compile(r"\w+")
@@ -90,7 +94,7 @@ def brand_identity(brand_id: uuid.UUID, *, name: str, aliases: object, domain: s
         named.append((label, MentionKind.DOMAIN_LABEL))
     terms: dict[str, MentionKind] = {}
     for term, kind in named:
-        if term:
+        if is_findable_brand_name(term):
             terms.setdefault(term, kind)
     return BrandIdentity(
         brand_id=brand_id,
@@ -105,8 +109,14 @@ def identity_key(*, name: str, aliases: object, domain: str) -> str:
     alias_terms = sorted(
         {normalize_name(a) for a in aliases if isinstance(a, str)} if isinstance(aliases, list) else []
     )
-    payload = json.dumps([normalize_name(name), alias_terms, domain.lower()])
-    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+    payload: list[object] = [normalize_name(name), alias_terms, domain.lower()]
+    terms = (normalize_name(name), *alias_terms, domain_label(domain) or "")
+    unfindable = sorted({term for term in terms if term and not is_findable_brand_name(term)})
+    # Only a brand with a name that is never searched for gets a different key, so a pass resolves its rows
+    # again without that name and every other brand keeps the key it was resolved with.
+    if unfindable:
+        payload.append(unfindable)
+    return hashlib.sha256(json.dumps(payload).encode()).hexdigest()[:16]
 
 
 def identity_of(brand: AEOBrand) -> BrandIdentity:
@@ -205,14 +215,23 @@ class BrandMatcher:
         return None
 
     def text_mentions(self, text: str) -> dict[uuid.UUID, list[Mention]]:
+        """The first `MAX_STORED_MENTIONS` places where the text names each brand, in text order."""
         folded = fold(text)
+        urls = _urls(folded)
+        links: list[tuple[uuid.UUID, Mention]] = []
+        # A name inside a link or a domain of the same brand ("acme" in acme.com) is part of that mention.
+        inside: dict[uuid.UUID, list[tuple[int, int]]] = {}
+        for kind, spans in ((MentionKind.URL, urls), (MentionKind.DOMAIN, _bare_domains(folded, urls))):
+            for span in spans:
+                if brand_id := self.brand_for_host(span.host):
+                    links.append((brand_id, Mention(surface=text[span.start : span.end], kind=kind, start=span.start)))
+                    inside.setdefault(brand_id, []).append((span.start, span.end))
         found: dict[uuid.UUID, dict[int, Mention]] = {}
 
         def add(brand_id: uuid.UUID, mention: Mention) -> None:
-            at = found.setdefault(brand_id, {})
-            current = at.get(mention.start)
-            if current is None or _KIND_PRIORITY[mention.kind] < _KIND_PRIORITY[current.kind]:
-                at[mention.start] = mention
+            if any(span_start < mention.start < span_end for span_start, span_end in inside.get(brand_id, ())):
+                return
+            _keep_mention(found.setdefault(brand_id, {}), mention)
 
         for word in _WORD.finditer(folded):
             for term in self._by_word.get(word.group(), ()):
@@ -231,22 +250,9 @@ class BrandMatcher:
                         Mention(surface=text[start : start + len(term.text)], kind=term.kind, start=start),
                     )
                 start = folded.find(term.text, start + 1)
-        urls = _urls(folded)
-        # A name inside a link or a domain of the same brand ("acme" in acme.com) is part of that mention.
-        inside: dict[uuid.UUID, list[tuple[int, int]]] = {}
-        for kind, spans in ((MentionKind.URL, urls), (MentionKind.DOMAIN, _bare_domains(folded, urls))):
-            for span in spans:
-                if brand_id := self.brand_for_host(span.host):
-                    add(brand_id, Mention(surface=text[span.start : span.end], kind=kind, start=span.start))
-                    inside.setdefault(brand_id, []).append((span.start, span.end))
-        return {
-            brand_id: [
-                at[start]
-                for start in sorted(at)
-                if not any(span_start < start < span_end for span_start, span_end in inside.get(brand_id, ()))
-            ]
-            for brand_id, at in found.items()
-        }
+        for brand_id, mention in links:
+            add(brand_id, mention)
+        return {brand_id: [at[start] for start in sorted(at)] for brand_id, at in found.items()}
 
     def match(self, check: AEOCitationCheck) -> list[BrandMatch]:
         """The brands one check names, cites or retrieved. A failed check has none."""
@@ -272,6 +278,22 @@ class BrandMatcher:
             )
             for brand_id in sorted({*mentions, *cited, *retrieved}, key=str)
         ]
+
+
+def _keep_mention(at: dict[int, Mention], mention: Mention) -> None:
+    """Add a mention to one brand's mentions by start, keeping the earliest `MAX_STORED_MENTIONS`."""
+    current = at.get(mention.start)
+    if current is not None:
+        if _KIND_PRIORITY[mention.kind] < _KIND_PRIORITY[current.kind]:
+            at[mention.start] = mention
+        return
+    # A mention is dropped only when `MAX_STORED_MENTIONS` earlier ones are kept, so the kept ones stay the earliest.
+    if len(at) >= MAX_STORED_MENTIONS:
+        last = max(at)
+        if mention.start > last:
+            return
+        del at[last]
+    at[mention.start] = mention
 
 
 def _whole(folded: str, term: str, start: int) -> bool:
@@ -336,7 +358,7 @@ def check_brand_rows(check: AEOCitationCheck, matcher: BrandMatcher) -> list[AEO
             matched_by=match.matched_by,
             mentions=[
                 {"surface": mention.surface, "kind": mention.kind.value, "start": mention.start}
-                for mention in match.mentions[:MAX_STORED_MENTIONS]
+                for mention in match.mentions
             ],
         )
         for match in matcher.match(check)
@@ -356,20 +378,28 @@ def write_check_brands(
     # Every check of one call belongs to one team: a run and a backfill page are both per team.
     team_id = checks[0].team_id
     ids = [check.id for check in checks]
-    rows = [row for check in checks for row in check_brand_rows(check, matcher)]
     existing = AEOCheckBrand.objects.for_team(team_id, canonical=True).filter(citation_check_id__in=ids)
     if brand_ids is not None:
         existing = existing.filter(brand_id__in=brand_ids)
-        rows = [row for row in rows if row.brand_id in brand_ids]
+    written = 0
     # One transaction, so a read never sees a check between losing its old rows and getting the new ones.
     with transaction.atomic():
         existing.delete()
-        AEOCheckBrand.objects.for_team(team_id, canonical=True).bulk_create(rows, ignore_conflicts=True)
+        # In chunks, because a brand named by a common word gives every check of a page a row.
+        for chunk_start in range(0, len(checks), WRITE_CHUNK_CHECKS):
+            rows = [
+                row
+                for check in checks[chunk_start : chunk_start + WRITE_CHUNK_CHECKS]
+                for row in check_brand_rows(check, matcher)
+                if brand_ids is None or row.brand_id in brand_ids
+            ]
+            AEOCheckBrand.objects.for_team(team_id, canonical=True).bulk_create(rows, ignore_conflicts=True)
+            written += len(rows)
         if brand_ids is None:
             AEOCitationCheck.objects.for_team(team_id, canonical=True).filter(id__in=ids).update(
                 brands_resolved_at=timezone.now()
             )
-    return len(rows)
+    return written
 
 
 _RESOLVE_FIELDS = (
@@ -392,23 +422,109 @@ class _ResumePoint:
     id: uuid.UUID
 
 
-def _pages(
-    checks: QuerySet[AEOCitationCheck], *, after: _ResumePoint | None = None
-) -> Iterable[list[AEOCitationCheck]]:
-    # Keyset pages with a database limit: behind PgBouncer, iterator() would buffer the whole result.
-    # They follow (created_at, id) from the newest check down, which the team's window index serves. The
-    # oldest check comes last, so `has_unresolved_brands` stays true after a backfill that stopped early.
-    query = checks.only(*_RESOLVE_FIELDS).order_by("-created_at", "-id")
+@frozen
+class _Page:
+    """The checks of one page, and where the pass resumes once they are written. A page of a filtered pass
+    may hold no checks: it then only moves the pass past a range that had none to read."""
+
+    checks: list[AEOCitationCheck]
+    resume: _ResumePoint
+
+
+def _below(query: QuerySet[AEOCitationCheck], point: _ResumePoint | None) -> QuerySet[AEOCitationCheck]:
+    if point is None:
+        return query
+    return query.filter(Q(created_at__lt=point.created_at) | Q(created_at=point.created_at, id__lt=point.id))
+
+
+def _keyset_pages(query: QuerySet[AEOCitationCheck], after: _ResumePoint | None) -> Iterable[list[AEOCitationCheck]]:
     last = after
-    while page := list(
-        (
-            query.filter(Q(created_at__lt=last.created_at) | Q(created_at=last.created_at, id__lt=last.id))
-            if last
-            else query
-        )[:RESOLVE_BATCH_SIZE]
-    ):
+    while page := list(_below(query, last)[:RESOLVE_BATCH_SIZE]):
         last = _ResumePoint(created_at=page[-1].created_at, id=page[-1].id)
         yield page
+
+
+def _pages(
+    checks: QuerySet[AEOCitationCheck],
+    *,
+    after: _ResumePoint | None = None,
+    select: Callable[[QuerySet[AEOCitationCheck]], QuerySet[AEOCitationCheck]] | None = None,
+) -> Iterable[_Page]:
+    """Keyset pages with a database limit: behind PgBouncer, iterator() would buffer the whole result.
+
+    They follow (created_at, id) from the newest check down, which the team's window index serves. The
+    oldest check comes last, so `has_unresolved_brands` stays true after a backfill that stopped early.
+
+    With `select`, only the checks it keeps are read, `SCAN_BATCH_SIZE` checks of the history at a time,
+    and the pass resumes below each range once it is read. Without that bound, one page query of a
+    selective filter scans the rest of the history before it returns, and a time limit that stops it
+    there leaves the pass nowhere to resume from."""
+    ordered = checks.order_by("-created_at", "-id")
+    query = (select(checks) if select else checks).only(*_RESOLVE_FIELDS).order_by("-created_at", "-id")
+    if select is None:
+        for page in _keyset_pages(query, after):
+            yield _Page(checks=page, resume=_ResumePoint(created_at=page[-1].created_at, id=page[-1].id))
+        return
+    last = after
+    while True:
+        edge = list(_below(ordered, last).values_list("created_at", "id")[SCAN_BATCH_SIZE - 1 : SCAN_BATCH_SIZE])
+        bound = _ResumePoint(created_at=edge[0][0], id=edge[0][1]) if edge else None
+        in_range = _below(query, last)
+        if bound is not None:
+            in_range = in_range.filter(
+                Q(created_at__gt=bound.created_at) | Q(created_at=bound.created_at, id__gte=bound.id)
+            )
+        for page in _keyset_pages(in_range, last):
+            yield _Page(checks=page, resume=_ResumePoint(created_at=page[-1].created_at, id=page[-1].id))
+        if bound is None:
+            return
+        yield _Page(checks=[], resume=bound)
+        last = bound
+
+
+# fold() lowercases the Kelvin sign to an ASCII k, which Postgres does not, so an answer holding one
+# may name a brand that no case-insensitive match in SQL finds.
+_FOLDS_TO_ASCII = "\u212a"
+# Past this many names and domains the regex grows too large to compile or run well, so the pass reads
+# every check, as it would without the prefilter.
+MAX_PREFILTER_TERMS = 500
+
+
+def _could_match(
+    checks: QuerySet[AEOCitationCheck], identities: list[BrandIdentity], team_id: int
+) -> QuerySet[AEOCitationCheck]:
+    """The checks the matcher could find any of these brands in, or that have rows for them to remove.
+
+    Every identifier the matcher looks for appears in the stored values as a case-insensitive substring:
+    a name in the text, a domain in the text, the cited hosts or the retrieved URLs. So a substring
+    match in SQL selects a superset of the checks the matcher matches, and a pass over a long history
+    reads and matches only those. An identifier outside ASCII folds differently in Postgres, so it
+    keeps every check."""
+    terms = {term for identity in identities for term, _ in identity.terms}
+    domains = {identity.domain for identity in identities}
+    if len(terms | domains) > MAX_PREFILTER_TERMS or not all(value.isascii() for value in terms | domains):
+        return checks
+    # One case-insensitive regex per column reads each text once, where a LIKE per term reads it once a
+    # term. re.escape only escapes punctuation, which a Postgres regex reads as the character itself.
+    names = "|".join(re.escape(term) for term in sorted(terms | domains))
+    hosts = "|".join(re.escape(domain) for domain in sorted(domains))
+    rows = AEOCheckBrand.objects.for_team(team_id, canonical=True).filter(
+        citation_check_id=OuterRef("pk"), brand_id__in=[identity.brand_id for identity in identities]
+    )
+    return checks.annotate(
+        has_rows=Exists(rows),
+        # Both lists of cited hosts: a host cited past the stored URLs is only in `top_cited_domains`.
+        cited_text=Concat(Cast("cited_urls", TextField()), Cast("top_cited_domains", TextField())),
+        retrieved_text=Cast("retrieved_urls", TextField()),
+    ).filter(
+        Q(has_rows=True)
+        | Q(answer_text__contains=_FOLDS_TO_ASCII)
+        | Q(cited_text__contains=_FOLDS_TO_ASCII)
+        | Q(retrieved_text__contains=_FOLDS_TO_ASCII)
+        | Q(answer_text__iregex=names)
+        | Q(cited_text__iregex=hosts)
+        | Q(retrieved_text__iregex=hosts)
+    )
 
 
 @frozen
@@ -439,7 +555,8 @@ def resolve_run(team_id: int, run_id: str) -> ResolveResult:
 def resolve_stale_brands(team_id: int) -> ResolveResult:
     """Resolve again, over the team's whole history, the brands whose name, aliases or domain changed
     since their rows were written, and the brands that never had any. Only those brands' rows are
-    rewritten, so an edit to one brand never rewrites the rows of the others.
+    rewritten, so an edit to one brand never rewrites the rows of the others, and only the checks that
+    could name, cite or have retrieved them are read.
 
     The pass saves its place after every page, so one that its task's time limit stops resumes there.
     A brand gets its new key only when its identity is still the one the pass matched, so an edit
@@ -490,7 +607,12 @@ def resolve_stale_brands(team_id: int) -> ResolveResult:
         resolving = reduce(
             operator.or_, (Q(id=identity.brand_id, mentions_resolving_key=identity.key) for identity in identities)
         )
-        for page in _pages(resolved, after=resume):
+        pages = _pages(
+            resolved,
+            after=resume,
+            select=partial(_could_match, identities=identities, team_id=team_id),
+        )
+        for page in pages:
             # A pass that outlived its lock may run beside a newer one. Each page writes only the brands
             # still resolving this pass's identity, and locks them until it commits, so a newer pass takes
             # a brand over only between pages and its own writes land after this one's.
@@ -498,11 +620,12 @@ def resolve_stale_brands(team_id: int) -> ResolveResult:
                 brand_ids = set(brands.filter(resolving).select_for_update().values_list("id", flat=True))
                 if not brand_ids:
                     break
-                written += write_check_brands(page, matcher, brand_ids=brand_ids)
+                if page.checks:
+                    written += write_check_brands(page.checks, matcher, brand_ids=brand_ids)
                 brands.filter(resolving).update(
-                    mentions_resolved_before=page[-1].created_at, mentions_resolved_before_id=page[-1].id
+                    mentions_resolved_before=page.resume.created_at, mentions_resolved_before_id=page.resume.id
                 )
-            read += len(page)
+            read += len(page.checks)
         current = {
             brand.id: identity_of(brand).key
             for brand in brands.filter(resolving).only("id", "name", "aliases", "domain")
@@ -527,9 +650,9 @@ def _resolve(
     written = 0
     team_id = None
     for page in _pages(checks):
-        team_id = page[0].team_id
-        written += write_check_brands(page, matcher, brand_ids=brand_ids)
-        read += len(page)
+        team_id = page.checks[0].team_id
+        written += write_check_brands(page.checks, matcher, brand_ids=brand_ids)
+        read += len(page.checks)
     if team_id is not None:
         bump_data_version_on_commit(team_id)
     return ResolveResult(checks=read, brands=len(matcher.brand_ids), rows=written)

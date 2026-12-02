@@ -7,13 +7,14 @@ import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
-import { MAX_GITHUB_REPOS, githubReposLogic } from './githubReposLogic'
+import { MAX_GITHUB_REPOS, REPO_VISIBILITY_LABELS, githubReposLogic, pickedRepoVisibility } from './githubReposLogic'
 import { QuillRetryText } from './QuillRetryText'
 
 export function QuillGithubReposSetting({ onDisconnect }: { onDisconnect: () => void }): JSX.Element {
     useMountedLogic(integrationsLogic)
     const { githubIntegrations, integrationsLoading } = useValues(integrationsLogic)
-    const { connection, connectionLoading, draftRepos, saving, connecting, disconnecting } = useValues(githubReposLogic)
+    const { connection, connectionLoading, draftRepos, repoVisibility, saving, connecting, disconnecting } =
+        useValues(githubReposLogic)
     const { addRepo, removeRepo, saveRepos, connectGithub, loadConnection } = useActions(githubReposLogic)
 
     if (connectionLoading && !connection) {
@@ -67,6 +68,7 @@ export function QuillGithubReposSetting({ onDisconnect }: { onDisconnect: () => 
         return <QuillRetryText message="Couldn't load the GitHub connection." onRetry={() => loadConnection()} />
     }
 
+    const integrationId = connection.integration_id
     const saved = connection.repos
     const changed = saved.length !== draftRepos.length || saved.some((repo, index) => repo !== draftRepos[index])
     const atCap = draftRepos.length >= MAX_GITHUB_REPOS
@@ -97,6 +99,9 @@ export function QuillGithubReposSetting({ onDisconnect }: { onDisconnect: () => 
                     {draftRepos.map((repo) => (
                         <Chip key={repo}>
                             {repo}
+                            {repoVisibility[repo] ? (
+                                <Badge>{REPO_VISIBILITY_LABELS[repoVisibility[repo]]}</Badge>
+                            ) : null}
                             <ChipClose
                                 aria-label={`Remove ${repo}`}
                                 onClick={() => removeRepo(repo)}
@@ -108,11 +113,11 @@ export function QuillGithubReposSetting({ onDisconnect }: { onDisconnect: () => 
             ) : null}
             <div className="flex flex-wrap items-center gap-2">
                 <GitHubRepositoryCombobox
-                    integrationId={connection.integration_id}
+                    integrationId={integrationId}
                     value=""
                     onChange={(fullName) => {
                         if (fullName) {
-                            addRepo(fullName)
+                            addRepo(fullName, pickedRepoVisibility(integrationId, fullName))
                         }
                     }}
                     repositoryFilter={(repository) => !draftRepos.includes(repository.full_name.toLowerCase())}

@@ -1,4 +1,4 @@
-import { CSSProperties, SVGAttributes } from 'react'
+import { CSSProperties } from 'react'
 
 const NAMES = [
     'paper',
@@ -68,8 +68,4 @@ export function adventPalette(): AdventPalette {
 export function adventPaletteStyle(): CSSProperties {
     const palette = adventPalette()
     return Object.fromEntries(NAMES.map((name) => [`--advent-${name}`, palette[name]])) as CSSProperties
-}
-
-export function adventStroke(color: string, width = 2.5): SVGAttributes<SVGElement> {
-    return { fill: 'none', stroke: color, strokeWidth: width, strokeLinecap: 'round', strokeLinejoin: 'round' }
 }

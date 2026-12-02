@@ -76,6 +76,7 @@ WINDOW_END = datetime(2024, 1, 3, tzinfo=UTC)
 
 LEGACY = HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True)
 OPT_IN = WebAnalyticsQueryModifiers(useDimensionalTables=True)
+TOP_K_PATHS = WebAnalyticsQueryModifiers(useDimensionalTables=True, useDimensionalTopKPaths=True)
 # The modifiers flag is on in these tests, which makes an unset request try the dimensional tables.
 OPT_OUT = WebAnalyticsQueryModifiers(useDimensionalTables=False)
 UNTAGGED_CHANNEL = HogQLQueryModifiers(
@@ -1075,6 +1076,21 @@ class TestStatsTableDimensionalHostParity(_HostParityBase):
     def test_stats_breakdown_dimensional_matches_live(self, _name, breakdown, properties):
         live_strategy, live = self._run(LIVE, breakdown, properties)
         dimensional_strategy, dimensional = self._run(OPT_IN, breakdown, properties)
+
+        assert not live_strategy.startswith("stats_table_dimensional")
+        assert dimensional_strategy.startswith("stats_table_dimensional")
+        assert dimensional == live, f"{_name}\nlive={live}\ndimensional={dimensional}"
+
+    @parameterized.expand(
+        [
+            (f"{breakdown.value}_{name}", breakdown, properties)
+            for breakdown in (WebStatsBreakdown.PAGE, WebStatsBreakdown.INITIAL_PAGE, WebStatsBreakdown.EXIT_PAGE)
+            for name, properties in HOST_OPERATOR_CASES[:2]
+        ]
+    )
+    def test_top_k_path_breakdowns_match_live(self, _name, breakdown, properties):
+        live_strategy, live = self._run(LIVE, breakdown, properties)
+        dimensional_strategy, dimensional = self._run(TOP_K_PATHS, breakdown, properties)
 
         assert not live_strategy.startswith("stats_table_dimensional")
         assert dimensional_strategy.startswith("stats_table_dimensional")

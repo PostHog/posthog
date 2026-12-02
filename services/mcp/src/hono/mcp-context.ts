@@ -1,4 +1,5 @@
 import { classifyAuthMethod, type McpAuthMethod } from '@/lib/auth-method'
+import type { ClientConversation } from '@/lib/client-conversation'
 import type { RequestProperties } from '@/lib/request-properties'
 import type { McpMode } from '@/lib/utils'
 
@@ -37,6 +38,8 @@ export interface MCPRequestContext
         > {
     mode?: McpMode | undefined
     authMethod: McpAuthMethod
+    /** The conversation id the client sent in this tool call's `_meta`, which sets `$session_id`. */
+    clientConversation?: ClientConversation | undefined
 }
 
 // Identical shape to MCPClientContext but tracked separately to mark values

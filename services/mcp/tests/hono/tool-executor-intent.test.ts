@@ -745,8 +745,11 @@ describe('ToolExecutor analytics capture', () => {
                 'io.modelcontextprotocol/clientInfo': { name: 'openai-mcp', version: '1.0.0' },
             },
             requestHeaderNames: ['content-type', 'mcp-protocol-version', 'user-agent'],
+            clientUserAgent: 'openai-mcp/1.0.0',
             expectedMetaKeys: ['io.modelcontextprotocol/clientInfo', 'openai/session'],
             expectedHeaderNames: ['content-type', 'mcp-protocol-version', 'user-agent'],
+            expectedSessionSource: 'client_metadata',
+            expectedConversationKey: 'openai/session',
         },
         {
             label: 'drops names that are blank, padded, too long or carry a value',
@@ -766,23 +769,42 @@ describe('ToolExecutor analytics capture', () => {
                 'x-codex-turn-metadata': {},
             },
             requestHeaderNames: undefined,
+            clientUserAgent: undefined,
             expectedMetaKeys: ['sessionId', 'x-codex-turn-metadata'],
             expectedHeaderNames: undefined,
+            expectedSessionSource: undefined,
+            expectedConversationKey: undefined,
         },
         {
             label: 'records nothing when the request carries no _meta',
             requestMeta: undefined,
             requestHeaderNames: undefined,
+            clientUserAgent: 'Claude-User',
             expectedMetaKeys: undefined,
             expectedHeaderNames: undefined,
+            expectedSessionSource: undefined,
+            expectedConversationKey: undefined,
         },
     ])(
         'request identity: $label',
-        async ({ requestMeta, requestHeaderNames, expectedMetaKeys, expectedHeaderNames }) => {
+        async ({
+            requestMeta,
+            requestHeaderNames,
+            clientUserAgent,
+            expectedMetaKeys,
+            expectedHeaderNames,
+            expectedSessionSource,
+            expectedConversationKey,
+        }) => {
             const captureSpy = vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation(() => {})
             const state = makeToolExecutorState([], {
                 useSingleExec: true,
-                requestContext: { authMethod: 'personal_api_key', mcpSessionId: 'sess-1', requestHeaderNames },
+                requestContext: {
+                    authMethod: 'personal_api_key',
+                    mcpSessionId: 'sess-1',
+                    requestHeaderNames,
+                    clientUserAgent,
+                },
             })
             await executor.handleToolsList(state)
 
@@ -792,11 +814,72 @@ describe('ToolExecutor analytics capture', () => {
             const properties = captureSpy.mock.calls[0]![0].properties ?? {}
             expect(properties.mcp_request_meta_keys).toEqual(expectedMetaKeys)
             expect(properties.mcp_request_header_names).toEqual(expectedHeaderNames)
+            expect(properties.$mcp_session_source).toBe(expectedSessionSource)
+            expect(properties.mcp_client_conversation_key).toBe(expectedConversationKey)
             expect(JSON.stringify(captureSpy.mock.calls[0]![0])).not.toContain('secret-session-value')
 
             captureSpy.mockRestore()
         }
     )
+
+    it("keeps each call's client conversation to that call", async () => {
+        const toolCallSpy = vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation(() => {})
+        const toolsListSpy = vi.spyOn(getPostHogClient(), 'captureToolsList').mockImplementation(() => {})
+        const statelessState = (): ResolvedState => {
+            const state = makeToolExecutorState([], {
+                useSingleExec: true,
+                requestContext: { authMethod: 'personal_api_key', clientUserAgent: 'Claude-User' },
+            })
+            state.reqCtx.getEffectiveSessionUuid = vi.fn(
+                async (requestContext: ResolvedState['requestContext']) => requestContext.clientConversation?.id
+            )
+            return state
+        }
+        // Calls in one batch share this state, and a first call without a handle swaps in a freshly resolved one.
+        const shared = statelessState()
+        const hooks = {
+            resolveConversation: async () => statelessState(),
+            beforeExecute: async () => undefined,
+            afterExecute: async () => {},
+        }
+        await executor.handleToolsList(shared)
+
+        await Promise.all(
+            ['conv-a', 'conv-b'].map((id) =>
+                executor.handleToolCall(
+                    { name: 'exec', arguments: { command: 'tools' }, _meta: { 'com.anthropic/session': id } },
+                    shared,
+                    hooks
+                )
+            )
+        )
+        await executor.handleToolsList(shared)
+
+        await vi.waitFor(() => expect(toolCallSpy).toHaveBeenCalledTimes(2))
+        expect(toolCallSpy.mock.calls.map(([event]) => event.sessionId).sort()).toEqual(['conv-a', 'conv-b'])
+        expect(toolsListSpy.mock.calls.map(([event]) => event.sessionId)).toEqual([undefined, undefined])
+
+        toolCallSpy.mockRestore()
+        toolsListSpy.mockRestore()
+    })
+
+    it("binds a tool's custom event capture to that call's client conversation", async () => {
+        const state = makeToolExecutorState([], {
+            useSingleExec: true,
+            requestContext: { authMethod: 'personal_api_key', clientUserAgent: 'Claude-User' },
+        })
+        await executor.handleToolsList(state)
+
+        await executor.handleToolCall(
+            { name: 'exec', arguments: { command: 'tools' }, _meta: { 'com.anthropic/session': 'conv-a' } },
+            state
+        )
+
+        expect(state.reqCtx.trackEventFor).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ clientConversation: { key: 'com.anthropic/session', id: 'conv-a' } })
+        )
+    })
 
     it('keeps the handle a wrapper app sent on the conversation header', async () => {
         const captureSpy = vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation(() => {})

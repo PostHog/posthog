@@ -11,6 +11,7 @@ import {
     type ToolResultPayload,
 } from '@/lib/build-tool-result'
 import { clearBusinessKnowledgeContentAfterSourceCreate } from '@/lib/business-knowledge-content'
+import { readClientConversation } from '@/lib/client-conversation'
 import { isEmptyToolResult } from '@/lib/empty-tool-result'
 import {
     ExecCommandError,
@@ -281,6 +282,13 @@ export class ToolExecutor {
             rawRequestMeta && typeof rawRequestMeta === 'object' && !Array.isArray(rawRequestMeta)
                 ? (rawRequestMeta as Record<string, unknown>)
                 : undefined
+        const clientConversation = readClientConversation(
+            {
+                userAgent: state.requestContext.clientUserAgent,
+                clientName: getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext).mcpClientName,
+            },
+            requestMeta
+        )
         const carriedContextHandle =
             hooks?.carriedContextHandle ??
             Boolean(state.requestContext.mcpSessionId || state.requestContext.mcpConversationId)
@@ -309,6 +317,9 @@ export class ToolExecutor {
             }
         }
         const callState = stateForToolCall(state, analyticsMeta.intent)
+        // A copy, because batch items share one request context and a new conversation replaces it.
+        callState.requestContext = { ...callState.requestContext, clientConversation }
+        callState.context.trackEvent = state.reqCtx.trackEventFor(callState.context, callState.requestContext)
         callState.carriedContextHandle = carriedContextHandle
         callState.carriedContextSessionKey = carriedContextSessionKey
         const callParams = { ...params, arguments: args }
@@ -595,7 +606,12 @@ export class ToolExecutor {
             await clearBusinessKnowledgeContentAfterSourceCreate(tool.name, state.context)
 
             if (isContextSwitch) {
-                void state.reqCtx.trackContextSwitchEvent(tool.name, state.context, previousContext)
+                void state.reqCtx.trackContextSwitchEvent(
+                    tool.name,
+                    state.context,
+                    previousContext,
+                    state.requestContext
+                )
             }
 
             toolCallsTotal.inc({ tool: tool.name, status: 'success' })

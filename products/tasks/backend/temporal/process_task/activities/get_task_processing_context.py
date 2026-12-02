@@ -48,6 +48,7 @@ from products.tasks.backend.exceptions import (
     ProcessTaskFatalError,
     SandboxNetworkPolicyError,
     TaskInvalidStateError,
+    TaskRunEnrollmentUnavailableError,
     TaskRunNotReadyError,
 )
 from products.tasks.backend.facade.api import ensure_task_run_session
@@ -1566,7 +1567,9 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
             context, enrollment, resumed=input.resumed_sandbox_id is not None
         )
         if state.get("agent_egress_git_reads") and not git_selected:
-            raise TaskRunNotReadyError("This run requires Git egress enrollment", {"run_id": context.run_id})
+            raise TaskRunEnrollmentUnavailableError(
+                "This run requires Git egress enrollment", {"run_id": context.run_id}
+            )
         if git_selected:
             TaskRun.update_state_atomic(context.run_id, updates={"agent_egress_git_reads": True})
             context.state = {**(context.state or {}), "agent_egress_git_reads": True}

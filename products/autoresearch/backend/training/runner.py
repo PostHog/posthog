@@ -53,6 +53,7 @@ from products.autoresearch.backend.task_profiles import REPORT_NOTEBOOK_MCP_SCOP
 from products.autoresearch.backend.training.agent_model import agent_run_config_for
 from products.autoresearch.backend.training.artifacts import MAX_ARTIFACT_BYTES
 from products.autoresearch.backend.training.explanation import MAX_TOP_FEATURES
+from products.autoresearch.backend.training.promotion import CHAMPION_PROMOTION_MARGIN, needs_baseline
 from products.autoresearch.backend.training.realized_context import (
     RealizedContext,
     RealizedDate,
@@ -227,6 +228,7 @@ def build_agent_description(
     unscorable_champion: UnscorableChampion | None = None,
     realized_context: RealizedContext | None = None,
     rescue: bool = False,
+    baseline_champion_id: str | None = None,
 ) -> str:
     """Build the agent brief for the autoresearch training loop. It must read the same under every runtime adapter."""
     pop_clause = ""
@@ -252,6 +254,18 @@ def build_agent_description(
     sample_clause = _describe_training_sample(training_sample)
     unscorable_clause = _describe_unscorable_champion(unscorable_champion, rescue=rescue)
     realized_clause = _describe_realized_context(realized_context)
+    baseline_clause = _describe_baseline(baseline_champion_id)
+    if baseline_champion_id:
+        champion_goal = (
+            "Its stored `holdout_score` comes from older data, so it is not the bar for this run:\n"
+            "           Step 0b sets the bar."
+        )
+        selection_rule = "The backend selects the iteration by the rule in Step 0b"
+        winner_rule = "Pick your winner by the rule in Step 0b."
+    else:
+        champion_goal = "Your goal is to beat `holdout_score`."
+        selection_rule = "The backend promotes the kept iteration with the highest holdout AUC"
+        winner_rule = "Pick the highest holdout AUC as your winner."
 
     today_iso = date.today().isoformat()
     min_iters = min(3, iteration_budget)
@@ -314,8 +328,8 @@ def build_agent_description(
         2. **Load the champion's bundle** (if one exists): call `autoresearch-models-retrieve`
            on the champion `id`. If it has a `source_training_run`, pull its prior code as a
            starting point — call `autoresearch-training-runs-artifacts-get-create` with
-           `id = "<source_training_run>"`, `path = "features.sql"` (and `train.py`). Your goal is
-           to beat `holdout_score`. Start from a meaningfully different hypothesis, not a trivial variant.
+           `id = "<source_training_run>"`, `path = "features.sql"` (and `train.py`). {champion_goal}
+           Start from a meaningfully different hypothesis, not a trivial variant.
 
         3. **Read prior runs' learning memory**: call `autoresearch-training-runs-history` with
            `pipeline_id = "{pipeline.pk}"`. This returns recent completed runs — this pipeline first,
@@ -329,7 +343,7 @@ def build_agent_description(
            in `dead_ends`. In each iteration's `agent_description`, cite which prior learning you are
            building on or deliberately avoiding.{realized_clause}
 
-        If no champion exists you are establishing the baseline — aim for AUC > 0.6.{unscorable_clause}
+        If no champion exists you are establishing the baseline — aim for AUC > 0.6.{unscorable_clause}{baseline_clause}
 
         ## How labeling works (read this carefully — it shapes everything below)
 
@@ -495,8 +509,8 @@ def build_agent_description(
         label or fold columns.
 
         Call materialize ONCE per `features_sql` and run many model iterations in Python on the same
-        parquet; re-call it only after you edit `features_sql`. The backend promotes the kept iteration with the
-        highest holdout AUC, whatever it costs, and your uploaded `features.sql` must be that iteration's
+        parquet; re-call it only after you edit `features_sql`. {selection_rule},
+        whatever it costs, and your uploaded `features.sql` must be that iteration's
         query, so never upload a cheaper query that scored lower. Each call rebuilds the population, T0s
         and labels from current data, so compare model changes on one materialization, and treat a small
         AUC shift across two materializations as possible data drift, not proof the new SQL is better. `execute-sql` is for lightweight schema exploration only — never for
@@ -555,7 +569,7 @@ def build_agent_description(
         Try at least {min_iters} distinct hypotheses — vary which events you count, recency vs
         frequency, cross-event ratios/diversity, property-conditioned counts. After each one, record
         it immediately (above) before moving on — never run several hypotheses and only then record
-        them together. Pick the highest holdout AUC as your winner.
+        them together. {winner_rule}
 
         ## Author and upload the winning bundle
 
@@ -915,9 +929,34 @@ def _describe_unscorable_champion(unscorable: UnscorableChampion | None, *, resc
     )
 
 
-def _unscorable_champion_for_brief(pipeline: AutoresearchPipeline) -> UnscorableChampion | None:
-    champion = AutoresearchModel.objects.filter(pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION).first()
-    return find_unscorable_champion(champion)
+def _describe_baseline(champion_id: str | None) -> str:
+    if not champion_id:
+        return ""
+    # Indented to the brief's level, because the brief is dedented after this text goes in.
+    return textwrap.indent(
+        textwrap.dedent(f"""
+
+            ## Step 0b — Refit the champion as this run's baseline
+
+            A holdout score compares only inside one materialization, because the population, the T0s
+            and the labels change between runs. Before you try a new hypothesis, measure the champion's
+            own recipe on this run's data:
+
+            1. Materialize the champion's `features.sql` unchanged (the `feature_sql` of its `model_recipe`
+               when it has no bundle) with `autoresearch-materialize-features`.
+            2. Fit the champion's model unchanged (the model in its `train.py`, or the `model_class` and
+               `model_params` of its `model_recipe`) and compute the holdout AUC.
+            3. Record this as iteration 0, with `status = "kept"`, the champion's query and model spec, and
+               `baseline_of_model = "{champion_id}"`. Set `baseline_of_model` on this iteration only.
+
+            **The promotion rule.** The backend compares every other kept iteration with the baseline's
+            holdout AUC, not with the champion's stored `holdout_score`. The best other iteration becomes
+            the champion only when it beats the baseline by at least {CHAMPION_PROMOTION_MARGIN:g} AUC.
+            Otherwise the baseline becomes the champion: the same recipe, fitted on fresh data. Upload the
+            bundle of the iteration this rule selects. When the baseline wins, upload the champion's
+            `features.sql`, `train.py` and `predict.py` unchanged."""),
+        " " * 8,
+    )
 
 
 def _training_sample_for_brief(pipeline: AutoresearchPipeline) -> TrainingSample | None:
@@ -1020,6 +1059,7 @@ def run_training(
                 status=AutoresearchSuggestion.Status.QUEUED,
             ).order_by("-priority", "created_at")[:MAX_PENDING_SUGGESTIONS]
         )
+        champion = AutoresearchModel.objects.filter(pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION).first()
         description = build_agent_description(
             pipeline=pipeline,
             iteration_budget=iteration_budget,
@@ -1027,9 +1067,10 @@ def run_training(
             pending_suggestions=pending_suggestions or None,
             training_sample=_training_sample_for_brief(pipeline),
             report_notebook=report_notebook,
-            unscorable_champion=_unscorable_champion_for_brief(pipeline),
+            unscorable_champion=find_unscorable_champion(champion),
             realized_context=_realized_context_for_brief(pipeline),
             rescue=rescue,
+            baseline_champion_id=str(champion.pk) if champion is not None and needs_baseline(champion) else None,
         )
 
         title = f"[autoresearch] {pipeline.name}: learn to predict '{pipeline.target_event}'"

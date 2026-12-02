@@ -170,7 +170,6 @@ ONE_AUTH_STATUS_CLASSIFIED: dict[str, str] = {
     "Bugherd": "401",
     "CdcOpenData": "403",
     "Chameleon": "403",
-    "Clever": "401",
     "Cloudability": "401",
     "Codemagic": "401",
     "CoinGecko": "401",

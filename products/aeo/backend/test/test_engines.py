@@ -508,6 +508,7 @@ def test_build_check_fields_cited() -> None:
         ("A counterexample, nothing more.", None, False),
         ("", None, False),
         ("", "HTTPError: status=500", None),
+        ("Funnels need event data. " * 1800 + "Try Example for funnels.", None, True),
     ],
 )
 def test_build_check_fields_record_whether_the_answer_names_the_brand(
@@ -523,6 +524,7 @@ def test_build_check_fields_record_whether_the_answer_names_the_brand(
         target_domains=["example.com"],
     )
     assert fields["names_brand"] is expected
+    assert fields["answer_text"] == (answer_text or None)
 
 
 @pytest.mark.parametrize(

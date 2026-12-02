@@ -189,6 +189,64 @@ class TestPagination:
         assert len(result.requests) == 1
 
 
+class TestWorkflowAndMaintenanceEndpoints:
+    @parameterized.expand(
+        [
+            ("workflows", "/v1/workflows", "workflow", {"id": "wf-1", "name": "Report builder"}),
+            ("tasks", "/v1/tasks", "task", {"id": "task-1", "workflowId": "wf-1"}),
+            ("task_runs", "/v1/task-runs", "taskRun", {"id": "run-1", "taskId": "task-1", "status": "running"}),
+        ]
+    )
+    def test_workflow_resources_unwrap_rows_and_keep_workspace_scope(
+        self, endpoint: str, path: str, wrapper: str, row: dict[str, Any]
+    ) -> None:
+        result = _run(endpoint, _pages([{wrapper: row, "cursor": "next-page"}], []))
+
+        assert result.raised is None
+        assert result.rows == [row]
+        assert result.paths == [path, path]
+        assert result.params("ownerId") == ["tea-123", "tea-123"]
+        assert result.params("cursor") == [None, "next-page"]
+
+    def test_workflow_versions_filter_each_page_by_workflow(self) -> None:
+        first = {"id": "ver-1", "workflowId": "wf-1", "status": "ready"}
+        second = {"id": "ver-2", "workflowId": "wf-2", "status": "building"}
+        result = _run(
+            "workflow_versions",
+            _pages(
+                [{"workflow": {"id": "wf-1"}, "cursor": "more-workflows"}],
+                [{"workflow": {"id": "wf-2"}}],
+                [{"workflowVersion": first, "cursor": "more-versions"}],
+                [],
+                [{"workflowVersion": second}],
+            ),
+        )
+
+        assert result.raised is None
+        assert result.rows == [first, second]
+        assert result.paths == ["/v1/workflows"] * 2 + ["/v1/workflowversions"] * 3
+        assert result.params("ownerId") == ["tea-123"] * 5
+        assert result.params("workflowID") == [None, None, "wf-1", "wf-1", "wf-2"]
+        assert result.params("cursor") == [None, "more-workflows", None, "more-versions", None]
+
+    def test_maintenance_returns_bare_rows_without_pagination(self) -> None:
+        row = {
+            "id": "maintenance-1",
+            "resourceId": "srv-1",
+            "type": "database_upgrade",
+            "state": "scheduled",
+            "scheduledAt": "2025-01-01T00:00:00Z",
+        }
+        result = _run("maintenance_runs", _pages([row]))
+
+        assert result.raised is None
+        assert result.rows == [row]
+        assert result.paths == ["/v1/maintenance"]
+        assert result.params("ownerId") == ["tea-123"]
+        assert result.params("limit") == [None]
+        assert result.params("cursor") == [None]
+
+
 class TestFanOut:
     SERVICES_PAGE = [
         {"service": {"id": "srv-1", "createdAt": "2024-01-01T00:00:00Z"}},

@@ -16,6 +16,7 @@ import { ChartDisplayCategory } from '~/types'
 import { DefaultExposureEventNote } from 'products/experiments/frontend/components/DefaultExposureEventNote'
 import { NegatedEventFilterNote } from 'products/experiments/frontend/components/NegatedEventFilterNote'
 import { SelectableCard } from 'products/experiments/frontend/components/SelectableCard'
+import { commonActionFilterProps } from 'products/experiments/frontend/components/Selectors'
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
 import { WarehouseNativeExposureFields } from 'products/experiments/frontend/warehouseNative/WarehouseNativeExposureFields'
 import {
@@ -30,7 +31,6 @@ import {
 
 import { experimentLogic } from '../experimentLogic'
 import { EXPOSURE_DEFAULT_EVENT, getActivationConfig, resolveFilterTestAccounts } from '../exposureContract'
-import { commonActionFilterProps } from '../Metrics/Selectors'
 import { exposureConfigToSeries, seriesToExposureConfig } from '../utils'
 import { exposureCriteriaModalLogic } from './exposureCriteriaModalLogic'
 

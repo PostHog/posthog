@@ -10,7 +10,10 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
+from django.core.cache import cache
 from django.db import models
+
+import structlog
 
 from posthog.schema import IntervalType
 
@@ -87,6 +90,9 @@ VIEWED_WITHIN_DAYS = (7, 14, 30, 45, 90)
 MAX_VIEWED_ITEMS = 1_000
 # The largest id a dashboard can have. A larger value in an `__in` lookup makes Postgres reject the whole query.
 MAX_DASHBOARD_ID = 2**31 - 1
+# The watched set changes when someone views, edits or alerts on an insight. A search reads it from a cache this old
+# at most, because recomputing it runs several project-wide Postgres lookups on each request.
+WATCHED_INSIGHTS_CACHE_TIMEOUT = datetime.timedelta(minutes=5)
 SCORING_DISABLED_MESSAGE = "Anomaly scoring is not enabled for this project, so no insight is scored."
 SCORING_SOURCE_OFF_MESSAGE = (
     "The Product analytics source is turned off in this project's self-driving settings, so no insight is scored. "
@@ -96,6 +102,8 @@ SCORING_TURNED_OFF_MESSAGE = (
     "Anomaly scoring is turned off in this project's Product analytics source, so no insight is scored. "
     "Scores written before it was turned off stay readable."
 )
+
+logger = structlog.get_logger(__name__)
 
 
 class AnomalyInterval(models.TextChoices):
@@ -410,6 +418,32 @@ def _empty_message(*, off_message: str | None, watched: int, scored_in_range: in
     )
 
 
+def _watched_insight_ids(
+    team: Team, intervals: tuple[IntervalType, ...], now: datetime.datetime, window_days: int
+) -> set[int]:
+    """The ids of the insights that scoring checks, cached for each team, interval set and window.
+
+    Only the search reads the cache. The tick and the due list call ``active_insights`` to get the newest set.
+    The ids do not depend on the user, because the search checks access to each insight after this.
+    A cache that fails acts as a miss, so the search still returns a result.
+    """
+    interval_key = ",".join(sorted(interval.value for interval in intervals))
+    cache_key = f"signals:anomaly_scores:watched_insights:v1:{team.id}:{window_days}:{interval_key}"
+    try:
+        cached = cache.get(cache_key)
+    except Exception:
+        logger.warning("anomaly_search_watched_cache_read_failed", team_id=team.id, exc_info=True)
+        cached = None
+    if cached is not None:
+        return set(cached)
+    watched = {insight.insight_id for insight in active_insights([team.id], intervals, now, window_days)}
+    try:
+        cache.set(cache_key, sorted(watched), timeout=int(WATCHED_INSIGHTS_CACHE_TIMEOUT.total_seconds()))
+    except Exception:
+        logger.warning("anomaly_search_watched_cache_write_failed", team_id=team.id, exc_info=True)
+    return watched
+
+
 def search(team: Team, user: User, filters: AnomalySearchFilters, now: datetime.datetime) -> AnomalySearchResult:
     """The anomaly rate of each series in the range, in the requested order, by series or by insight."""
     config = parse_config(read_payload())
@@ -420,7 +454,7 @@ def search(team: Team, user: User, filters: AnomalySearchFilters, now: datetime.
         viewed = _viewed_insight_ids(team, user, days=filters.viewed_within_days, now=now) or None
     requested = _requested_insight_ids(team, user, filters, viewed)
     intervals = (filters.interval,) if filters.interval is not None else config.intervals
-    watched = {insight.insight_id for insight in active_insights([team.id], intervals, now, config.active_window_days)}
+    watched = _watched_insight_ids(team, intervals, now, config.active_window_days)
     if requested is not None:
         watched &= requested
 

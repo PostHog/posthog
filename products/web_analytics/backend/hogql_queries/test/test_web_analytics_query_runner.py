@@ -44,6 +44,7 @@ from products.data_tools.backend.models.expression import DataWarehouseExpressio
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 from products.web_analytics.backend.hogql_queries.stats_table import WebStatsTableQueryRunner
+from products.web_analytics.backend.hogql_queries.web_dimensional_read import WEB_ANALYTICS_DIMENSIONAL_TOP_K_PATHS_FLAG
 from products.web_analytics.backend.hogql_queries.web_lazy_precompute_common import compute_shape_key
 from products.web_analytics.backend.hogql_queries.web_overview import WebOverviewQueryRunner
 from products.web_analytics.backend.hogql_queries.web_page_directory import WebPageDirectoryQueryRunner
@@ -227,6 +228,26 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 return runner_class(team=self.team, query=query).get_cache_key()
 
         assert cache_key(reads_disabled=False) != cache_key(reads_disabled=True)
+
+    def test_top_k_paths_flag_changes_the_stats_table_cache_key(self) -> None:
+        query = WebStatsTableQuery(dateRange=_DIMENSIONAL_RANGE, properties=[], breakdownBy=WebStatsBreakdown.PAGE)
+
+        def cache_key(top_k_paths: bool) -> str:
+            with (
+                mock.patch(
+                    "products.web_analytics.backend.hogql_queries.web_dimensional_read.dimensional_team_ids",
+                    return_value=[self.team.pk],
+                ),
+                mock.patch(
+                    "products.web_analytics.backend.hogql_queries.web_dimensional_read.feature_enabled_or_false",
+                    side_effect=lambda key, *args, **kwargs: (
+                        top_k_paths and key == WEB_ANALYTICS_DIMENSIONAL_TOP_K_PATHS_FLAG
+                    ),
+                ),
+            ):
+                return WebStatsTableQueryRunner(team=self.team, query=query).get_cache_key()
+
+        assert cache_key(top_k_paths=False) != cache_key(top_k_paths=True)
 
     @parameterized.expand([("toggle_on", True, True), ("toggle_off", False, False)])
     def test_precompute_toggle_shares_cache_only_when_on(self, _name: str, toggle: bool, shares_key: bool) -> None:

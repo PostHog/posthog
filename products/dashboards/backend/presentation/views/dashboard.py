@@ -487,6 +487,20 @@ def _compact_tile_layouts(tiles: list[DashboardTile]) -> set[int]:
     return changed
 
 
+def _hogql_of(query: Any) -> str | None:
+    """The HogQL a tile runs, when its insight is a SQL insight."""
+    if not isinstance(query, dict):
+        return None
+    if query.get("kind") == "DataVisualizationNode":
+        query = query.get("source")
+        if not isinstance(query, dict):
+            return None
+    if query.get("kind") != "HogQLQuery":
+        return None
+    sql = query.get("query")
+    return sql if isinstance(sql, str) else None
+
+
 def tile_insight_prefetches() -> list[Prefetch]:
     """Prefetches every tile-serializing path needs on its tiles queryset. InsightSerializer reads
     `prefetched_tags` and `_prefetched_alerts` off each insight — a path that skips the alerts
@@ -3149,7 +3163,16 @@ class DashboardSerializer(DashboardMetadataSerializer):
         request_user = getattr(self.context.get("request"), "user", None)
         with (
             task_chain_context() if chained_tile_refresh_enabled else nullcontext(),
-            shared_tile_work(team, request_user if isinstance(request_user, User) else None),
+            shared_tile_work(
+                team,
+                request_user if isinstance(request_user, User) else None,
+                # Tiles served without results build no cache keys, so their names would be looked up for nothing.
+                ()
+                if self.context.get("omit_insight_results")
+                else (
+                    sql for tile in sorted_tiles if tile.insight is not None and (sql := _hogql_of(tile.insight.query))
+                ),
+            ),
         ):
             # Handle case where there are no tiles
             if not sorted_tiles:

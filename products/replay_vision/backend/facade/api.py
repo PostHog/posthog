@@ -18,6 +18,15 @@ from products.replay_vision.backend.models.replay_observation_request import (
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.observation_formatting import format_line, read_output
+from products.replay_vision.backend.observation_requests import (
+    IdempotencyKeyConflict,
+    InlineScanSpec,
+    WorkflowScanCapReached,
+    WorkflowScanCaps,
+    create_observation_request,
+    request_progress,
+    step_result,
+)
 from products.replay_vision.backend.scanner_access import (
     accessible_observations,
     can_read_observation,
@@ -26,6 +35,7 @@ from products.replay_vision.backend.scanner_access import (
     readable_observation_scanner_ids,
     recording_viewer_access,
 )
+from products.replay_vision.backend.scanner_config import scanner_config_error
 from products.replay_vision.backend.session_limits import MAX_SESSION_ID_LENGTH
 
 from ee.hogai.utils.untrusted import as_untrusted_data
@@ -74,9 +84,6 @@ def parse_workflow_scan_setup(setup: Any) -> tuple[UUID | None, WorkflowInlineSc
 
     Raises `ObservationRequestRejected` with a message for the step editor when the setup is incomplete.
     """
-    # Deferred: scanner_config reaches the temporal package, whose activities import this facade.
-    from products.replay_vision.backend.scanner_config import scanner_config_error  # noqa: PLC0415
-
     if not isinstance(setup, dict) or not isinstance(setup.get("type"), str):
         raise ObservationRequestRejected("Choose what Replay Vision should do.", "invalid")
     if setup["type"] == "scanner":
@@ -213,18 +220,6 @@ def start_workflow_observation_request(
     count the workflow's own requests and all workflow requests in the project. Raises
     `ObservationRequestRejected` when the scan can't be requested.
     """
-    # Deferred: these reach the temporal package, whose activities import them back while it loads.
-    from products.replay_vision.backend.observation_requests import (  # noqa: PLC0415
-        IdempotencyKeyConflict,
-        InlineScanSpec,
-        WorkflowScanCapReached,
-        WorkflowScanCaps,
-        create_observation_request,
-        request_progress,
-        step_result,
-    )
-    from products.replay_vision.backend.scanner_config import scanner_config_error  # noqa: PLC0415
-
     team = TeamModel.objects.select_related("organization").get(id=team_id)
     if team.parent_team_id is not None:
         raise ObservationRequestRejected(

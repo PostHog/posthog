@@ -102,7 +102,7 @@ AwsCloudformation,,,,,,aws-cloudformation
 AwsComputeOptimizer,aws_auth region,aws_auth=role,,,,aws-compute-optimizer
 AwsConfig,aws_auth region,aws_auth=role,,,,aws-config
 AwsConnect,,,,,,aws-connect
-AwsCostAndUsageReport,aws_auth aws_region bucket,aws_auth=role,,prefix export_name first_billing_period,,aws-cost-and-usage-report
+AwsCostAndUsageReport,aws_auth aws_region bucket,aws_auth=role,,prefix export_name first_billing_period carbon_emissions_export_name cost_optimization_recommendations_export_name,,aws-cost-and-usage-report
 AwsCostAnomalyDetection,aws_auth,aws_auth=role,,,,aws-cost-anomaly-detection
 AwsCostExplorer,aws_auth,aws_auth=role,,start_date,,aws-cost-explorer
 AwsDocumentDB,connection_string database_name,,,,,aws-documentdb
@@ -1071,6 +1071,7 @@ Retently,api_key,,,,,retently
 Retreaver,,,,,,retreaver
 RevenueCat,secret_api_key project_id,,,,,revenue-cat
 Reverb,api_token,,,,,reverb
+RevolutBusiness,api_key environment,,,,,revolut-business
 RevolutMerchant,api_key environment,,,,,revolut-merchant
 Rewardful,api_secret,,,,,rewardful
 RingCentral,,,,,,ring-central

@@ -128,6 +128,21 @@ class TestBusinessKnowledgeGithubRepos(APIBaseTest):
         assert response.json()["repos"] == [BILLING]
         assert self.warm.called
 
+    def test_status_reports_visibility_only_when_github_flag_is_cached(self, _capture, _flag) -> None:
+        self._connect()
+        self._select([BILLING, OTHER, "acme/legacy"])
+        self.installation_repos.return_value = [
+            {"full_name": "Acme/Billing", "private": True},
+            {"full_name": OTHER, "private": False},
+            {"full_name": "acme/legacy"},
+        ]
+        response = self.client.get(f"{self.base}/status/")
+        assert response.status_code == 200, response.json()
+        assert response.json()["repo_visibility"] == [
+            {"full_name": BILLING, "visibility": "private"},
+            {"full_name": OTHER, "visibility": "public"},
+        ]
+
     def test_search_stays_inside_the_allowlist(self, _capture, _flag) -> None:
         self._connect()
         assert self._select([BILLING], listed=[BILLING, OTHER]).status_code == 200

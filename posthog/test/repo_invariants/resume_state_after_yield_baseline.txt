@@ -77,7 +77,6 @@ circleci_insights/circleci_insights.py::_project_workflow_metrics_rows
 circleci_insights/circleci_insights.py::_project_workflow_object_fan_out_rows
 circleci_insights/circleci_insights.py::get_rows
 cisco_duo/cisco_duo.py::_get_fanout_v1_rows
-cisco_duo/cisco_duo.py::_get_list_v1_rows
 cisco_duo/cisco_duo.py::_get_log_v1_rows
 cisco_duo/cisco_duo.py::_get_log_v2_rows
 clari/clari.py::get_audit_events
@@ -165,8 +164,6 @@ gainsight_cs/gainsight_cs.py::gainsight_cs_source.items
 gainsight_px/gainsight_px.py::_event_pages
 gcore/gcore.py::_statistics
 gerrit/gerrit.py::get_rows
-gitea/gitea.py::_get_fan_out_rows
-gitea/gitea.py::get_rows
 gitguardian/gitguardian.py::get_rows
 github/github.py::_fan_out_get_rows
 github/github.py::get_rows
@@ -352,7 +349,6 @@ taboola/taboola.py::get_rows
 tawk_to/tawk_to.py::_paged_property_rows
 tawk_to/tawk_to.py::get_rows
 teamcity/teamcity.py::_fan_out_rows
-teamcity/teamcity.py::_top_level_rows
 tenable_vulnerability_management/tenable_vulnerability_management.py::_get_export_rows
 terraform_cloud/terraform_cloud.py::_get_fan_out_rows
 terraform_cloud/terraform_cloud.py::_get_top_level_rows
