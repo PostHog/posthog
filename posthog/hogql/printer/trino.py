@@ -469,6 +469,11 @@ def _bounds_checked_read(array: str, index: str, default: str, *, literal_index:
     return f"IF({array} IS NOT NULL AND ({out_of_range}), {default}, element_at({array}, {index}))"
 
 
+DECIMAL_ROUNDING_FUNCTIONS = frozenset({"round", "roundbankers", "floor", "ceil", "trunc"})
+LARGEST_SCALE_FUNCTIONS = frozenset({"plus", "minus", "least", "greatest"})
+SCALE_KEEPING_ARITHMETIC_OPS = frozenset({ast.ArithmeticOperationOp.Add, ast.ArithmeticOperationOp.Sub})
+
+
 def _branch_values(node: ast.Expr) -> list[ast.Expr] | None:
     if not isinstance(node, ast.Call):
         return None
@@ -2478,6 +2483,8 @@ class TrinoPrinter(PostgresPrinter):
             return self._field_decimal_scale(node)
         if isinstance(node, ast.Call):
             return self._call_decimal_scale(node)
+        if isinstance(node, ast.ArithmeticOperation) and node.op in SCALE_KEEPING_ARITHMETIC_OPS:
+            return self._max_decimal_scale([node.left, node.right])
         return None
 
     def _call_decimal_scale(self, node: ast.Call) -> int | None:
@@ -2492,6 +2499,10 @@ class TrinoPrinter(PostgresPrinter):
         if name in {"multiplydecimal", "dividedecimal"} and len(node.args) in {2, 3}:
             if len(node.args) == 3:
                 return constant_integer(node.args[2])
+            return self._max_decimal_scale(node.args)
+        if name in DECIMAL_ROUNDING_FUNCTIONS and node.args:
+            return self._known_decimal_scale(node.args[0])
+        if name in LARGEST_SCALE_FUNCTIONS:
             return self._max_decimal_scale(node.args)
         branch_values = _branch_values(node)
         if branch_values is not None:
