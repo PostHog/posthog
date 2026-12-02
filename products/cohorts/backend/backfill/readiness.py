@@ -26,6 +26,7 @@ from products.cohorts.backend.models.leaf_shape import (
     extract_leaf_shape_hash,
     extract_person_leaf_shape_hash,
 )
+from products.cohorts.backend.parity.eligibility import structural_exclusion
 
 logger = structlog.get_logger(__name__)
 
@@ -107,7 +108,8 @@ def stamp_events_readiness(run: CohortBackfillRun, cohort_id: int) -> bool:
     a way no other run repairs (see ``_maintain_filter_shape_hashes``).
     A person-property edit mid-backfill shifts the full hash without touching events readiness, so
     keying on the full hash would wrongly supersede a still-valid events backfill.
-    A separate, locked definition check refuses a run that predates a required composition repair.
+    A separate, locked definition check refuses a run that predates a required composition repair, and a
+    cohort whose current definition the processor excludes.
     """
     return _stamp_readiness(run, cohort_id, _EVENTS)
 
@@ -148,8 +150,9 @@ def _stamp_readiness(run: CohortBackfillRun, cohort_id: int, spec: _ReadinessSpe
         try:
             current_shape = FilterShapeHashes.from_filters(cohort.filters)
             pinned_shape = FilterShapeHashes.from_filters(participation.pinned_filters)
-            composition_stale = run.backfill_kind in current_shape.composition_repair_kinds(
-                pinned_shape, cohort.filters
+            # The edit that made the definition excluded supersedes this run only after it commits.
+            composition_stale = structural_exclusion(cohort.filters) is not None or (
+                run.backfill_kind in current_shape.composition_repair_kinds(pinned_shape, cohort.filters)
             )
         except Exception:
             # An unreadable definition cannot prove readiness and must not trap the finalizer in retries.

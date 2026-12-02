@@ -405,6 +405,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             previous_person_shape_hash = stored_person_shape_hash
             previous_shape_hash = None
             previous_person_composition_hash = None
+            previously_excluded = False
 
             if not self._state.adding:
                 persisted_query = Cohort.objects.filter(id=self.pk, team_id=self.team_id)
@@ -428,6 +429,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                     try:
                         previous_shape_hash = extract_leaf_shape_hash(persisted["filters"])
                         previous_person_composition_hash = extract_person_composition_hash(persisted["filters"])
+                        previously_excluded = structural_exclusion(persisted["filters"]) is not None
                     except Exception:
                         # A malformed baseline must not disable invalidation for a valid replacement.
                         previous_shape_hash = None
@@ -485,15 +487,16 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                     self.last_realtime_cohort_calculation_at,
                 )
             )
-            if (
-                not self._state.adding
-                and (shape_hash_needs_update or holds_readiness_stamp)
-                and structural_exclusion(self.filters) is not None
+            excluded = structural_exclusion(self.filters) is not None
+            if not self._state.adding and (
+                (previously_excluded and not excluded)
+                or (excluded and (shape_hash_needs_update or holds_readiness_stamp))
             ):
                 # The stream processor does not maintain membership for a cohort that its own tree excludes.
-                # The repair kinds above can miss this case. A person hash that moves in the same save suppresses
-                # the behavioral repair. The flags service routes on the events stamp alone. Setting both kinds
-                # also supersedes the in-flight runs, whose finalizer would otherwise stamp the cohort again.
+                # The repair kinds above can miss an edit into or out of that state. A person hash that moves in
+                # the same save suppresses the behavioral repair. An edit into it must null every stamp, because
+                # the flags service routes on the events stamp alone. An edit out of it must rebuild both kinds,
+                # because the exclusion cleared both stamps.
                 behavioral_shape_changed = True
                 person_shape_changed = True
 

@@ -272,6 +272,7 @@ Other cases to know:
 - **An edit races the finalizer.**
   The cohort row lock serializes them.
   If an edit that invalidates the run's kind commits first, the stamp's hash or composition check fails and the run is superseded.
+  The finalizer also refuses to stamp a cohort whose own tree the processor excludes, even when the hash and composition checks pass.
   If the stamp commits first, the edit clears it.
   Either way no stamp of an invalidated kind survives over the new definition.
   An edit that invalidates only the other kind leaves this run and its stamp valid.

@@ -5446,18 +5446,10 @@ email@example.org,
                 team=self.team,
                 name="flag callers",
                 # A criterion stored without the validator has no negation key. It still needs the conditionHash
-                # that saved rows carry, because the behavioral leaf hash skips a leaf without one.
+                # and bytecode that saved rows carry. The behavioral leaf hash skips a leaf without a conditionHash,
+                # and the realtime catalog drops a leaf without bytecode.
                 filters={
-                    "properties": {
-                        "type": "OR",
-                        "values": [
-                            {
-                                **criterion,
-                                "conditionHash": generate_cohort_filter_bytecode(criterion, self.team).condition_hash,
-                            }
-                            for criterion in stored_criteria
-                        ],
-                    },
+                    **self._hashed_filters(stored_criteria),
                     "filterTestAccounts": stored_filter_test_accounts,
                 },
                 cohort_type=CohortType.REALTIME if stored_realtime else None,
@@ -5524,6 +5516,14 @@ email@example.org,
                 [_FLAG_CALLED_CRITERION, _PAGEVIEW_CRITERION],
                 "OR",
                 [_FLAG_CALLED_CRITERION, _PAGEVIEW_CRITERION],
+                "AND",
+            ),
+            # Only the person value moves, so only leaving the excluded negated root queues the behavioral run.
+            (
+                "leaves_a_negated_root_and_changes_the_person_value",
+                [{**_FLAG_CALLED_CRITERION, "negation": True}, {**_PERSON_EMAIL_CRITERION, "negation": True}],
+                "AND",
+                [_FLAG_CALLED_CRITERION, {**_PERSON_EMAIL_CRITERION, "value": "other@example.com"}],
                 "AND",
             ),
         ]

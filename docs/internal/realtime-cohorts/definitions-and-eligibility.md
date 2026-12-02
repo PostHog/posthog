@@ -183,6 +183,8 @@ An edit that leaves a definition whose own tree the processor excludes, such as 
 A later save that resends the same criteria, such as a rename, clears the stamps of such a cohort too, if it still holds any.
 An exclusion that depends on other cohorts, such as a cohort reference with cascades off, does not clear the stamps.
 No run stamps a cohort excluded by its own tree again until an edit makes the tree composable, because the run creators refuse it.
+The finalizer also refuses to stamp it, because a run can finish after the edit commits and before the edit supersedes the run.
+An edit that makes the tree composable again rebuilds both kinds.
 While the cohort stays realtime and the maintenance succeeds, a stamp therefore never outlives the definition it was earned for.
 The maintenance is best effort: if hashing raises an error, Django logs it, saves the new definition anyway, and leaves the old stamps in place.
 An edit that takes the cohort out of realtime, a soft delete, a switch to static, or the size-cap clear skips this maintenance and leaves the stamps in place.

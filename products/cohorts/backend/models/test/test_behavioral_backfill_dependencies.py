@@ -434,6 +434,17 @@ class TestBehavioralBackfillDependencies(BaseTest):
                 {"window_days": None, "person_hash": "person-a", "extra_person_hash": "person-b"},
                 {"window_days": 7, "person_hash": "person-a", "extra_person_hash": "person-b", "group_type": "OR"},
             ),
+            # Leaving an excluded definition must rebuild both kinds, because the exclusion cleared both stamps.
+            (
+                "and_root_leaves_negation_and_restores_the_person_value",
+                {"window_days": 7, "person_hash": "person-b", "negated": ("behavioral", "person")},
+                {"window_days": 7, "person_hash": "person-a"},
+            ),
+            (
+                "or_root_leaves_negation_and_restores_the_person_value",
+                {"window_days": 7, "person_hash": "person-b", "group_type": "OR", "negated": ("person",)},
+                {"window_days": 7, "person_hash": "person-a", "group_type": "OR"},
+            ),
         ]
     )
     def test_edit_owing_both_kinds_enqueues_one_task_per_kind(self, _name: str, before: dict, after: dict) -> None:
