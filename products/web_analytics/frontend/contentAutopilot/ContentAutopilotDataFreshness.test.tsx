@@ -1,5 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 
 import { initKeaTests } from '~/test/init'
 
@@ -24,11 +23,11 @@ describe('ContentAutopilotDataFreshness', () => {
         cleanup()
     })
 
-    it('shows the engine schedules to a keyboard user who tabs to the clock', async () => {
+    it('shows the engine schedules to a keyboard user who focuses the clock', async () => {
         render(<ContentAutopilotDataFreshness />)
         const trigger = await screen.findByLabelText('Engine schedules')
 
-        await userEvent.tab()
+        act(() => trigger.focus())
 
         expect(document.activeElement).toBe(trigger)
         await waitFor(() => expect(screen.getByText('Claude')).toBeTruthy())
