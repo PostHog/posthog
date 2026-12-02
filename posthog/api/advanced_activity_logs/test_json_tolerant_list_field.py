@@ -29,6 +29,12 @@ class TestJSONTolerantListField(SimpleTestCase):
         serializer.is_valid(raise_exception=True)
         self.assertEqual(serializer.validated_data["scopes"], expected)
 
+    def test_deeply_nested_json_is_kept_as_a_plain_value(self) -> None:
+        nested = "[" * 200_000 + "]" * 200_000
+        serializer = AdvancedActivityLogFiltersSerializer(data=_querydict([("item_ids", nested)]))
+        serializer.is_valid(raise_exception=True)
+        self.assertEqual(serializer.validated_data["item_ids"], [nested])
+
     def test_item_ids_accepts_json_encoded_array(self) -> None:
         serializer = AdvancedActivityLogFiltersSerializer(data=_querydict([("item_ids", '["680699","123"]')]))
         serializer.is_valid(raise_exception=True)

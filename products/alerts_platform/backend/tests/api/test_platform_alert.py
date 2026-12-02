@@ -732,19 +732,20 @@ class TestPlatformAlertAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("repeated", "source_kind=metrics&source_kind=traces"),
-            ("comma_separated", "source_kind=metrics,traces"),
-            ("json_array", 'source_kind=["metrics","traces"]'),
+            ("repeated", "source_kind=metrics&source_kind=traces", ["Metrics", "Traces"]),
+            ("comma_separated", "source_kind=metrics,traces", ["Metrics", "Traces"]),
+            ("json_array", 'source_kind=["metrics","traces"]', ["Metrics", "Traces"]),
+            ("blank", "source_kind=", ["Logs one", "Logs two", "Metrics", "Traces"]),
         ]
     )
-    def test_list_filters_on_many_source_kinds(self, _name: str, query: str) -> None:
+    def test_list_filters_on_many_source_kinds(self, _name: str, query: str, expected: list[str]) -> None:
         self._seed_source_kinds()
 
         response = self.client.get(f"/api/projects/{self.team.id}/platform_alerts/?{query}")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        assert sorted(row["name"] for row in response.json()["results"]) == ["Metrics", "Traces"]
-        assert response.json()["count"] == 2
+        assert sorted(row["name"] for row in response.json()["results"]) == expected
+        assert response.json()["count"] == len(expected)
 
     def test_facets_count_each_source_kind_over_every_readable_alert(self) -> None:
         self._seed_source_kinds()
