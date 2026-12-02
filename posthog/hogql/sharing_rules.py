@@ -8,12 +8,18 @@ from posthog.hogql.visitor import clone_expr
 
 from posthog.dataclasses import frozen
 
+# Each distinct count widens the fused query, and a failed fused query sends every member back to run on its own.
+COUNT_FUSION_MAX_GROUP_SIZE = 8
+
 
 class CountFusionRule:
     name = "count_fusion"
 
+    def __init__(self, *, max_group_size: int = COUNT_FUSION_MAX_GROUP_SIZE) -> None:
+        self._planner = CountBatchPlanner(max_group_size=max_group_size)
+
     def propose(self, queries: Sequence[SharingQuery]) -> RuleProposals:
-        plan = CountBatchPlanner(max_group_size=2).plan({q.query_id: q.query for q in queries})
+        plan = self._planner.plan({q.query_id: q.query for q in queries})
         return RuleProposals(
             groups=tuple(
                 ExecutionGroup(query_ids=s.query_ids, query=s.query, rule=self.name, router=s)

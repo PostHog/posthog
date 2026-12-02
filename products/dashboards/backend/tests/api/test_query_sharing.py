@@ -125,17 +125,31 @@ class TestDashboardQuerySharingExecution(ClickhouseTestMixin, NonAtomicAPIBaseTe
         self.assertEqual(sum(event["type"] == "tile" for event in events), 2)
         self.assertEqual(lookup.call_count, 1)
 
-    def test_forced_refresh_runs_the_shared_query_once(self) -> None:
+    @parameterized.expand(
+        [
+            ("pair", 2, [[0, 1]]),
+            # Four workers hold the first four counts, so those share one query and the last two share another.
+            ("whole_batch", 6, [[0, 1, 2, 3], [4, 5]]),
+        ]
+    )
+    def test_forced_refresh_runs_one_shared_query_per_batch(
+        self, _name: str, tile_count: int, expected_groups: list[list[int]]
+    ) -> None:
         dashboard = Dashboard.objects.create(team=self.team, name="Sharing test")
+        queries = [
+            ("SELECT count() AS n FROM events", [[3]]),
+            ("SELECT count(uuid) AS n FROM events WHERE event = 'alpha'", [[2]]),
+            ("SELECT count() AS n FROM events WHERE event = 'beta'", [[1]]),
+            ("SELECT count() AS n FROM events WHERE event = 'gamma'", [[0]]),
+            ("SELECT count(distinct_id) AS n FROM events WHERE event != 'alpha'", [[1]]),
+            ("SELECT count() AS n FROM events WHERE event IN ('alpha', 'beta')", [[3]]),
+        ][:tile_count]
         tiles = [
             DashboardTile.objects.create(
                 dashboard=dashboard,
                 insight=Insight.objects.create(team=self.team, query={"kind": "HogQLQuery", "query": query}),
             )
-            for query in (
-                "SELECT count() AS n FROM events",
-                "SELECT count(uuid) AS n FROM events WHERE event = 'alpha'",
-            )
+            for query, _ in queries
         ]
         for event in ["alpha", "alpha", "beta"]:
             _create_event(team=self.team, event=event, distinct_id="synthetic-person")
@@ -167,12 +181,19 @@ class TestDashboardQuerySharingExecution(ClickhouseTestMixin, NonAtomicAPIBaseTe
         tile_events = [event for event in events if event["type"] == "tile"]
         self.assertEqual(
             {event["tile"]["id"]: event["tile"]["insight"]["result"] for event in tile_events},
-            {tiles[0].id: [[3]], tiles[1].id: [[2]]},
+            {tile.id: expected for tile, (_, expected) in zip(tiles, queries)},
         )
-        self.assertEqual(sum(event["debug"]["query_count"] for event in tile_events), 1)
+        shared = sorted(
+            sorted(entry["tile_ids"])
+            for event in tile_events
+            for entry in event["debug"]["executions"]
+            if entry["outcome"] == "shared"
+        )
+        self.assertEqual(shared, [[tiles[index].id for index in group] for group in expected_groups])
+        self.assertEqual(sum(event["debug"]["query_count"] for event in tile_events), len(expected_groups))
         statements = [str(call.args[0]) for call in execute.call_args_list]
-        self.assertEqual(len(statements), 1, statements)
-        self.assertIn("__batch_", statements[0])
+        self.assertEqual(len(statements), len(expected_groups), statements)
+        self.assertTrue(all("__batch_" in statement for statement in statements), statements)
 
     @parameterized.expand([("top_n", False, False), ("counts", True, False), ("daily_counts", True, True)])
     def test_shared_results_are_independently_cached(self, _name: str, counts: bool, daily: bool) -> None:
