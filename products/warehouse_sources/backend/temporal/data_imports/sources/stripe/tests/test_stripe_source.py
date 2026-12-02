@@ -44,6 +44,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.tes
     RecordedRequest,
     ScriptedResponse,
     SourceDriver,
+    always,
     scripted_network,
     source_inputs,
 )
@@ -822,6 +823,41 @@ class TestStripeSource:
         else:
             assert result.requests
             assert {request.headers.get("authorization") for request in result.requests} == {"Bearer old-token"}
+
+    @pytest.mark.parametrize(
+        "refresh_terminal,expect_retryable",
+        [
+            pytest.param(False, True, id="refresh_can_still_recover"),
+            pytest.param(True, False, id="terminal"),
+        ],
+    )
+    def test_rejected_stored_token_stays_retryable_until_refresh_is_terminal(
+        self, refresh_terminal: bool, expect_retryable: bool
+    ) -> None:
+        config = StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="oauth", stripe_integration_id=1))
+        integration = self._oauth_integration(
+            refreshed_seconds_ago=7200, refresh_terminal=refresh_terminal, invalid_grant_count=1
+        )
+        expired = ScriptedResponse(
+            status=401,
+            json={"error": {"type": "invalid_request_error", "message": "Expired API Key provided: sk_live_***abcd"}},
+        )
+
+        def rejected_refresh(oauth: OauthIntegration) -> IntegrationRecord:
+            oauth.integration.config["refresh_invalid_grant_count"] = 2
+            return oauth.integration
+
+        with (
+            mock.patch.object(self.source, "get_oauth_integration", return_value=integration),
+            mock.patch.object(OauthIntegration, "refresh_access_token", rejected_refresh),
+        ):
+            result = SourceDriver(self.source, config).run(CUSTOMER_RESOURCE_NAME, always(expired))
+
+        non_retryable = self.source.get_non_retryable_errors()
+        assert result.raised is not None
+        assert error_message_matches(str(result.raised), non_retryable) is not expect_retryable
+        if expect_retryable:
+            assert str(result.raised) == STRIPE_OAUTH_REFRESH_FAILED_ERROR
 
     @pytest.mark.parametrize(
         "other_error",
