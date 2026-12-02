@@ -137,23 +137,6 @@ export function ScoutExemptionBadge({
     return null
 }
 
-/**
- * Says when the project pays nothing for this scout's runs, so nobody pauses it to cut cost. The
- * server decides with the same check that bills the run, which is why an edited copy reads as billed.
- */
-export function ScoutRunBillingBadge({ config }: { config: SignalScoutConfig }): JSX.Element | null {
-    if (config.run_billing !== 'included') {
-        return null
-    }
-    return (
-        <Tooltip title="PostHog runs this scout at no charge, so pausing it doesn't lower your costs. If you edit it, its runs are charged like a custom scout's.">
-            <LemonTag type="success" size="small">
-                No charge
-            </LemonTag>
-        </Tooltip>
-    )
-}
-
 /** Canonical (PostHog-maintained) vs Custom (team-authored) scout badge. */
 export function ScoutOriginBadge({ origin }: { origin: ScoutOriginEnumApi }): JSX.Element {
     return (

@@ -3,7 +3,7 @@ import '@testing-library/jest-dom'
 import { cleanup, render, screen } from '@testing-library/react'
 
 import { mockScoutConfigs } from '../../../__mocks__/scoutConfigs'
-import { ScoutExemptionBadge, ScoutRunBillingBadge } from './ScoutBadges'
+import { ScoutExemptionBadge } from './ScoutBadges'
 
 describe('ScoutExemptionBadge', () => {
     const config = mockScoutConfigs[0]
@@ -25,14 +25,6 @@ describe('ScoutExemptionBadge', () => {
             />
         )
         expect(screen.getByText('Quiet by design')).toBeInTheDocument()
-    })
-
-    it.each([
-        ['included', true],
-        ['billed', false],
-    ] as const)('labels a scout whose run billing is %s as no charge: %s', (runBilling, labeled) => {
-        render(<ScoutRunBillingBadge config={{ ...config, run_billing: runBilling }} />)
-        expect(screen.queryByText('No charge') !== null).toBe(labeled)
     })
 
     it('renders nothing for a scout the sweep still judges', () => {

@@ -12,11 +12,12 @@ import type { SignalScoutConfigApi as SignalScoutConfig } from 'products/signals
 import { scoutFleetLogic } from '../../../logics/scoutFleetLogic'
 import { scoutPausedByLine } from '../../../utils/scoutGroups'
 import { scoutDisplayName, ScoutRollup } from '../../../utils/scoutRunsWindow'
-import { ScoutExemptionBadge, ScoutRunBillingBadge } from './ScoutBadges'
+import { ScoutExemptionBadge } from './ScoutBadges'
 import { ScoutDetailActions } from './ScoutDetailActions'
 import { ScoutHealthStrip } from './ScoutHealthStrip'
 import { LeaveScoutNoteButton } from './ScoutNotesPanel'
 import { ScoutOwners } from './ScoutOwners'
+import { ScoutRunBillingBadge } from './ScoutRunBillingBadge'
 import { ScoutStatusChangeLine } from './ScoutStatusChangeLine'
 
 /**
