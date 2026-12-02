@@ -312,7 +312,12 @@ def normalize_frame(
 
 
 def normalize_stacktrace(
-    stacktrace: object, only_app_frames: bool, include_code_variables: bool = True, *, include_frame_ids: bool = False
+    stacktrace: object,
+    only_app_frames: bool,
+    include_code_variables: bool = True,
+    *,
+    include_frame_ids: bool = False,
+    max_frames: int | None = MAX_STACK_FRAMES,
 ) -> dict[str, object] | None:
     stacktrace_record = as_record(parse_jsonish(stacktrace))
     if stacktrace_record is None:
@@ -333,11 +338,11 @@ def normalize_stacktrace(
         else None
     )
     frames_omitted = 0
-    if frames is not None and len(frames) > MAX_STACK_FRAMES:
+    if frames is not None and max_frames is not None and len(frames) > max_frames:
         # Frames run from the outermost call to the frame that raised, so keep the end of the list. A deep
         # recursion can otherwise return thousands of frames that repeat the same few lines.
-        frames_omitted = len(frames) - MAX_STACK_FRAMES
-        frames = frames[-MAX_STACK_FRAMES:]
+        frames_omitted = len(frames) - max_frames
+        frames = frames[-max_frames:]
     base_stacktrace = strip_non_raw_fields(stacktrace_record)
     return compact_dict({**base_stacktrace, "frames": frames, "frames_omitted": frames_omitted or None})
 
@@ -349,6 +354,7 @@ def normalize_exception(
     include_code_variables: bool = True,
     *,
     include_frame_ids: bool = False,
+    max_frames: int | None = MAX_STACK_FRAMES,
 ) -> dict[str, object] | None:
     exception_record = as_record(parse_jsonish(exception))
     if exception_record is None:
@@ -368,7 +374,11 @@ def normalize_exception(
     if not include_stacktrace:
         return summary
     stacktrace = normalize_stacktrace(
-        exception_record.get("stacktrace"), only_app_frames, include_code_variables, include_frame_ids=include_frame_ids
+        exception_record.get("stacktrace"),
+        only_app_frames,
+        include_code_variables,
+        include_frame_ids=include_frame_ids,
+        max_frames=max_frames,
     )
     return compact_dict({**summary, "stacktrace": stacktrace})
 
@@ -380,6 +390,7 @@ def normalize_exception_list(
     include_code_variables: bool = True,
     *,
     include_frame_ids: bool = False,
+    max_frames: int | None = MAX_STACK_FRAMES,
 ) -> object:
     parsed = parse_jsonish(value)
     record = as_record(parsed)
@@ -396,6 +407,7 @@ def normalize_exception_list(
                 only_app_frames,
                 include_code_variables,
                 include_frame_ids=include_frame_ids,
+                max_frames=max_frames,
             )
         )
         is not None
@@ -417,10 +429,16 @@ def normalize_error_property(
     include_code_variables: bool = True,
     *,
     include_frame_ids: bool = False,
+    max_frames: int | None = MAX_STACK_FRAMES,
 ) -> object:
     if name == "$exception_list":
         return normalize_exception_list(
-            value, include_stacktrace, only_app_frames, include_code_variables, include_frame_ids=include_frame_ids
+            value,
+            include_stacktrace,
+            only_app_frames,
+            include_code_variables,
+            include_frame_ids=include_frame_ids,
+            max_frames=max_frames,
         )
     if name in {"$exception_release", "$cymbal_errors"}:
         return parse_jsonish(value)
@@ -447,6 +465,7 @@ def map_event_row(
     include_code_variables: bool = True,
     *,
     include_frame_ids: bool = False,
+    max_frames: int | None = MAX_STACK_FRAMES,
 ) -> dict[str, object]:
     if isinstance(row, list):
         values = row
@@ -468,6 +487,7 @@ def map_event_row(
                 only_app_frames,
                 include_code_variables,
                 include_frame_ids=include_frame_ids,
+                max_frames=max_frames,
             )
         else:
             event[column] = value
@@ -510,9 +530,12 @@ def map_context_event_properties(data: dict[str, object]) -> dict[str, object]:
         return {}
     raw_columns = data.get("columns")
     columns = [str(column) for column in raw_columns] if isinstance(raw_columns, list) else CONTEXT_EVENT_SELECTS
-    # The issue endpoint looks frames up by ID to find the frames that miss symbols. The events endpoint
-    # returns frames to agents, which have no use for the IDs, so it leaves them out.
-    return cast(dict[str, object], map_event_row(row, columns, True, True, include_frame_ids=True)["properties"])
+    # The issue endpoint counts the frames that miss symbols over the whole stack, so it keeps every frame and its ID.
+    # The events endpoint returns frames to agents, which have no use for the IDs, so it leaves them out.
+    return cast(
+        dict[str, object],
+        map_event_row(row, columns, True, True, include_frame_ids=True, max_frames=None)["properties"],
+    )
 
 
 def get_frames(exception_list: object) -> list[dict[str, object]]:

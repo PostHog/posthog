@@ -872,6 +872,10 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
             frame({"resolved_name": "main", "line": 3, "in_app": True}, resolved=True),
             chunk_not_uploaded,
             chunk_not_uploaded,
+            *[
+                {"resolved_name": f"handler_{index}", "in_app": True, "resolved": True}
+                for index in range(MAX_STACK_FRAMES)
+            ],
         ]
         self.create_issue()
         self.create_exception_event(
@@ -890,7 +894,7 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
         assert response.status_code == 200
         assert response.json()["missing_symbols"] == {
             "frames": 5,
-            "in_app_frames": 7,
+            "in_app_frames": 7 + MAX_STACK_FRAMES,
             "reasons": [
                 {"reason": "chunk_not_uploaded", "platform": "javascript", "frames": 3},
                 {"reason": "no_source_map_linked", "platform": "javascript", "frames": 1},
