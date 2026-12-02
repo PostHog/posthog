@@ -489,17 +489,11 @@ describe('createParseKafkaMessageStep', () => {
     })
 
     describe('capture v1 options', () => {
-        const SPLICED: Message['headers'] = [{ legacy_property_splice: Buffer.from('true') }]
-
         beforeEach(() => {
             v1OptionsAppliedTotal.reset()
         })
 
-        function makeMessage(
-            data: Record<string, unknown>,
-            outer: Record<string, unknown>,
-            headers?: Message['headers']
-        ): Message {
+        function makeMessage(data: Record<string, unknown>, outer: Record<string, unknown>): Message {
             return {
                 value: Buffer.from(
                     JSON.stringify({
@@ -508,7 +502,6 @@ describe('createParseKafkaMessageStep', () => {
                         ...outer,
                     })
                 ),
-                headers,
             } as Message
         }
 
@@ -520,17 +513,14 @@ describe('createParseKafkaMessageStep', () => {
 
         function parseProperties(
             data: Record<string, unknown>,
-            outer: Record<string, unknown>,
-            headers?: Message['headers']
+            outer: Record<string, unknown>
         ): Promise<Record<string, unknown>> {
-            return parseMessage(makeMessage(data, outer, headers))
+            return parseMessage(makeMessage(data, outer))
         }
 
         async function countedOutcomes(): Promise<Record<string, number>> {
             const { values } = await v1OptionsAppliedTotal.get()
-            return Object.fromEntries(
-                values.map(({ labels, value }) => [`${labels.key}:${labels.outcome}:${labels.splice}`, value])
-            )
+            return Object.fromEntries(values.map(({ labels, value }) => [`${labels.key}:${labels.outcome}`, value]))
         }
 
         it.each([
@@ -548,7 +538,7 @@ describe('createParseKafkaMessageStep', () => {
             )
 
             expect(properties[property]).toBe(serverValue)
-            expect(await countedOutcomes()).toEqual({ [`${key}:overridden:off`]: 1 })
+            expect(await countedOutcomes()).toEqual({ [`${key}:overridden`]: 1 })
         })
 
         it.each([
@@ -562,8 +552,8 @@ describe('createParseKafkaMessageStep', () => {
 
             expect(properties).toMatchObject({ $session_id: 'server-session', $process_person_profile: false })
             expect(await countedOutcomes()).toEqual({
-                'session_id:filled:off': 1,
-                'process_person_profile:filled:off': 1,
+                'session_id:filled': 1,
+                'process_person_profile:filled': 1,
             })
         })
 
@@ -575,8 +565,8 @@ describe('createParseKafkaMessageStep', () => {
 
             expect(properties).toMatchObject({ $window_id: 'window', $process_person_profile: false })
             expect(await countedOutcomes()).toEqual({
-                'window_id:same:off': 1,
-                'process_person_profile:same:off': 1,
+                'window_id:same': 1,
+                'process_person_profile:same': 1,
             })
         })
 
@@ -668,7 +658,7 @@ describe('createParseKafkaMessageStep', () => {
             )
 
             expect({ $lib: properties.$lib, $lib_version: properties.$lib_version }).toEqual(expected)
-            expect(await countedOutcomes()).toEqual({ [`req_lib:${outcome}:off`]: 1 })
+            expect(await countedOutcomes()).toEqual({ [`req_lib:${outcome}`]: 1 })
         })
 
         it.each([
@@ -685,7 +675,7 @@ describe('createParseKafkaMessageStep', () => {
 
             expect(properties).toMatchObject(clientProperties)
             expect(properties.$lib).toBeUndefined()
-            expect(await countedOutcomes()).toEqual({ [`${key}:invalid_type:off`]: 1 })
+            expect(await countedOutcomes()).toEqual({ [`${key}:invalid_type`]: 1 })
         })
 
         it.each([
@@ -700,7 +690,7 @@ describe('createParseKafkaMessageStep', () => {
                 $lib: undefined,
                 $lib_version: '0.9.0',
             })
-            expect(await countedOutcomes()).toEqual({ 'req_lib:empty:off': 1 })
+            expect(await countedOutcomes()).toEqual({ 'req_lib:empty': 1 })
         })
 
         it.each([
@@ -711,7 +701,7 @@ describe('createParseKafkaMessageStep', () => {
             const properties = await parseProperties({ properties: { $session_id: 'client' } }, { options })
 
             expect(properties.$session_id).toBe('client')
-            expect(await countedOutcomes()).toEqual({ 'options:invalid_type:off': 1 })
+            expect(await countedOutcomes()).toEqual({ 'options:invalid_type': 1 })
         })
 
         it('ignores options inside the client-controlled data field', async () => {
@@ -748,55 +738,11 @@ describe('createParseKafkaMessageStep', () => {
             expect(await countedOutcomes()).toEqual({})
         })
 
-        it('does not count events without options, even with the splice header', async () => {
-            await parseProperties({ properties: { $session_id: 'client' } }, {}, SPLICED)
+        it('does not count events without options', async () => {
+            await parseProperties({ properties: { $session_id: 'client' } }, {})
 
             expect(await countedOutcomes()).toEqual({})
         })
-
-        it('labels outcomes from spliced messages with splice on', async () => {
-            await parseProperties(
-                { properties: { $session_id: 'server-session' } },
-                { options: { session_id: 'server-session', window_id: 'server-window' } },
-                SPLICED
-            )
-
-            expect(await countedOutcomes()).toEqual({
-                'session_id:same:on': 1,
-                'window_id:filled:on': 1,
-            })
-        })
-
-        it('reads capture spliced bytes, with duplicate keys, as all same', async () => {
-            const data =
-                '{"event":"test_event","distinct_id":"test_user","properties":{"$lib":"client-lib","$session_id":"client-session",' +
-                '"$session_id":"server-session","$process_person_profile":false,"$lib":"posthog-rs","$lib_version":"1.0.0"}}'
-            const options = {
-                session_id: 'server-session',
-                process_person_profile: false,
-                req_lib: 'posthog-rs',
-                req_lib_version: '1.0.0',
-            }
-            const message = {
-                value: Buffer.from(JSON.stringify({ data, uuid: VALID_UUID, options })),
-                headers: SPLICED,
-            } as Message
-
-            const properties = await parseMessage(message)
-
-            expect(properties).toMatchObject({
-                $session_id: 'server-session',
-                $process_person_profile: false,
-                $lib: 'posthog-rs',
-                $lib_version: '1.0.0',
-            })
-            expect(await countedOutcomes()).toEqual({
-                'session_id:same:on': 1,
-                'process_person_profile:same:on': 1,
-                'req_lib:same:on': 1,
-            })
-        })
-
         describe('AI gateway provenance', () => {
             const CLIENT_GATEWAY_PROPERTIES = {
                 $ai_gateway_verified: true,

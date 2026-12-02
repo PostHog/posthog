@@ -41,9 +41,8 @@ USER_KEYED_GATES = [
     feature_flags.is_slack_app_onboarding_enabled,
     feature_flags.is_slack_app_link_search_scopes_enabled,
     feature_flags.is_slack_app_connect_tool_from_chat_enabled,
-    feature_flags.is_slack_app_daily_work_focus_enabled,
+    feature_flags.is_slack_app_daily_focus_enabled,
     feature_flags.is_slack_app_slack_mcp_enabled,
-    feature_flags.is_slack_app_daily_summary_enabled,
 ]
 
 
