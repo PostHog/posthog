@@ -81,26 +81,12 @@ export async function select(ctx: Context, paths: string[], options: ErrorTracki
 
 export interface UploadReport {
     dryRun: boolean
-    noCredentials: boolean
     release: ReleaseReport | null
     symbolSets: SymbolSetReport[]
     skipped: Skip[]
     warnings: string[]
     deletedMaps: string[]
     meta: string | null
-}
-
-export function skippedWithoutCredentials(): UploadReport {
-    return {
-        dryRun: false,
-        noCredentials: true,
-        release: null,
-        symbolSets: [],
-        skipped: [],
-        warnings: [],
-        deletedMaps: [],
-        meta: null,
-    }
 }
 
 // Folders of JVM sources: roots of the `jvm` kind that hold no bundle `hog error-tracking bundle`
@@ -540,7 +526,6 @@ async function uploadFrom(
     if (options.dryRun) {
         return {
             dryRun: true,
-            noCredentials: false,
             release: reported,
             symbolSets: planned.map((item) => report(item, 'planned')),
             skipped,
@@ -629,7 +614,6 @@ async function uploadFrom(
     }
     return {
         dryRun: false,
-        noCredentials: false,
         release: reported,
         symbolSets: planned.map((item) => report(item, statuses.get(item.upload.chunkId) ?? 'already_present')),
         skipped,

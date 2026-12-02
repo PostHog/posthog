@@ -1,6 +1,6 @@
 import { defineCommand } from '@/core/command'
 import { HogError } from '@/core/errors'
-import { jvmSourceRoots, select, skippedWithoutCredentials, upload } from '@/error-tracking/run'
+import { jvmSourceRoots, select, upload } from '@/error-tracking/run'
 
 import {
     DRY_RUN_OPTION,
@@ -10,11 +10,9 @@ import {
     renderUpload,
     SELECTION_OPTIONS,
     UPLOAD_OPTIONS,
-    skipUpload,
+    removePreviousMeta,
     UPLOAD_SCOPES,
 } from './shared'
-
-const SKIPPED = skippedWithoutCredentials()
 
 export default defineCommand({
     description: 'Upload symbols so PostHog can show readable stack traces',
@@ -37,9 +35,7 @@ export default defineCommand({
 
     async run({ args, options, ctx }) {
         const settings = await readOptions(options, ctx)
-        if (await skipUpload(settings, ctx)) {
-            return SKIPPED
-        }
+        removePreviousMeta(settings)
         const selection = await select(ctx, args.paths ?? [], settings)
         if (selection.artifacts.length === 0 && jvmSourceRoots(selection).length === 0) {
             throw new HogError(

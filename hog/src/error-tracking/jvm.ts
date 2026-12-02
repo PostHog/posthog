@@ -204,7 +204,7 @@ export async function readBundle(ctx: Context, path: string, display: string): P
     return read
 }
 
-// Runs before any step that can skip or fail the upload, so a build that reuses its output folder
+// Runs before any step that can fail the upload, so a build that reuses its output folder
 // never packages the ID of an earlier upload.
 export function removeMeta(folder: string): void {
     rmSync(join(folder, META_PROPERTIES_FILE), { force: true })

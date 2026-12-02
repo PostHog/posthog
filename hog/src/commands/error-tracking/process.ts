@@ -1,7 +1,7 @@
 import { defineCommand } from '@/core/command'
 import { HogError } from '@/core/errors'
 import { plural } from '@/core/text'
-import { jvmSourceRoots, processArtifacts, select, skippedWithoutCredentials } from '@/error-tracking/run'
+import { jvmSourceRoots, processArtifacts, select } from '@/error-tracking/run'
 
 import {
     DRY_RUN_OPTION,
@@ -11,11 +11,9 @@ import {
     renderUpload,
     SELECTION_OPTIONS,
     UPLOAD_OPTIONS,
-    skipUpload,
+    removePreviousMeta,
     UPLOAD_SCOPES,
 } from './shared'
-
-const SKIPPED = { ...skippedWithoutCredentials(), injected: [] }
 
 export default defineCommand({
     description: 'Inject chunk IDs into JavaScript bundles and bundle JVM sources, then upload every artifact',
@@ -34,9 +32,7 @@ export default defineCommand({
 
     async run({ args, options, ctx }) {
         const settings = await readOptions(options, ctx)
-        if (await skipUpload(settings, ctx)) {
-            return SKIPPED
-        }
+        removePreviousMeta(settings)
         const selection = await select(ctx, args.paths ?? [], settings)
         if (selection.artifacts.length === 0 && jvmSourceRoots(selection).length === 0) {
             throw new HogError(

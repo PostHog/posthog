@@ -182,7 +182,6 @@ describe('hog error-tracking upload', () => {
         expect(result.exitCode).toBe(EXIT_SUCCESS)
         expect(result.json()).toEqual({
             dryRun: true,
-            noCredentials: false,
             release: { name: 'app', version: '2.0', id: null },
             skipped: [],
             warnings: [],
@@ -1140,18 +1139,19 @@ describe('hog error-tracking upload', () => {
         ])
     })
 
-    test('--skip-without-credentials removes the ID of an earlier upload and passes without a request', async () => {
+    test('a failed upload leaves no posthog-meta.properties from an earlier build', async () => {
         const folder = project({
             ...JVM_PROJECT,
             'out/posthog-meta.properties': 'io.posthog.proguard.mapid=from-an-earlier-build\n',
         })
-        const result = await runHog(
-            ['et', 'process', 'app', '--kind', 'jvm', '--meta-out', 'out', '--skip-without-credentials'],
-            { env: { CLAUDECODE: '1', HOG_HOME: join(folder, 'no-home') }, cwd: folder, useDisk: true }
-        )
+        const result = await runHog(['et', 'process', 'app', '--kind', 'jvm', '--meta-out', 'out'], {
+            env: { CLAUDECODE: '1', HOG_HOME: join(folder, 'no-home') },
+            cwd: folder,
+            useDisk: true,
+        })
 
-        expect(result.exitCode).toBe(EXIT_SUCCESS)
-        expect(result.json()).toMatchObject({ noCredentials: true, symbolSets: [] })
+        expect(result.exitCode).toBe(EXIT_NEEDS_PERSON)
+        expect(result.error()).toMatchObject({ code: 'not_authenticated' })
         expect(existsSync(join(folder, 'out/posthog-meta.properties'))).toBe(false)
         expect(result.requests).toEqual([])
     })

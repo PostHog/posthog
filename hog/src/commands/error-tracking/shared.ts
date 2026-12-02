@@ -107,11 +107,6 @@ export const UPLOAD_OPTIONS = {
         description:
             'JVM only: after the upload, write posthog-meta.properties into this folder, with the ID of the source bundle and of the release. Package it on the classpath so the PostHog SDK sends both with each exception',
     },
-    skipWithoutCredentials: {
-        type: 'boolean',
-        description:
-            'When hog finds no PostHog credentials, skip the upload with a warning instead of failing. For build plugins, so builds without credentials still pass',
-    },
 } as const satisfies Record<string, OptionSpec>
 
 export const DRY_RUN_OPTION = {
@@ -137,7 +132,6 @@ interface RawOptions {
     batchSize?: string
     concurrency?: string
     metaOut?: string
-    skipWithoutCredentials?: boolean
     dryRun?: boolean
 }
 
@@ -195,29 +189,15 @@ export async function readOptions(options: RawOptions, ctx: Context): Promise<Er
         deleteAfter: options.deleteAfter === true,
         includeSource: options.includeSource === true,
         metaOut: options.metaOut === undefined ? undefined : resolve(ctx.runtime.cwd(), options.metaOut),
-        skipWithoutCredentials: options.skipWithoutCredentials === true,
         dryRun: options.dryRun === true,
     }
 }
 
-// The first step of `upload` and `process`. It removes the posthog-meta.properties an earlier run
-// wrote before anything can skip or fail the upload, and answers whether to skip the upload
-// because --skip-without-credentials found no credentials. A dry run needs none, so it never skips.
-export async function skipUpload(settings: ErrorTrackingOptions, ctx: Context): Promise<boolean> {
+// The first step of `upload` and `process`, before anything can fail the upload, so a build that
+// reuses its output folder never packages the ID of an earlier upload.
+export function removePreviousMeta(settings: ErrorTrackingOptions): void {
     if (settings.metaOut !== undefined) {
         removeMeta(settings.metaOut)
-    }
-    if (!settings.skipWithoutCredentials || settings.dryRun) {
-        return false
-    }
-    try {
-        await ctx.credentials()
-        return false
-    } catch (error) {
-        if (error instanceof HogError && error.code === 'not_authenticated') {
-            return true
-        }
-        throw error
     }
 }
 
@@ -237,9 +217,6 @@ export function renderInjected(out: Output, injected: InjectedReport[]): void {
 }
 
 function uploadResult(report: UploadReport): Pick<Report, 'status' | 'result'> {
-    if (report.noCredentials) {
-        return { status: 'unchanged', result: 'Skipped the upload because hog found no PostHog credentials' }
-    }
     if (report.dryRun) {
         return {
             status: 'unchanged',
@@ -280,11 +257,5 @@ export function renderUpload(out: Output, report: UploadReport, effects: readonl
             report.symbolSets.map((set) => [set.path, set.kind, set.chunkId, set.size, set.status.replace('_', ' ')])
         )
     }
-    out.notes({
-        warnings: report.noCredentials
-            ? [
-                  'Exceptions from this build will have unreadable stack traces. Run `hog auth login`, or set HOG_PERSONAL_API_KEY, to upload.',
-              ]
-            : warningLines(report),
-    })
+    out.notes({ warnings: warningLines(report) })
 }
