@@ -294,8 +294,9 @@ def _scrub_url(text: str, in_text: bool, nesting: int = 0) -> str:
     params = separator + _redact_credential_params(query, nesting, in_text)
     if (in_text or nesting) and hash_sign:
         params += hash_sign + _redact_credential_params(fragment, nesting, in_text)
-    return _redact_secret_shapes(_NESTED_USER_INFO.sub(r"\1", head), _BEARER_TOKEN, _url_token) + _redact_secret_shapes(
-        params, _BEARER_TOKEN_IN_URL, _url_token
+    is_token = _url_token if in_text else _any_token
+    return _redact_secret_shapes(_NESTED_USER_INFO.sub(r"\1", head), _BEARER_TOKEN, is_token) + _redact_secret_shapes(
+        params, _BEARER_TOKEN_IN_URL, is_token
     )
 
 
@@ -303,6 +304,10 @@ def _redact_secret_shapes(text: str, bearer: re.Pattern[str], is_token: Callable
     if "bearer" in text.lower():
         text = bearer.sub(lambda match: REDACTED if is_token(match[1]) else match[0], text)
     return _SECRET_SHAPES.sub(REDACTED, text)
+
+
+def _any_token(_token: str) -> bool:
+    return True
 
 
 def _url_token(token: str) -> bool:

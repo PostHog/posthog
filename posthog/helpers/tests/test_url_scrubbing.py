@@ -340,6 +340,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ("long_unicode_path", LONG_UNICODE_URL, LONG_UNICODE_URL),
             ("none", None, ""),
             ("non_str", 42, "42"),
+            ("short_bearer_value", "https://example.com/?h=Bearer%20fixture", "https://example.com/?h=[REDACTED]"),
             ("not_a_url", "plain text", "plain text"),
         ]
     )
@@ -547,6 +548,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "encoded_url_then_comma_joined_url",
                 "next https://a.example.com/?next=https%3A%2F%2Fb.example.com%2F%3Fcode%3Dfake,https://c.example.com/about done",
                 "next https://a.example.com/?next=https%3A%2F%2Fb.example.com%2F%3Fcode%3D[REDACTED],https://c.example.com/about done",
+            ),
+            (
+                "json_field_with_an_email_after_a_url_kept",
+                '{"url":"https://example.com","owner":"alice@example.org"}',
+                '{"url":"https://example.com","owner":"alice@example.org"}',
             ),
             (
                 "bearer_word_in_url_kept",
