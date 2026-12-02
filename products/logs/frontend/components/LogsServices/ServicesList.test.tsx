@@ -58,7 +58,6 @@ describe('ServicesList', () => {
     it('keeps the DOM bounded by the viewport, not by the number of services', () => {
         const rows = renderList().querySelectorAll('[data-attr="logs-services-row"]')
 
-        // 600px of viewport at 36px rows holds ~15 rows, plus 5 of overscan either side.
         // A count anywhere near 2,400 means the list stopped virtualizing.
         expect(rows.length).toBeGreaterThan(15)
         expect(rows.length).toBeLessThan(40)

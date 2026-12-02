@@ -1,4 +1,4 @@
-import { CSSProperties, useMemo } from 'react'
+import { CSSProperties, useCallback, useMemo } from 'react'
 import { List } from 'react-window'
 
 import { IconShare } from '@posthog/icons'
@@ -12,7 +12,7 @@ import { humanFriendlyLargeNumber, humanFriendlyNumber } from 'lib/utils/numbers
 
 import { ViewServiceMetricsButton } from 'products/metrics/frontend/components/ViewServiceMetricsButton'
 
-import { NO_SERVICE_LABEL, ServiceRow } from './logsServicesLogic'
+import { NO_SERVICE_LABEL, ServiceRow, ServiceSparklineData } from './logsServicesLogic'
 import { copyServiceDeepLink, serviceViewerUrl } from './serviceViewerUrl'
 
 const ROW_HEIGHT = 36
@@ -25,7 +25,7 @@ const HEADER_HEIGHT = 28
 /** Shared by the header and every row so the columns line up either side of the scroller. */
 const COLUMN_TEMPLATE = 'grid grid-cols-[5rem_minmax(0,1fr)_6rem_6rem_10rem] items-center gap-2'
 /** The scroller's scrollbar takes width from its rows, so the header reserves the same gutter. */
-const SCROLLBAR_GUTTER = 'overflow-hidden [scrollbar-gutter:stable]'
+const SCROLLBAR_GUTTER = '[scrollbar-gutter:stable]'
 
 /** A fixed width, so the header and rows without every action keep the same grid width as a full row. */
 const ROW_ACTIONS_CLASS = 'w-14 shrink-0 flex items-center justify-end gap-2'
@@ -40,11 +40,6 @@ interface ServicesListProps {
     sparklineByService: Record<string, ServiceSparklineData>
     /** Called with the services on screen, so their sparklines load as the user scrolls. */
     onVisibleServicesChange: (serviceNames: string[]) => void
-}
-
-interface ServiceSparklineData {
-    values: number[]
-    labels: string[]
 }
 
 /**
@@ -62,6 +57,12 @@ export function ServicesList({
     const rowProps = useMemo(
         () => ({ services, dateFrom, sparklineByService }),
         [services, dateFrom, sparklineByService]
+    )
+    // Depends on `services` so a new date range or search reloads the trends of the rows on screen.
+    const onRowsRendered = useCallback(
+        ({ startIndex, stopIndex }: { startIndex: number; stopIndex: number }) =>
+            onVisibleServicesChange(services.slice(startIndex, stopIndex + 1).map((service) => service.service_name)),
+        [services, onVisibleServicesChange]
     )
     const highErrorCount = useMemo(
         () => services.filter((service) => service.error_rate * 100 > HIGH_ERROR_RATE_PERCENT).length,
@@ -108,7 +109,7 @@ export function ServicesList({
                         </div>
                         <ServicesListHeader />
                         <List<ServicesListRowProps>
-                            className="[scrollbar-gutter:stable]"
+                            className={SCROLLBAR_GUTTER}
                             // eslint-disable-next-line react/forbid-dom-props
                             style={{ width, height: listHeight }}
                             rowCount={services.length}
@@ -116,11 +117,7 @@ export function ServicesList({
                             overscanCount={5}
                             rowComponent={ServicesListRow}
                             rowProps={rowProps}
-                            onRowsRendered={({ startIndex, stopIndex }) =>
-                                onVisibleServicesChange(
-                                    services.slice(startIndex, stopIndex + 1).map((service) => service.service_name)
-                                )
-                            }
+                            onRowsRendered={onRowsRendered}
                         />
                     </div>
                 )
@@ -139,6 +136,7 @@ function ServicesListHeader(): JSX.Element {
         <div
             className={cn(
                 'h-7 shrink-0 flex items-center gap-2 pr-2 border-b text-xs font-semibold text-secondary uppercase tracking-wide',
+                'overflow-hidden',
                 SCROLLBAR_GUTTER
             )}
         >

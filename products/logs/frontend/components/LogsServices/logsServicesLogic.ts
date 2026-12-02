@@ -17,10 +17,15 @@ export type ServiceRow = _LogsServiceAggregateApi
 /** How the v2 services surface draws the same list. Presentation only: it never changes which services are in the set. */
 export type ServicesViewMode = 'list' | 'grid'
 
-// Must stay at or below the backend's SPARKLINE_SERVICES_LIMIT: a page-turn
-// sparkline request covers at most that many names, and names beyond it would
-// come back without data.
+// Must stay at or below the backend's SPARKLINE_SERVICES_LIMIT: one sparkline
+// request covers at most that many names, and names beyond it would come back
+// without data.
 export const SERVICES_PAGE_SIZE = 25
+
+export interface ServiceSparklineData {
+    values: number[]
+    labels: string[]
+}
 
 /** Placeholder the backend substitutes for an empty service name; map back to '' when filtering. */
 export const NO_SERVICE_LABEL = '(no service)'
@@ -50,13 +55,7 @@ export interface logsServicesLogicValues {
     servicesSummary: _LogsServicesSummaryApi | undefined
     sortedServices: ServiceRow[]
     sorting: Sorting | null
-    sparklineByService: Record<
-        string,
-        {
-            labels: string[]
-            values: number[]
-        }
-    >
+    sparklineByService: Record<string, ServiceSparklineData>
     sparklinePoints: _LogsServicesSparklineBucketApi[]
     sparklineRequested: Record<string, boolean>
     totalServices: number
@@ -120,13 +119,7 @@ export interface logsServicesLogicMeta {
         servicesSummary: (servicesData: _LogsServicesResponseApi) => _LogsServicesSummaryApi | undefined
         sortedServices: (services: _LogsServiceAggregateApi[], sorting: Sorting | null) => ServiceRow[]
         pageRows: (sortedServices: _LogsServiceAggregateApi[], page: number) => ServiceRow[]
-        sparklineByService: (sparklinePoints: _LogsServicesSparklineBucketApi[]) => Record<
-            string,
-            {
-                labels: string[]
-                values: number[]
-            }
-        >
+        sparklineByService: (sparklinePoints: _LogsServicesSparklineBucketApi[]) => Record<string, ServiceSparklineData>
     }
 }
 
@@ -186,7 +179,7 @@ export const logsServicesLogic = kea<logsServicesLogicType>([
                 setSorting: (_, { sorting }) => sorting,
             },
         ],
-        // Sparkline buckets accumulate as pages are visited; a fresh aggregate
+        // Sparkline buckets accumulate as more services are shown; a fresh aggregate
         // load resets them because the window or filters changed.
         sparklinePoints: [
             [] as _LogsServicesSparklineBucketApi[],
@@ -195,8 +188,8 @@ export const logsServicesLogic = kea<logsServicesLogicType>([
                 mergeSparklinePoints: (state, { points }) => [...state, ...points],
             },
         ],
-        // Tracks only in-flight page fetches; already-covered services are
-        // recognized by their presence in sparklineByService.
+        // Covers names whose request has not returned points yet, so a repeat call
+        // does not refetch them. Points in sparklineByService cover the rest.
         sparklineRequested: [
             {} as Record<string, boolean>,
             {
@@ -261,7 +254,7 @@ export const logsServicesLogic = kea<logsServicesLogicType>([
 
         sparklineByService: [
             (s) => [s.sparklinePoints],
-            (points: _LogsServicesSparklineBucketApi[]): Record<string, { values: number[]; labels: string[] }> => {
+            (points: _LogsServicesSparklineBucketApi[]): Record<string, ServiceSparklineData> => {
                 const byService: Record<string, Map<string, number>> = {}
                 const allTimes = new Set<string>()
 
@@ -277,7 +270,7 @@ export const logsServicesLogic = kea<logsServicesLogicType>([
                 }
 
                 const sortedTimes = Array.from(allTimes).sort()
-                const result: Record<string, { values: number[]; labels: string[] }> = {}
+                const result: Record<string, ServiceSparklineData> = {}
 
                 for (const [serviceName, timeMap] of Object.entries(byService)) {
                     result[serviceName] = {
@@ -314,33 +307,41 @@ export const logsServicesLogic = kea<logsServicesLogicType>([
             actions.ensureSparklines(values.pageRows.map((row) => row.service_name))
         },
         ensureSparklines: async ({ serviceNames }) => {
-            const missing = serviceNames
-                .slice(0, SERVICES_PAGE_SIZE)
-                .filter((name) => !values.sparklineByService[name] && !values.sparklineRequested[name])
-            if (missing.length === 0 || !values.currentTeamId) {
+            const missing = serviceNames.filter(
+                (name) => !values.sparklineByService[name] && !values.sparklineRequested[name]
+            )
+            const teamId = values.currentTeamId
+            if (missing.length === 0 || !teamId) {
                 return
             }
             actions.markSparklineRequested(missing)
             const dateFrom = values.dateFrom
             const searchTerm = values.searchTerm
-            let response
-            try {
-                response = await logsServicesCreate(String(values.currentTeamId), {
-                    query: {
-                        dateRange: { date_from: dateFrom },
-                        serviceNames: missing.map((name) => (name === NO_SERVICE_LABEL ? '' : name)),
-                    },
+            const batches = Array.from({ length: Math.ceil(missing.length / SERVICES_PAGE_SIZE) }, (_, i) =>
+                missing.slice(i * SERVICES_PAGE_SIZE, (i + 1) * SERVICES_PAGE_SIZE)
+            )
+            await Promise.all(
+                batches.map(async (batch) => {
+                    let response
+                    try {
+                        response = await logsServicesCreate(String(teamId), {
+                            query: {
+                                dateRange: { date_from: dateFrom },
+                                serviceNames: batch.map((name) => (name === NO_SERVICE_LABEL ? '' : name)),
+                            },
+                        })
+                    } catch {
+                        // Unmark so the next request for these rows retries instead of
+                        // leaving their sparklines empty for good.
+                        actions.unmarkSparklineRequested(batch)
+                        return
+                    }
+                    if (values.dateFrom !== dateFrom || values.searchTerm !== searchTerm) {
+                        return
+                    }
+                    actions.mergeSparklinePoints(response.sparkline)
                 })
-            } catch {
-                // Unmark so revisiting the page retries instead of showing
-                // permanently empty sparklines.
-                actions.unmarkSparklineRequested(missing)
-                return
-            }
-            if (values.dateFrom !== dateFrom || values.searchTerm !== searchTerm) {
-                return
-            }
-            actions.mergeSparklinePoints(response.sparkline)
+            )
         },
     })),
 
