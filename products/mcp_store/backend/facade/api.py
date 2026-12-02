@@ -495,6 +495,18 @@ def slack_mcp_user_scopes(team_id: int, user_id: int | None) -> tuple[str, ...]:
     return tuple(template.oauth_scope_allowlist or ()) if template is not None else ()
 
 
+def slack_link_connects_slack_mcp(team_id: int, user_id: int) -> bool:
+    """Whether a new Slack account link would connect the member's Slack MCP. A link leaves a working connection as
+    it is, also one with its own token or one for another Slack identity, and keeps a connection the member turned
+    off turned off, so in those cases a new link changes nothing."""
+    if _connectable_slack_template(team_id, user_id) is None:
+        return False
+    installation = MCPServerInstallation.objects.filter(
+        team_id=team_id, user_id=user_id, url=SLACK_MCP_URL, scope="personal"
+    ).first()
+    return installation is None or (installation.is_enabled and not _is_oauth_ready(installation))
+
+
 def has_slack_mcp_connected(team_id: int, user_id: int) -> bool:
     """Whether the member's tasks mount a working Slack MCP, so an agent can read Slack with the member's access."""
     return _slack_mcp_installations(team_id, user_id).exists()

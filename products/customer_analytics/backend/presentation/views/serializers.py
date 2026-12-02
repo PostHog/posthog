@@ -1546,6 +1546,11 @@ class AccountEmailThreadSerializer(DataclassSerializer):
         read_only=True,
         help_text="Participants included in the email thread.",
     )
+    senders = EmailThreadParticipantSerializer(
+        many=True,
+        read_only=True,
+        help_text="Participants who sent at least one captured message in the thread.",
+    )
 
     class Meta:
         dataclass = AccountEmailThreadSummary
@@ -1560,6 +1565,7 @@ class AccountEmailThreadSerializer(DataclassSerializer):
             "last_message",
             "message_count",
             "participants",
+            "senders",
         ]
 
 
