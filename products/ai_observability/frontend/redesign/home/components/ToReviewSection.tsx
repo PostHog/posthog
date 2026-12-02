@@ -86,7 +86,10 @@ function TraceRow({
         >
             <div className="flex min-w-0 items-center gap-2">
                 <span
-                    className={cn('min-w-0 truncate', item.name === null ? 'text-muted' : 'font-semibold')}
+                    className={cn(
+                        'ph-no-capture min-w-0 truncate',
+                        item.name === null ? 'text-muted' : 'font-semibold'
+                    )}
                     title={item.name ?? undefined}
                 >
                     {item.name ?? 'Untitled trace'}

@@ -111,16 +111,26 @@ describe('tracesListLogic', () => {
         ])
     })
 
-    it('keeps the rows under an open drawer when a review changes, refreshes the counts, and reads the rows once it closes', async () => {
+    it('keeps the rows under an open drawer when a review changes, refreshes the counts, keeps them across a next page, and reads the rows once it closes', async () => {
         const reviewed = { ...COUNTS, needsReview: 0 }
         await mountAt(`${LIST_PATH}?view=needs_review&trace=trace-a&ts=2026-09-01T10:15:00Z`)
-        answer = () => [200, makeTraceListPage(['trace-b'], { counts: reviewed })]
+        answer = (params) => [
+            200,
+            params.get('cursor') === 'cursor-2' ? SECOND_PAGE : makeTraceListPage(['trace-b'], { counts: reviewed }),
+        ]
 
         traceReviewChangesLogic.actions.reviewChanged('trace-a')
         await expectLogic(logic).toFinishAllListeners()
 
         expect(requests.at(-1)).toEqual({ ...FIRST_PAGE_PARAMS, view: 'needs_review', limit: '1' })
         expect(ids()).toEqual(['trace-a', 'trace-b'])
+        expect(logic.values.counts).toEqual(reviewed)
+
+        logic.actions.showNextPage()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(requests.at(-1)).toEqual({ ...FIRST_PAGE_PARAMS, view: 'needs_review', cursor: 'cursor-2' })
+        expect(ids()).toEqual(['trace-c'])
         expect(logic.values.counts).toEqual(reviewed)
 
         router.actions.push(`${LIST_PATH}?view=needs_review`)
