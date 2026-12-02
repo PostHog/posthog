@@ -97,6 +97,11 @@ export const dashboardFilterSchema = z.object({
     label: z.string().optional(),
     config: z.unknown(),
     locked: z.boolean().optional(),
+    /**
+     * Where the filter's control shows: `bar` gives it its own pill in the row of filters under the title, `menu` folds
+     * it into a dropdown. Left out, variables go on the bar and other filters in the menu.
+     */
+    placement: z.enum(['bar', 'menu']).optional(),
     value: z.unknown().optional(),
 })
 
