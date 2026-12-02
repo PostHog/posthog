@@ -349,7 +349,8 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
     priming_candidates: list[CandidateSession] = []
     priming_limit = min(PRIMING_SCAN_SESSIONS, limit - len(candidates) - len(deep_candidates))
     if scanner.sweep_state.primed_at is None and priming_limit > 0:
-        priming_candidates = _priming_pass(scanner, query, priming_limit)
+        # A re-armed pass reads the same window again, so it must skip the sessions an earlier tick admitted.
+        priming_candidates = _drop_observed(scanner, _priming_pass(scanner, query, priming_limit))
         # Marked on the first tick that had headroom to try, whatever the outcome: priming is
         # one-shot, and an empty or failed pass just means the regular sweep takes it from here.
         # A tick whose batches spent the whole in-flight budget defers priming to a later tick.

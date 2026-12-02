@@ -1784,6 +1784,60 @@ def test_priming_refused_by_a_racing_claim_stays_armed(race: str) -> None:
         assert scanner.sweep_state.primed_at is None
 
 
+@pytest.mark.django_db(transaction=True)
+def test_priming_partly_refused_by_a_racing_claim_retries_only_the_refused_rest() -> None:
+    busy = _make_scanner()
+    rival = _make_scanner(team=busy.team, name="rival")
+    scanner = _make_scanner(team=busy.team, name="unprimed", primed_at=None)
+    keys = (_team_key(busy.team_id), *(_scanner_key(s.id) for s in (busy, rival, scanner)))
+    get_client().delete(*keys)
+    seeded = MAX_IN_FLIGHT_APPLIES_PER_TEAM - ON_DEMAND_RESERVED_TEAM_SLOTS - 2
+    _seed_in_flight_observations(busy, count=seeded)
+    primes = [
+        CandidateSession(session_id=f"prime-{i}", session_end=timezone.now() - dt.timedelta(hours=i + 1))
+        for i in range(2)
+    ]
+
+    def rival_takes_a_slot() -> list[CandidateSession]:
+        assert try_claim_enqueue_slot(
+            team_id=busy.team_id,
+            scanner_id=rival.id,
+            workflow_id="rival-dispatch",
+            team_in_flight_rows=seeded,
+            scanner_in_flight_rows=0,
+            scheduled=True,
+        )
+        return primes
+
+    with _patched_queries() as (_, MockPriming), unsynced_allowance(credit_limit=1_000_000):
+        MockPriming.return_value.run.side_effect = rival_takes_a_slot
+        first = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=scanner.id, team_id=scanner.team_id))
+
+        scanner.refresh_from_db()
+        assert first.dispatch is not None
+        assert [c.session_id for c in first.dispatch.priming_candidates] == ["prime-0"]
+        assert scanner.sweep_state.primed_at is None
+
+        # The admitted child persisted its row and the claims decayed, so the next tick sees one free slot.
+        ReplayObservation.objects.create(
+            scanner=scanner,
+            team=scanner.team,
+            session_id="prime-0",
+            status=ObservationStatus.PENDING,
+            scanner_snapshot=snapshot_for(scanner),
+            triggered_by=ObservationTrigger.SCHEDULE,
+        )
+        get_client().delete(*keys)
+        MockPriming.return_value.run.side_effect = None
+        MockPriming.return_value.run.return_value = primes
+        second = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=scanner.id, team_id=scanner.team_id))
+
+    scanner.refresh_from_db()
+    assert second.dispatch is not None
+    assert [c.session_id for c in second.dispatch.priming_candidates] == ["prime-1"]
+    assert scanner.sweep_state.primed_at is not None
+
+
 @pytest.mark.parametrize(
     "headroom, expected_deep, expected_deep_through",
     [
