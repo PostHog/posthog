@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -7,6 +8,8 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 from rest_framework import status
@@ -18,12 +21,18 @@ from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
 from posthog.models.utils import generate_random_token_personal
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.authorization.backend.facade.contracts import Subject
 from products.data_catalog.backend.facade.enums import JoinCandidateOrigin, JoinCandidateStatus, JoinCandidateTargetKind
 from products.data_catalog.backend.logic.join_candidates import JoinCandidateSpec, refusals
 from products.data_catalog.backend.models import JoinCandidate
 from products.data_catalog.backend.presentation.views import JoinCandidatesSourceThrottle
-from products.warehouse_sources.backend.facade.catalog_hints import SourceTable
-from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
+from products.warehouse_sources.backend.facade.catalog_hints import SourceTable, listed_source_tables
+from products.warehouse_sources.backend.facade.models import (
+    DataWarehouseCredential,
+    DataWarehouseTable,
+    ExternalDataSchema,
+    ExternalDataSource,
+)
 
 APP = uuid.UUID("00000000-0000-0000-0000-00000000000a")
 STRIPE = uuid.UUID("00000000-0000-0000-0000-00000000000b")
@@ -321,7 +330,7 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
 
         assert response.status_code == expected, response.content
 
-    def test_a_member_without_source_access_is_refused(self) -> None:
+    def _limit_member(self, resource: str, resource_id: str | None) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
@@ -330,14 +339,88 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
         self.organization_membership.save(update_fields=["level"])
         AccessControl.objects.create(
             team=self.team,
-            resource="external_data_source",
-            resource_id=None,
+            resource=resource,
+            resource_id=resource_id,
             organization_member=self.organization_membership,
             access_level="none",
         )
         cache.clear()
 
-        result = self._post([self._orm()])
+    def _vendor(self) -> dict[str, Any]:
+        return self._orm(
+            column_name="stripe_id",
+            target_source_id=str(self.stripe.id),
+            target_table_name="customer",
+            origin="vendor_id",
+        )
 
-        assert result["status"] == status.HTTP_403_FORBIDDEN, result
+    @parameterized.expand(
+        [
+            ("every source", lambda self: None, status.HTTP_404_NOT_FOUND),
+            ("the starting source", lambda self: str(self.app.id), status.HTTP_404_NOT_FOUND),
+            ("the target source", lambda self: str(self.stripe.id), status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_a_source_the_member_may_not_view_answers_like_a_missing_one(
+        self, _name: str, resource_id: Callable[["TestJoinCandidatesEndpoint"], str | None], expected: int
+    ) -> None:
+        self._limit_member("external_data_source", resource_id(self))
+
+        result = self._post([self._vendor()])
+
+        assert result["status"] == expected, result
+        assert "customer" not in str(result["body"])
         assert self._stored() == []
+
+    def test_a_synced_table_the_member_may_not_view_is_refused(self) -> None:
+        table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            format="Parquet",
+            team=self.team,
+            credential=DataWarehouseCredential.objects.create(access_key="k", access_secret="s", team=self.team),
+            url_pattern="https://bucket.s3/data/*",
+            external_data_source=self.stripe,
+        )
+        ExternalDataSchema.objects.filter(source=self.stripe, name="customer").update(table=table)
+        assert self._post([self._vendor()])["status"] == status.HTTP_200_OK
+        JoinCandidate.objects.for_team(self.team.pk).delete()
+        self._limit_member("warehouse_table", str(table.id))
+
+        assert self._post([self._vendor()])["status"] == status.HTTP_400_BAD_REQUEST
+        assert self._stored() == []
+
+    def test_a_malformed_batch_names_every_bad_candidate(self) -> None:
+        result = self._post([self._orm(), self._orm(target_source_id="nope"), self._orm(origin="guess")])
+
+        assert result["status"] == status.HTTP_400_BAD_REQUEST
+        assert "candidates[1]: target_source_id: " in result["body"]["detail"]
+        assert "candidates[2]: origin: " in result["body"]["detail"]
+
+    def test_a_call_without_access_does_not_use_up_the_source_limit(self) -> None:
+        with patch.object(JoinCandidatesSourceThrottle, "rate", "1/hour"):
+            self._limit_member("external_data_source", str(self.app.id))
+            refused = self._post([self._orm()])["status"]
+            self.client.force_login(User.objects.create_and_join(self.organization, "second@example.com", "testtest"))
+            statuses = [self._post([self._orm()])["status"] for _ in range(2)]
+
+        assert [refused, *statuses] == [
+            status.HTTP_404_NOT_FOUND,
+            status.HTTP_200_OK,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        ]
+
+    def test_the_lookup_cost_does_not_grow_with_the_number_of_target_sources(self) -> None:
+        targets = {}
+        for _ in range(3):
+            source = _source(self.team, "Stripe")
+            ExternalDataSchema.objects.create(name="customer", team_id=self.team.pk, source=source)
+            targets[source.id] = {"customer"}
+        subject = Subject(user_id=self.user.id)
+
+        def queries(names: dict[uuid.UUID, set[str]]) -> int:
+            with CaptureQueriesContext(connection) as captured:
+                assert listed_source_tables(self.team.pk, names, subject=subject).keys() == names.keys()
+            return len(captured)
+
+        queries(targets)
+        assert queries(targets) == queries(dict(list(targets.items())[:1]))

@@ -9,7 +9,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
 from rest_framework import serializers
 
-from posthog.api.fields import LengthFirstListField
+from posthog.api.fields import BatchListField
 from posthog.api.shared import UserBasicSerializer
 from posthog.models import User
 from posthog.schema_enums import IntervalType
@@ -586,7 +586,7 @@ class JoinCandidatesRequestSerializer(serializers.Serializer):
     source_id = serializers.UUIDField(
         help_text="The warehouse source that holds the tables the joins start from, such as the app database."
     )
-    candidates = LengthFirstListField(
+    candidates = BatchListField(
         child=JoinCandidateSerializer(),
         allow_empty=False,
         max_length=MAX_CANDIDATES_PER_CALL,

@@ -27,6 +27,7 @@ from rest_framework.settings import api_settings
 from rest_framework.throttling import BaseThrottle, SimpleRateThrottle
 from rest_framework.views import APIView
 
+from posthog.api.fields import refused_items_message
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import PrecountedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -47,10 +48,6 @@ from posthog.rate_limit import (
     PersonalApiKeyRateThrottle,
     SustainedRateThrottle,
 )
-
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource
-from products.authorization.backend.facade.enums import Action, ResourceType
 
 from ..facade import api
 from ..facade.enums import (
@@ -119,7 +116,6 @@ _USAGE_404 = OpenApiResponse(description="Usage is not enabled for this project,
 
 
 JOIN_CANDIDATES_SAVED_EVENT = "data catalog join candidates saved"
-MAX_LISTED_REFUSALS = 20
 
 
 class JoinCandidatesSourceThrottle(SimpleRateThrottle):
@@ -140,15 +136,6 @@ class JoinCandidatesSourceThrottle(SimpleRateThrottle):
             return None
         team_id = PersonalApiKeyRateThrottle.safely_get_team_id_from_view(view)
         return self.cache_format % {"scope": self.scope, "ident": f"{team_id}:{source_id}"}
-
-
-def _join_candidate_refusal_message(reasons: dict[int, str]) -> str:
-    # The API error response carries only the first error it finds, so every refusal goes into one message.
-    # Without that, an agent learns about one bad candidate per call.
-    listed = [f"candidates[{index}]: {reason}" for index, reason in sorted(reasons.items())[:MAX_LISTED_REFUSALS]]
-    if len(reasons) > MAX_LISTED_REFUSALS:
-        listed.append(f"{len(reasons) - MAX_LISTED_REFUSALS} more candidates are refused.")
-    return f"Nothing was stored. Fix or remove these candidates and send the batch again. {' '.join(listed)}"
 
 
 class CatalogSearchFilter(SearchFilter):
@@ -796,18 +783,20 @@ class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         methods=["POST"],
         detail=False,
         required_scopes=["data_catalog:write", "external_data_source:read"],
-        throttle_classes=[BurstRateThrottle, SustainedRateThrottle, JoinCandidatesSourceThrottle],
+        throttle_classes=[BurstRateThrottle, SustainedRateThrottle],
     )
     def join_candidates(self, request: ValidatedRequest, **kwargs) -> Response:
-        # required_scopes gates tokens, but session users carry no scopes and AccessControlPermission only checks
-        # the data_catalog resource. The candidates name the tables of warehouse sources, so check that resource.
-        if not authorization.check(
-            resource=Resource(type=ResourceType.EXTERNAL_DATA_SOURCE, project_id=self.team_id),
-            action=Action.VIEW,
-            subject=request_subject(request),
-        ):
-            raise PermissionDenied("You need warehouse source access to send join candidates.")
-        data = request.validated_data
+        # AccessControlPermission checks only the data_catalog resource, and the candidates name warehouse tables. A
+        # source without access answers like a missing one, so the call cannot probe its tables.
+        subject = request_subject(request)
+        source_id = request.validated_data["source_id"]
+        if not api.can_view_source(team_id=self.team_id, source_id=source_id, subject=subject):
+            raise NotFound("This project has no live warehouse source with this id.")
+        # DRF runs `throttle_classes` before the access check above, so a caller without access could use up the
+        # bucket that the source's other callers share.
+        throttle = JoinCandidatesSourceThrottle()
+        if not throttle.allow_request(request, self):
+            self.throttled(request, throttle.wait())
         candidates = [
             api.JoinCandidateSpec(
                 **{
@@ -816,16 +805,20 @@ class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     "origin": JoinCandidateOrigin(candidate["origin"]),
                 }
             )
-            for candidate in data["candidates"]
+            for candidate in request.validated_data["candidates"]
         ]
         try:
             saved = api.save_join_candidates(
-                team_id=self.team_id, source_id=data["source_id"], candidates=candidates, user=cast(User, request.user)
+                team_id=self.team_id,
+                source_id=source_id,
+                candidates=candidates,
+                user=cast(User, request.user),
+                subject=subject,
             )
         except api.SourceNotFound:
             raise NotFound("This project has no live warehouse source with this id.")
         except api.JoinCandidatesRefused as refused:
-            raise ValidationError({"candidates": [_join_candidate_refusal_message(refused.reasons)]})
+            raise ValidationError({"candidates": [refused_items_message("candidates", refused.reasons)]})
         except api.TooManyJoinCandidates as error:
             raise ValidationError({"candidates": [str(error)]})
         report_user_action(

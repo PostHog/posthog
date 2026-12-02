@@ -17,6 +17,7 @@ from posthog.dataclasses import frozen
 from posthog.models import User
 from posthog.models.scoping.manager import resolve_effective_team_id
 
+from products.authorization.backend.facade.contracts import Subject
 from products.warehouse_sources.backend.facade.catalog_hints import SourceTable, listed_source_tables
 
 from ..facade.enums import JoinCandidateOrigin, JoinCandidateStatus, JoinCandidateTargetKind
@@ -118,22 +119,34 @@ def _resolve(
         return column_refusal
 
     if candidate.target_kind == JoinCandidateTargetKind.PERSONS:
-        if candidate.origin != JoinCandidateOrigin.IDENTIFY:
-            return "A join to persons comes from a PostHog identify call. Set origin to 'identify'."
-        if candidate.target_source_id or candidate.target_table_name or candidate.target_column_name:
-            return (
-                "A join to persons joins on distinct_id. Leave target_source_id, target_table_name and "
-                "target_column_name empty."
-            )
-        return _StoredJoin(
-            table_name=table.name,
-            column_name=candidate.column_name,
-            target_kind=candidate.target_kind,
-            target_source_id=None,
-            target_table_name="",
-            target_column_name="",
-        )
+        return _resolve_persons_join(candidate, table)
+    return _resolve_table_join(candidate, source_id, table, tables)
 
+
+def _resolve_persons_join(candidate: JoinCandidateSpec, table: SourceTable) -> _StoredJoin | str:
+    if candidate.origin != JoinCandidateOrigin.IDENTIFY:
+        return "A join to persons comes from a PostHog identify call. Set origin to 'identify'."
+    if candidate.target_source_id or candidate.target_table_name or candidate.target_column_name:
+        return (
+            "A join to persons joins on distinct_id. Leave target_source_id, target_table_name and "
+            "target_column_name empty."
+        )
+    return _StoredJoin(
+        table_name=table.name,
+        column_name=candidate.column_name,
+        target_kind=candidate.target_kind,
+        target_source_id=None,
+        target_table_name="",
+        target_column_name="",
+    )
+
+
+def _resolve_table_join(
+    candidate: JoinCandidateSpec,
+    source_id: UUID,
+    table: SourceTable,
+    tables: Mapping[UUID, Mapping[str, SourceTable]],
+) -> _StoredJoin | str:
     if candidate.origin == JoinCandidateOrigin.IDENTIFY:
         return "The origin 'identify' is for a join to persons. Set target_kind to 'persons'."
     if candidate.target_source_id is None:
@@ -173,12 +186,21 @@ def _column_refusal(column_name: str, table: SourceTable, listed_name: str) -> s
     return None
 
 
+def can_view_source(*, team_id: int, source_id: UUID, subject: Subject | None) -> bool:
+    return source_id in listed_source_tables(team_id, {source_id: ()}, subject=subject)
+
+
 def save_join_candidates(
-    *, team_id: int, source_id: UUID, candidates: Sequence[JoinCandidateSpec], user: User | None
+    *,
+    team_id: int,
+    source_id: UUID,
+    candidates: Sequence[JoinCandidateSpec],
+    user: User | None,
+    subject: Subject | None,
 ) -> int:
     """Store the candidates for the source and return how many were stored.
 
-    Raises ``SourceNotFound`` when the team's project has no live source with ``source_id``,
+    Raises ``SourceNotFound`` when the team has no live source with ``source_id`` that the subject may view,
     ``JoinCandidatesRefused`` and stores nothing when any candidate is refused, and ``TooManyJoinCandidates``
     when the source would hold more than ``MAX_CANDIDATES_PER_SOURCE`` candidates.
     """
@@ -187,7 +209,7 @@ def save_join_candidates(
     for candidate in candidates:
         if candidate.target_kind == JoinCandidateTargetKind.TABLE and candidate.target_source_id is not None:
             names[candidate.target_source_id].add(candidate.target_table_name)
-    tables = listed_source_tables(team_id, names)
+    tables = listed_source_tables(team_id, names, subject=subject)
     if source_id not in tables:
         raise SourceNotFound()
     resolved = _resolve_batch(candidates, source_id, tables)
