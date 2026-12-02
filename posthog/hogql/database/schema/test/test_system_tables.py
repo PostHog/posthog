@@ -2031,7 +2031,7 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
         main = self._scanner_with_sweep_state(self.team, "main", 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))
         child = self._scanner_with_sweep_state(self.child_team, "child", 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))
         self._scanner_with_sweep_state(self.other_team, "other", 33, datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC))
-        assert replay_vision_testing.sweep_state_team_id(child) == self.team.pk
+        assert replay_vision_testing.sweep_state_stored_under_team(child, team_id=self.team.pk)
 
         def rows(team: Team) -> list[tuple]:
             response = execute_hogql_query(query, team=team, user=self.user)

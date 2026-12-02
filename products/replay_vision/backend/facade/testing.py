@@ -9,7 +9,7 @@ from posthog.models import Team
 from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.tests import helpers
 
-__all__ = ["create_experiment", "create_scanner", "sweep_state_team_id"]
+__all__ = ["create_experiment", "create_scanner", "sweep_state_stored_under_team"]
 
 
 def create_scanner(
@@ -45,8 +45,8 @@ def create_scanner(
     return helpers.make_scanner(team, **overrides).id
 
 
-def sweep_state_team_id(scanner_id: UUID) -> int:
-    return ReplayScannerSweepState.objects.unscoped().get(pk=scanner_id).team_id
+def sweep_state_stored_under_team(scanner_id: UUID, *, team_id: int) -> bool:
+    return ReplayScannerSweepState.objects.unscoped().filter(pk=scanner_id, team_id=team_id).exists()
 
 
 def create_experiment(*, team: Team, flag_key: str) -> int:
