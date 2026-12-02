@@ -3805,20 +3805,26 @@ class TrinoPrinter(PostgresPrinter):
         return self.visit_call(self._filter_as_if_combinator(node, node.filter_expr))
 
     def _filter_as_if_combinator(self, node: ast.Call, filter_expr: ast.Expr) -> ast.Call:
-        folded = clone_expr(node, clear_types=False)
-        folded.filter_expr = None
-        if node.name.lower().endswith("if"):
-            folded.args = [*folded.args[:-1], ast.And(exprs=[folded.args[-1], filter_expr])]
-            return folded
-        if_name = _TRINO_IF_COMBINATOR_NAMES.get(node.name.lower(), f"{node.name}If")
-        if find_hogql_aggregation(if_name) is None:
+        conditional = node.name.lower().endswith("if")
+        if_name = node.name if conditional else _TRINO_IF_COMBINATOR_NAMES.get(node.name.lower(), f"{node.name}If")
+        if (
+            (conditional and not node.args)
+            or node.distinct
+            or node.order_by
+            or node.within_group is not None
+            or find_hogql_aggregation(if_name) is None
+        ):
             self._unsupported(
                 "TRINO_AGGREGATE_FILTER_UNSUPPORTED",
-                f"{node.name} does not support a FILTER clause in Trino mode.",
+                f"{node.name} does not support this FILTER clause in Trino mode.",
                 node,
             )
+        folded = clone_expr(node, clear_types=False)
+        values = folded.args[:-1] if conditional else folded.args
+        conditions = folded.args[-1:] if conditional else []
         folded.name = if_name
-        folded.args = [*folded.args, filter_expr]
+        folded.filter_expr = None
+        folded.args = [*values, ast.And(exprs=[*conditions, filter_expr])]
         return folded
 
     def _visit_aggregate_combinator(self, node: ast.Call, *, over: str = "") -> str:
