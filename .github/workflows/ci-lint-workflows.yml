@@ -37,6 +37,7 @@ jobs:
                       /*
                       !/*/
                       /.github/
+                      /.depot/workflows/
                       /bin/
                       /tools/hogli/
                       /tools/hogli-commands/
