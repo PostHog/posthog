@@ -11,29 +11,18 @@ An audit reports and edits nothing.
 - Note the library of each file (quill or LemonUI) before you check it.
   The quill-only rules in design.md do not apply to LemonUI code.
 
-## 2. Run the mechanical scan
+## 2. Read the script's findings
 
-These searches find candidates, not verdicts.
-Read each hit in context before you report it.
-Run them on the changed lines of a diff, or on the surface's files.
-A row tagged `[lint: <id>]` is a semgrep rule that blocks new findings in CI. Run it with `semgrep --config .semgrep/rules/devex/<id>.yaml <paths>`.
+The scope script already ran the [CI rules](ci-rules.md) on the files in scope. Each finding it printed is a fail.
+Then look for these in the same files. Each search finds candidates, not verdicts, so read a hit in context before you report it.
 
-| Look for                                      | Search                                                                        | Rule                                                                           |
-| --------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| Raw colors                                    | `[lint: ui-color-must-use-a-token]`                                           | design.md §2 "Never"; anti-patterns.md "Hardcoded colors"                      |
-| Arbitrary Tailwind values                     | `-\[[0-9.]+(px\|rem)\]`                                                       | design.md §2 "Never"; anti-patterns.md "Unjustified arbitrary Tailwind values" |
-| Em-dashes or en-dashes in visible strings     | `—`, `–`                                                                      | writing-user-facing-copy "No em-dashes"                                        |
-| An icon-only button with no name              | `[lint: ui-icon-button-needs-a-name]`                                         | content-design.md "Say less"                                                   |
-| Title Case labels                             | read every new string                                                         | writing-user-facing-copy "Voice"                                               |
-| New tooltips, help text and intro lines       | `tooltip=`, `<Tooltip`, `FieldDescription`, `help=`, a `Text` under a heading | content-design.md "Say less"                                                   |
-| Clickable non-buttons                         | `[lint: ui-click-handler-needs-a-button]`                                     | anti-patterns.md "`onClick` on a `<div>`"                                      |
-| Motion without a reduced-motion variant       | `animate-`, `transition`, `@keyframes`                                        | [motion.md](motion.md)                                                         |
-| A disabled control without a reason           | `disabled=` without `disabledReason`                                          | design.md §3 "Buttons"                                                         |
-| Gradient, glow or blur decoration             | `bg-gradient`, `bg-clip-text`, `backdrop-blur`, `shadow-[`                    | anti-patterns.md "The AI-slop component"                                       |
-| `IconPlusSmall` in quill code                 | `IconPlusSmall`                                                               | design.md §5                                                                   |
-| Lemon and quill mixed inside one component    | imports from both `lib/lemon-ui` and `@posthog/quill`                         | frontend/src/AGENTS.md Rule 1                                                  |
-| A raw date or time                            | `.fromNow(`, `.format(` on a date value                                       | frontend/src/AGENTS.md Rule 1 (`TZLabel`)                                      |
-| A new interactive element without `data-attr` | new `<Button`, `<LemonButton` without `data-attr`                             | writing-ui-components "Visual discipline"                                      |
+| Look for                                | Search                                                                        | Rule                                                     |
+| --------------------------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------- |
+| New tooltips, help text and intro lines | `tooltip=`, `<Tooltip`, `FieldDescription`, `help=`, a `Text` under a heading | content-design.md "Say less"                             |
+| Arbitrary Tailwind values               | `-[` in a class name                                                          | anti-patterns.md "Unjustified arbitrary Tailwind values" |
+| Motion without a reduced-motion variant | `animate-`, `transition`, `@keyframes`                                        | [motion.md](motion.md)                                   |
+| A disabled control without a reason     | `disabled=` without `disabledReason`                                          | design.md §3 "Buttons"                                   |
+| A raw date or time                      | `.fromNow(`, `.format(` on a date value                                       | frontend/src/AGENTS.md Rule 1 (`TZLabel`)                |
 
 ## 3. Walk the standards
 

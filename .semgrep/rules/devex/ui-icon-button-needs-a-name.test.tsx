@@ -28,12 +28,25 @@ const QuillText = <Button size="sm">Save</Button>
 // ok: ui-icon-button-needs-a-name
 const Spread = <LemonButton icon={<IconTrash />} {...props} />
 
-// ok: ui-icon-button-needs-a-name
-const QuillIconWithText = (
-    <Button size="icon">
-        <span className="sr-only">Close</span>
+const QuillIconChild = (
+    // ruleid: ui-icon-button-needs-a-name
+    <Button size="icon-sm" onClick={remove}>
+        <IconTrash />
     </Button>
 )
+
+// ok: ui-icon-button-needs-a-name
+const QuillIconChildNamed = (
+    <Button size="icon-sm" aria-label="Delete filter" tooltip="Delete filter" onClick={remove}>
+        <IconTrash />
+    </Button>
+)
+
+// ok: ui-icon-button-needs-a-name
+const QuillRendered = <DropdownMenuTrigger aria-label="More" render={<Button size="icon" />} />
+
+// ruleid: ui-icon-button-needs-a-name
+const DisabledReasonOnly = <LemonButton icon={<IconTrash />} disabledReason={reason} onClick={remove} />
 
 // ok: ui-icon-button-needs-a-name
 const ExpressionChild = (

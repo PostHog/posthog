@@ -24,7 +24,7 @@ Checking the code against each written rule is an [audit](audit.md), not a criti
 | 3   | States     | Loading, empty, error, disabled (with a reason) and no-permission each show the right thing.                                                                                                                                                            | design.md §4                                                                                                         |
 | 4   | Copy       | Every string says what happens or what to do next, and nothing is explained that the UI already makes clear.                                                                                                                                            | [content-design.md](content-design.md)                                                                               |
 | 5   | Safe       | No click changes data by surprise. A destructive action asks to confirm, or can be undone.                                                                                                                                                              | content-design.md "Actions"                                                                                          |
-| 6   | Holds up   | At about 520px nothing clips or scrolls sideways and the main action stays visible. Dark mode reads well. The keyboard reaches every action.                                                                                                            | frontend/src/AGENTS.md Rule 6, [accessibility.md](accessibility.md)                                                  |
+| 6   | Holds up   | At about 520px nothing clips or scrolls sideways and the main action stays visible. In dark mode, no text or control loses contrast against its background. The keyboard reaches every action.                                                          | frontend/src/AGENTS.md Rule 6, [accessibility.md](accessibility.md)                                                  |
 
 ## Report
 
@@ -41,8 +41,7 @@ A critique changes no code. When it fails, offer a [polish](polish.md).
 
 ## Handoff mode
 
-Root `AGENTS.md` asks for a critique of every visible UI change before you report the work done.
-For that check, critique your own change:
+The "Build or change UI" task in [SKILL.md](../SKILL.md) ends with a critique of your own change:
 
 - The scope is `changes`.
 - Scale the check to the diff, per [verifying-changes](../../verifying-changes/SKILL.md). A label change needs the Copy check on the rendered string, not every state and width.

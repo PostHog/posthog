@@ -298,13 +298,13 @@ def page_stories(root: Path, target: Path) -> list[str]:
 
 
 def semgrep_command(root: Path) -> list[str] | None:
-    if shutil.which("semgrep"):
-        return ["semgrep"]
+    """The semgrep version CI pins, run through uv, or a semgrep on PATH when that cannot be built."""
     workflow = root / SEMGREP_WORKFLOW
-    if not shutil.which("uv") or not workflow.is_file():
-        return None
-    pin = re.search(r"^\s*SEMGREP_IMAGE:\s*semgrep/semgrep:(\d+\.\d+\.\d+)@", workflow.read_text(), re.MULTILINE)
-    return ["uv", "tool", "run", "--from", f"semgrep=={pin.group(1)}", "semgrep"] if pin else None
+    if shutil.which("uv") and workflow.is_file():
+        pin = re.search(r"^\s*SEMGREP_IMAGE:\s*semgrep/semgrep:(\d+\.\d+\.\d+)@", workflow.read_text(), re.MULTILINE)
+        if pin:
+            return ["uv", "tool", "run", "--from", f"semgrep=={pin.group(1)}", "semgrep"]
+    return ["semgrep"] if shutil.which("semgrep") else None
 
 
 def rules_dir(root: Path) -> Path:
@@ -315,7 +315,12 @@ def rules_dir(root: Path) -> Path:
     return root / ".semgrep/rules/devex"
 
 
-def run_lint(root: Path, scope: Scope, base: str | None) -> None:
+def run_lint(root: Path, scope: Scope) -> None:
+    """Run the ui-* rules on the files in scope. The scan only reads the working tree.
+
+    CI compares against the base commit with `--baseline-commit`, which checks other commits out.
+    A changes scope keeps the findings on changed lines instead, which needs no checkout.
+    """
     configs = [rules_dir(root) / f"{rule}.yaml" for rule in UI_RULES]
     targets = [f.path for f in scope.files if f.path.endswith(SOURCE_SUFFIXES)]
     command = semgrep_command(root)
@@ -328,8 +333,6 @@ def run_lint(root: Path, scope: Scope, base: str | None) -> None:
     args = [*command, "--json", "--quiet", "--metrics=off"]
     for config in configs:
         args += ["--config", str(config)]
-    if scope.mode == "changes":
-        args += ["--baseline-commit", scope.base or resolve_base(root, base)]
     result = subprocess.run(
         [*args, *targets],
         cwd=root,
@@ -342,9 +345,15 @@ def run_lint(root: Path, scope: Scope, base: str | None) -> None:
     except (json.JSONDecodeError, KeyError):
         scope.lint_note = f"skipped: semgrep failed ({result.stderr.strip()[:200]})"
         return
-    findings = {LintFinding(r["path"], r["start"]["line"], r["check_id"].rsplit(".", 1)[-1]) for r in results}
+    changed = {f.path: f.changed_lines for f in scope.files}
+    findings = set()
+    for r in results:
+        ranges = changed.get(r["path"])
+        on_changed_line = ranges is None or any(a <= r["end"]["line"] and r["start"]["line"] <= b for a, b in ranges)
+        if scope.mode != "changes" or on_changed_line:
+            findings.add(LintFinding(r["path"], r["start"]["line"], r["check_id"].rsplit(".", 1)[-1]))
     scope.lint = sorted(findings, key=lambda f: (f.path, f.line, f.rule))
-    scope.lint_note = "new findings only" if scope.mode == "changes" else "all findings"
+    scope.lint_note = "findings on changed lines" if scope.mode == "changes" else "all findings"
 
 
 def format_ranges(ranges: list[list[int]] | None) -> str:
@@ -397,7 +406,7 @@ def main() -> None:
         scope = scope_component(root, args.target)
 
     if not args.no_lint:
-        run_lint(root, scope, args.base)
+        run_lint(root, scope)
     if args.json:
         print(json.dumps(asdict(scope), indent=2))
     else:

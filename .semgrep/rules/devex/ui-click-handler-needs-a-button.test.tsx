@@ -1,7 +1,7 @@
 // @ts-nocheck
 
-// ruleid: ui-click-handler-needs-a-button
 const ClickableDiv = (
+    // ruleid: ui-click-handler-needs-a-button
     <div className="cursor-pointer" onClick={() => setExpanded(true)}>
         Show more
     </div>
@@ -27,6 +27,13 @@ const StopsPropagationBlock = (
 // ok: ui-click-handler-needs-a-button
 const HandlesKeys = (
     <div role="button" tabIndex={0} onClick={open} onKeyDown={onKeyDown}>
+        Open
+    </div>
+)
+
+const KeysWithoutRole = (
+    // ruleid: ui-click-handler-needs-a-button
+    <div onClick={open} onKeyDown={closeOnEscape}>
         Open
     </div>
 )

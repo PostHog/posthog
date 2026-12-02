@@ -69,7 +69,7 @@ python3 .agents/skills/designing-ui/scripts/ui_scope.py component <file or folde
 | Scope       | Covers                                                                    | Reports                                                                            |
 | ----------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | `changes`   | The UI files the branch changed against `master`, and their changed lines | Fails on changed lines. Problems elsewhere on the surface go under "Already there" |
-| `screen`    | One page: a story or scene file, and the files in its folder              | Every fail in the files in scope                                                   |
+| `screen`    | One page: a story or scene file, and what it imports from its own folder  | Every fail in the files in scope                                                   |
 | `component` | One component or a folder of them, such as one section of a page          | Every fail in the files in scope                                                   |
 
 - When the user names no scope and `changes` lists files, use `changes`. When it lists none, ask which screen or component.
@@ -77,7 +77,8 @@ python3 .agents/skills/designing-ui/scripts/ui_scope.py component <file or folde
 - Copy the script's "Files in scope" list into the report. Report on and change only those files.
   A file under "Used by the files above, outside the scope" is not reviewed. Name it only when a fail in scope comes from it.
 - Render the stories the script lists. When it lists none, render the running app, or put the state under "Not checked".
-- The script also runs the [CI rules](references/ci-rules.md) on the files in scope. Each of its lint findings is a fail.
+- The script also runs the [CI rules](references/ci-rules.md) on the files in scope, and says "skipped" when semgrep is not available. Each of its lint findings is a fail.
+- The script only reads files. It never changes the checkout.
 
 | Task               | The user asks to …                                               | Procedure                                                                                                         |
 | ------------------ | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -100,7 +101,7 @@ Render the surface before you report on it or call it done.
 
 ## What CI blocks
 
-Three semgrep rules block new UI defects in CI and in the pre-push preflight: raw colors, clickable `<div>`s and unnamed icon buttons.
+Three semgrep rules block new UI defects in CI: raw colors, clickable `<div>`s and unnamed icon buttons. The pre-push preflight reports them as an advisory.
 When one fails, read [ci-rules.md](references/ci-rules.md) for its fix, its listed exceptions, and when to ask instead of suppressing it.
 Everything else in this skill is checked by a critique or a review, not by CI.
 
