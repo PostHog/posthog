@@ -1243,7 +1243,18 @@ class ExportCreateSustainedRateThrottle(_TeamBucketRateThrottle):
     rate = "600/hour"
 
 
-# Per user, so a read-only credential cannot spend the project's export budget.
+# A separate project budget for renders made on a read scope, so a read-only credential cannot spend
+# the project's export budget, and many users together cannot start renders without bound.
+class ExportImageReadCreateProjectBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "export_image_read_create_project_burst"
+    rate = "120/minute"
+
+
+class ExportImageReadCreateProjectSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "export_image_read_create_project_sustained"
+    rate = "1200/hour"
+
+
 class _ExportImageReadCreateRateThrottle(_UserBucketRateThrottle):
     bucket_per_api_key = False
 

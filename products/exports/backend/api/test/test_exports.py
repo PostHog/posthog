@@ -25,11 +25,16 @@ from posthog.hogql.errors import QueryError
 
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.models.activity_logging.activity_log import ActivityLog
+from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.rate_limit import ExportCreateBurstRateThrottle, ExportImageReadCreateBurstRateThrottle
+from posthog.rate_limit import (
+    ExportCreateBurstRateThrottle,
+    ExportImageReadCreateBurstRateThrottle,
+    ExportImageReadCreateProjectBurstRateThrottle,
+)
 from posthog.settings import (
     HOGQL_INCREASED_MAX_EXECUTION_TIME,
     OBJECT_STORAGE_ACCESS_KEY_ID,
@@ -916,28 +921,41 @@ class TestExports(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("missing_dashboard", "dashboard", False, None),
-            ("other_team_dashboard", "dashboard", True, None),
-            ("other_team_insight", "insight", True, None),
-            ("other_team_dashboard_with_read_scope_key", "dashboard", True, ["dashboard:read"]),
+            ("missing_dashboard", "dashboard", "missing", None),
+            ("other_team_dashboard", "dashboard", "other_team", None),
+            ("other_team_insight", "insight", "other_team", None),
+            ("other_team_dashboard_with_read_scope_key", "dashboard", "other_team", ["dashboard:read"]),
+            ("denied_dashboard_with_read_scope_key", "dashboard", "denied", ["dashboard:read"]),
+            ("denied_insight", "insight", "denied", None),
         ]
     )
-    def test_export_target_outside_the_team_reads_as_missing(
+    def test_export_target_the_user_cannot_see_reads_as_missing(
         self,
         _name: str,
         target: Literal["dashboard", "insight"],
-        in_other_team: bool,
+        placement: Literal["missing", "other_team", "denied"],
         key_scopes: list[str] | None,
     ) -> None:
         target_id = 54321
-        if in_other_team:
-            other_team = Team.objects.create(organization=self.organization, api_token=self.CONFIG_API_TOKEN + "2")
+        if placement != "missing":
+            team = self.team
+            if placement == "other_team":
+                team = Team.objects.create(organization=self.organization, api_token=self.CONFIG_API_TOKEN + "2")
+            owner = User.objects.create_and_join(self.organization, "target-owner@posthog.com", "password")
             if target == "dashboard":
-                target_id = Dashboard.objects.create(team=other_team, name="other dashboard", created_by=self.user).id
+                target_id = Dashboard.objects.create(team=team, name="other dashboard", created_by=owner).id
             else:
                 target_id = Insight.objects.create(
-                    query=browser_filtered_pageview_query(), team=other_team, created_by=self.user
+                    query=browser_filtered_pageview_query(), team=team, created_by=owner
                 ).id
+            if placement == "denied":
+                self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+                self.organization.save()
+                self.organization_membership.level = OrganizationMembership.Level.MEMBER
+                self.organization_membership.save()
+                AccessControl.objects.create(
+                    resource=target, resource_id=str(target_id), team=team, access_level="none"
+                )
         headers: dict[str, Any] = {}
         if key_scopes is not None:
             token = generate_random_token_personal()
@@ -2336,6 +2354,7 @@ class TestExports(APIBaseTest):
         [
             ("session", None, status.HTTP_429_TOO_MANY_REQUESTS),
             ("read_scope_key_has_its_own_bucket", ["dashboard:read"], status.HTTP_201_CREATED),
+            ("read_scope_key_project_bucket", ["dashboard:read"], status.HTTP_201_CREATED),
         ]
     )
     @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
@@ -2359,7 +2378,10 @@ class TestExports(APIBaseTest):
         with (
             time_machine.travel("2026-01-01T00:00:00Z", tick=False),
             patch.object(ExportCreateBurstRateThrottle, "rate", "2/minute"),
-            patch.object(ExportImageReadCreateBurstRateThrottle, "rate", "2/minute"),
+            patch.object(
+                ExportImageReadCreateBurstRateThrottle, "rate", "9/minute" if "project" in _name else "2/minute"
+            ),
+            patch.object(ExportImageReadCreateProjectBurstRateThrottle, "rate", "2/minute"),
         ):
             responses = [
                 self.client.post(f"/api/projects/{self.team.id}/exports", payload, format="json", **headers)

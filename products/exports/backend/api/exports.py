@@ -34,6 +34,8 @@ from posthog.rate_limit import (
     ExportCreateBurstRateThrottle,
     ExportCreateSustainedRateThrottle,
     ExportImageReadCreateBurstRateThrottle,
+    ExportImageReadCreateProjectBurstRateThrottle,
+    ExportImageReadCreateProjectSustainedRateThrottle,
     ExportImageReadCreateSustainedRateThrottle,
 )
 from posthog.slo.types import SloArea, SloConfig, SloOperation
@@ -45,6 +47,10 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.exports.backend.asset_access import can_user_view_exported_asset, can_view_logs, is_logs_query
 from products.exports.backend.facade.contracts import AssetRenderRequest
 from products.exports.backend.facade.exporters import get_asset_renderer, get_export_content_path, is_product_export
@@ -189,6 +195,26 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
                     field.queryset = field.get_queryset().filter(Q(team_id=team_id))  # type: ignore[arg-type]  # DRF stubs type queryset as a Manager, which django-stubs treats as a descriptor
         return fields
 
+    def _validate_targets_are_viewable(self, data: dict) -> None:
+        user = getattr(self.context.get("request"), "user", None)
+        targets = [(name, data[name]) for name in ("dashboard", "insight") if data.get(name)]
+        if not isinstance(user, User) or not targets:
+            return
+        subject = Subject(user_id=user.pk)
+        viewable = authorization.check(
+            [
+                CheckRequest(resource=resource_for_object(target), action=Action.VIEW, subject=subject)
+                for _, target in targets
+            ]
+        )
+        for (name, target), can_view in zip(targets, viewable):
+            if not can_view:
+                # The same error as a missing id, so the response does not confirm the object exists.
+                try:
+                    self.fields[name].fail("does_not_exist", pk_value=target.pk)
+                except ValidationError as error:
+                    raise ValidationError({name: error.detail})
+
     def validate(self, data: dict) -> dict:
         if not data.get("export_format"):
             raise ValidationError("Must provide export format")
@@ -201,6 +227,8 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
 
         if data.get("insight") and data["insight"].team.id != self.context["team_id"]:
             raise ValidationError({"insight": ["This insight does not belong to your team."]})
+
+        self._validate_targets_are_viewable(data)
 
         export_context = data.get("export_context") or {}
         self._validate_image_size(export_context, data["export_format"])
@@ -717,6 +745,8 @@ class ExportedAssetViewSet(
                 return [
                     ExportImageReadCreateBurstRateThrottle(),
                     ExportImageReadCreateSustainedRateThrottle(),
+                    ExportImageReadCreateProjectBurstRateThrottle(),
+                    ExportImageReadCreateProjectSustainedRateThrottle(),
                     *super().get_throttles(),
                 ]
             return [ExportCreateBurstRateThrottle(), ExportCreateSustainedRateThrottle(), *super().get_throttles()]
