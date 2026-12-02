@@ -4,6 +4,7 @@ from posthog.test.base import BaseTest
 from unittest import mock
 
 from django.core.management import call_command
+from django.core.management.base import CommandError
 
 from parameterized import parameterized
 
@@ -95,8 +96,6 @@ class TestSetRecorderScriptCommand(BaseTest):
         ]
     )
     def test_validates_sample_rate(self, _name, sample_rate):
-        from django.core.management.base import CommandError
-
         with self.assertRaises(CommandError) as cm:
             call_command(
                 "set_recorder_script",

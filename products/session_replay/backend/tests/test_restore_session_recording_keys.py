@@ -124,11 +124,11 @@ def _patch_clients(backup_client: MagicMock, dynamodb_client: MagicMock):
     class _Combined:
         def __enter__(self):
             self._p1 = patch(
-                "posthog.management.commands.restore_session_recording_keys.boto3.client",
+                "products.session_replay.backend.management.commands.restore_session_recording_keys.boto3.client",
                 side_effect=side_effect,
             )
             self._p2 = patch(
-                "posthog.management.commands.restore_session_recording_keys.sync_execute",
+                "products.session_replay.backend.management.commands.restore_session_recording_keys.sync_execute",
                 ctx.sync_execute,
             )
             self._p1.__enter__()
@@ -397,8 +397,10 @@ class TestRestoreSessionRecordingKeysCommand:
 
         with _patch_clients(backup, dynamodb):
             with (
-                patch("posthog.management.commands.restore_session_recording_keys.time.time") as mock_time,
-                patch("posthog.management.commands.restore_session_recording_keys.time.sleep"),
+                patch(
+                    "products.session_replay.backend.management.commands.restore_session_recording_keys.time.time"
+                ) as mock_time,
+                patch("products.session_replay.backend.management.commands.restore_session_recording_keys.time.sleep"),
             ):
                 mock_time.side_effect = [
                     0.0,  # start_time in handle (restored_table_name)

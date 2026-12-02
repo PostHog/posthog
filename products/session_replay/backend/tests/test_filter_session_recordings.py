@@ -4,6 +4,7 @@ import time_machine
 from posthog.test.base import ClickhouseTestMixin, NonAtomicBaseTest, _create_event, flush_persons_and_events
 from unittest.mock import patch
 
+from asgiref.sync import sync_to_async
 from langchain_core.runnables import RunnableConfig
 from parameterized import parameterized
 
@@ -21,13 +22,14 @@ from posthog.models import Organization, Team
 from posthog.models.utils import uuid7
 from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
-from ee.hogai.context.context import AssistantContextManager
-from ee.hogai.tool_errors import MaxToolRetryableError
-from ee.hogai.tools.replay.filter_session_recordings import (
+from products.session_replay.backend.max_tools import (
     FilterSessionRecordingsTool,
     FilterSessionRecordingsToolArgs,
     FilterSessionRecordingsWithEventNegationToolArgs,
 )
+
+from ee.hogai.context.context import AssistantContextManager
+from ee.hogai.tool_errors import MaxToolRetryableError
 from ee.hogai.utils.types import AssistantState
 from ee.hogai.utils.types.base import NodePath
 
@@ -208,7 +210,7 @@ class TestFilterSessionRecordingsTool(ClickhouseTestMixin, NonAtomicBaseTest):
         flush_persons_and_events()
 
         with patch(
-            "ee.hogai.tools.replay.filter_session_recordings.has_replay_negative_event_filters_feature_flag",
+            "products.session_replay.backend.max_tools.has_replay_negative_event_filters_feature_flag",
             return_value=flag_enabled,
         ):
             tool = await self._create_tool()
@@ -337,8 +339,6 @@ class TestFilterSessionRecordingsTool(ClickhouseTestMixin, NonAtomicBaseTest):
         self.assertIsNone(artifact)
 
     async def test_excludes_recordings_from_other_teams(self):
-        from asgiref.sync import sync_to_async
-
         @sync_to_async
         def create_other_team():
             other_org = Organization.objects.create(name="Other Org")
@@ -402,8 +402,6 @@ class TestFilterSessionRecordingsToolFormatting(NonAtomicBaseTest):
     """Tests for formatting logic that don't need ClickHouse."""
 
     def test_format_recording_metadata_with_all_fields(self):
-        from ee.hogai.tools.replay.filter_session_recordings import FilterSessionRecordingsTool
-
         tool = FilterSessionRecordingsTool(team=self.team, user=self.user)
         recording = {
             "distinct_id": "test_user",
@@ -431,8 +429,6 @@ class TestFilterSessionRecordingsToolFormatting(NonAtomicBaseTest):
         self.assertIn("First URL: https://app.posthog.com/dashboard", result)
 
     def test_format_recording_metadata_ongoing_session(self):
-        from ee.hogai.tools.replay.filter_session_recordings import FilterSessionRecordingsTool
-
         tool = FilterSessionRecordingsTool(team=self.team, user=self.user)
         recording = {
             "distinct_id": "live_user",
@@ -444,8 +440,6 @@ class TestFilterSessionRecordingsToolFormatting(NonAtomicBaseTest):
         self.assertIn("Status: Ongoing", result)
 
     def test_format_recording_metadata_minimal_fields(self):
-        from ee.hogai.tools.replay.filter_session_recordings import FilterSessionRecordingsTool
-
         tool = FilterSessionRecordingsTool(team=self.team, user=self.user)
         recording = {
             "distinct_id": "minimal_user",

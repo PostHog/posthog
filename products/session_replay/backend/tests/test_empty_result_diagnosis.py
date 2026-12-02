@@ -2,7 +2,7 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from ee.hogai.tools.replay.empty_result_diagnosis import (
+from products.session_replay.backend.empty_result_diagnosis import (
     SESSION_ID_DOCS_URL,
     EmptyResultCause,
     EventSessionLinkage,
