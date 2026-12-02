@@ -33,6 +33,8 @@ import {
     IconWrench,
 } from '@posthog/icons'
 
+import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
+import { isFileSystemImportShown } from 'lib/utils/fileSystemImportFlags'
 import { removeProjectIdIfPresent, stripTrailingSlash } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
 
@@ -54,8 +56,10 @@ import { IconTodayRelease } from '../rail-icons/IconTodayRelease'
 import { AUTOMATE_PANE } from '../todayAutomate'
 import { DATA_PANE } from '../todayData'
 import { MONITOR_PANE } from '../todayMonitor'
+import { isTodayPaneEnabled } from '../todayPaneFlags'
 import { TodayProductPaneConfig, paneProducts } from '../todayPaneProducts'
 import { todayRecordType } from '../todayRecordTypes'
+import { railPaneForPath } from '../todayShellLogic'
 
 export const TODAY_PLACE_ICONS: Record<string, { label: string; render: () => JSX.Element }> = {
     home: { label: 'Home', render: () => <IconTodayHome /> },
@@ -175,6 +179,15 @@ export function placeItemMeta(item: TodayPlaceLink): string | undefined {
     return item.type ? todayRecordType(item.type).label : undefined
 }
 
+export function placeLinkAvailable(href: string, featureFlags: FeatureFlagsSet): boolean {
+    const pane = railPaneForPath(href, featureFlags)
+    if (pane && !isTodayPaneEnabled(pane, featureFlags)) {
+        return false
+    }
+    const page = productPageForHref(href)
+    return !page || isFileSystemImportShown(page, featureFlags, true)
+}
+
 export function placePath(href: string): string {
     return stripTrailingSlash(removeProjectIdIfPresent(href.split(/[?#]/)[0])) || '/'
 }
@@ -243,12 +256,28 @@ export function placeLinkMatches(link: TodayPlaceLink, href: string, type?: stri
     return false
 }
 
+export const CHATS_PLACE = 'chats'
+
+export function placeHoldsItems(place: TodayPlace): boolean {
+    return !place.link && place.builtin !== CHATS_PLACE
+}
+
+function isChatsPath(path: string): boolean {
+    return ['/ai', '/spaces'].some((root) => path === root || path.startsWith(`${root}/`))
+}
+
 export function placeContains(place: TodayPlace, href: string, type?: string): boolean {
+    if (place.builtin === CHATS_PLACE) {
+        return isChatsPath(placePath(href))
+    }
     return place.items.some((item) => item.kind === 'link' && placeLinkMatches(item, href, type))
 }
 
 export function placeMatchStrength(place: TodayPlace, href: string): number {
     const path = placePath(href)
+    if (place.builtin === CHATS_PLACE) {
+        return isChatsPath(path) ? path.length + 1000 : -1
+    }
     const links = place.link ? [place.link] : place.items.filter((item): item is TodayPlaceLink => item.kind === 'link')
     return Math.max(-1, ...links.map((link) => linkMatchStrength(link.href, path)))
 }
@@ -318,10 +347,11 @@ interface TodayPlaceSeed {
     homeHref?: string
     items: () => TodayPlaceItemDraft[]
     showPinned?: boolean
+    showRecents?: boolean
     allProducts?: boolean
 }
 
-const PLACE_SEEDS: TodayPlaceSeed[] = [
+export const PLACE_SEEDS: TodayPlaceSeed[] = [
     {
         builtin: 'home',
         name: 'Home',
@@ -329,6 +359,14 @@ const PLACE_SEEDS: TodayPlaceSeed[] = [
         homeHref: urls.projectHomepage(),
         items: homeItems,
         allProducts: true,
+    },
+    {
+        builtin: CHATS_PLACE,
+        name: 'Chats',
+        icon: 'chats',
+        items: () => [],
+        showPinned: false,
+        showRecents: false,
     },
     {
         builtin: 'analytics',
@@ -403,8 +441,8 @@ const PLACE_SEEDS: TodayPlaceSeed[] = [
     },
 ]
 
-export function defaultPlaces(): TodayPlace[] {
-    return PLACE_SEEDS.map((seed) => ({
+function seedPlace(seed: TodayPlaceSeed): TodayPlace {
+    return {
         id: seed.builtin,
         name: seed.name,
         icon: seed.icon,
@@ -412,9 +450,24 @@ export function defaultPlaces(): TodayPlace[] {
         homeHref: seed.homeHref,
         items: seed.items().map(withId),
         showPinned: seed.showPinned ?? true,
-        showRecents: true,
+        showRecents: seed.showRecents ?? true,
         allProducts: seed.allProducts,
-    }))
+    }
+}
+
+export function defaultPlaces(): TodayPlace[] {
+    return PLACE_SEEDS.map(seedPlace)
+}
+
+export function withBuiltinPlace(places: TodayPlace[], builtin: string): TodayPlace[] {
+    const seed = PLACE_SEEDS.find((candidate) => candidate.builtin === builtin)
+    if (!seed) {
+        return places
+    }
+    const order = PLACE_SEEDS.map((candidate) => candidate.builtin)
+    const rank = order.indexOf(builtin)
+    const after = places.findLastIndex((place) => place.builtin && order.indexOf(place.builtin) < rank)
+    return [...places.slice(0, after + 1), seedPlace(seed), ...places.slice(after + 1)]
 }
 
 export const TODAY_PLACE_ITEM_MIME = 'application/x-posthog-place-item'

@@ -23,12 +23,14 @@ import { TodayRailTile } from '../TodayRailTile'
 import { todayShellLogic } from '../todayShellLogic'
 import { TodayRailDisplay } from '../todayShellSizes'
 import { TodayPlaceAutoSectionsMenuGroup } from './TodayPlaceAutoSectionsMenuGroup'
+import { TodayPlaceDragGhost, hideNativeDragImage } from './TodayPlaceDragGhost'
 import { TodayPlaceEditPopover } from './TodayPlaceEditPopover'
 import {
     TODAY_PLACE_MIME,
     TodayPlace,
     isPlaceDrag,
     isPlaceReorder,
+    placeHoldsItems,
     placeMatchStrength,
     placeRailIcon,
     readPlaceDrop,
@@ -51,7 +53,8 @@ interface RailDropSlot {
 }
 
 export function TodayPlaceRail(): JSX.Element {
-    const { places, activePlace, legacyPane, sidebarVisible } = useValues(todayPlacesLogic)
+    const { places, activePlace, legacyPane, sidebarVisible, removableDrag, linkAvailable } =
+        useValues(todayPlacesLogic)
     const { railDisplay, railIconOnly: iconOnly } = useValues(todayShellLogic)
     const { setRailDisplay } = useActions(todayShellLogic)
     const { location } = useValues(router)
@@ -68,10 +71,11 @@ export function TodayPlaceRail(): JSX.Element {
         resetPlaces,
         setEditTarget,
         setActivePlaceId,
+        startRemovableDrag,
+        endRemovableDrag,
     } = useActions(todayPlacesLogic)
     const [menuPlaceId, setMenuPlaceId] = useState<string | null>(null)
     const [menuOpen, setMenuOpen] = useState(false)
-    const [draggingId, setDraggingId] = useState<string | null>(null)
     const [slot, setSlotState] = useState<RailDropSlot | null>(null)
     const [dropTargetPlaceId, setDropTargetPlaceId] = useState<string | null>(null)
     const setSlot = (next: RailDropSlot | null): void =>
@@ -88,8 +92,8 @@ export function TodayPlaceRail(): JSX.Element {
     const resetDrag = (): void => {
         clearSpring()
         setSlot(null)
-        setDraggingId(null)
         setDropTargetPlaceId(null)
+        endRemovableDrag()
         window.setTimeout(releaseTileFocus, 0)
     }
 
@@ -122,8 +126,8 @@ export function TodayPlaceRail(): JSX.Element {
             const placeId = element.dataset.placeTile ?? null
             const edge = rect.height * TILE_EDGE_RATIO
             const nearEdge = clientY < rect.top + edge || clientY > rect.bottom - edge
-            const isLink = !!places.find((place) => place.id === placeId)?.link
-            return nearEdge || isLink ? null : placeId
+            const place = places.find((candidate) => candidate.id === placeId)
+            return nearEdge || !place || !placeHoldsItems(place) ? null : placeId
         }
         return null
     }
@@ -194,167 +198,177 @@ export function TodayPlaceRail(): JSX.Element {
     const menuPlace = foundMenuPlace ?? (menuPlaceId ? lastMenuPlace.current : null)
 
     return (
-        <ContextMenu
-            onOpenChange={(open) => {
-                setMenuOpen(open)
-                if (!open) {
-                    window.setTimeout(releaseTileFocus, 0)
-                    window.setTimeout(() => setMenuPlaceId(null), 150)
-                }
-            }}
-        >
-            <ContextMenuTrigger
-                render={
-                    <div
-                        className={cn(
-                            'TodayPlaceRail relative -my-4 flex min-h-0 w-full flex-1 flex-col items-center overflow-y-auto overflow-x-hidden py-4 [scrollbar-width:none] [mask-image:linear-gradient(to_bottom,transparent,black_16px,black_calc(100%-16px),transparent)]',
-                            iconOnly ? 'gap-1.5' : 'gap-3'
-                        )}
-                        onContextMenuCapture={(event) => {
-                            const tile = (event.target as HTMLElement).closest<HTMLElement>('[data-place-tile]')
-                            setMenuPlaceId(tile?.dataset.placeTile ?? null)
-                        }}
-                        onDragOver={onListDragOver}
-                        onDragLeave={(event) => {
-                            if (!event.currentTarget.contains(event.relatedTarget as Node)) {
-                                clearSpring()
-                                setSlot(null)
-                                setDropTargetPlaceId(null)
-                            }
-                        }}
-                        onDrop={onListDrop}
-                    />
-                }
+        <>
+            <ContextMenu
+                onOpenChange={(open) => {
+                    setMenuOpen(open)
+                    if (!open) {
+                        window.setTimeout(releaseTileFocus, 0)
+                        window.setTimeout(() => setMenuPlaceId(null), 150)
+                    }
+                }}
             >
-                {places.map((place) => {
-                    const shown = place.link ? placeMatchStrength(place, location.pathname) >= 0 : sidebarVisible
-                    const active = !legacyPane && activePlace?.id === place.id && shown
-                    const dropping = dropTargetPlaceId === place.id
-                    return (
+                <ContextMenuTrigger
+                    render={
                         <div
-                            key={place.id}
-                            data-place-tile={place.id}
-                            draggable
-                            onMouseDownCapture={(event) => {
-                                if (event.button === 2) {
-                                    event.preventDefault()
+                            className={cn(
+                                'TodayPlaceRail relative -my-4 flex min-h-0 w-full flex-1 flex-col items-center overflow-y-auto overflow-x-hidden py-4 [scrollbar-width:none] [mask-image:linear-gradient(to_bottom,transparent,black_16px,black_calc(100%-16px),transparent)]',
+                                iconOnly ? 'gap-1.5' : 'gap-3'
+                            )}
+                            onContextMenuCapture={(event) => {
+                                const tile = (event.target as HTMLElement).closest<HTMLElement>('[data-place-tile]')
+                                setMenuPlaceId(tile?.dataset.placeTile ?? null)
+                            }}
+                            onDragOver={onListDragOver}
+                            onDragLeave={(event) => {
+                                if (!event.currentTarget.contains(event.relatedTarget as Node)) {
+                                    clearSpring()
+                                    setSlot(null)
+                                    setDropTargetPlaceId(null)
                                 }
                             }}
-                            onDragStart={(event) => {
-                                event.dataTransfer.effectAllowed = 'move'
-                                event.dataTransfer.setData(TODAY_PLACE_MIME, place.id)
-                                setDraggingId(place.id)
-                            }}
-                            onDragEnd={resetDrag}
-                            className={cn(
-                                'relative flex w-full justify-center transition-opacity duration-150',
-                                draggingId === place.id && 'opacity-30',
-                                menuOpen &&
-                                    menuPlaceId === place.id &&
-                                    '[&_[data-today-rail-hover]>span:first-child]:bg-[var(--fill-hover)] [&_[data-today-rail-hover]]:text-foreground',
-                                dropping &&
-                                    '[&_[data-today-rail-hover]>span:first-child]:bg-[var(--fill-selected)] [&_[data-today-rail-hover]>span:first-child]:ring-2 [&_[data-today-rail-hover]>span:first-child]:ring-[var(--primary)]'
-                            )}
-                        >
-                            <Tooltip disabled={!iconOnly}>
-                                <TooltipTrigger
-                                    delay={150}
-                                    render={
-                                        <TodayRailTile
-                                            label={place.name}
-                                            icon={placeRailIcon(place)}
-                                            active={active}
-                                            to={place.link?.href}
-                                            draggable={false}
-                                            iconOnly={iconOnly}
-                                            onClick={() => {
-                                                openPlace(place.id)
-                                                window.setTimeout(releaseTileFocus, 0)
-                                            }}
-                                            dataAttr={`today-rail-place-${place.builtin ?? (place.link ? 'link' : 'custom')}`}
+                            onDrop={onListDrop}
+                        />
+                    }
+                >
+                    {places
+                        .filter((place) => !place.link || linkAvailable(place.link.href))
+                        .map((place) => {
+                            const shown = place.link
+                                ? placeMatchStrength(place, location.pathname) >= 0
+                                : sidebarVisible
+                            const active = !legacyPane && activePlace?.id === place.id && shown
+                            const dropping = dropTargetPlaceId === place.id
+                            return (
+                                <div
+                                    key={place.id}
+                                    data-place-tile={place.id}
+                                    draggable
+                                    onMouseDownCapture={(event) => {
+                                        if (event.button === 2) {
+                                            event.preventDefault()
+                                        }
+                                    }}
+                                    onDragStart={(event) => {
+                                        event.dataTransfer.effectAllowed = 'move'
+                                        event.dataTransfer.setData(TODAY_PLACE_MIME, place.id)
+                                        hideNativeDragImage(event)
+                                        startRemovableDrag({ placeId: place.id })
+                                    }}
+                                    onDragEnd={resetDrag}
+                                    className={cn(
+                                        'relative flex w-full justify-center transition-opacity duration-150',
+                                        removableDrag?.placeId === place.id && !removableDrag.itemId && 'opacity-30',
+                                        menuOpen &&
+                                            menuPlaceId === place.id &&
+                                            '[&_[data-today-rail-hover]>span:first-child]:bg-[var(--fill-hover)] [&_[data-today-rail-hover]]:text-foreground',
+                                        dropping &&
+                                            '[&_[data-today-rail-hover]>span:first-child]:bg-[var(--fill-selected)] [&_[data-today-rail-hover]>span:first-child]:ring-2 [&_[data-today-rail-hover]>span:first-child]:ring-[var(--primary)]'
+                                    )}
+                                >
+                                    <Tooltip disabled={!iconOnly}>
+                                        <TooltipTrigger
+                                            delay={150}
+                                            render={
+                                                <TodayRailTile
+                                                    label={place.name}
+                                                    icon={placeRailIcon(place)}
+                                                    active={active}
+                                                    to={place.link?.href}
+                                                    draggable={false}
+                                                    iconOnly={iconOnly}
+                                                    onClick={() => {
+                                                        openPlace(place.id)
+                                                        window.setTimeout(releaseTileFocus, 0)
+                                                    }}
+                                                    dataAttr={`today-rail-place-${place.builtin ?? (place.link ? 'link' : 'custom')}`}
+                                                />
+                                            }
                                         />
-                                    }
-                                />
-                                <TooltipContent side="right">{place.name}</TooltipContent>
-                            </Tooltip>
-                            <TodayPlaceEditPopover placeId={place.id} />
-                        </div>
-                    )
-                })}
-                {slot && (
-                    <div
-                        aria-hidden
-                        className="pointer-events-none absolute inset-x-2.5 z-10 h-0.5 rounded-full bg-[var(--primary)]"
-                        style={{ top: slot.top }}
-                    />
-                )}
-            </ContextMenuTrigger>
-            <ContextMenuContent className="min-w-52">
-                {menuPlace ? (
-                    <>
-                        <ContextMenuGroup>
-                            <ContextMenuLabel>{menuPlace.name}</ContextMenuLabel>
-                        </ContextMenuGroup>
-                        <ContextMenuItem onClick={() => setEditTarget({ placeId: menuPlace.id })}>
-                            <IconPencil />
-                            Rename and change icon…
-                        </ContextMenuItem>
-                        {menuPlace.link ? (
-                            <ContextMenuItem onClick={() => convertLinkToPlace(menuPlace.id)}>
-                                <IconSidebarOpen />
-                                Turn into a place with a sidebar
+                                        <TooltipContent side="right">{place.name}</TooltipContent>
+                                    </Tooltip>
+                                    <TodayPlaceEditPopover placeId={place.id} />
+                                </div>
+                            )
+                        })}
+                    {slot && (
+                        <div
+                            aria-hidden
+                            className="pointer-events-none absolute inset-x-2.5 z-10 h-0.5 rounded-full bg-[var(--primary)]"
+                            style={{ top: slot.top }}
+                        />
+                    )}
+                </ContextMenuTrigger>
+                <ContextMenuContent className="min-w-52">
+                    {menuPlace ? (
+                        <>
+                            <ContextMenuGroup>
+                                <ContextMenuLabel>{menuPlace.name}</ContextMenuLabel>
+                            </ContextMenuGroup>
+                            <ContextMenuItem onClick={() => setEditTarget({ placeId: menuPlace.id })}>
+                                <IconPencil />
+                                Rename and change icon…
                             </ContextMenuItem>
-                        ) : (
-                            <ContextMenuItem onClick={() => duplicatePlace(menuPlace.id)}>
-                                <IconCopy />
-                                Duplicate
+                            {menuPlace.link ? (
+                                <ContextMenuItem onClick={() => convertLinkToPlace(menuPlace.id)}>
+                                    <IconSidebarOpen />
+                                    Turn into a place with a sidebar
+                                </ContextMenuItem>
+                            ) : (
+                                placeHoldsItems(menuPlace) && (
+                                    <ContextMenuItem onClick={() => duplicatePlace(menuPlace.id)}>
+                                        <IconCopy />
+                                        Duplicate
+                                    </ContextMenuItem>
+                                )
+                            )}
+                            <ContextMenuSeparator />
+                            {placeHoldsItems(menuPlace) && (
+                                <>
+                                    <TodayPlaceAutoSectionsMenuGroup place={menuPlace} />
+                                    <ContextMenuSeparator />
+                                </>
+                            )}
+                            <ContextMenuItem variant="destructive" onClick={() => removePlace(menuPlace.id)}>
+                                <IconTrash />
+                                Remove from rail
                             </ContextMenuItem>
-                        )}
-                        <ContextMenuSeparator />
-                        {!menuPlace.link && (
-                            <>
-                                <TodayPlaceAutoSectionsMenuGroup place={menuPlace} />
-                                <ContextMenuSeparator />
-                            </>
-                        )}
-                        <ContextMenuItem variant="destructive" onClick={() => removePlace(menuPlace.id)}>
-                            <IconTrash />
-                            Remove from rail
-                        </ContextMenuItem>
-                        <ContextMenuSeparator />
-                        <ContextMenuItem onClick={() => createPlace(null)}>
-                            <IconPlus />
-                            New place
-                        </ContextMenuItem>
-                    </>
-                ) : (
-                    <>
-                        <ContextMenuItem onClick={() => createPlace(null)}>
-                            <IconPlus />
-                            New place
-                        </ContextMenuItem>
-                        <ContextMenuSeparator />
-                        <ContextMenuItem variant="destructive" onClick={() => resetPlaces()}>
-                            Reset rail to defaults
-                        </ContextMenuItem>
-                    </>
-                )}
-                <ContextMenuSeparator />
-                <ContextMenuGroup>
-                    <ContextMenuLabel>Show</ContextMenuLabel>
-                    <ContextMenuRadioGroup
-                        value={railDisplay}
-                        onValueChange={(value) => setRailDisplay(value as TodayRailDisplay)}
-                    >
-                        <ContextMenuRadioItem value="icons-labels" closeOnClick>
-                            Icons and labels
-                        </ContextMenuRadioItem>
-                        <ContextMenuRadioItem value="icons" closeOnClick>
-                            Icons only
-                        </ContextMenuRadioItem>
-                    </ContextMenuRadioGroup>
-                </ContextMenuGroup>
-            </ContextMenuContent>
-        </ContextMenu>
+                            <ContextMenuSeparator />
+                            <ContextMenuItem onClick={() => createPlace(null)}>
+                                <IconPlus />
+                                New place
+                            </ContextMenuItem>
+                        </>
+                    ) : (
+                        <>
+                            <ContextMenuItem onClick={() => createPlace(null)}>
+                                <IconPlus />
+                                New place
+                            </ContextMenuItem>
+                            <ContextMenuSeparator />
+                            <ContextMenuItem variant="destructive" onClick={() => resetPlaces()}>
+                                Reset rail to defaults
+                            </ContextMenuItem>
+                        </>
+                    )}
+                    <ContextMenuSeparator />
+                    <ContextMenuGroup>
+                        <ContextMenuLabel>Show</ContextMenuLabel>
+                        <ContextMenuRadioGroup
+                            value={railDisplay}
+                            onValueChange={(value) => setRailDisplay(value as TodayRailDisplay)}
+                        >
+                            <ContextMenuRadioItem value="icons-labels" closeOnClick>
+                                Icons and labels
+                            </ContextMenuRadioItem>
+                            <ContextMenuRadioItem value="icons" closeOnClick>
+                                Icons only
+                            </ContextMenuRadioItem>
+                        </ContextMenuRadioGroup>
+                    </ContextMenuGroup>
+                </ContextMenuContent>
+            </ContextMenu>
+            <TodayPlaceDragGhost />
+        </>
     )
 }

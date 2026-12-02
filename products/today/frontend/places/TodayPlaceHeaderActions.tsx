@@ -22,11 +22,14 @@ import {
     TooltipTrigger,
 } from '@posthog/quill'
 
-import { getNavProductPages } from '~/layout/panel-layout/navbar/tabs/navProductItems'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+
+import { getNavProductItems } from '~/layout/panel-layout/navbar/tabs/navProductItems'
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
 import {
     TodayPlaceItemDraft,
+    placeLinkAvailable,
     placeHasLink,
     placePath,
     productLink,
@@ -108,15 +111,18 @@ export function TodayPlaceHeaderActions(): JSX.Element | null {
         return homeRecentRows.filter((row) => !pinned.has(row.href))
     }, [homeRecentRows, pinnedRows])
     const { location } = useValues(router)
+    const { featureFlags } = useValues(featureFlagLogic)
 
     if (!place) {
         return null
     }
 
-    const pages = getNavProductPages()
+    const pages = getNavProductItems(featureFlags)
         .filter((page) => page.href)
         .sort((a, b) => productLink(a).label.localeCompare(productLink(b).label))
-    const thisPage = currentPageDraft(location.pathname, location.search)
+    const thisPage = placeLinkAvailable(location.pathname, featureFlags)
+        ? currentPageDraft(location.pathname, location.search)
+        : null
     const records: HomeObjectRow[] = [...pinnedRows, ...matchingRecentRows]
         .filter((row) => !thisPage || thisPage.kind !== 'link' || placePath(row.href) !== placePath(thisPage.href))
         .slice(0, 30)

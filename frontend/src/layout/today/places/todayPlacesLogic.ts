@@ -9,10 +9,18 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
+import type { PhaiViewMode } from '~/layout/ai/aiPanelIds'
+
 import { todayPlacesRetrieve, todayPlacesUpdate } from 'products/today/frontend/generated/api'
 import type { PlacesApi } from 'products/today/frontend/generated/api.schemas'
 
-import { TodayRailPane, TodaySidebarToggleSource, railPaneForPath, todayShellLogic } from '../todayShellLogic'
+import {
+    TodayRailPane,
+    TodaySidebarToggleSource,
+    railPaneForPath,
+    todayNewChatUrl,
+    todayShellLogic,
+} from '../todayShellLogic'
 import { TodayRailDisplay } from '../todayShellSizes'
 import { TODAY_USER_PERSIST_OPTIONS } from '../todayUserPersistOptions'
 import {
@@ -20,19 +28,27 @@ import {
     TodayPlaceItem,
     TodayPlaceItemDraft,
     TodayPlaceLinkTarget,
+    CHATS_PLACE,
     defaultPlaces,
     newPlaceId,
     placeContains,
     placeHasLink,
     placeItemLabel,
     placeFromApi,
+    placeLinkAvailable,
     placeMatchStrength,
     placeSeedFor,
     placeToApi,
+    withBuiltinPlace,
     withId,
 } from './todayPlaces'
 
 export type TodayLegacyPane = 'products' | 'settings'
+
+export interface TodayPlaceDragSource {
+    placeId: string
+    itemId?: string
+}
 
 export interface TodayPlaceEditTarget {
     placeId: string
@@ -44,6 +60,7 @@ export interface todayPlacesLogicValues {
     sidebarVisible: boolean
     phoneLayout: boolean
     railDisplay: TodayRailDisplay
+    effectivePhaiView: PhaiViewMode
     currentProjectId: number | string
     linkPlaceActive: boolean
     placeMode: boolean
@@ -58,7 +75,9 @@ export interface todayPlacesLogicValues {
     editMode: boolean
     collapsed: string[]
     addMenuOpen: boolean
+    removableDrag: TodayPlaceDragSource | null
     isCollapsed: (key: string) => boolean
+    linkAvailable: (href: string) => boolean
 }
 
 export interface todayPlacesLogicActions {
@@ -76,6 +95,7 @@ export interface todayPlacesLogicActions {
     updatePlace: (placeId: string, patch: Partial<TodayPlace>) => { placeId: string; patch: Partial<TodayPlace> }
     duplicatePlace: (placeId: string) => { placeId: string }
     removePlace: (placeId: string) => { placeId: string }
+    toggleBuiltinPlace: (builtin: string) => { builtin: string }
     movePlace: (placeId: string, toIndex: number) => { placeId: string; toIndex: number }
     addItem: (
         placeId: string,
@@ -104,6 +124,8 @@ export interface todayPlacesLogicActions {
     setEditMode: (editMode: boolean) => { editMode: boolean }
     toggleCollapsed: (key: string) => { key: string }
     setAddMenuOpen: (open: boolean) => { open: boolean }
+    startRemovableDrag: (source: TodayPlaceDragSource) => { source: TodayPlaceDragSource }
+    endRemovableDrag: () => { value: true }
     syncToPath: (pathname: string) => { pathname: string }
     setRailDisplay: (display: TodayRailDisplay) => { display: TodayRailDisplay }
     setPaneSidebarless: (sidebarless: boolean) => { sidebarless: boolean }
@@ -139,7 +161,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             featureFlagLogic,
             ['featureFlags'],
             todayShellLogic,
-            ['sidebarVisible', 'phoneLayout', 'railDisplay'],
+            ['sidebarVisible', 'phoneLayout', 'railDisplay', 'effectivePhaiView'],
             teamLogic,
             ['currentProjectId'],
         ],
@@ -162,6 +184,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
         updatePlace: (placeId: string, patch: Partial<TodayPlace>) => ({ placeId, patch }),
         duplicatePlace: (placeId: string) => ({ placeId }),
         removePlace: (placeId: string) => ({ placeId }),
+        toggleBuiltinPlace: (builtin: string) => ({ builtin }),
         movePlace: (placeId: string, toIndex: number) => ({ placeId, toIndex }),
         addItem: (placeId: string, draft: TodayPlaceItemDraft, index?: number) => ({ placeId, draft, index }),
         updateItem: (placeId: string, itemId: string, patch: Partial<TodayPlaceItem>) => ({ placeId, itemId, patch }),
@@ -184,6 +207,8 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
         setEditMode: (editMode: boolean) => ({ editMode }),
         toggleCollapsed: (key: string) => ({ key }),
         setAddMenuOpen: (open: boolean) => ({ open }),
+        startRemovableDrag: (source: TodayPlaceDragSource) => ({ source }),
+        endRemovableDrag: true,
         syncToPath: (pathname: string) => ({ pathname }),
         loadPlaces: true,
         receivePlaces: (response: PlacesApi) => ({ response }),
@@ -242,6 +267,13 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                     state.includes(key) ? state.filter((other) => other !== key) : [...state, key],
             },
         ],
+        removableDrag: [
+            null as TodayPlaceDragSource | null,
+            {
+                startRemovableDrag: (_, { source }) => source,
+                endRemovableDrag: () => null,
+            },
+        ],
         addMenuOpen: [
             false,
             {
@@ -266,6 +298,10 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                 places.find((place) => place.id === activePlaceId) ?? places[0] ?? null,
         ],
         isCollapsed: [(s) => [s.collapsed], (collapsed: string[]) => (key: string) => collapsed.includes(key)],
+        linkAvailable: [
+            (s) => [s.featureFlags],
+            (featureFlags: FeatureFlagsSet) => (href: string) => placeLinkAvailable(href, featureFlags),
+        ],
         linkPlaceActive: [
             (s) => [s.placesEnabled, s.phoneLayout, s.legacyPane, s.activePlace],
             (
@@ -390,8 +426,9 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             }
             actions.setActivePlaceId(placeId)
             posthog.capture('today place opened', { builtin: place.builtin ?? null, items: place.items.length })
-            if (place.homeHref && !placeContains(place, router.values.location.pathname)) {
-                router.actions.push(place.homeHref)
+            const home = place.builtin === CHATS_PLACE ? todayNewChatUrl(values.effectivePhaiView) : place.homeHref
+            if (home && !placeContains(place, router.values.location.pathname)) {
+                router.actions.push(home)
             }
             actions.setSidebarOpen(true)
         },
@@ -494,6 +531,14 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             actions.setPlaces(rest, `Removed ${place?.name ?? 'place'}`)
             if (values.activePlaceId === placeId) {
                 actions.setActivePlaceId(rest[0].id)
+            }
+        },
+        toggleBuiltinPlace: ({ builtin }) => {
+            const place = values.places.find((candidate) => candidate.builtin === builtin)
+            if (place) {
+                actions.removePlace(place.id)
+            } else {
+                actions.setPlaces(withBuiltinPlace(values.places, builtin))
             }
         },
         movePlace: ({ placeId, toIndex }) => {

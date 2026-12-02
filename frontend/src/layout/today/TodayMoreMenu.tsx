@@ -3,6 +3,7 @@ import { useActions, useValues } from 'kea'
 import { IconEllipsis, IconPlus, IconUndo } from '@posthog/icons'
 import {
     DropdownMenu,
+    DropdownMenuCheckboxItem,
     DropdownMenuContent,
     DropdownMenuGroup,
     DropdownMenuItem,
@@ -13,6 +14,7 @@ import {
 
 import { getAppContext } from 'lib/utils/getAppContext'
 
+import { PLACE_SEEDS, TodayPlaceIcon } from './places/todayPlaces'
 import { todayPlacesLogic } from './places/todayPlacesLogic'
 import { todayDesignChangelogLogic } from './todayDesignChangelogLogic'
 import { TodayMoreMenuRow } from './TodayMoreMenuRow'
@@ -26,8 +28,8 @@ export function TodayMoreMenu({ overflowPanes }: { overflowPanes: TodayRailPane[
     const { hiddenRailPanes, moreMenuOpen } = useValues(todayRailLayoutLogic)
     const { setCustomizeOpen, setMoreMenuOpen } = useActions(todayRailLayoutLogic)
     const { showChangelogAgain } = useActions(todayDesignChangelogLogic)
-    const { placesEnabled } = useValues(todayPlacesLogic)
-    const { createPlace, resetPlaces } = useActions(todayPlacesLogic)
+    const { placesEnabled, places } = useValues(todayPlacesLogic)
+    const { createPlace, resetPlaces, toggleBuiltinPlace } = useActions(todayPlacesLogic)
     const panes = placesEnabled ? [] : [...overflowPanes, ...hiddenRailPanes]
 
     return (
@@ -59,6 +61,21 @@ export function TodayMoreMenu({ overflowPanes }: { overflowPanes: TodayRailPane[
                 )}
                 {placesEnabled ? (
                     <>
+                        <DropdownMenuGroup>
+                            <DropdownMenuLabel>On the rail</DropdownMenuLabel>
+                            {PLACE_SEEDS.map(({ builtin, name, icon }) => (
+                                <DropdownMenuCheckboxItem
+                                    key={builtin}
+                                    checked={places.some((place) => place.builtin === builtin)}
+                                    onCheckedChange={() => toggleBuiltinPlace(builtin)}
+                                    data-attr={`today-rail-toggle-${builtin}`}
+                                >
+                                    <TodayPlaceIcon icon={icon} />
+                                    {name}
+                                </DropdownMenuCheckboxItem>
+                            ))}
+                        </DropdownMenuGroup>
+                        <DropdownMenuSeparator />
                         <DropdownMenuItem data-attr="today-rail-new-place-menu" onClick={() => createPlace(null)}>
                             <IconPlus />
                             New place

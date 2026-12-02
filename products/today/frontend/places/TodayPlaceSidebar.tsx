@@ -2,7 +2,7 @@ import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { IconArrowRight, IconCopy, IconDrag, IconPencil, IconPlus, IconPlusSquare, IconTrash } from '@posthog/icons'
+import { IconArrowRight, IconCopy, IconPencil, IconPlus, IconPlusSquare, IconTrash } from '@posthog/icons'
 import {
     Button,
     ContextMenu,
@@ -25,6 +25,7 @@ import {
 
 import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
 import { TodayPlaceAutoSectionsMenuGroup } from '~/layout/today/places/TodayPlaceAutoSectionsMenuGroup'
+import { hideNativeDragImage } from '~/layout/today/places/TodayPlaceDragGhost'
 import { TodayPlaceEditPopover } from '~/layout/today/places/TodayPlaceEditPopover'
 import {
     TodayPlace,
@@ -35,6 +36,7 @@ import {
     isPlaceReorder,
     linkMatchStrength,
     placeContains,
+    placeHoldsItems,
     placeItemIcon,
     placeItemLabel,
     placeItemMeta,
@@ -89,12 +91,12 @@ interface PlaceGroup {
     rows: { item: TodayPlaceLink; index: number }[]
 }
 
-function groupItems(items: TodayPlaceItem[]): PlaceGroup[] {
+function groupItems(items: TodayPlaceItem[], available: (href: string) => boolean): PlaceGroup[] {
     const groups: PlaceGroup[] = [{ section: null, sectionIndex: -1, rows: [] }]
     items.forEach((item, index) => {
         if (item.kind === 'section') {
             groups.push({ section: item, sectionIndex: index, rows: [] })
-        } else {
+        } else if (available(item.href)) {
             groups[groups.length - 1].rows.push({ item, index })
         }
     })
@@ -122,7 +124,7 @@ function PlaceTargetsSub({
             </ContextMenuSubTrigger>
             <ContextMenuSubContent>
                 {places
-                    .filter((place) => place.id !== exclude && !place.link)
+                    .filter((place) => place.id !== exclude && placeHoldsItems(place))
                     .map((place) => (
                         <ContextMenuItem key={place.id} onClick={() => onPick(place.id)}>
                             {placeRailIcon(place)}
@@ -135,7 +137,15 @@ function PlaceTargetsSub({
 }
 
 export function TodayPlaceSidebar(): JSX.Element | null {
-    const { activePlace: place, places, editMode, isCollapsed, editTarget } = useValues(todayPlacesLogic)
+    const {
+        activePlace: place,
+        places,
+        editMode,
+        isCollapsed,
+        editTarget,
+        removableDrag,
+        linkAvailable,
+    } = useValues(todayPlacesLogic)
     const {
         addItem,
         moveItem,
@@ -147,6 +157,8 @@ export function TodayPlaceSidebar(): JSX.Element | null {
         createPlace,
         updateItem,
         loadPlaces,
+        startRemovableDrag,
+        endRemovableDrag,
     } = useActions(todayPlacesLogic)
     useToolStreamListener({
         tools: PLACES_WRITE_TOOLS,
@@ -182,7 +194,6 @@ export function TodayPlaceSidebar(): JSX.Element | null {
     }, [location.pathname, loadRecents])
     const [query, setQuery] = useState('')
     const [dropTop, setDropTop] = useState<{ index: number; top: number; zone?: string } | null>(null)
-    const [draggingId, setDraggingId] = useState<string | null>(null)
     const [menuTarget, setMenuTarget] = useState<MenuTarget>({ kind: 'empty' })
     const [menuOpen, setMenuOpen] = useState(false)
     const lastMenuItem = useRef<TodayPlaceItem | undefined>(undefined)
@@ -227,7 +238,7 @@ export function TodayPlaceSidebar(): JSX.Element | null {
         return null
     }
 
-    const groups = groupItems(place.items)
+    const groups = groupItems(place.items, linkAvailable)
     const activePath = placePath(location.pathname)
     const activeItemId = place.items
         .filter((item): item is TodayPlaceLink => item.kind === 'link')
@@ -272,7 +283,7 @@ export function TodayPlaceSidebar(): JSX.Element | null {
         const index = zone ? Number(zone.dataset.placeEmptyIndex) : indexAt(event.clientY).index
         const drop = readPlaceDrop(event)
         setDropTop(null)
-        setDraggingId(null)
+        endRemovableDrag()
         if (!drop) {
             return
         }
@@ -287,7 +298,8 @@ export function TodayPlaceSidebar(): JSX.Element | null {
         event.stopPropagation()
         const { id: _, ...draft } = item
         setPlaceItemDrag(event, { item: draft as TodayPlaceItemDraft, fromPlaceId: place.id, itemId: item.id })
-        setDraggingId(item.id)
+        hideNativeDragImage(event)
+        startRemovableDrag({ placeId: place.id, itemId: item.id })
     }
 
     const renderLink = ({ item, index }: { item: TodayPlaceLink; index: number }): JSX.Element | null => {
@@ -310,10 +322,7 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                 dataAttr={`place-sidebar-${item.type ? 'record' : 'product'}`}
                 action={
                     editMode ? (
-                        <span className="flex items-center gap-0.5 text-muted-foreground">
-                            <IconDrag className="size-3.5 cursor-grab" aria-hidden />
-                            <TodayPlaceRemoveButton label={label} onClick={() => removeItem(place.id, item.id)} />
-                        </span>
+                        <TodayPlaceRemoveButton label={label} onClick={() => removeItem(place.id, item.id)} />
                     ) : null
                 }
                 actionVisible={editMode}
@@ -329,8 +338,8 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                 onMouseDownCapture={stopRowMouseDown}
                 onPointerDownCapture={stopRowMouseDown}
                 onDragStart={(event) => startItemDrag(event, item)}
-                onDragEnd={() => setDraggingId(null)}
-                className={cn('relative', draggingId === item.id && 'opacity-30')}
+                onDragEnd={endRemovableDrag}
+                className={cn('relative', removableDrag?.itemId === item.id && 'opacity-30')}
             >
                 {preview ? <TodayPreviewTrigger payload={preview}>{row}</TodayPreviewTrigger> : row}
                 <TodayPlaceEditPopover placeId={place.id} itemId={item.id} />
@@ -446,11 +455,14 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                                               onMouseDownCapture={renaming ? undefined : stopRowMouseDown}
                                               onPointerDownCapture={renaming ? undefined : stopRowMouseDown}
                                               onDragStart={(event) => startItemDrag(event, section)}
-                                              onDragEnd={() => setDraggingId(null)}
+                                              onDragEnd={endRemovableDrag}
                                               onDoubleClick={() =>
                                                   setEditTarget({ placeId: place.id, itemId: section.id })
                                               }
-                                              className={cn('relative', draggingId === section.id && 'opacity-30')}
+                                              className={cn(
+                                                  'relative',
+                                                  removableDrag?.itemId === section.id && 'opacity-30'
+                                              )}
                                           >
                                               <SidebarSection
                                                   label={section.label}

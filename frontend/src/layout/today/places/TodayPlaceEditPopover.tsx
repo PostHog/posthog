@@ -17,7 +17,7 @@ import {
     cn,
 } from '@posthog/quill'
 
-import { TODAY_PLACE_ICONS, TodayPlaceIcon, placeItemLabel } from './todayPlaces'
+import { TODAY_PLACE_ICONS, placeHoldsItems, TodayPlaceIcon, placeItemLabel } from './todayPlaces'
 import { todayPlacesLogic } from './todayPlacesLogic'
 
 function IconGrid({ value, onChange }: { value?: string; onChange: (icon: string) => void }): JSX.Element {
@@ -76,7 +76,7 @@ export function TodayPlaceEditPopover({ placeId, itemId }: { placeId: string; it
     const item = itemId ? place?.items.find((candidate) => candidate.id === itemId) : undefined
     const useHeader = !itemId && activePlace?.id === placeId && sidebarVisible
     const showIcons = !item || item.kind === 'link'
-    const showSections = !item && !place?.link
+    const showSections = !item && !!place && placeHoldsItems(place)
 
     return (
         <>

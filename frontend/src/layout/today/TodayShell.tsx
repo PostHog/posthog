@@ -14,7 +14,7 @@ import { lazyWithRetry } from 'lib/utils/retryImport'
 
 import { QuillSceneHeader } from '~/layout/scenes/components/QuillSceneHeader'
 
-import { TodayPlaceIcon } from './places/todayPlaces'
+import { CHATS_PLACE, TodayPlaceIcon } from './places/todayPlaces'
 import { todayPlacesLogic } from './places/todayPlacesLogic'
 import { TodayPaneSkeleton } from './skeleton/TodayPaneSkeleton'
 import { TodayCustomizeRailDialog } from './TodayCustomizeRailDialog'
@@ -156,11 +156,14 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
         }
     }, [mobileLayout, sidebarVisible])
 
-    const paneSidebar = placeMode
-        ? { Sidebar: TodayPlaceSidebar, previews: true }
-        : paneHasSidebar
-          ? PANE_SIDEBARS[shownPane]
-          : null
+    const chatsPlace = placeMode && activePlace?.builtin === CHATS_PLACE
+    const paneSidebar = chatsPlace
+        ? PANE_SIDEBARS.spaces
+        : placeMode
+          ? { Sidebar: TodayPlaceSidebar, previews: true }
+          : paneHasSidebar
+            ? PANE_SIDEBARS[shownPane]
+            : null
     const paneContent = (
         <Suspense fallback={<TodayPaneSkeleton />}>
             {paneSidebar &&
@@ -178,11 +181,13 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
         placeMode && activePlace
             ? {
                   title: activePlace.name,
-                  action: () => (
-                      <Suspense fallback={null}>
-                          <TodayPlaceHeaderActions />
-                      </Suspense>
-                  ),
+                  action: chatsPlace
+                      ? TODAY_PANES.spaces.action
+                      : () => (
+                            <Suspense fallback={null}>
+                                <TodayPlaceHeaderActions />
+                            </Suspense>
+                        ),
               }
             : TODAY_PANES[shownPane]
     const pane = (
@@ -224,7 +229,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
     const overlays = (
         <>
             {/* Mounted here so the sidebar and the spaces page open the same dialog. */}
-            {activePane === 'spaces' && (
+            {(activePane === 'spaces' || chatsPlace) && (
                 <Suspense fallback={null}>
                     <NewSpaceDialog />
                 </Suspense>
