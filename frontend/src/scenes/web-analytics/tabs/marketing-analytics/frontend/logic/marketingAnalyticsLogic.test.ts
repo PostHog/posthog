@@ -1000,7 +1000,6 @@ describe('marketingAnalyticsLogic', () => {
         logic = marketingAnalyticsLogic()
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS]: true })
         const sources = ['outdated', 'current'].map(
             (id) =>
                 ({
@@ -1031,9 +1030,6 @@ describe('marketingAnalyticsLogic', () => {
             })
             expect(sourcesWithStatus.find((source) => source.id === 'current')?.status).toBe('Completed')
         }
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS]: false })
-        expect(logic.values.allAvailableSourcesWithStatus).toEqual([])
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS]: true })
         errors = {}
         await expectLogic(logic, () => logic.actions.reloadAll()).toFinishAllListeners()
         for (const sourcesWithStatus of [

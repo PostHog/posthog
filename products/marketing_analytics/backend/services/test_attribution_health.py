@@ -451,15 +451,6 @@ class TestAttributionHealthSourceTypeFilterClickhouse(ClickhouseTestMixin, BaseT
 class TestAttributionHealthPaidSignalClickhouse(ClickhouseTestMixin, BaseTest):
     CLASS_DATA_LEVEL_SETUP = False
 
-    def setUp(self) -> None:
-        super().setUp()
-        flag_patcher = patch(
-            "products.marketing_analytics.backend.services.native_integrations.get_feature_flag_or_none",
-            return_value=True,
-        )
-        flag_patcher.start()
-        self.addCleanup(flag_patcher.stop)
-
     @parameterized.expand(
         [
             ("google", "google_ads", "gclid"),
