@@ -439,6 +439,19 @@ async def start_deliveries(
     return started
 
 
+START_OFFSET_PATCH = "alerts-platform-start-offset"
+
+
+async def wait_for_start_offset(inputs: SourceEvaluationInputs) -> None:
+    """Waits out the dispatcher's start offset. A source's evaluation calls this before anything else.
+
+    The patch is asked for only when there is an offset, so a run dispatched before the spread
+    existed carries 0, never records the marker, and replays as it did.
+    """
+    if inputs.start_offset_seconds > 0 and workflow.patched(START_OFFSET_PATCH):
+        await workflow.sleep(inputs.start_offset_seconds)
+
+
 # Holds one sweep releases. A sweep that finds more leaves the rest to the next minute's run.
 MAX_HOLDS_PER_SWEEP = 200
 
@@ -629,13 +642,16 @@ class AlertsPlatformSourceDispatchWorkflow(PostHogWorkflow):
                     retry_policy=RetryPolicy(maximum_attempts=1),
                 )
             else:
+                start_offset = binding.start_offset_seconds(inputs.source, key.team_id)
                 await workflow.start_child_workflow(
                     binding.workflow,
-                    SourceEvaluationInputs(source=inputs.source, cutoff=inputs.cutoff, batch_key=key),
+                    SourceEvaluationInputs(
+                        source=inputs.source, cutoff=inputs.cutoff, batch_key=key, start_offset_seconds=start_offset
+                    ),
                     id=evaluation_workflow_id,
                     task_queue=binding.task_queue,
                     parent_close_policy=workflow.ParentClosePolicy.ABANDON,
-                    execution_timeout=binding.evaluation_timeout,
+                    execution_timeout=binding.evaluation_timeout + dt.timedelta(seconds=start_offset),
                     retry_policy=RetryPolicy(maximum_attempts=1),
                 )
         except WorkflowAlreadyStartedError:

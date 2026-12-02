@@ -6,6 +6,7 @@ rather than by class. The alerts product imports nothing from a source.
 A source absent from this map keeps the noop evaluation path.
 """
 
+import zlib
 import datetime as dt
 
 from django.conf import settings
@@ -35,10 +36,27 @@ class SourceBinding:
     # fewer checks than discovery finds would otherwise start workflows that return having done
     # nothing.
     discovery_limit: int
+    # The wait before an evaluation counts towards completion lag, so the spread plus a typical
+    # batch has to stay inside the source's completion-lag SLO.
+    start_spread: dt.timedelta = dt.timedelta(0)
 
     def __post_init__(self) -> None:
         if self.discovery_limit < 1:
             raise ValueError("A source's discovery limit must be at least 1")
+        if not dt.timedelta(0) <= self.start_spread < dt.timedelta(minutes=1):
+            raise ValueError("A source's start spread must be at least 0 and under one minute")
+
+    def start_offset_seconds(self, source: SourceKind, team_id: int) -> float:
+        """How long after dispatch a team's evaluation starts, at least 0 and under `start_spread`.
+
+        Fixed per team, so a team's batches stay one minute apart and never overlap more than they
+        would without a spread. A CRC rather than `hash()`, because `hash()` of a string is salted
+        per process and the dispatcher's replays have to agree on the value.
+        """
+        window_ms = int(self.start_spread.total_seconds() * 1000)
+        if window_ms == 0:
+            return 0.0
+        return zlib.crc32(f"{source.value}:{team_id}".encode()) % window_ms / 1000
 
 
 SOURCE_BINDINGS: dict[SourceKind, SourceBinding] = {
@@ -47,6 +65,7 @@ SOURCE_BINDINGS: dict[SourceKind, SourceBinding] = {
         task_queue=settings.ALERTS_PLATFORM_EVALUATION_TASK_QUEUE,
         evaluation_timeout=dt.timedelta(seconds=120),
         discovery_limit=DISCOVERY_LIMIT_PER_SOURCE,
+        start_spread=dt.timedelta(seconds=20),
     ),
     SourceKind.INSIGHT: SourceBinding(
         workflow="insight-alert-platform-evaluate",
@@ -55,6 +74,7 @@ SOURCE_BINDINGS: dict[SourceKind, SourceBinding] = {
         # Not the pool size. A check frees its slot in seconds, so the pool turns over many times a
         # tick, and a limit equal to its size caps checks per minute far below what it can run.
         discovery_limit=settings.ALERTS_PLATFORM_INSIGHT_KEYS_PER_TICK,
+        start_spread=dt.timedelta(seconds=45),
     ),
     SourceKind.BILLING: SourceBinding(
         workflow="billing-alert-platform-evaluate",
@@ -81,6 +101,7 @@ SOURCE_BINDINGS: dict[SourceKind, SourceBinding] = {
         task_queue=settings.ALERTS_PLATFORM_EVALUATION_TASK_QUEUE,
         evaluation_timeout=dt.timedelta(seconds=120),
         discovery_limit=DISCOVERY_LIMIT_PER_SOURCE,
+        start_spread=dt.timedelta(seconds=20),
     ),
     # One `trace_spans` query per check on the logs cluster. A batch stops starting queries at its budget.
     SourceKind.TRACES: SourceBinding(
