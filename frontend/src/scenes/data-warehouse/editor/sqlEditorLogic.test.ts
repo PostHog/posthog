@@ -2720,6 +2720,76 @@ describe('sqlEditorLogic', () => {
             expect(logic.values.suggestionPayload).toBeNull()
         })
 
+        it.each([
+            ['view', 'SELECT 2'],
+            ['insight', 'SELECT 2'],
+            ['view', ''],
+        ])('shows unsaved %s edits %j against the saved query before discarding them', async (kind, editedQuery) => {
+            logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor: createMockEditor() })
+            logic.mount()
+            const savedQuery = kind === 'insight' ? MOCK_INSIGHT_QUERY.source.query : MOCK_VIEW.query.query
+            logic.actions.createTab(
+                savedQuery,
+                kind === 'view' ? MOCK_VIEW : undefined,
+                kind === 'insight' ? MOCK_INSIGHT : undefined
+            )
+            await expectLogic(logic).toDispatchActions(['createTab', 'updateTab'])
+            logic.actions.setQueryInput(editedQuery)
+
+            logic.actions.confirmDiscardChanges()
+            expect(logic.values).toMatchObject({
+                originalQueryInput: savedQuery,
+                suggestedQueryInput: editedQuery,
+                acceptText: 'Discard changes',
+            })
+            logic.actions.onRejectSuggestedQueryInput()
+            expect(logic.values).toMatchObject({ queryInput: editedQuery, hasEditorChanges: true })
+
+            logic.actions.reviewEditorChanges('edited_tag')
+            logic.actions.onAcceptSuggestedQueryInput()
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values).toMatchObject({
+                queryInput: savedQuery,
+                hasEditorChanges: false,
+                suggestionPayload: null,
+            })
+        })
+
+        it.each([
+            [
+                'only settings changed',
+                (): void =>
+                    logic.actions.setSourceQuery({
+                        ...logic.values.sourceQuery,
+                        source: {
+                            ...logic.values.sourceQuery.source,
+                            filters: { dateRange: { date_from: '-30d' } },
+                        },
+                    }),
+            ],
+            [
+                'the diff is already open',
+                (): void => {
+                    logic.actions.setQueryInput('SELECT 2')
+                    logic.actions.reviewEditorChanges('edited_tag')
+                },
+            ],
+        ])('discards without opening a diff when %s', async (_case, makeEdit) => {
+            logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor: createMockEditor() })
+            logic.mount()
+            logic.actions.createTab(MOCK_VIEW.query.query, MOCK_VIEW)
+            await expectLogic(logic).toDispatchActions(['createTab', 'updateTab'])
+            makeEdit()
+            expect(logic.values.hasEditorChanges).toBe(true)
+
+            logic.actions.confirmDiscardChanges()
+            expect(logic.values).toMatchObject({
+                queryInput: MOCK_VIEW.query.query,
+                hasEditorChanges: false,
+                suggestionPayload: null,
+            })
+        })
+
         it('updateEditingView builds the update from the open view, the edit and the last run', async () => {
             logic = sqlEditorLogic({
                 tabId: TAB_ID,
