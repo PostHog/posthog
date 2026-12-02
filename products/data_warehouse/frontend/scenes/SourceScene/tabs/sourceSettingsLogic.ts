@@ -1623,7 +1623,9 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                 } catch (e: any) {
                     actions.loadSource()
                     posthog.capture('schema history backfill failed', { sourceType: clonedSource.source_type })
-                    lemonToast.error(e.message || "Can't start the history backfill right now")
+                    lemonToast.error(
+                        e.message || "Can't start the history backfill right now. Try again in a few minutes."
+                    )
                 }
             },
             cancelSchema: async ({ schema }) => {

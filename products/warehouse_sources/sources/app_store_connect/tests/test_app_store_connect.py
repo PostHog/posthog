@@ -1535,6 +1535,66 @@ class TestAnalyticsSnapshotBackfill:
 
     @parameterized.expand(
         [
+            ("pinned_app_no_longer_read", "A1", False, None),
+            (
+                "ongoing_gap_after_the_snapshot",
+                None,
+                True,
+                [("A1", date(2026, 8, 2), -1, date(2026, 6, 9)), ("A2", date(2026, 8, 2), -1, date(2026, 4, 30))],
+            ),
+        ]
+    )
+    def test_pinned_history_completes_only_once_every_owed_pin_loaded(
+        self,
+        _case: str,
+        app_ids: str | None,
+        ongoing_gap: bool,
+        expected_keys: list[tuple[str, date, int, date]] | None,
+    ) -> None:
+        pinned = AppStoreConnectHistoryCursor(
+            plan_id="plan-1",
+            boundaries={"A1": "2026-06-10", "A2": "2026-05-01"},
+            snapshot_instances={"A1": "IS-NEW-A1", "A2": "IS-NEW-A2"},
+            pinned=True,
+        )
+        api = self._two_app_backfill_api([("IS-NEW", "2026-08-02")])
+        if ongoing_gap:
+            api.bodies[f"{BASE_URL}/v1/analyticsReports/REP-A1/instances"] = _page(
+                [_instance("I-A1", "2026-08-01"), _instance("I-LATE-A1", "2026-08-10")]
+            )
+            api.bodies[_segments_url("I-LATE-A1")] = _page([])
+        history = _history_manager(pinned)
+
+        if expected_keys is None:
+            with pytest.raises(AppStoreConnectHistoryBackfillError):
+                _collect_analytics(
+                    api, _FakeManager(), should_use_incremental_field=True, app_ids=app_ids, history_cursor=history
+                )
+            assert [url for url, _ in api.calls if url.startswith("https://r.s3.amazonaws.com/")] == []
+            assert history.staged is None
+            return
+
+        rows = _collect_analytics(
+            api, _FakeManager(), should_use_incremental_field=True, app_ids=app_ids, history_cursor=history
+        )
+
+        assert self._snapshot_keys(rows) == expected_keys
+        assert history.staged == dataclasses.replace(pinned, completed=True)
+
+    @parameterized.expand(
+        [
+            ("no_plan", None, False),
+            ("pending_plan", AppStoreConnectHistoryCursor(plan_id="plan-1"), True),
+            ("completed_plan", AppStoreConnectHistoryCursor(plan_id="plan-1", completed=True), False),
+        ]
+    )
+    def test_only_a_pending_history_plan_activates_the_source_cursor(
+        self, _case: str, stored: AppStoreConnectHistoryCursor | None, expected: bool
+    ) -> None:
+        assert AppStoreConnectSource().cursor_active(stored) is expected
+
+    @parameterized.expand(
+        [
             ("pin_of_the_stored_plan", "plan-1", 0, "plan-1", 1, "plan-1", 1, {"A1": "IS-NEW"}),
             ("completion_keeps_the_stored_pins", "plan-1", 1, "plan-1", 2, "plan-1", 2, {"A1": "IS-OLD"}),
             ("stale_completion_of_an_older_plan", "plan-2", 0, "plan-1", 2, "plan-2", 0, {}),

@@ -19,6 +19,7 @@ from posthog.hogql.database.database import Database
 from posthog.api.log_entries import LogEntryPagination, LogEntryRequestSerializer, log_entries_response
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.utils import action
+from posthog.errors import QueryErrorCategory, classify_query_error
 from posthog.exceptions_capture import capture_exception
 from posthog.models.user import User
 from posthog.permissions import AccessControlPermission, is_service_auth, scopes_caller_lacks
@@ -682,8 +683,19 @@ HISTORY_BACKFILL_UNAVAILABLE_ERROR = (
 )
 HISTORY_BACKFILL_PAUSED_ERROR = "Monthly sync limit reached. Please increase your billing limit to resume syncing."
 HISTORY_BACKFILL_RUNNING_ERROR = "A sync of this table is running or finishing. Try again in a few minutes."
-HISTORY_BACKFILL_DONE_ERROR = "This table already holds the history from an earlier backfill."
+HISTORY_BACKFILL_DONE_ERROR = (
+    "This table already holds the history from an earlier backfill. "
+    "To load it again, run a full resync, which deletes the table and imports it again."
+)
+HISTORY_BACKFILL_PENDING_ERROR = (
+    "A history backfill of this table is already in progress. Its history loads with the next syncs."
+)
 HISTORY_BACKFILL_UNREADABLE_ERROR = "Couldn't read this table to plan the history backfill. Try again in a few minutes."
+HISTORY_BACKFILL_TOO_LARGE_ERROR = (
+    "This table is too large to plan a history backfill. "
+    "To load its history, run a full resync, which deletes the table and imports it again."
+)
+HISTORY_BACKFILL_LOCK_TTL_SECONDS = 300
 HISTORY_BACKFILL_RETRY_ERROR = "Couldn't start the history backfill. Try again in a few minutes."
 HISTORY_BACKFILL_TRIGGER_ERROR = (
     "Couldn't start the sync. The history loads with the next scheduled sync of this table, "
@@ -710,6 +722,9 @@ def history_backfill_boundaries(coverage: list[HistoryCoverageRow]) -> dict[str,
 def _establish_history_backfill_plan(
     instance: ExternalDataSchema, source: AnySource, coverage: HistoryBackfillCoverage
 ) -> str | None:
+    instance.refresh_from_db(fields=["sync_type_config"])
+    if source.history_backfill_pending(instance.sync_type_config):
+        return HISTORY_BACKFILL_PENDING_ERROR
     table = instance.table
     try:
         rows = (
@@ -720,6 +735,8 @@ def _establish_history_backfill_plan(
             )
         )
     except Exception as e:
+        if classify_query_error(e) == QueryErrorCategory.QUERY_PERFORMANCE_ERROR:
+            return HISTORY_BACKFILL_TOO_LARGE_ERROR
         capture_exception(e)
         return HISTORY_BACKFILL_UNREADABLE_ERROR
     boundaries = history_backfill_boundaries(rows)
@@ -740,10 +757,7 @@ def _establish_history_backfill_plan(
         capture_exception(e)
         return HISTORY_BACKFILL_RETRY_ERROR
     instance.sync_type_config = update_sync_type_config_keys(
-        instance.id,
-        instance.team_id,
-        updates={SOURCE_CURSOR_KEY: plan_cursor},
-        removes=["incremental_field_last_value"],
+        instance.id, instance.team_id, updates={SOURCE_CURSOR_KEY: plan_cursor}
     )
     return None
 
@@ -779,8 +793,10 @@ def backfill_schema_history(instance: ExternalDataSchema) -> Response:
 
     lock_token = str(uuid7())
     if not acquire_v3_pipeline_lock(
-        instance.team_id, str(instance.id), lock_token
-    ) and not take_over_v3_pipeline_lock_if_holder_finished(instance.team_id, instance.id, lock_token):
+        instance.team_id, str(instance.id), lock_token, HISTORY_BACKFILL_LOCK_TTL_SECONDS
+    ) and not take_over_v3_pipeline_lock_if_holder_finished(
+        instance.team_id, instance.id, lock_token, HISTORY_BACKFILL_LOCK_TTL_SECONDS
+    ):
         if get_v3_pipeline_lock_holder(instance.team_id, str(instance.id)) is not None:
             return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_RUNNING_ERROR})
         return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_RETRY_ERROR})
@@ -3770,9 +3786,9 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             "Load the history the source can backfill into an incremental table, without deleting the rows it "
             "already holds. Only report dates older than the rows the table already holds are added. Starts a sync. "
             "When the source has the history ready, one sync records which history to load and the next scheduled "
-            "sync loads it; until then the table gets no new rows. Refused while a sync of the table is running, "
-            "when the source's credentials can't obtain the history, or when the table already holds backfilled "
-            "history. Only tables with history_backfill_available can use "
+            "sync loads it; until then the table gets no new rows. Refused while a sync or a history backfill of the "
+            "table is running, when the source's credentials can't obtain the history, or when the table already "
+            "holds backfilled history. Only tables with history_backfill_available can use "
             "it. To drop the table and import it again, use resync."
         ),
         responses={

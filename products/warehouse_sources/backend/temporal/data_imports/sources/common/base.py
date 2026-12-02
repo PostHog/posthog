@@ -410,6 +410,9 @@ class _BaseSource(ABC, Generic[ConfigType]):
     ) -> dict[str, Any] | None:
         return None
 
+    def history_backfill_pending(self, sync_type_config: Mapping[str, Any] | None) -> bool:
+        return False
+
     def history_backfill_refusal(self, config: ConfigType, schema_name: str) -> str | None:
         return None
 

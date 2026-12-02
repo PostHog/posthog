@@ -94,6 +94,9 @@ class CursorSource(ABC, Generic[CursorT]):
         """The cursor to store when a run stages `candidate` over the stored `current`."""
         return candidate
 
+    def cursor_active(self, stored: CursorT | None) -> bool:
+        return True
+
     def cursor_from_legacy(self, sync_type_config: Mapping[str, Any]) -> CursorT | None:
         """Read a cursor that an earlier release stored under source-specific keys."""
         return None
@@ -110,7 +113,8 @@ def build_cursor_manager(
     """The cursor manager for a `CursorSource`, or None for any other source."""
     if not isinstance(source, CursorSource):
         return None
-    return SourceCursorManager.from_sync_type_config(source, sync_type_config, logger)
+    manager = SourceCursorManager.from_sync_type_config(source, sync_type_config, logger)
+    return manager if source.cursor_active(manager.load()) else None
 
 
 def cursor_to_payload(cursor: SourceCursor) -> dict[str, Any]:

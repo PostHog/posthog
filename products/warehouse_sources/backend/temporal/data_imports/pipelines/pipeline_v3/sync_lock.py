@@ -94,7 +94,7 @@ def _get_redis_client() -> Generator[redis.Redis | None]:
         pass
 
 
-def acquire_v3_pipeline_lock(team_id: int, schema_id: str, token: str) -> bool:
+def acquire_v3_pipeline_lock(team_id: int, schema_id: str, token: str, ttl_seconds: int = LOCK_TTL_SECONDS) -> bool:
     """Acquire an exclusive lock for a V3 pipeline run. Fail-closed on errors."""
     with _get_redis_client() as client:
         if client is None:
@@ -106,7 +106,7 @@ def acquire_v3_pipeline_lock(team_id: int, schema_id: str, token: str) -> bool:
             return False
 
         try:
-            acquired = client.set(_lock_key(team_id, schema_id), token, nx=True, ex=LOCK_TTL_SECONDS)
+            acquired = client.set(_lock_key(team_id, schema_id), token, nx=True, ex=ttl_seconds)
             return bool(acquired)
         except Exception as e:
             if _is_cancellation(e):

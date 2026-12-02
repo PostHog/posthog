@@ -1,3 +1,5 @@
+import posthog from 'posthog-js'
+
 import { LemonDialog } from '@posthog/lemon-ui'
 
 import { ExternalDataSourceSchema } from '~/types'
@@ -6,6 +8,7 @@ export function openBackfillHistoryDialog(
     schema: ExternalDataSourceSchema,
     onConfirm: (schema: ExternalDataSourceSchema) => Promise<void> | void
 ): void {
+    posthog.capture('schema history backfill dialog opened')
     LemonDialog.open({
         title: `Backfill history for ${schema.table?.name ?? schema.name}?`,
         content: (
@@ -25,7 +28,11 @@ export function openBackfillHistoryDialog(
             children: 'Backfill history',
             onClick: () => onConfirm(schema),
         },
-        secondaryButton: { children: 'Cancel', type: 'tertiary' },
+        secondaryButton: {
+            children: 'Cancel',
+            type: 'tertiary',
+            onClick: () => posthog.capture('schema history backfill dialog cancelled'),
+        },
         shouldAwaitSubmit: true,
     })
 }

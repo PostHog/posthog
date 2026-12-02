@@ -1836,8 +1836,17 @@ def _get_analytics_report(
 
     if pinned_plan is not None and not set(pinned_plan.snapshot_instances) <= found_pins:
         raise AppStoreConnectHistoryBackfillError(APP_STORE_CONNECT_PINNED_SNAPSHOT_GONE_ERROR)
+    completed_plan = (
+        dataclasses.replace(pinned_plan, completed=True) if pinned_plan is not None and include_snapshot else None
+    )
 
     if history_cursor is not None and history_plan is not None and pinned_plan is None:
+        unpinned_apps = sorted(set(history_plan.boundaries) - set(pins))
+        if unpinned_apps:
+            logger.warning(
+                f"App Store Connect: no historical snapshot to backfill for some apps. "
+                f"endpoint={config.name}, app_ids={unpinned_apps}"
+            )
         history_cursor.stage(
             dataclasses.replace(history_plan, pinned=True, snapshot_instances=pins, boundaries=pin_cutoffs)
         )
@@ -1847,9 +1856,10 @@ def _get_analytics_report(
         )
         return
 
-    has_snapshot_instances = any(
+    remaining_snapshot_instances = sum(
         walk_instance.is_snapshot for walk_instances in instances_by_date.values() for walk_instance in walk_instances
     )
+    has_snapshot_instances = remaining_snapshot_instances > 0
     if should_use_incremental_field and snapshot_ceiling is not None:
         # Probe every instance at or below the snapshot for downloadable files before emitting
         # anything: a not-ready instance below the snapshot would stop the walk mid-emission,
@@ -1943,6 +1953,10 @@ def _get_analytics_report(
                 yield batch
 
             instances_fetched += 1
+            if walk_instance.is_snapshot:
+                remaining_snapshot_instances -= 1
+                if remaining_snapshot_instances == 0 and completed_plan is not None and history_cursor is not None:
+                    history_cursor.stage(completed_plan)
 
         # The date is complete for every app, so a retried attempt of this job can start at
         # the next one. Saved AFTER the date's rows are yielded, so a crash re-reads the
@@ -1954,8 +1968,8 @@ def _get_analytics_report(
             )
         )
 
-    if history_cursor is not None and history_plan is not None and include_snapshot:
-        history_cursor.stage(dataclasses.replace(history_plan, completed=True))
+    if completed_plan is not None and history_cursor is not None:
+        history_cursor.stage(completed_plan)
 
 
 def check_credentials(issuer_id: str, key_id: str, private_key: str) -> tuple[int | None, str | None]:

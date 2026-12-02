@@ -42,6 +42,7 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSource,
     ResumableSourceManager,
     SourceConfig,
+    SourceCursorManager,
     SourceFieldInputConfig,
     SourceFieldInputConfigType,
     SourceInputs,
@@ -321,6 +322,10 @@ Leave **app IDs** blank to sync every app the key can read. To sync only some of
             )
         )
 
+    def history_backfill_pending(self, sync_type_config: Mapping[str, Any] | None) -> bool:
+        stored = SourceCursorManager.from_sync_type_config(self, sync_type_config, logger).load()
+        return stored is not None and stored.pending
+
     def history_backfill_refusal(self, config: AppStoreConnectSourceConfig, schema_name: str) -> str | None:
         return check_history_snapshot_access(
             config.issuer_id, config.key_id, config.private_key, config.app_ids, schema_name
@@ -328,6 +333,9 @@ Leave **app IDs** blank to sync every app the key can read. To sync only some of
 
     def cursor_class(self) -> type[AppStoreConnectHistoryCursor]:
         return AppStoreConnectHistoryCursor
+
+    def cursor_active(self, stored: AppStoreConnectHistoryCursor | None) -> bool:
+        return stored is not None and stored.pending
 
     def merge_cursors(
         self, current: AppStoreConnectHistoryCursor, candidate: AppStoreConnectHistoryCursor

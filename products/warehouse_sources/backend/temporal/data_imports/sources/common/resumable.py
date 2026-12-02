@@ -40,12 +40,15 @@ def clear_resumable_state_of_jobs(team_id: int, job_ids: collections.abc.Iterabl
     if not settings.DATA_WAREHOUSE_REDIS_HOST or not settings.DATA_WAREHOUSE_REDIS_PORT:
         raise Exception("Missing env vars for dwh row tracking: DATA_WAREHOUSE_REDIS_HOST or DATA_WAREHOUSE_REDIS_PORT")
     redis_client = get_client(f"redis://{settings.DATA_WAREHOUSE_REDIS_HOST}:{settings.DATA_WAREHOUSE_REDIS_PORT}/")
-    keys: list[str | bytes] = []
-    for job_id in job_ids:
-        base = resumable_job_key(team_id, job_id)
-        keys.extend([base, *redis_client.scan_iter(match=f"{base}:*")])
-    if keys:
-        redis_client.delete(*keys)
+    bases = {resumable_job_key(team_id, job_id) for job_id in job_ids}
+    if not bases:
+        return
+    keys: list[str | bytes] = list(bases)
+    for key in redis_client.scan_iter(match=f"{resumable_job_key(team_id, '')}*", count=1000):
+        name = key.decode() if isinstance(key, bytes) else key
+        if ":".join(name.split(":", 5)[:5]) in bases:
+            keys.append(key)
+    redis_client.delete(*keys)
 
 
 class _WriteFence:
