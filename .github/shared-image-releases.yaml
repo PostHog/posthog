@@ -1923,7 +1923,8 @@ filters:
     sessionReplayWorker:
         - *sharedWorkerBase
         - 'products/session_replay/backend/temporal/**'
-        - 'products/session_replay/backend/temporal/**'
+        - products/session_replay/backend/facade/api.py
+        - products/session_replay/backend/facade/contracts.py
         - '!products/session_replay/backend/temporal/**/tests/**'
         - 'posthog/session_recordings/queries/**'
         - '!posthog/session_recordings/queries/test/**'
@@ -1983,10 +1984,12 @@ filters:
         - *sharedWorkerBase
         - 'products/replay_vision/backend/**'
         - '!products/replay_vision/backend/tests/**'
-        - products/session_replay/backend/temporal/rasterize_recording/activities/rasterize.py
-        - products/session_replay/backend/temporal/rasterize_recording/activities/stuck_counter.py
-        - products/session_replay/backend/temporal/rasterize_recording/storage_keys.py
-        - products/session_replay/backend/temporal/rasterize_recording/types.py
+        - products/session_replay/backend/facade/api.py
+        - products/session_replay/backend/facade/contracts.py
+        - 'products/session_replay/backend/temporal/rasterize_recording/**'
+        - '!products/session_replay/backend/temporal/rasterize_recording/tests/**'
+        - 'products/session_replay/backend/temporal/delete_recordings/**'
+        - '!products/session_replay/backend/temporal/delete_recordings/tests/**'
         - 'posthog/session_recordings/queries/**'
         - '!posthog/session_recordings/queries/test/**'
         - posthog/session_recordings/session_recording_v2_service.py

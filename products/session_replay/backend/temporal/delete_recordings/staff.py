@@ -277,7 +277,7 @@ class RecordingDeletions:
     @staticmethod
     def _log_start(request: DeletionRequest, kind: str, **log_fields: object) -> None:
         team = Team.objects.only("id", "organization_id").get(pk=request.team_id)
-        requested_by = User.objects.get(pk=request.requested_by_id)
+        requested_by = User.objects.filter(pk=request.requested_by_id).first()
         logger.info(
             f"delete_recordings_with_{kind}_triggered",
             team_id=team.pk,

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from parameterized import parameterized
 from posthoganalytics.exception_utils import exceptions_from_error_tuple
+from temporalio import activity
 from temporalio.exceptions import (
     ActivityError,
     ApplicationError,
@@ -24,7 +25,10 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
 )
 from products.replay_vision.backend.models.replay_scanner import ScannerType
-from products.replay_vision.backend.temporal.activities.bump_stuck_counter import bump_stuck_counter_activity
+from products.replay_vision.backend.temporal.activities.bump_stuck_counter import (
+    bump_stuck_counter_activity,
+    legacy_bump_stuck_counter_activity,
+)
 from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
 from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
 from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
@@ -77,6 +81,17 @@ def _build_inputs(**overrides: Any) -> ApplyScannerInputs:
     return ApplyScannerInputs(**defaults)
 
 
+def _activity_name(activity_fn: Any) -> str:
+    if isinstance(activity_fn, str):
+        return activity_fn
+    definition = activity._Definition.from_callable(activity_fn)
+    return definition.name if definition and definition.name else activity_fn.__name__
+
+
+# The legacy stuck-counter name is registered only outside DEBUG, which tests run under.
+_REPLAY_VISION_ACTIVITY_NAMES = {_activity_name(fn) for fn in [*ACTIVITIES, legacy_bump_stuck_counter_activity]}
+
+
 class _WorkflowMocks:
     """Tracks `wf.execute_activity` and `wf.execute_child_workflow` calls and dispatches return values per activity."""
 
@@ -96,8 +111,8 @@ class _WorkflowMocks:
     async def execute_activity(self, activity_fn: Any, activity_input: Any, **kwargs: Any) -> Any:
         # Without a task_queue the call lands on the Replay Vision queue, so its worker must register the activity.
         # pytest.fail raises a BaseException, which the workflow's fail-soft `except Exception` blocks can't swallow.
-        if kwargs.get("task_queue") is None and activity_fn not in ACTIVITIES:
-            pytest.fail(f"{activity_fn.__name__} is not registered on the Replay Vision worker")
+        if kwargs.get("task_queue") is None and _activity_name(activity_fn) not in _REPLAY_VISION_ACTIVITY_NAMES:
+            pytest.fail(f"{_activity_name(activity_fn)} is not registered on the Replay Vision worker")
         self.activity_calls.append((activity_fn, activity_input))
         if activity_fn in self.activity_errors:
             raise self.activity_errors[activity_fn]
@@ -114,6 +129,7 @@ async def _run_workflow(
     inputs: ApplyScannerInputs,
     mocks: _WorkflowMocks,
     workflow_id: str = "wf-test",
+    patched: bool = True,
 ) -> None:
     workflow_info = MagicMock()
     workflow_info.workflow_id = workflow_id
@@ -124,8 +140,8 @@ async def _run_workflow(
         # `wf.logger` requires a real workflow event loop, which this direct-call harness skips.
         patch("temporalio.workflow.logger"),
         patch("temporalio.workflow.now", return_value=dt.datetime(2026, 1, 1, tzinfo=dt.UTC)),
-        # A new execution takes every patched branch; outside a workflow `wf.patched` raises.
-        patch("temporalio.workflow.patched", return_value=True),
+        # Outside a workflow `wf.patched` raises; False replays a history recorded before the patch.
+        patch("temporalio.workflow.patched", return_value=patched),
     ):
         await ApplyScannerWorkflow().run(inputs)
 
@@ -320,7 +336,14 @@ async def test_apply_scanner_workflow_splits_rasterizer_failures_by_cause(
 
 
 @pytest.mark.asyncio
-async def test_apply_scanner_workflow_bumps_the_stuck_counter_when_a_render_times_out() -> None:
+@pytest.mark.parametrize(
+    "patched,expected_activity",
+    [(True, bump_stuck_counter_activity), (False, "bump_stuck_counter_activity")],
+    ids=["new_execution", "pre_patch_history"],
+)
+async def test_apply_scanner_workflow_bumps_the_stuck_counter_when_a_render_times_out(
+    patched: bool, expected_activity: object
+) -> None:
     mocks = _WorkflowMocks(
         activity_results={
             create_observation_activity: CreateObservationOutput(
@@ -334,9 +357,9 @@ async def test_apply_scanner_workflow_bumps_the_stuck_counter_when_a_render_time
     )
 
     with pytest.raises(Exception):
-        await _run_workflow(_build_inputs(session_id="sess-raster"), mocks)
+        await _run_workflow(_build_inputs(session_id="sess-raster"), mocks, patched=patched)
 
-    bumps = [arg for fn, arg in mocks.activity_calls if fn is bump_stuck_counter_activity]
+    bumps = [arg for fn, arg in mocks.activity_calls if fn == expected_activity]
     assert bumps == [BumpStuckCounterInput(team_id=1, session_id="sess-raster")]
     assert mocks.activity_calls[-1][1].error_reason.startswith("rasterization_failed:")
 
