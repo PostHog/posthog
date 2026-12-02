@@ -31,16 +31,41 @@ def get_export_source_authentication(authenticator: object) -> dict[str, str] | 
     return None
 
 
+SAVED_TARGET_IMAGE_CONTEXT_KEYS = frozenset({"image_size"})
+
+
+def is_saved_target_image(
+    *, export_format: object, insight_id: object, dashboard_id: object, export_context: object
+) -> bool:
+    # A picture of a saved dashboard or insight shows only what its read scope already returns,
+    # so the export scope adds nothing for it. Any other context key can make the render read more.
+    return (
+        export_format == ExportedAsset.ExportFormat.PNG
+        and (insight_id is None) != (dashboard_id is None)
+        and (export_context is None or isinstance(export_context, dict))
+        and set(export_context or {}) <= SAVED_TARGET_IMAGE_CONTEXT_KEYS
+    )
+
+
+def saved_target_read_scope(*, insight_id: object) -> str:
+    return "insight:read" if insight_id is not None else "dashboard:read"
+
+
 def required_scopes_for_export_target(
-    *, insight_id: object, dashboard_id: object, export_context: dict | None
+    *, export_format: object, insight_id: object, dashboard_id: object, export_context: object
 ) -> list[str]:
+    if is_saved_target_image(
+        export_format=export_format, insight_id=insight_id, dashboard_id=dashboard_id, export_context=export_context
+    ):
+        return [saved_target_read_scope(insight_id=insight_id)]
+
     scopes = ["export:write"]
     if insight_id is not None:
         scopes.append("insight:read")
     if dashboard_id is not None:
         scopes.append("dashboard:read")
 
-    context = export_context or {}
+    context = export_context if isinstance(export_context, dict) else {}
     if context.get("session_recording_id"):
         scopes.append("session_recording:read")
     if context.get("heatmap_url"):
@@ -53,6 +78,7 @@ def required_scopes_for_export_target(
 
 def required_scopes_for_export(exported_asset: ExportedAsset) -> list[str]:
     return required_scopes_for_export_target(
+        export_format=exported_asset.export_format,
         insight_id=exported_asset.insight_id,
         dashboard_id=exported_asset.dashboard_id,
         export_context=exported_asset.export_context,
