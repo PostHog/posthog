@@ -1290,6 +1290,12 @@ jobs:
             fail-fast: false
             matrix:
                 include: ${{ fromJson(needs.build-product-test-matrix.outputs.include) }}
+        env:
+            # The full scheduled run records which functions and files each test file uses, for the
+            # runtime test selector (tools/runtime_test_map_plugin.py). Empty values leave pytest and Python untouched.
+            PYTEST_PLUGINS: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && 'tools.runtime_test_map_plugin' || '' }}
+            RUNTIME_TEST_MAP_DIR: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && format('{0}/runtime-test-map', github.workspace) || '' }}
+            PYTHONPATH: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && github.workspace || '' }}
         steps:
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
             # Start Docker early (before dependency installs) so containers can pull
@@ -1730,6 +1736,16 @@ jobs:
                   path: junit-staging/junit-product-*.xml
                   if-no-files-found: ignore
                   overwrite: true # artifacts are immutable per run; re-run shards would 409 otherwise
+
+            - name: Upload runtime test map records
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              if: ${{ always() && (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') }}
+              with:
+                  name: runtime-test-map-product-${{ strategy.job-index }}
+                  path: runtime-test-map/
+                  if-no-files-found: ignore
+                  overwrite: true
 
             - name: Upload timing data
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -3655,6 +3671,12 @@ jobs:
             fail-fast: false
             matrix:
                 include: ${{ fromJson(needs.build_django_matrix.outputs.include) }}
+        env:
+            # The full scheduled run records which functions and files each test file uses, for the
+            # runtime test selector (tools/runtime_test_map_plugin.py). Empty values leave pytest and Python untouched.
+            PYTEST_PLUGINS: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && 'tools.runtime_test_map_plugin' || '' }}
+            RUNTIME_TEST_MAP_DIR: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && format('{0}/runtime-test-map', github.workspace) || '' }}
+            PYTHONPATH: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && github.workspace || '' }}
         steps:
             # The default ref, which is the PR merge commit. turbo-discover selects the test files
             # from this tree, so a checkout of any other ref can lack a file that the selection lists.
@@ -4367,6 +4389,16 @@ jobs:
                       junit-*.xml
                       !junit-*-retry-failures.xml
 
+            - name: Upload runtime test map records
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              if: ${{ always() && (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') }}
+              with:
+                  name: runtime-test-map-django-${{ matrix.artifact_key }}
+                  path: runtime-test-map/
+                  if-no-files-found: ignore
+                  overwrite: true
+
             - name: Upload events schema recording
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               if: ${{ always() && matrix.json-targets && github.event_name == 'schedule' }}
@@ -5061,6 +5093,59 @@ jobs:
                   else
                       echo "::warning::Could not remove the run-ci-backend label. Later pushes keep running the full matrices until it is removed."
                   fi
+    runtime-test-map:
+        name: Merge runtime test map
+        needs: [django, turbo-tests]
+        # Joins the records the full scheduled run wrote into one map, which the test selection
+        # verdict reads to score the runtime selector beside snob. A map that misses more than 5%
+        # of the timed test files is not saved, so the verdict keeps reading the previous one.
+        if: >-
+            !cancelled() &&
+            (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *')
+        runs-on: depot-ubuntu-24.04
+        continue-on-error: true
+        timeout-minutes: 10
+        permissions:
+            contents: read
+        steps:
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              with:
+                  sparse-checkout: tools/runtime_test_map.py
+                  sparse-checkout-cone-mode: false
+
+            - name: Download runtime test map records
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  pattern: runtime-test-map-*
+                  path: /tmp/runtime-test-map-records/
+
+            - name: Download the run's sharding plan snapshot
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  name: test-durations-plan
+                  path: /tmp/test-durations/
+
+            - name: Merge records
+              run: |
+                  python3 tools/runtime_test_map.py merge \
+                      --input /tmp/runtime-test-map-records/ \
+                      --durations /tmp/test-durations/.test_durations \
+                      --output /tmp/runtime-test-map/map.json.gz
+
+            - name: Upload runtime test map
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              with:
+                  name: runtime-test-map
+                  path: /tmp/runtime-test-map/map.json.gz
+                  retention-days: 14
+
+            - name: Save runtime test map to cache
+              if: github.event_name == 'schedule'
+              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              with:
+                  path: /tmp/runtime-test-map/map.json.gz
+                  key: runtime-test-map-${{ github.run_id }}
+
     test-selection-verdict:
         needs: [django, turbo-tests, changes, turbo-discover]
         name: Test selection verdict
@@ -5166,6 +5251,49 @@ jobs:
                       --pretty \
                       > /tmp/verdict/verdict.json
 
+            # Shadow only: the runtime selector reads the newest map a full scheduled run saved and
+            # never changes what this run tests. It is scored against the same JUnit as snob.
+            - name: Restore runtime test map
+              id: runtime-map
+              continue-on-error: true
+              timeout-minutes: 3
+              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              with:
+                  path: /tmp/runtime-test-map/map.json.gz
+                  key: runtime-test-map-${{ github.run_id }}
+                  restore-keys: |
+                      runtime-test-map-
+
+            - name: Run runtime test selection and verdict
+              id: runtime-verdict
+              if: steps.verdict.outcome == 'success' && steps.runtime-map.outputs.cache-matched-key != ''
+              continue-on-error: true
+              timeout-minutes: 5
+              env:
+                  DIFF_BASE: ${{ format('{0}^1', github.sha) }}
+                  MAP_KEY: ${{ steps.runtime-map.outputs.cache-matched-key }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+                  PR_SHA: ${{ github.event.pull_request.head.sha }}
+                  PR_DRAFT: ${{ toJSON(github.event.pull_request.draft) }}
+                  MERGE_QUEUE: ${{ startsWith(github.head_ref, 'trunk-merge/') }}
+                  BRANCH: ${{ github.head_ref || github.ref_name }}
+              run: |
+                  set -euo pipefail
+                  mkdir -p /tmp/verdict/runtime
+                  uv run tools/runtime_test_selection.py \
+                      --map /tmp/runtime-test-map/map.json.gz \
+                      --base-ref "$DIFF_BASE" \
+                      --snob-selection /tmp/verdict/selection.json \
+                      > /tmp/verdict/runtime/selection.json
+                  uv run tools/test_selection_verdict.py \
+                      /tmp/verdict/runtime/selection.json \
+                      /tmp/junit-results/ \
+                      --event-path /tmp/verdict/runtime/event.json \
+                      > /tmp/verdict/runtime/verdict.json
+                  jq -c --arg map_key "$MAP_KEY" --slurpfile selection /tmp/verdict/runtime/selection.json \
+                      '. + {map_key: $map_key, used_snob: $selection[0].runtime.used_snob, unread_files: $selection[0].runtime.unread_files[:20]}' \
+                      /tmp/verdict/runtime/event.json > /tmp/verdict/runtime/event-with-map.json
+
             - name: Upload verdict
               if: always()
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -5191,6 +5319,24 @@ jobs:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-test-selection-verdict'
                   properties: ${{ steps.verdict-event.outputs.properties }}
+
+            - name: Build runtime verdict event properties
+              id: runtime-verdict-event
+              if: >-
+                  !cancelled() && steps.runtime-verdict.outcome == 'success' && github.run_attempt == '1'
+                  && github.actor != 'dependabot[bot]'
+                  && github.event.pull_request.head.repo.full_name == 'PostHog/posthog'
+              continue-on-error: true
+              run: echo "properties=$(jq -c . /tmp/verdict/runtime/event-with-map.json)" >> "$GITHUB_OUTPUT"
+
+            - name: Capture runtime test selection verdict to DevEx PostHog
+              if: ${{ !cancelled() && steps.runtime-verdict-event.outputs.properties != '' }}
+              continue-on-error: true
+              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              with:
+                  posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
+                  event: 'posthog-ci-runtime-test-selection-verdict'
+                  properties: ${{ steps.runtime-verdict-event.outputs.properties }}
 
     capture-test-selection:
         name: Capture test selection
