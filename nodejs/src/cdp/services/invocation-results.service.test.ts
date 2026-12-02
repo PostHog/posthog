@@ -119,7 +119,11 @@ const realSinks = (): {
         new HogInvocationResultsService(outputs, { HOG_INVOCATION_RESULTS_ENABLED: true }),
         new WarehouseWebhooksService(outputs),
         new CapturedEventsService(
-            new InternalCaptureService({ CAPTURE_INTERNAL_URL: 'http://capture.posthog.invalid/i/v0/e' }),
+            new InternalCaptureService({
+                CAPTURE_INTERNAL_URL: 'http://capture.posthog.invalid/i/v0/e',
+                CAPTURE_AI_INTERNAL_URL: '',
+                CDP_CAPTURE_V1_TEAMS: '',
+            }),
             teamManager
         ),
         new MessageAssetsService(outputs),

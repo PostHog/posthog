@@ -63,8 +63,7 @@ from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.user_blast_radius import BlastRadiusResult
 from products.messaging.backend.facade.categories import update_category
 from products.messaging.backend.facade.testing import create_message_category_for_test
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
-from products.replay_vision.backend.tests.helpers import create_experiment
+from products.replay_vision.backend.facade import testing as replay_vision_testing
 from products.skills.backend.models.skills import LLMSkill
 from products.tasks.backend.facade.contracts import WorkflowLastRunDTO
 from products.workflows.backend.facade.blast_radius import INCOMPLETE_AUDIENCE_CONDITION
@@ -3720,6 +3719,54 @@ class TestHogFlowAPI(APIBaseTest):
 
         filters = response.json()["conversion"]["events"][0]["filters"]
         assert "bytecode" not in filters, filters
+
+    def test_hog_flow_draft_with_invalid_filters_strips_client_supplied_bytecode(self):
+        def invalid_filters() -> dict:
+            return {
+                "events": [{"id": "$pageview", "name": "$pageview", "type": "events", "order": 0}],
+                "source": "not-a-valid-source",
+                "bytecode": ["_H", 1, 32, "injected"],
+            }
+
+        hog_flow = {
+            "name": "Draft with invalid filters",
+            "actions": [
+                {
+                    "id": "trigger_node",
+                    "name": "trigger_1",
+                    "type": "trigger",
+                    "config": {"type": "event", "filters": invalid_filters()},
+                },
+                {
+                    "id": "branch_node",
+                    "name": "branch",
+                    "type": "conditional_branch",
+                    "config": {"conditions": [{"filters": invalid_filters()}]},
+                },
+                {
+                    "id": "wait_node",
+                    "name": "wait",
+                    "type": "wait_until_condition",
+                    "config": {
+                        "condition": {"filters": invalid_filters()},
+                        "events": [{"filters": invalid_filters()}],
+                        "max_wait_duration": "1h",
+                    },
+                },
+            ],
+        }
+
+        response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
+        assert response.status_code == 201, response.json()
+
+        actions = {action["id"]: action for action in response.json()["actions"]}
+        stored_filters = {
+            "trigger": actions["trigger_node"]["config"]["filters"],
+            "branch": actions["branch_node"]["config"]["conditions"][0]["filters"],
+            "wait_condition": actions["wait_node"]["config"]["condition"]["filters"],
+            "wait_event": actions["wait_node"]["config"]["events"][0]["filters"],
+        }
+        assert {key: f.get("bytecode") for key, f in stored_filters.items()} == dict.fromkeys(stored_filters)
 
     def test_hog_flow_enable_disable(self):
         hog_flow, _ = self._create_hog_flow_with_action(
@@ -9858,26 +9905,27 @@ class TestReplayVisionActionValidation(APIBaseTest):
         self, _name: str, scanner_access: str, expected: int
     ) -> None:
         self._enable_access_control()
-        scanner = ReplayScanner.objects.create(
+        scanner_id = replay_vision_testing.create_scanner(
             team=self.team, name="checkout", scanner_type="monitor", scanner_config={"prompt": "checked out?"}
         )
         AccessControl.objects.create(
-            team=self.team, resource="replay_scanner", resource_id=str(scanner.id), access_level=scanner_access
+            team=self.team, resource="replay_scanner", resource_id=str(scanner_id), access_level=scanner_access
         )
 
-        response = self._save_step({"type": "scanner", "scanner_id": str(scanner.id)})
+        response = self._save_step({"type": "scanner", "scanner_id": str(scanner_id)})
 
         assert response.status_code == expected, response.json()
 
     def test_the_step_refuses_an_experiment_scanner(self) -> None:
-        scanner = ReplayScanner.objects.create(
+        experiment_id = replay_vision_testing.create_experiment(team=self.team, flag_key="workflow-flag")
+        scanner_id = replay_vision_testing.create_scanner(
             team=self.team,
             name="experiment",
             scanner_type="experiment",
-            scanner_config={"prompt": "p", "experiment_id": create_experiment(self.team, "workflow-flag").id},
+            scanner_config={"prompt": "p", "experiment_id": experiment_id},
         )
 
-        response = self._save_step({"type": "scanner", "scanner_id": str(scanner.id)})
+        response = self._save_step({"type": "scanner", "scanner_id": str(scanner_id)})
 
         assert response.status_code == 400, response.json()
         assert "Experiment scanners can't run from a workflow" in str(response.json())
