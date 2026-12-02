@@ -3,6 +3,11 @@
 Linked worktrees borrow the main checkout's node_modules and venv while their lockfiles match
 (bin/helpers/worktree-borrow.sh). A main checkout that falls behind master stops matching new
 worktrees, so each of them installs its own dependencies.
+
+The refresh runs nothing from the fetched commits: no git hooks and no dependency install. It
+stops before the first commit that changes a lockfile, so the checkout's code always matches the
+dependencies it has installed. Crossing a lockfile change waits for the person's own pull and
+`flox activate`.
 """
 
 from __future__ import annotations
@@ -10,7 +15,6 @@ from __future__ import annotations
 import os
 import sys
 import time
-import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -29,14 +33,14 @@ LOCKFILES = ("pnpm-lock.yaml", "uv.lock")
 DAY_SECONDS = 24 * 60 * 60
 REFRESH_INTERVAL_SECONDS = 20 * 60
 FETCH_TIMEOUT_SECONDS = 5 * 60
-INSTALL_TIMEOUT_SECONDS = 30 * 60
 TELEMETRY_WAIT_SECONDS = 5.0
 
 
 class Outcome(StrEnum):
     REFRESHED = "refreshed"
-    REFRESHED_WITH_INSTALL = "refreshed_with_install"
-    INSTALL_FAILED = "install_failed"
+    REFRESHED_UNTIL_LOCKFILE_CHANGE = "refreshed_until_lockfile_change"
+    BLOCKED_BY_LOCKFILE_CHANGE = "blocked_by_lockfile_change"
+    LOCAL_FILES_IN_THE_WAY = "local_files_in_the_way"
     UP_TO_DATE = "up_to_date"
     OTHER_BRANCH = "other_branch"
     LOCAL_CHANGES = "local_changes"
@@ -124,16 +128,23 @@ def _linked_worktrees(root: Path) -> list[Path]:
     return [path for path in paths if path != root]
 
 
+def _float_or_none(value: str | None) -> float | None:
+    try:
+        return float(value) if value else None
+    except ValueError:
+        return None
+
+
 def read_state(root: Path, default_branch: str) -> CheckoutState:
     on_default = _git_out(root, "symbolic-ref", "--short", "-q", "HEAD") == default_branch
     upstream = f"origin/{default_branch}"
-    head_time = _git_out(root, "log", "-1", "--format=%ct")
+    head_time = _float_or_none(_git_out(root, "log", "-1", "--no-show-signature", "--format=%ct"))
     return CheckoutState(
         on_default_branch=on_default,
         has_local_changes=bool(_git_out(root, "status", "--porcelain", "--untracked-files=no")),
         unpushed_commits=_count(root, f"{upstream}..HEAD") if on_default else None,
         behind_commits=_count(root, f"HEAD..{upstream}") if on_default else None,
-        head_age_days=_days_since(float(head_time)) if on_default and head_time else None,
+        head_age_days=_days_since(head_time) if on_default else None,
         clone_age_days=_days_since(_clone_epoch(root)),
         linked_worktrees=len(_linked_worktrees(root)),
     )
@@ -178,41 +189,33 @@ def is_in_use(root: Path, cwds: set[Path] | None) -> bool:
     return False
 
 
-def install_dependencies(root: Path) -> bool:
-    # flox's on-activate script runs uv sync and pnpm install, the same path a new checkout takes.
-    if shutil.which("flox") is None:
-        return False
-    # The watcher starts inside an activated environment. Dropping its FLOX_* markers makes this a
-    # fresh activation, so the parent's activation state cannot decide whether on-activate runs.
-    env = {key: value for key, value in os.environ.items() if not key.startswith(("FLOX_", "_FLOX"))}
-    try:
-        result = subprocess.run(
-            ["flox", "activate", "-d", str(root), "--", "true"],
-            cwd=root,
-            env=env,
-            capture_output=True,
-            timeout=INSTALL_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0
+def _lockfile_safe_target(root: Path, upstream: str) -> str | None:
+    """The newest upstream commit with HEAD's lockfiles, or None when the next commit changes one."""
+    changes = _git_out(root, "rev-list", "--reverse", "--first-parent", f"HEAD..{upstream}", "--", *LOCKFILES)
+    if changes is None:
+        return None
+    if not changes:
+        return _git_out(root, "rev-parse", upstream)
+    target = _git_out(root, "rev-parse", f"{changes.splitlines()[0]}^")
+    return None if target == _git_out(root, "rev-parse", "HEAD") else target
 
 
-def refresh(
-    root: Path,
-    *,
-    cwds: set[Path] | None,
-    install: Callable[[Path], bool] = install_dependencies,
-) -> tuple[CheckoutState, Outcome]:
+def _local_files_in_the_way(root: Path, target: str) -> bool:
+    # A fast-forward overwrites an ignored file, such as `.env`, when an incoming commit adds a
+    # tracked file at the same path.
+    added = _git_out(root, "diff", "--name-only", "--diff-filter=A", "HEAD", target) or ""
+    return any((root / path).exists() for path in added.splitlines())
+
+
+def refresh(root: Path, *, cwds: Callable[[], set[Path] | None]) -> tuple[CheckoutState, Outcome]:
     """Fast-forward the main checkout when it is on the default branch and nothing local is pending."""
     default_branch = _default_branch(root)
+    if not refresh_enabled():
+        return read_state(root, default_branch), Outcome.TURNED_OFF
     fetched = _git(root, "fetch", "--quiet", "origin", default_branch, timeout=FETCH_TIMEOUT_SECONDS)
     state = read_state(root, default_branch)
     if fetched is None or fetched.returncode != 0:
         return state, Outcome.FETCH_FAILED
-    if not refresh_enabled():
-        return state, Outcome.TURNED_OFF
     if not state.on_default_branch:
         return state, Outcome.OTHER_BRANCH
     if state.has_local_changes:
@@ -221,22 +224,21 @@ def refresh(
         return state, Outcome.UNPUSHED_COMMITS
     if not state.behind_commits:
         return state, Outcome.UP_TO_DATE
-    if is_in_use(root, cwds):
+    target = _lockfile_safe_target(root, f"origin/{default_branch}")
+    if target is None:
+        return state, Outcome.BLOCKED_BY_LOCKFILE_CHANGE
+    if _local_files_in_the_way(root, target):
+        return state, Outcome.LOCAL_FILES_IN_THE_WAY
+    # Sampled after the fetch, which can take minutes, so a process started meanwhile still counts.
+    if is_in_use(root, cwds()):
         return state, Outcome.IN_USE
 
-    before = _git_out(root, "rev-parse", "HEAD")
-    merged = _git(root, "merge", "--ff-only", "--quiet", f"origin/{default_branch}")
-    if merged is None or merged.returncode != 0 or before is None:
+    # Hooks off, because the fetched commits could add or change one and it would run unattended.
+    merged = _git(root, "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "--quiet", target)
+    if merged is None or merged.returncode != 0:
         return state, Outcome.MERGE_FAILED
-    lockfiles_changed = _git(root, "diff", "--quiet", before, "HEAD", "--", *LOCKFILES)
-    if lockfiles_changed is None or lockfiles_changed.returncode == 0:
-        return state, Outcome.REFRESHED
-    if install(root):
-        return state, Outcome.REFRESHED_WITH_INSTALL
-    # Worktrees borrow when the lockfile text matches, not when the install matches it. New
-    # lockfiles over old dependencies would hand every new worktree the wrong packages.
-    _git(root, "reset", "--keep", "--quiet", before)
-    return state, Outcome.INSTALL_FAILED
+    upstream_head = _git_out(root, "rev-parse", f"origin/{default_branch}")
+    return state, Outcome.REFRESHED if target == upstream_head else Outcome.REFRESHED_UNTIL_LOCKFILE_CHANGE
 
 
 def track(state: CheckoutState, outcome: Outcome) -> None:
@@ -286,7 +288,7 @@ class MainCheckoutRefresh:
             return
         STAMP_PATH.parent.mkdir(parents=True, exist_ok=True)
         STAMP_PATH.touch()
-        state, outcome = refresh(root, cwds=_other_process_cwds())
+        state, outcome = refresh(root, cwds=_other_process_cwds)
         if outcome != Outcome.UP_TO_DATE:
             log(f"main checkout {root}: {outcome}, {state.behind_commits} commit(s) behind before the check")
         if _older_than(EVENT_STAMP_PATH, DAY_SECONDS):

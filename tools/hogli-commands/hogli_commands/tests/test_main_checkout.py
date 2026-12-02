@@ -13,10 +13,25 @@ def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def _commit(repo: Path, name: str, content: str) -> None:
-    (repo / name).write_text(content)
+def _commit(repo: Path, name: str, content: str, *, executable: bool = False) -> str:
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+    if executable:
+        path.chmod(0o755)
     _git(repo, "add", name)
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--no-verify", "-m", name)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _push(other: Path, *files: str) -> list[str]:
+    shas = [_commit(other, name, f"{name} {index}") for index, name in enumerate(files)]
+    _git(other, "push", "-q", "origin", "master")
+    return shas
+
+
+def _nobody() -> set[Path]:
+    return set()
 
 
 @pytest.fixture
@@ -32,10 +47,6 @@ def checkouts(tmp_path: Path) -> tuple[Path, Path]:
     return main, other
 
 
-def _no_install(root: Path) -> bool:
-    raise AssertionError("dependencies must not be installed")
-
-
 def _on_feature_branch(main: Path) -> None:
     _git(main, "switch", "-q", "-c", "feature")
 
@@ -48,66 +59,70 @@ def _with_unpushed_commit(main: Path) -> None:
     _commit(main, "notes.txt", "local")
 
 
+def _with_ignored_file_in_the_way(main: Path) -> None:
+    (main / ".git" / "info" / "exclude").write_text(".env\n")
+    (main / ".env").write_text("SECRET=local")
+
+
 @pytest.mark.parametrize(
     "setup, expected",
     [
         (_on_feature_branch, Outcome.OTHER_BRANCH),
         (_with_local_change, Outcome.LOCAL_CHANGES),
         (_with_unpushed_commit, Outcome.UNPUSHED_COMMITS),
+        (_with_ignored_file_in_the_way, Outcome.LOCAL_FILES_IN_THE_WAY),
     ],
-    ids=["feature_branch", "local_change", "unpushed_commit"],
+    ids=["feature_branch", "local_change", "unpushed_commit", "ignored_file_in_the_way"],
 )
 def test_refresh_leaves_a_checkout_with_pending_work_alone(
     checkouts: tuple[Path, Path], setup: Callable[[Path], None], expected: Outcome
 ) -> None:
     main, other = checkouts
-    _commit(other, "app.py", "new")
-    _git(other, "push", "-q", "origin", "master")
+    _push(other, ".env")
     setup(main)
     head_before = _git(main, "rev-parse", "HEAD")
 
-    _, outcome = refresh(main, cwds=set(), install=_no_install)
+    _, outcome = refresh(main, cwds=_nobody)
 
     assert outcome == expected
     assert _git(main, "rev-parse", "HEAD") == head_before
 
 
-@pytest.mark.parametrize(
-    "changed_file, install_works, expected, moves",
-    [
-        ("app.py", True, Outcome.REFRESHED, True),
-        ("uv.lock", True, Outcome.REFRESHED_WITH_INSTALL, True),
-        ("uv.lock", False, Outcome.INSTALL_FAILED, False),
-    ],
-    ids=["code_only", "lockfile_changed", "install_failed"],
-)
-def test_refresh_fast_forwards_and_installs_only_when_a_lockfile_changed(
-    checkouts: tuple[Path, Path], changed_file: str, install_works: bool, expected: Outcome, moves: bool
-) -> None:
+def test_refresh_stops_before_a_lockfile_change_and_waits_there(checkouts: tuple[Path, Path]) -> None:
     main, other = checkouts
-    _commit(other, changed_file, "v2")
+    before_lockfile, _, _ = _push(other, "app.py", "uv.lock", "later.py")
+
+    state, first = refresh(main, cwds=_nobody)
+    _, second = refresh(main, cwds=_nobody)
+
+    assert state.behind_commits == 3
+    assert (first, second) == (Outcome.REFRESHED_UNTIL_LOCKFILE_CHANGE, Outcome.BLOCKED_BY_LOCKFILE_CHANGE)
+    assert _git(main, "rev-parse", "HEAD") == before_lockfile
+
+
+def test_refresh_runs_no_hook_from_the_fetched_commits(checkouts: tuple[Path, Path], tmp_path: Path) -> None:
+    main, other = checkouts
+    marker = tmp_path / "hook-ran"
+    _git(main, "config", "core.hooksPath", ".husky")
+    _commit(other, ".husky/post-merge", f"#!/bin/sh\ntouch {marker}\n", executable=True)
     _git(other, "push", "-q", "origin", "master")
-    head_before = _git(main, "rev-parse", "HEAD")
-    installs: list[Path] = []
 
-    state, outcome = refresh(main, cwds=set(), install=lambda root: installs.append(root) or install_works)
+    _, outcome = refresh(main, cwds=_nobody)
 
-    assert outcome == expected
-    assert state.behind_commits == 1
-    assert _git(main, "rev-parse", "HEAD") == (_git(other, "rev-parse", "HEAD") if moves else head_before)
-    assert installs == ([] if changed_file == "app.py" else [main])
+    assert outcome == Outcome.REFRESHED
+    assert _git(main, "rev-parse", "HEAD") == _git(other, "rev-parse", "HEAD")
+    assert not marker.exists()
 
 
 def test_refresh_waits_for_a_process_in_the_checkout_but_not_for_one_in_a_nested_worktree(
     checkouts: tuple[Path, Path],
 ) -> None:
     main, other = checkouts
-    _commit(other, "app.py", "new")
-    _git(other, "push", "-q", "origin", "master")
+    _push(other, "app.py")
     nested = main / ".claude" / "worktrees" / "agent"
     _git(main, "worktree", "add", "-q", "--detach", str(nested))
 
-    _, busy = refresh(main, cwds={main / "frontend"}, install=_no_install)
-    _, free = refresh(main, cwds={nested / "frontend"}, install=_no_install)
+    _, busy = refresh(main, cwds=lambda: {main / "frontend"})
+    _, free = refresh(main, cwds=lambda: {nested / "frontend"})
 
     assert (busy, free) == (Outcome.IN_USE, Outcome.REFRESHED)
