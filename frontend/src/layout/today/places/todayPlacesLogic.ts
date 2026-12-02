@@ -356,8 +356,23 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                 cache.disposables.dispose('placesLoadRetry')
                 cache.loadFailures = 0
                 if (values.placesVersion !== null) {
-                    if (!editedSince() && response.places) {
+                    if (editedSince()) {
+                        return
+                    }
+                    if (response.places) {
                         actions.receivePlaces(response)
+                        return
+                    }
+                    if (response.version !== values.placesVersion) {
+                        const reseeded = await todayPlacesUpdate(String(values.currentProjectId), {
+                            places: defaultPlaces().map(placeToApi),
+                            rail_display: response.rail_display,
+                            base_version: response.version,
+                        })
+                        if (!editedSince()) {
+                            actions.receivePlaces(reseeded)
+                            actions.setActivePlaceId('home')
+                        }
                     }
                     return
                 }
@@ -409,6 +424,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
         setRailDisplay: ({ display }) => {
             if (values.placesVersion !== null && display !== cache.serverDisplay) {
                 cache.edits = (cache.edits ?? 0) + 1
+                cache.unsaved = true
                 actions.savePlaces()
             }
         },

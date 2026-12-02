@@ -624,8 +624,10 @@ function itemFromApi(item: PlaceItemApi): TodayPlaceItem {
     })
 }
 
+const MAX_PLACE_TEXT_LENGTH = 200
+
 function nonBlank(value: string | undefined | null): string | null {
-    const trimmed = value?.trim()
+    const trimmed = value?.trim().slice(0, MAX_PLACE_TEXT_LENGTH).trim()
     return trimmed ? trimmed : null
 }
 
@@ -656,7 +658,7 @@ export function placeFromApi(place: PlaceApi): TodayPlace {
         link: place.link
             ? definedOnly({
                   href: place.link.href,
-                  label: place.link.label,
+                  label: nonBlank(place.link.label) ?? place.link.href,
                   type: place.link.type ?? undefined,
                   iconType: place.link.icon_type ?? undefined,
                   iconColor: (place.link.icon_color ?? undefined) as TodayPlaceLink['iconColor'],
@@ -679,7 +681,7 @@ export function placeToApi(place: TodayPlace): PlaceApi {
         link: place.link
             ? {
                   href: place.link.href,
-                  label: place.link.label,
+                  label: nonBlank(place.link.label) ?? place.link.href,
                   type: place.link.type ?? null,
                   icon_type: place.link.iconType ?? null,
                   icon_color: place.link.iconColor ? [...place.link.iconColor] : null,
