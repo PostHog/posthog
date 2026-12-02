@@ -728,6 +728,8 @@ The arrow inherits the popup's border and background, so restyling the popover c
 </PopoverContent>
 ```
 
+The popup draws the frame: its border, ring and shadow. Content inside draws no frame of its own, because the popup clips anything drawn outside its edge. Don't turn the frame off with `border-0`, `ring-0` or `shadow-none` on a popup's content part; the `quill-popup-keeps-its-frame` semgrep rule blocks it.
+
 `PopoverContent` forwards `collisionAvoidance` to the positioner. Pass `fallbackAxisSide: 'none'` to keep a tall panel on its requested axis (e.g. below the trigger, flipping above only if it won't fit) instead of jumping beside the trigger when vertical space is tight: `collisionAvoidance={{ side: 'flip', align: 'shift', fallbackAxisSide: 'none' }}`.
 
 ### Tooltip
