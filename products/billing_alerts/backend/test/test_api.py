@@ -94,6 +94,17 @@ class TestBillingAlertAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert self.client.get(self.url).json()["count"] == 0
 
+    def test_create_from_a_child_environment_homes_the_alert_on_its_parent_project(self) -> None:
+        child = Team.objects.create(
+            organization=self.organization, project=self.team.project, parent_team=self.team, name="Child"
+        )
+        self.user.current_team = child
+        self.user.save()
+
+        body = self._create()
+
+        assert body["home_team_id"] == self.team.id
+
     def test_list_is_scoped_to_the_organization(self) -> None:
         mine = self._create()
         other_organization = Organization.objects.create(name="Other")

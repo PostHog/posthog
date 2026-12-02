@@ -14,6 +14,7 @@ from uuid import UUID
 
 from django.db import transaction
 from django.db.models import Case, When
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from pydantic import ValidationError
@@ -62,10 +63,11 @@ EVENTS_LOOKBACK: Final = timedelta(days=30)
 
 def _home_team_for_organization(organization_id: UUID, preferred_team_id: int | None) -> int:
     """The user's current project when it is in the organization, else the organization's oldest."""
+    # A child environment's alerts live on its parent project, which the platform reads them back under.
     team_id = (
         Team.objects.filter(organization_id=organization_id)
         .order_by(Case(When(id=preferred_team_id, then=0), default=1), "id")
-        .values_list("id", flat=True)
+        .values_list(Coalesce("parent_team_id", "id"), flat=True)
         .first()
     )
     if team_id is None:
