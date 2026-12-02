@@ -366,7 +366,7 @@ class TestCallbackView:
         assert posted["channel"] == SLACK_USER_ID
         assert "outsider@example.com" in posted["text"]
         action_ids = [element["action_id"] for element in posted["blocks"][1]["elements"]]
-        assert action_ids == ["slack_onboarding:invite_request", "slack_onboarding:link_account"]
+        assert action_ids == ["slack_onboarding:invite_request", "slack_onboarding:link_again"]
         # The session check has passed here, so the failure keys to the same distinct id
         # a later success would use; otherwise one person's linking funnel splits in two.
         mock_capture.assert_called_once()

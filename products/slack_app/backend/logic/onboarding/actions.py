@@ -23,6 +23,7 @@ WORK_FOCUS_START_ACTION_ID = "slack_onboarding:work_focus_start"
 # The Link account button opens the browser. Slack still sends the click, so the click is counted.
 LINK_ACCOUNT_ACTION_ID = "slack_onboarding:link_account"
 INVITE_REQUEST_ACTION_ID = "slack_onboarding:invite_request"
+LINK_AGAIN_ACTION_ID = "slack_onboarding:link_again"
 ONBOARDING_ACTION_PREFIX = "slack_onboarding:"
 
 
@@ -51,13 +52,17 @@ def skip_button(ctx: OnboardingContext, step: OnboardingStepKey) -> dict:
     return button(ctx, "Skip", SKIP_ACTION_ID, step=step)
 
 
-def link_button(ctx: OnboardingContext, label: str, *, source: str, primary: bool = False) -> dict:
-    element = button(ctx, label, LINK_ACCOUNT_ACTION_ID, primary=primary, source=source)
-    element["url"] = build_invite_url(
+def link_url(ctx: OnboardingContext) -> str:
+    return build_invite_url(
         slack_user_id=ctx.slack_user_id,
         slack_team_id=ctx.integration.integration_id,
         posthog_team_id=ctx.integration.team_id,
         channel=None,
         thread_ts=None,
     )
+
+
+def link_button(ctx: OnboardingContext, label: str, *, source: str, primary: bool = False) -> dict:
+    element = button(ctx, label, LINK_ACCOUNT_ACTION_ID, primary=primary, source=source)
+    element["url"] = link_url(ctx)
     return element

@@ -5,7 +5,7 @@ from django.core import signing
 from django.core.cache import cache
 
 import structlog
-from slack_sdk.errors import SlackApiError
+from slack_sdk.errors import SlackClientError
 
 from posthog.models.integration import SlackIntegration
 from posthog.models.organization import Organization, OrganizationMembership
@@ -13,7 +13,12 @@ from posthog.models.user import User
 from posthog.utils import absolute_uri
 
 from products.slack_app.backend.analytics import capture_slack_event
-from products.slack_app.backend.logic.onboarding.actions import INVITE_REQUEST_ACTION_ID, button, link_button
+from products.slack_app.backend.logic.onboarding.actions import (
+    INVITE_REQUEST_ACTION_ID,
+    LINK_AGAIN_ACTION_ID,
+    button,
+    link_url,
+)
 from products.slack_app.backend.logic.onboarding.step import OnboardingContext
 from products.slack_app.backend.services.slack_messages import section_block
 from products.slack_app.backend.services.slack_user_oauth import linked_slack_user_ids
@@ -72,16 +77,24 @@ def post_org_mismatch_message(integration: WorkspaceIntegration, slack_user_id: 
             primary=True,
             request=_encode_request(posthog_user, slack_user_id),
         )
+        # The button asks for a new link when clicked, because a link in the message expires long before an admin
+        # can answer the invite request.
+        link_again = button(ctx, "Link again", LINK_AGAIN_ACTION_ID, source="org_mismatch")
         SlackIntegration(integration).client.chat_postMessage(
             channel=slack_user_id,
             text=text,
-            blocks=[
-                section_block(text),
-                {"type": "actions", "elements": [ask, link_button(ctx, "Link again", source="org_mismatch")]},
-            ],
+            blocks=[section_block(text), {"type": "actions", "elements": [ask, link_again]}],
         )
     except Exception:
         logger.warning("slack_app_org_mismatch_message_failed", slack_user_id=slack_user_id, exc_info=True)
+
+
+def link_again_reply(ctx: OnboardingContext) -> str:
+    name = _mrkdwn(ctx.integration.team.organization.name)
+    return (
+        f"<{link_url(ctx)}|Sign in with your PostHog account in {name}> to link it. "
+        "The link works for 15 minutes. Click Link again for a new one."
+    )
 
 
 def _admin_slack_user_ids(organization: Organization, slack_team_id: str) -> list[str]:
@@ -94,7 +107,11 @@ def _admin_slack_user_ids(organization: Organization, slack_team_id: str) -> lis
 
 
 def _notify_admins(
-    integration: WorkspaceIntegration, organization: Organization, requester: User, requester_slack_user_id: str
+    integration: WorkspaceIntegration,
+    organization: Organization,
+    admin_slack_user_ids: list[str],
+    requester: User,
+    requester_slack_user_id: str,
 ) -> int:
     email = _mrkdwn(requester.email)
     name = _mrkdwn(organization.name)
@@ -105,11 +122,12 @@ def _notify_admins(
     invite = {
         "type": "button",
         "text": {"type": "plain_text", "text": "Invite in PostHog"},
-        "url": absolute_uri(MEMBERS_SETTINGS_PATH),
+        # The project in the path makes PostHog switch the admin to this organization, so the invite goes there.
+        "url": absolute_uri(f"/project/{integration.team_id}{MEMBERS_SETTINGS_PATH}"),
     }
     client = SlackIntegration(integration).client
     notified = 0
-    for admin_slack_user_id in _admin_slack_user_ids(organization, integration.integration_id):
+    for admin_slack_user_id in admin_slack_user_ids:
         try:
             client.chat_postMessage(
                 channel=admin_slack_user_id,
@@ -117,8 +135,10 @@ def _notify_admins(
                 blocks=[section_block(text), {"type": "actions", "elements": [invite]}],
             )
             notified += 1
-        except SlackApiError:
-            logger.warning("slack_app_invite_request_admin_dm_failed", admin_slack_user_id=admin_slack_user_id)
+        except (SlackClientError, OSError):
+            logger.warning(
+                "slack_app_invite_request_admin_dm_failed", admin_slack_user_id=admin_slack_user_id, exc_info=True
+            )
     return notified
 
 
@@ -136,7 +156,12 @@ def request_invite(ctx: OnboardingContext, token: object) -> str:
     if not cache.add(cooldown_key, True, timeout=_REQUEST_COOLDOWN_SECONDS):
         return f"You already asked the admins of {name} to invite you. You can ask again tomorrow."
 
-    notified = _notify_admins(ctx.integration, organization, requester, ctx.slack_user_id)
+    admin_slack_user_ids = _admin_slack_user_ids(organization, ctx.integration.integration_id)
+    notified = (
+        _notify_admins(ctx.integration, organization, admin_slack_user_ids, requester, ctx.slack_user_id)
+        if admin_slack_user_ids
+        else 0
+    )
     capture_slack_event(
         ctx.integration,
         INVITE_REQUESTED_EVENT,
@@ -144,11 +169,13 @@ def request_invite(ctx: OnboardingContext, token: object) -> str:
         posthog_user=requester,
         admins_notified=notified,
     )
-    if notified == 0:
-        # Nobody got the request, so the person can try again after an admin links Slack.
-        cache.delete(cooldown_key)
+    if notified > 0:
+        return f"I asked the admins of {name} to invite {email}. After you accept the invite, click Link again."
+    # Nobody got the request, so the person can ask again at once.
+    cache.delete(cooldown_key)
+    if not admin_slack_user_ids:
         return (
             f"No admin of {name} has linked a Slack account to PostHog, so I can't ask them for you. "
             f"Ask an admin of {name} to invite {email} in PostHog."
         )
-    return f"I asked the admins of {name} to invite {email}. After you accept the invite, click Link again."
+    return f"I couldn't send your request to the admins of {name}. Try again in a few minutes."

@@ -11,9 +11,10 @@ from products.slack_app.backend.feature_flags import (
 from products.slack_app.backend.logic.onboarding.actions import (
     INVITE_REQUEST_ACTION_ID,
     LINK_ACCOUNT_ACTION_ID,
+    LINK_AGAIN_ACTION_ID,
     link_button,
 )
-from products.slack_app.backend.logic.onboarding.invite_request import request_invite
+from products.slack_app.backend.logic.onboarding.invite_request import link_again_reply, request_invite
 from products.slack_app.backend.logic.onboarding.step import (
     OnboardingContext,
     OnboardingStep,
@@ -32,7 +33,7 @@ class LinkAccountStep(OnboardingStep):
     done_text = "PostHog account linked"
     skippable = False
     # The org mismatch DM carries both buttons too, so its clicks come here as well.
-    action_ids = frozenset({LINK_ACCOUNT_ACTION_ID, INVITE_REQUEST_ACTION_ID})
+    action_ids = frozenset({LINK_ACCOUNT_ACTION_ID, LINK_AGAIN_ACTION_ID, INVITE_REQUEST_ACTION_ID})
 
     def applies(self, ctx: OnboardingContext) -> bool:
         return is_slack_app_oauth_enabled(ctx.integration)
@@ -72,4 +73,6 @@ class LinkAccountStep(OnboardingStep):
         capture_slack_event(
             ctx.integration, LINK_CLICKED_EVENT, slack_user_id=ctx.slack_user_id, source=value.get("source")
         )
+        if action_id == LINK_AGAIN_ACTION_ID:
+            return StepClick(message=link_again_reply(ctx), refresh=False)
         return StepClick(refresh=False)
