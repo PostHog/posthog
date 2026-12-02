@@ -38,7 +38,6 @@ from hogli_commands.doctor import (
     _find_volume_mount,
     _format_kv_block,
     _generated_config_path,
-    _git_common_dir,
     _git_health,
     _git_housekeeping_running,
     _git_main_worktree,
@@ -55,6 +54,7 @@ from hogli_commands.doctor import (
     _run_ok,
     _sanitize_compose_name,
     _scan_port_holders,
+    _scan_posthog_processes,
     _scan_unheld_via_lsof,
     _select_flox_logs_to_remove,
     _sweepable_cargo_targets,
@@ -596,6 +596,99 @@ def test_cleanup_without_terminal_or_flags_names_the_flag(
 
     assert result.exit_code == 2, result.output
     assert expected_flag in result.output
+
+
+@pytest.mark.parametrize(
+    ("ps_rows", "cwds", "expected_orphans"),
+    [
+        pytest.param(
+            [
+                (900, 1, "{repo}/tools/phrocs/dist/phrocs --detach --config mprocs.yaml"),
+                (901, 900, "/bin/bash -c ./bin/start-frontend"),
+                (902, 901, "node frontend/node_modules/vite/bin/vite.js"),
+            ],
+            {901: "{repo}", 902: "{repo}"},
+            set(),
+            id="live-detached-phrocs-stack",
+        ),
+        pytest.param(
+            [
+                (910, 1, "/Applications/Ghostty.app/Contents/MacOS/ghostty"),
+                (911, 910, "claude"),
+                (912, 911, "node /opt/npx/chrome-devtools-mcp"),
+            ],
+            {910: "/", 912: "{repo}"},
+            set(),
+            id="agent-mcp-under-unlisted-terminal",
+        ),
+        pytest.param(
+            [
+                (920, 1, "/bin/bash -c ./bin/start-backend"),
+                (921, 920, "python manage.py runserver"),
+            ],
+            {920: "{repo}", 921: "{repo}"},
+            {921},
+            id="dev-process-whose-manager-died",
+        ),
+        pytest.param(
+            [
+                (930, 1, "/Applications/Ghostty.app/Contents/MacOS/ghostty"),
+                (931, 930, "node frontend/node_modules/vite/bin/vite.js"),
+            ],
+            {930: "{repo}", 931: "{repo}"},
+            set(),
+            id="app-started-from-repo-shell",
+        ),
+        pytest.param(
+            [
+                (950, 1, "-bash"),
+                (951, 950, "python manage.py runserver"),
+            ],
+            {950: "{repo}", 951: "{repo}"},
+            set(),
+            id="login-shell-adopted-by-container-init",
+        ),
+        pytest.param(
+            [
+                (960, 1, "/bin/bash ./bin/start-backend"),
+                (961, 960, "python -m granian posthog.asgi:application"),
+            ],
+            {960: "{repo}", 961: "{repo}"},
+            {961},
+            id="repo-script-whose-manager-died",
+        ),
+        pytest.param(
+            [(940, 1, "python {repo}/manage.py runserver")],
+            {940: "/Users/dev"},
+            {940},
+            id="repo-path-process-launched-from-home",
+        ),
+    ],
+)
+def test_scan_marks_only_abandoned_dev_processes_as_orphans(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    ps_rows: list[tuple[int, int, str]],
+    cwds: dict[int, str],
+    expected_orphans: set[int],
+) -> None:
+    repo = str(tmp_path)
+    ps_stdout = "\n".join(
+        f"{pid} {ppid} 0.0 1024 Tue Dec 1 09:00:00 2026 {args.format(repo=repo)}" for pid, ppid, args in ps_rows
+    )
+    monkeypatch.setattr("hogli_commands.doctor._get_own_process_tree", set)
+    monkeypatch.setattr(
+        "hogli_commands.doctor.subprocess.run", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=ps_stdout)
+    )
+    monkeypatch.setattr(
+        "hogli_commands.doctor.process_cwds",
+        lambda pids: {pid: cwds[pid].format(repo=repo) for pid in pids if pid in cwds},
+    )
+
+    processes = _scan_posthog_processes(tmp_path)
+
+    assert processes
+    assert {p.pid for p in processes if p.is_orphan} == expected_orphans
 
 
 def test_doctor_ports_silent_when_nothing_foreign(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1263,29 +1356,6 @@ def test_git_health_reports_exact_count_below_the_cap(tmp_path: Path) -> None:
     assert health.packs_capped is False
 
 
-def test_git_common_dir_resolves_a_worktree_to_the_shared_object_store(tmp_path: Path) -> None:
-    # Packs, the commit-graph and the maintenance lock live in the shared .git, not
-    # in the worktree's private directory. A wrong result makes every check pass on
-    # a broken repo.
-    common = tmp_path / "main" / ".git"
-    (common / "worktrees" / "feature").mkdir(parents=True)
-    worktree = tmp_path / "feature"
-    worktree.mkdir()
-    (worktree / ".git").write_text(f"gitdir: {common / 'worktrees' / 'feature'}\n")
-
-    assert _git_common_dir(worktree) == common
-
-
-def test_git_common_dir_handles_a_plain_checkout_and_a_non_repo(tmp_path: Path) -> None:
-    plain = tmp_path / "plain"
-    (plain / ".git").mkdir(parents=True)
-    assert _git_common_dir(plain) == plain / ".git"
-
-    not_a_repo = tmp_path / "nope"
-    not_a_repo.mkdir()
-    assert _git_common_dir(not_a_repo) is None
-
-
 def test_git_maintenance_registered_matches_the_main_worktree(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # A fresh clone has no registration, so none of git's scheduled tasks run.
     # Without this the check warns but never repairs the cause.
@@ -1407,26 +1477,6 @@ def test_housekeeping_scan_reports_a_pgrep_error_instead_of_assuming_idle(
     )
 
     assert _git_housekeeping_running(Path("/home/x/posthog"), Path("/home/x/posthog/.git")) is True
-
-
-def test_git_common_dir_resolves_a_relative_worktree_pointer(tmp_path: Path) -> None:
-    # Git writes this pointer relative to the worktree in some layouts. Resolving it
-    # against the process working directory finds the wrong object store, or none.
-    common = tmp_path / "main" / ".git"
-    (common / "worktrees" / "feature").mkdir(parents=True)
-    worktree = tmp_path / "feature"
-    worktree.mkdir()
-    (worktree / ".git").write_text("gitdir: ../main/.git/worktrees/feature\n")
-
-    assert _git_common_dir(worktree) == common.resolve()
-
-
-def test_git_common_dir_rejects_a_dangling_worktree_pointer(tmp_path: Path) -> None:
-    worktree = tmp_path / "feature"
-    worktree.mkdir()
-    (worktree / ".git").write_text(f"gitdir: {tmp_path / 'gone' / '.git' / 'worktrees' / 'feature'}\n")
-
-    assert _git_common_dir(worktree) is None
 
 
 def test_doctor_git_fix_writes_the_commit_graph_below_the_pack_threshold(

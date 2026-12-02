@@ -12,7 +12,7 @@ from posthog.models import Team, User
 from products.conversations.backend import today_highlights
 from products.conversations.backend.facade.today_highlights import HIGHLIGHT_SOURCES
 from products.conversations.backend.facade.types import RoleSlaBreach
-from products.today.backend.facade.enums import HighlightLabel
+from products.highlights.backend.facade.enums import HighlightLabel
 from products.today.backend.facade.testing import highlight_context
 
 ROLE_ID = UUID("11111111-1111-1111-1111-111111111111")

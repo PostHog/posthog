@@ -35,6 +35,7 @@ const createKeys = (count: number): ProjectSecretAPIKeyApi[] =>
             uuid: 'test-user',
             first_name: 'Test',
             email: 'test@example.com',
+            type: 'human',
             hedgehog_config: null,
         },
         last_used_at: null,

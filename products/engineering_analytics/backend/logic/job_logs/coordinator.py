@@ -27,6 +27,7 @@ from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
 from posthog.models.integration.github import _is_safe_github_repo_path
 from posthog.models.team import Team
@@ -47,7 +48,11 @@ from products.engineering_analytics.backend.logic.sources import (
     depot_source_job_attempts_table,
     resolve_github_tables,
 )
-from products.engineering_analytics.backend.logic.views.depot_ci import depot_github_run_id, depot_id_to_int
+from products.engineering_analytics.backend.logic.views.depot_ci import (
+    attempt_branches_query,
+    depot_github_run_id,
+    depot_id_to_int,
+)
 from products.warehouse_sources.backend.facade.models import ExternalDataSource
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
@@ -219,7 +224,7 @@ def _query_failed_depot_attempts(
     # attempt_finished_at is an ISO-8601 string, so the lexical comparisons are chronological.
     after = after or DepotAttemptCursor(finished_at=cutoff_iso, attempt_id="")
     sql = f"""
-        SELECT run_id, run_workflow_count, workflow_id, attempt_id, attempt, repo, ref, head_sha, workflow_name,
+        SELECT run_id, run_workflow_count, workflow_id, attempt_id, attempt, repo, head_sha, workflow_name,
                job_id, job_display_name, job_key, attempt_finished_at
         FROM {table}
         WHERE attempt_status = 'failed' AND attempt_finished_at > {{cutoff}} AND (
@@ -244,66 +249,40 @@ def _query_failed_depot_attempts(
     return [dict(zip(response.columns or [], row)) for row in response.results]
 
 
-# The same ref patterns the Depot runs view reads the branch from.
-_PUSHED_REF = re.compile(r"^refs/heads/(.+)$")
-_PULL_REQUEST_REF = re.compile(r"^refs/pull/([0-9]+)/")
-
-
-def _query_depot_attempt_branches(source: ExternalDataSource, rows: list[dict[str, Any]]) -> dict[str, str]:
+def _query_depot_attempt_branches(source: ExternalDataSource, attempt_ids: list[str]) -> dict[str, str]:
     """The head branch of each attempt by attempt id, read the way the runs view reads it.
 
-    A pull request ref takes its head branch from the GitHub PR snapshot, so a missing snapshot
-    leaves pull request attempts out of the result.
+    Without a GitHub PR snapshot, pull request and scheduled attempts are left out of the result.
     """
-    branches: dict[str, str] = {}
-    pr_numbers: dict[str, int] = {}
-    for row in rows:
-        ref = row.get("ref") or ""
-        if pushed := _PUSHED_REF.match(ref):
-            branches[row["attempt_id"]] = pushed.group(1)
-        elif pull_request := _PULL_REQUEST_REF.match(ref):
-            pr_numbers[row["attempt_id"]] = int(pull_request.group(1))
     depot = depot_source_job_attempts(source.team, source)
-    if not pr_numbers or depot is None:
-        return branches
+    if not attempt_ids or depot is None:
+        return {}
     try:
-        pull_requests = resolve_github_tables(team=source.team, repo=depot.repository).pull_requests
+        pull_requests: str | None = resolve_github_tables(team=source.team, repo=depot.repository).pull_requests
     except GitHubSourceNotConnectedError:
-        return branches
-    numbers = sorted(set(pr_numbers.values()))
-    sql = f"""
-        SELECT number, any(JSONExtractString(ifNull(head, '{{}}'), 'ref')) AS head_branch
-        FROM {pull_requests}
-        WHERE number IN {{numbers}}
-        GROUP BY number
-        LIMIT {{limit}}
-    """
+        pull_requests = None
     with tags_context(product=Product.ENGINEERING_ANALYTICS, feature=Feature.QUERY, team_id=source.team.pk):
         response = execute_hogql_query(
             query=parse_select(
-                sql,
+                f"{attempt_branches_query(depot, pull_requests)} LIMIT {{limit}}",
                 placeholders={
-                    "numbers": ast.Constant(value=numbers),
+                    "attempt_ids": ast.Constant(value=attempt_ids),
                     # Without a LIMIT, HogQL caps the read at its default row count, below a discovery page.
-                    "limit": ast.Constant(value=len(numbers)),
+                    "limit": ast.Constant(value=len(attempt_ids)),
                 },
             ),
             team=source.team,
             query_type="DepotJobLogsBranches",
             bypass_warehouse_access_control=True,
+            workload=Workload.OFFLINE,
         )
-    head_branches = {number: head_branch for number, head_branch in response.results if head_branch}
-    for attempt_id, number in pr_numbers.items():
-        if number in head_branches:
-            branches[attempt_id] = head_branches[number]
-    return branches
+    return {attempt_id: branch for attempt_id, branch in response.results if branch}
 
 
 def _depot_attempt_inputs(
     source: ExternalDataSource, row: dict[str, Any], branch: str
 ) -> FetchDepotJobLogInputs | None:
-    # The logs join the runs view on this run id. A push run's id carries a prefix outside the Depot
-    # id alphabet, so it has no integer run id and its attempts are skipped.
+    # The logs join the runs view on this run id.
     run_id = depot_github_run_id(row["run_id"] or "", row["workflow_id"] or "", row["run_workflow_count"] or 0)
     job_id = depot_id_to_int(row["attempt_id"] or "")
     if run_id is None or job_id is None:
@@ -356,7 +335,7 @@ def _discover_failed_depot_attempts(inputs: DepotDiscoveryInputs) -> DepotDiscov
                 cursors[source_id] = cursor
             continue
         try:
-            branches = _query_depot_attempt_branches(source, [row for row in rows if row["attempt_id"]])
+            branches = _query_depot_attempt_branches(source, [row["attempt_id"] for row in rows if row["attempt_id"]])
         except Exception:
             # A log without its branch still classifies, so a failed lookup must not drop the attempts.
             logger.warning("depot_job_logs_branch_lookup_failed", source_id=source_id, exc_info=True)

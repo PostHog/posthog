@@ -41,7 +41,6 @@ import {
     WebPageDirectoryQueryResponse,
     WebPageDirectoryRow,
     WebPageDirectorySiteTotals,
-    WebPageDirectorySortBy,
     WebStatsBreakdown,
 } from '~/queries/schema/schema-general'
 import { TeamPublicType, TeamType } from '~/types'
@@ -65,7 +64,6 @@ import {
     resolvePagePerformanceWindow,
 } from 'products/web_analytics/frontend/searchAndAi/searchAndAiQueries'
 
-import type { WebPageDirectoryValue } from '../../../../frontend/src/queries/schema/schema-general'
 import { CancellableRequest, runCancellableRequest } from './cancellableRequest'
 import {
     GoogleSearchConsoleState,
@@ -75,12 +73,8 @@ import {
     areCrawlersMeasured,
     computePageHealth,
 } from './pageHealth'
-import {
-    PageDirectoryFilters,
-    buildPageDirectoryBaseQuery,
-    buildSiteCrawlTotalsQuery,
-    buildSiteTotalsQuery,
-} from './pageReportsUtils'
+import { pageReportSiteLogic } from './pageReportSiteLogic'
+import { buildPageDirectoryBaseQuery } from './pageReportsUtils'
 
 export interface PageReportDetailLogicProps {
     pageKey: string
@@ -101,12 +95,7 @@ const HEALTH_METRICS: WebPageDirectoryMetric[] = [
     WebPageDirectoryMetric.BounceRate,
 ]
 
-const SITE_RATE_METRICS: WebPageDirectoryMetric[] = [
-    WebPageDirectoryMetric.TimeOnPage,
-    WebPageDirectoryMetric.BounceRate,
-]
-
-type DetailLoad = 'pageMetrics' | 'siteTotals' | 'crawls' | 'aiAssistants' | 'gscSummary'
+type DetailLoad = 'pageMetrics' | 'pageCrawls' | 'aiAssistants' | 'gscSummary'
 
 export interface PageCrawls {
     page: WebPageDirectoryRow | null
@@ -118,6 +107,12 @@ export interface pageReportDetailLogicValues {
     dataWarehouseTables: DatabaseSchemaDataWarehouseTable[] // databaseTableListLogic
     database: Required<DatabaseSchemaQueryResponse> | null // databaseTableListLogic
     databaseLoadError: string | null // databaseTableListLogic
+    siteCrawls: WebPageDirectorySiteTotals | null // pageReportSiteLogic
+    siteCrawlsLoading: boolean // pageReportSiteLogic
+    siteFailed: boolean // pageReportSiteLogic
+    siteTotals: WebPageDirectorySiteTotals | null // pageReportSiteLogic
+    siteTotalsLoading: boolean // pageReportSiteLogic
+    matchNoHostOnly: boolean // pageReportsLogic
     pageReportTab: PageReportTab // pageReportsLogic
     currentTeam: TeamPublicType | TeamType | null // teamLogic
     compareFilter: CompareFilter // webAnalyticsLogic
@@ -137,7 +132,7 @@ export interface pageReportDetailLogicValues {
     baseQuery: WebPageDirectoryQuery
     crawlTrendQuery: InsightVizNode
     crawlersMeasured: boolean | null
-    crawls: PageCrawls | null
+    crawls: PageCrawls
     crawlsLoading: boolean
     failedLoads: Partial<Record<DetailLoad, boolean>>
     googleTrendQuery: InsightVizNode
@@ -148,12 +143,13 @@ export interface pageReportDetailLogicValues {
     healthCards: PageHealthSummary[]
     healthFailed: boolean
     healthInput: string
+    matchesAnyHost: boolean
+    pageCrawls: WebPageDirectoryRow | null
+    pageCrawlsLoading: boolean
     pageMetrics: WebPageDirectoryRow | null
     pageMetricsLoading: boolean
     pathExpr: string
     searchConsole: GoogleSearchConsoleState
-    siteTotals: WebPageDirectorySiteTotals | null
-    siteTotalsLoading: boolean
     tileFilters: SearchAndAiTileFilters
     timezone: string
     window: PagePerformanceWindow
@@ -172,6 +168,9 @@ export interface pageReportDetailLogicActions {
         force?: boolean
         shallow?: boolean
     } // databaseTableListLogic
+    loadSite: () => {
+        value: true
+    } // pageReportSiteLogic
     setPageReportTab: (tab: PageReportTab) => {
         tab: PageReportTab
     } // pageReportsLogic
@@ -205,21 +204,6 @@ export interface pageReportDetailLogicActions {
         aiAssistants: AiAssistantRow[]
         payload?: any
     }
-    loadCrawls: (_: any) => any
-    loadCrawlsFailure: (
-        error: string,
-        errorObject?: any
-    ) => {
-        error: string
-        errorObject?: any
-    }
-    loadCrawlsSuccess: (
-        crawls: PageCrawls,
-        payload?: any
-    ) => {
-        crawls: PageCrawls
-        payload?: any
-    }
     loadGscSummary: (_: any) => any
     loadGscSummaryFailure: (
         error: string,
@@ -243,6 +227,21 @@ export interface pageReportDetailLogicActions {
         } | null
         payload?: any
     }
+    loadPageCrawls: (_: any) => any
+    loadPageCrawlsFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadPageCrawlsSuccess: (
+        pageCrawls: WebPageDirectoryRow,
+        payload?: any
+    ) => {
+        pageCrawls: WebPageDirectoryRow
+        payload?: any
+    }
     loadPageMetrics: (_: any) => any
     loadPageMetricsFailure: (
         error: string,
@@ -256,43 +255,6 @@ export interface pageReportDetailLogicActions {
         payload?: any
     ) => {
         pageMetrics: WebPageDirectoryRow
-        payload?: any
-    }
-    loadSiteTotals: (_: any) => any
-    loadSiteTotalsFailure: (
-        error: string,
-        errorObject?: any
-    ) => {
-        error: string
-        errorObject?: any
-    }
-    loadSiteTotalsSuccess: (
-        siteTotals: {
-            aiCrawlerNames?: string[] | null
-            aiCrawlers?: null | import('~/queries/schema/type-utils').integer
-            aiCrawls?: WebPageDirectoryValue
-            aiReferrals?: WebPageDirectoryValue
-            bounceRate: number | null | undefined
-            conversions?: WebPageDirectoryValue
-            googleSearch?: WebPageDirectoryValue
-            serverLogs?: import('~/queries/schema/type-utils').integer
-            timeOnPageP90: number | null | undefined
-            visitors?: WebPageDirectoryValue
-        } | null,
-        payload?: any
-    ) => {
-        siteTotals: {
-            aiCrawlerNames?: string[] | null
-            aiCrawlers?: null | import('~/queries/schema/type-utils').integer
-            aiCrawls?: WebPageDirectoryValue
-            aiReferrals?: WebPageDirectoryValue
-            bounceRate: number | null | undefined
-            conversions?: WebPageDirectoryValue
-            googleSearch?: WebPageDirectoryValue
-            serverLogs?: import('~/queries/schema/type-utils').integer
-            timeOnPageP90: number | null | undefined
-            visitors?: WebPageDirectoryValue
-        } | null
         payload?: any
     }
     reloadHealth: () => {
@@ -315,8 +277,10 @@ export interface pageReportDetailLogicMeta {
         timezone: (currentTeam: TeamPublicType | TeamType | null) => string
         window: (dateFilter: DateFilterState, timezone: string) => PagePerformanceWindow
         gscTableName: (dataWarehouseTables: DatabaseSchemaDataWarehouseTable[]) => string | null
-        crawlersMeasured: (crawls: PageCrawls | null) => boolean | null
-        healthFailed: (failedLoads: Partial<Record<DetailLoad, boolean>>) => boolean
+        crawls: (pageCrawls: WebPageDirectoryRow | null, siteCrawls: WebPageDirectorySiteTotals | null) => PageCrawls
+        crawlsLoading: (pageCrawlsLoading: boolean, siteCrawlsLoading: boolean) => boolean
+        crawlersMeasured: (siteCrawls: WebPageDirectorySiteTotals | null) => boolean | null
+        healthFailed: (failedLoads: Partial<Record<DetailLoad, boolean>>, siteFailed: boolean) => boolean
         gscSummaryQuery: (
             gscTableName: string | null,
             window: PagePerformanceWindow,
@@ -335,18 +299,20 @@ export interface pageReportDetailLogicMeta {
         healthCards: (
             pageMetrics: WebPageDirectoryRow | null,
             siteTotals: WebPageDirectorySiteTotals | null,
-            crawls: PageCrawls | null,
+            crawls: PageCrawls,
             searchConsole: GoogleSearchConsoleState,
             pageMetricsLoading: boolean,
             siteTotalsLoading: boolean,
             crawlsLoading: boolean
         ) => PageHealthSummary[]
         pathExpr: (isPathCleaningEnabled: boolean, currentTeam: TeamPublicType | TeamType | null) => string
+        matchesAnyHost: (matchNoHostOnly: boolean, arg: any) => boolean
         aiCrawlersQuery: (
             window: PagePerformanceWindow,
             pathExpr: string,
             filterTestAccounts: boolean,
             webAnalyticsFilters: WebAnalyticsPropertyFilters,
+            matchesAnyHost: boolean,
             arg: any
         ) => DataTableNode
         tileFilters: (
@@ -355,6 +321,7 @@ export interface pageReportDetailLogicMeta {
             webAnalyticsFilters: WebAnalyticsPropertyFilters,
             selectedHost: string | null,
             isPathCleaningEnabled: boolean,
+            matchNoHostOnly: boolean,
             arg: any
         ) => SearchAndAiTileFilters
         aiReferralTrendQuery: (tileFilters: SearchAndAiTileFilters) => InsightVizNode
@@ -371,7 +338,8 @@ export interface pageReportDetailLogicMeta {
             window: PagePerformanceWindow,
             pathExpr: string,
             filterTestAccounts: boolean,
-            webAnalyticsFilters: WebAnalyticsPropertyFilters
+            webAnalyticsFilters: WebAnalyticsPropertyFilters,
+            matchesAnyHost: boolean
         ) => string | null
     }
 }
@@ -384,11 +352,11 @@ export type pageReportDetailLogicType = MakeLogicType<
 >
 
 const loadHealth = (
-    actions: Pick<pageReportDetailLogicActions, 'loadPageMetrics' | 'loadSiteTotals' | 'loadCrawls'>
+    actions: Pick<pageReportDetailLogicActions, 'loadPageMetrics' | 'loadPageCrawls'> & { loadSite: () => void }
 ): void => {
     actions.loadPageMetrics(null)
-    actions.loadSiteTotals(null)
-    actions.loadCrawls(null)
+    actions.loadPageCrawls(null)
+    actions.loadSite()
 }
 
 export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = kea<pageReportDetailLogicType>([
@@ -413,9 +381,18 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
             databaseTableListLogic,
             ['dataWarehouseTables', 'database', 'databaseLoadError'],
             pageReportsLogic,
-            ['pageReportTab'],
+            ['pageReportTab', 'matchNoHostOnly'],
+            pageReportSiteLogic,
+            ['siteTotals', 'siteTotalsLoading', 'siteCrawls', 'siteCrawlsLoading', 'siteFailed'],
         ],
-        actions: [databaseTableListLogic, ['loadDatabase'], pageReportsLogic, ['setPageReportTab']],
+        actions: [
+            databaseTableListLogic,
+            ['loadDatabase'],
+            pageReportsLogic,
+            ['setPageReportTab'],
+            pageReportSiteLogic,
+            ['loadSite'],
+        ],
     })),
     actions({
         hoverHealthCard: (card: PageHealthCard) => ({ card }),
@@ -431,10 +408,8 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
             {
                 loadPageMetrics: (state) => ({ ...state, pageMetrics: false }),
                 loadPageMetricsFailure: (state) => ({ ...state, pageMetrics: true }),
-                loadSiteTotals: (state) => ({ ...state, siteTotals: false }),
-                loadSiteTotalsFailure: (state) => ({ ...state, siteTotals: true }),
-                loadCrawls: (state) => ({ ...state, crawls: false }),
-                loadCrawlsFailure: (state) => ({ ...state, crawls: true }),
+                loadPageCrawls: (state) => ({ ...state, pageCrawls: false }),
+                loadPageCrawlsFailure: (state) => ({ ...state, pageCrawls: true }),
                 loadAiAssistants: (state) => ({ ...state, aiAssistants: false }),
                 loadAiAssistantsFailure: (state) => ({ ...state, aiAssistants: true }),
                 loadGscSummary: (state) => ({ ...state, gscSummary: false }),
@@ -444,26 +419,17 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
     }),
     loaders(({ values, props, cache }) => {
         const run = <T>(
-            key: DetailLoad | 'siteRates' | 'siteCrawls',
+            key: DetailLoad,
             breakpoint: BreakPointFunction,
             load: (request: CancellableRequest) => Promise<T>
         ): Promise<T> =>
             runCancellableRequest(cache.disposables, key, () => values.currentTeam?.id ?? null, breakpoint, load)
         const runQuery = <N extends DataNode>(
-            key: DetailLoad | 'siteRates' | 'siteCrawls',
+            key: DetailLoad,
             query: N,
             breakpoint: BreakPointFunction
         ): Promise<NonNullable<N['response']>> =>
             run(key, breakpoint, ({ signal, queryId }) => performQuery(query, { signal }, 'blocking', queryId))
-        const siteFilters = (): PageDirectoryFilters => ({
-            dateFilter: values.dateFilter,
-            compareFilter: values.compareFilter,
-            conversionGoal: null,
-            filterTestAccounts: values.filterTestAccounts,
-            isPathCleaningEnabled: values.isPathCleaningEnabled,
-            webAnalyticsFilters: values.webAnalyticsFilters,
-            webQueryModifiers: values.effectiveWebQueryModifiers,
-        })
 
         return {
             pageMetrics: [
@@ -476,66 +442,25 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                             { ...values.baseQuery, pageKeys: [props.pageKey], metrics: HEALTH_METRICS },
                             breakpoint
                         )) as WebPageDirectoryQueryResponse
-                        return response.results?.[0] ?? null
+                        return response.results?.[0] ?? { page: props.pageKey, visitors: { current: 0 } }
                     },
                 },
             ],
-            siteTotals: [
-                null as WebPageDirectorySiteTotals | null,
+            pageCrawls: [
+                null as WebPageDirectoryRow | null,
                 {
-                    loadSiteTotals: async (_, breakpoint) => {
+                    loadPageCrawls: async (_, breakpoint) => {
                         await breakpoint(100)
-                        const filters = siteFilters()
-                        const [totals, rates] = (await Promise.all([
-                            runQuery(
-                                'siteTotals',
-                                buildSiteTotalsQuery(buildPageDirectoryBaseQuery(filters)),
-                                breakpoint
-                            ),
-                            runQuery(
-                                'siteRates',
-                                {
-                                    ...buildPageDirectoryBaseQuery({ ...filters, compareFilter: { compare: false } }),
-                                    pageKeys: [],
-                                    metrics: SITE_RATE_METRICS,
-                                    sortBy: WebPageDirectorySortBy.TimeOnPage,
-                                    includeSiteTotals: true,
-                                },
-                                breakpoint
-                            ),
-                        ])) as WebPageDirectoryQueryResponse[]
-                        return totals.siteTotals
-                            ? {
-                                  ...totals.siteTotals,
-                                  timeOnPageP90: rates.siteTotals?.timeOnPageP90,
-                                  bounceRate: rates.siteTotals?.bounceRate,
-                              }
-                            : null
-                    },
-                },
-            ],
-            crawls: [
-                null as PageCrawls | null,
-                {
-                    loadCrawls: async (_, breakpoint): Promise<PageCrawls> => {
-                        await breakpoint(100)
-                        const [page, site] = (await Promise.all([
-                            runQuery(
-                                'crawls',
-                                {
-                                    ...values.baseQuery,
-                                    pageKeys: [props.pageKey],
-                                    metrics: [WebPageDirectoryMetric.AiCrawls],
-                                },
-                                breakpoint
-                            ),
-                            runQuery(
-                                'siteCrawls',
-                                buildSiteCrawlTotalsQuery(buildPageDirectoryBaseQuery(siteFilters())),
-                                breakpoint
-                            ),
-                        ])) as WebPageDirectoryQueryResponse[]
-                        return { page: page.results?.[0] ?? null, site: site.siteTotals ?? null }
+                        const response = (await runQuery(
+                            'pageCrawls',
+                            {
+                                ...values.baseQuery,
+                                pageKeys: [props.pageKey],
+                                metrics: [WebPageDirectoryMetric.AiCrawls],
+                            },
+                            breakpoint
+                        )) as WebPageDirectoryQueryResponse
+                        return response.results?.[0] ?? { page: props.pageKey, visitors: { current: 0 } }
                     },
                 },
             ],
@@ -550,6 +475,7 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                                     window: values.window,
                                     page: props.pageKey,
                                     pathExpr: values.pathExpr,
+                                    matchAnyHost: values.matchesAnyHost,
                                     filterTestAccounts: values.filterTestAccounts,
                                     properties: values.webAnalyticsFilters,
                                 },
@@ -624,14 +550,26 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
             (s) => [s.dataWarehouseTables],
             (tables: DatabaseSchemaDataWarehouseTable[]): string | null => findGoogleSearchConsoleTable(tables),
         ],
+        crawls: [
+            (s) => [s.pageCrawls, s.siteCrawls],
+            (pageCrawls: WebPageDirectoryRow | null, siteCrawls: WebPageDirectorySiteTotals | null): PageCrawls => ({
+                page: pageCrawls,
+                site: siteCrawls,
+            }),
+        ],
+        crawlsLoading: [
+            (s) => [s.pageCrawlsLoading, s.siteCrawlsLoading],
+            (pageCrawlsLoading: boolean, siteCrawlsLoading: boolean): boolean => pageCrawlsLoading || siteCrawlsLoading,
+        ],
         crawlersMeasured: [
-            (s) => [s.crawls],
-            (crawls: PageCrawls | null): boolean | null => (crawls?.site ? areCrawlersMeasured(crawls.site) : null),
+            (s) => [s.siteCrawls],
+            (siteCrawls: WebPageDirectorySiteTotals | null): boolean | null =>
+                siteCrawls ? areCrawlersMeasured(siteCrawls) : null,
         ],
         healthFailed: [
-            (s) => [s.failedLoads],
-            (failedLoads: Partial<Record<DetailLoad, boolean>>): boolean =>
-                !!(failedLoads.pageMetrics || failedLoads.siteTotals || failedLoads.crawls),
+            (s) => [s.failedLoads, s.siteFailed],
+            (failedLoads: Partial<Record<DetailLoad, boolean>>, siteFailed: boolean): boolean =>
+                !!(failedLoads.pageMetrics || failedLoads.pageCrawls || siteFailed),
         ],
         gscSummaryQuery: [
             (s) => [s.gscTableName, s.window, s.isPathCleaningEnabled, s.currentTeam, (_, props) => props.pageKey],
@@ -694,7 +632,7 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
             (
                 pageMetrics: WebPageDirectoryRow | null,
                 siteTotals: WebPageDirectorySiteTotals | null,
-                crawls: PageCrawls | null,
+                crawls: PageCrawls,
                 searchConsole: GoogleSearchConsoleState,
                 pageMetricsLoading: boolean,
                 siteTotalsLoading: boolean,
@@ -705,18 +643,18 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                 }
                 const page = pageMetrics && {
                     ...pageMetrics,
-                    aiCrawls: crawls?.page?.aiCrawls,
-                    aiCrawlers: crawls?.page?.aiCrawlers,
-                    aiCrawlerNames: crawls?.page?.aiCrawlerNames,
+                    aiCrawls: crawls.page?.aiCrawls,
+                    aiCrawlers: crawls.page?.aiCrawlers,
+                    aiCrawlerNames: crawls.page?.aiCrawlerNames,
                 }
                 const site = siteTotals && {
                     ...siteTotals,
-                    serverLogs: crawls?.site?.serverLogs ?? 0,
-                    aiCrawls: crawls?.site?.aiCrawls,
-                    aiCrawlers: crawls?.site?.aiCrawlers,
-                    aiCrawlerNames: crawls?.site?.aiCrawlerNames,
+                    serverLogs: crawls.site?.serverLogs ?? 0,
+                    aiCrawls: crawls.site?.aiCrawls,
+                    aiCrawlers: crawls.site?.aiCrawlers,
+                    aiCrawlerNames: crawls.site?.aiCrawlerNames,
                 }
-                return computePageHealth({ page, site, searchConsole, crawlsPending: crawlsLoading || !crawls?.site })
+                return computePageHealth({ page, site, searchConsole, crawlsPending: crawlsLoading || !crawls.site })
             },
         ],
         pathExpr: [
@@ -724,19 +662,31 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
             (isPathCleaningEnabled: boolean, currentTeam: TeamPublicType | TeamType | null): string =>
                 buildPagePerformancePathExpr(RAW_PATH, isPathCleaningEnabled, currentTeam?.path_cleaning_filters),
         ],
+        matchesAnyHost: [
+            (s) => [s.matchNoHostOnly, (_, props) => props.pageKey],
+            (matchNoHostOnly: boolean, pageKey: string): boolean => pageKey.startsWith('/') && !matchNoHostOnly,
+        ],
         aiCrawlersQuery: [
-            (s) => [s.window, s.pathExpr, s.filterTestAccounts, s.webAnalyticsFilters, (_, props) => props.pageKey],
+            (s) => [
+                s.window,
+                s.pathExpr,
+                s.filterTestAccounts,
+                s.webAnalyticsFilters,
+                s.matchesAnyHost,
+                (_, props) => props.pageKey,
+            ],
             (
                 window: PagePerformanceWindow,
                 pathExpr: string,
                 filterTestAccounts: boolean,
                 webAnalyticsFilters: WebAnalyticsPropertyFilters,
+                matchesAnyHost: boolean,
                 pageKey: string
             ): DataTableNode => ({
                 kind: NodeKind.DataTableNode,
                 source: {
                     kind: NodeKind.HogQLQuery,
-                    query: buildBreakdownQuery('agent_crawls', pageKey, window, pathExpr) ?? '',
+                    query: buildBreakdownQuery('agent_crawls', pageKey, window, pathExpr, false, matchesAnyHost) ?? '',
                     filters: { filterTestAccounts, properties: webAnalyticsFilters },
                     tags: WEB_ANALYTICS_DEFAULT_QUERY_TAGS,
                 },
@@ -751,6 +701,7 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                 s.webAnalyticsFilters,
                 s.selectedHost,
                 s.isPathCleaningEnabled,
+                s.matchNoHostOnly,
                 (_, props) => props.pageUrl,
             ],
             (
@@ -759,13 +710,14 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                 webAnalyticsFilters: WebAnalyticsPropertyFilters,
                 selectedHost: string | null,
                 isPathCleaningEnabled: boolean,
+                matchNoHostOnly: boolean,
                 pageUrl: string
             ): SearchAndAiTileFilters => ({
                 dateFilter,
                 filterTestAccounts,
                 properties: [
                     ...webAnalyticsFilters,
-                    ...createPageReportsFilters(pageUrl, true, selectedHost, isPathCleaningEnabled, true),
+                    ...createPageReportsFilters(pageUrl, true, selectedHost, isPathCleaningEnabled, matchNoHostOnly),
                 ],
             }),
         ],
@@ -801,16 +753,24 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                 JSON.stringify([baseQuery, compareFilter]),
         ],
         aiAssistantsInput: [
-            (s) => [s.pageReportTab, s.window, s.pathExpr, s.filterTestAccounts, s.webAnalyticsFilters],
+            (s) => [
+                s.pageReportTab,
+                s.window,
+                s.pathExpr,
+                s.filterTestAccounts,
+                s.webAnalyticsFilters,
+                s.matchesAnyHost,
+            ],
             (
                 pageReportTab: PageReportTab,
                 window: PagePerformanceWindow,
                 pathExpr: string,
                 filterTestAccounts: boolean,
-                webAnalyticsFilters: WebAnalyticsPropertyFilters
+                webAnalyticsFilters: WebAnalyticsPropertyFilters,
+                matchesAnyHost: boolean
             ): string | null =>
                 pageReportTab === PageReportTab.AI
-                    ? JSON.stringify([window, pathExpr, filterTestAccounts, webAnalyticsFilters])
+                    ? JSON.stringify([window, pathExpr, filterTestAccounts, webAnalyticsFilters, matchesAnyHost])
                     : null,
         ],
     }),

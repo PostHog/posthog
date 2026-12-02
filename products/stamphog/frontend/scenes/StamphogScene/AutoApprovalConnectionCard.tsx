@@ -37,7 +37,7 @@ export function AutoApprovalConnectionCard(): JSX.Element {
     if (!hasInstallation) {
         return (
             <GitHubAccountCard
-                title={<span className="text-sm font-semibold">Install the Stamphog app on GitHub</span>}
+                title={<span className="text-sm font-semibold">Install the Stamphog GitHub app</span>}
                 hint="Auto-approval reviews pull requests through this app. Install it on your organization, then add the repositories to approve."
                 actions={
                     <LemonButton
@@ -65,12 +65,12 @@ export function AutoApprovalConnectionCard(): JSX.Element {
                     </span>
                     {reachableRepositoryCount !== null && (
                         <span className="text-secondary">
-                            {` · Stamphog app installed on ${reachableRepositoryCount} ${reachableRepositoryCount === 1 ? 'repository' : 'repositories'}`}
+                            {` · Stamphog GitHub app installed on ${reachableRepositoryCount} ${reachableRepositoryCount === 1 ? 'repository' : 'repositories'}`}
                         </span>
                     )}
                 </span>
             }
-            hint="Missing a repository? An admin of your GitHub organization can give the Stamphog app access to it."
+            hint="Missing a repository? An admin of your GitHub organization can give the Stamphog GitHub app access to it."
             actions={
                 <>
                     <LemonButton

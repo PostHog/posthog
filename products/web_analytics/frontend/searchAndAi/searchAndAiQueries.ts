@@ -164,6 +164,9 @@ export const windowPredicates = (window: PagePerformanceWindow): { cur: string; 
 
 export const pageKeyExpr = (pathExpr: string): string => `concat(coalesce(properties.$host, ''), ${pathExpr})`
 
+export const pageMatchPredicate = (page: string, pathExpr: string, matchAnyHost: boolean = false): string =>
+    `${matchAnyHost ? pathExpr : pageKeyExpr(pathExpr)} = ${escapeHogQLString(page)}`
+
 export const pageCandidatesPredicate = (pageKey: string, candidates: string[]): string =>
     candidates.length > 0 ? `${pageKey} IN (${candidates.map(escapeHogQLString).join(', ')})` : 'false'
 
@@ -172,10 +175,11 @@ export const buildBreakdownQuery = (
     page: string,
     window: PagePerformanceWindow,
     pathExpr: string,
-    groupByAssistant: boolean = false
+    groupByAssistant: boolean = false,
+    matchAnyHost: boolean = false
 ): string | null => {
     const { cur } = windowPredicates(window)
-    const pageMatch = `${pageKeyExpr(pathExpr)} = ${escapeHogQLString(page)}`
+    const pageMatch = pageMatchPredicate(page, pathExpr, matchAnyHost)
 
     if (metric === 'llm_referrals') {
         return `
@@ -382,9 +386,19 @@ const aiSessionsPredicate = (window: PagePerformanceWindow): string => {
     return `$session_id IN (SELECT session_id FROM sessions WHERE $channel_type = 'AI' AND ${sessionWindow})`
 }
 
-const buildAiAssistantsQuery = (window: PagePerformanceWindow, page: string | null, pathExpr: string): string => {
+const AI_ASSISTANTS_MAX_MONTHS = 12
+
+export const buildAiAssistantsQuery = (
+    requestedWindow: PagePerformanceWindow,
+    page: string | null,
+    pathExpr: string,
+    matchAnyHost: boolean = false
+): string => {
+    const window = requestedWindow.currentFrom
+        ? requestedWindow
+        : { ...requestedWindow, currentFrom: requestedWindow.currentTo.subtract(AI_ASSISTANTS_MAX_MONTHS, 'month') }
     const { cur } = windowPredicates(window)
-    const pageMatch = page ? `${pageKeyExpr(pathExpr)} = ${escapeHogQLString(page)}` : 'true'
+    const pageMatch = page ? pageMatchPredicate(page, pathExpr, matchAnyHost) : 'true'
     return `
 SELECT
     ${AI_ASSISTANT_EXPR} AS "Assistant",
@@ -403,12 +417,14 @@ export const loadAiAssistantRows = async (
         window,
         page,
         pathExpr,
+        matchAnyHost,
         filterTestAccounts,
         properties,
     }: {
         window: PagePerformanceWindow
         page: string | null
         pathExpr: string
+        matchAnyHost?: boolean
         filterTestAccounts: boolean
         properties: WebAnalyticsPropertyFilters
     },
@@ -416,7 +432,7 @@ export const loadAiAssistantRows = async (
 ): Promise<AiAssistantRow[]> => {
     const query: HogQLQuery = {
         kind: NodeKind.HogQLQuery,
-        query: buildAiAssistantsQuery(window, page, pathExpr),
+        query: buildAiAssistantsQuery(window, page, pathExpr, matchAnyHost),
         filters: { filterTestAccounts, properties },
         tags: WEB_ANALYTICS_DEFAULT_QUERY_TAGS,
     }

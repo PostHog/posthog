@@ -463,6 +463,11 @@ def ensure_question_ids(instance):
             question["id"] = str(uuid.uuid4())
 
 
+# The fields update_survey_iterations derives from start_date. A save that names start_date in
+# update_fields must name these too, or the derived schedule never reaches the database.
+ITERATION_SCHEDULE_FIELDS = ["iteration_start_dates", "current_iteration", "current_iteration_start_date"]
+
+
 def update_survey_iterations(sender, instance, *args, **kwargs):
     if not instance.repeats_on_schedule:
         instance.iteration_start_dates = []

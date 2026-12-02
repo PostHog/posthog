@@ -5,8 +5,9 @@ from uuid import UUID
 
 from django.conf import settings
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from products.tasks.backend.logic.services.agent_egress_git import validate_git_read_repositories
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig, read_agent_egress_config
 from products.tasks.backend.logic.services.sandbox_config import (
     AGENT_EGRESS_DOMAIN_PATTERN,
@@ -19,7 +20,22 @@ class AgentEgressScoutTarget(BaseModel):
 
     team_id: int = Field(gt=0)
     skill_name: str = Field(min_length=1)
-    repository: str = Field(min_length=1)
+    repositories: tuple[str, ...]
+
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_repository(cls, value: object) -> object:
+        if isinstance(value, dict) and "repository" in value:
+            if "repositories" in value:
+                raise ValueError("Specify repository or repositories, not both")
+            value = dict(value)
+            value["repositories"] = [value.pop("repository")]
+        return value
+
+    @field_validator("repositories", mode="before")
+    @classmethod
+    def validate_repositories(cls, value: object) -> tuple[str, ...]:
+        return tuple(repository.lower() for repository in validate_git_read_repositories(value))
 
 
 class AgentEgressScoutCohort(BaseModel):
@@ -28,13 +44,14 @@ class AgentEgressScoutCohort(BaseModel):
     scouts: list[AgentEgressScoutTarget] = Field(min_length=1)
 
     @classmethod
-    def selects(cls, payload: object, *, team_id: int, skill_name: object, repository: str) -> bool:
+    def selects(cls, payload: object, *, team_id: int, skill_name: object, repositories: tuple[str, ...]) -> bool:
         try:
             cohort = cls.model_validate_json(payload) if isinstance(payload, str) else cls.model_validate(payload)
+            repositories = AgentEgressScoutTarget.validate_repositories(repositories)
         except ValueError:
             return False
         return any(
-            target.team_id == team_id and target.skill_name == skill_name and target.repository == repository
+            target.team_id == team_id and target.skill_name == skill_name and target.repositories == repositories
             for target in cohort.scouts
         )
 

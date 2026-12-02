@@ -664,6 +664,7 @@ def test_system_one_judge_emits_boolean_probability_without_reasoning(
     assert properties["$ai_model"] == model
     assert properties["$ai_provider"] == provider
     assert properties["$ai_evaluation_key_type"] == "byok"
+    assert properties["$ai_evaluation_judge_method"] == "decision"
 
 
 @pytest.mark.parametrize(
@@ -1650,6 +1651,7 @@ class TestRunEvaluationWorkflow:
 
             assert result["verdict"] is True
             assert result["reasoning"] == "The answer is correct"
+            assert result["judge_method"] == "llm"
             mock_client.complete.assert_called_once()
 
     @pytest.mark.parametrize(
@@ -4285,6 +4287,7 @@ class TestEvalResultModels:
             assert properties["$ai_evaluation_skip_reason"] == "score_out_of_bounds"
             assert properties["$ai_evaluation_reasoning"].startswith("Quality\n\n")
             assert "$ai_evaluation_numeric_result" not in properties
+            assert "$ai_evaluation_judge_method" not in properties
             assert properties["$ai_input_tokens"] == 100
             assert properties["$ai_output_tokens"] == 20
             assert properties["$ai_model"] == "gpt-4o-mini"

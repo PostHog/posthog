@@ -7,6 +7,7 @@ from products.warehouse_sources.sources.quo.quo import (
     validate_credentials as validate_quo_credentials,
 )
 from products.warehouse_sources.sources.quo.settings import (
+    CALL_TRANSCRIPTS_FORBIDDEN,
     DATED_ENDPOINTS_BY_VERSION,
     ENDPOINTS,
     INCREMENTAL_FIELDS,
@@ -50,6 +51,7 @@ class QuoSource(ResumableSource[QuoSourceConfig, QuoResumeConfig]):
 
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         errors: dict[str, str | None] = {
+            CALL_TRANSCRIPTS_FORBIDDEN: "Quo denied access to call transcripts. Call transcripts need a Quo Business or Scale plan. Upgrade the plan, or turn off the call_transcripts table.",
             "401 Client Error: Unauthorized for url: https://api.quo.com": "Quo authentication failed. Check that your API key is correct and still active, then reconnect.",
             "403 Client Error: Forbidden for url: https://api.quo.com": "Quo denied access. Check that the API key was created by a workspace owner or admin.",
         }

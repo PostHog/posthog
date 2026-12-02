@@ -6,10 +6,8 @@ from unittest.mock import patch
 from parameterized import parameterized
 
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.replay_vision.backend.temporal.activities.call_scanner_provider import _extract_segments, _load_render
-from products.replay_vision.backend.temporal.errors import ScannerFailureError
-from products.replay_vision.backend.temporal.scanners.base import ChipSegment
-from products.replay_vision.backend.temporal.scanners.summarizer import (
+from products.replay_vision.backend.core.scanners.base import ChipSegment
+from products.replay_vision.backend.core.scanners.summarizer import (
     InactivePeriod,
     SummarizerOutput,
     SummarizerScanner,
@@ -17,6 +15,8 @@ from products.replay_vision.backend.temporal.scanners.summarizer import (
     SummaryChapterResponse,
     resolve_chapters,
 )
+from products.replay_vision.backend.temporal.activities.call_scanner_provider import _extract_segments, _load_render
+from products.replay_vision.backend.temporal.errors import ScannerFailureError
 from products.replay_vision.backend.temporal.video_clock import (
     ActiveSpan,
     IdleStretch,

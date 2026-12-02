@@ -34,6 +34,12 @@ from posthog.quota_migration import (
     run_secondary_quota_operation,
     snapshot_quota_stores,
 )
+from posthog.quota_redis import (
+    ROWS_SYNCED_LIMIT_KEY,
+    ROWS_SYNCED_WRITE_BATCH_SIZE,
+    add_rows_synced_quota_batch,
+    remove_quota_tokens,
+)
 from posthog.redis import get_client
 from posthog.tasks.usage_report import (
     combine_ai_credits,
@@ -254,7 +260,12 @@ def reconcile_limited_team_tokens(
     pipe.zremrangebyscore(key, "-inf", now)
     for stale_batch in batched(stale_tokens, REDIS_MAX_COMMAND_ARGUMENTS - 2, strict=False):
         pipe.zrem(key, *stale_batch)
-    _queue_zadd(pipe, key, tokens)
+    cutoff = store_snapshots.shared_rows_synced_cutoff if store_snapshots and key == ROWS_SYNCED_LIMIT_KEY else None
+    if cutoff is None:
+        _queue_zadd(pipe, key, tokens)
+    else:
+        for token_batch in batched(tokens.items(), ROWS_SYNCED_WRITE_BATCH_SIZE, strict=False):
+            add_rows_synced_quota_batch(pipe, token_batch, cutoff)
     pipe.execute()
 
 
@@ -277,10 +288,9 @@ def remove_limited_team_tokens(resource: QuotaResource, tokens: list[str], cache
     if not tokens:
         return
 
-    redis_client = get_client()
-    redis_client.zrem(f"{cache_key.value}{resource.value}", *tokens)
     key = f"{cache_key.value}{resource.value}"
-    run_secondary_quota_operation("remove", lambda client: client.zrem(key, *tokens), resource=key)
+    remove_quota_tokens(get_client(), key, tokens)
+    run_secondary_quota_operation("remove", lambda client: remove_quota_tokens(client, key, tokens), resource=key)
 
 
 @cache_for(timedelta(seconds=30), background_refresh=True)
@@ -983,28 +993,6 @@ def org_quota_limited_until(
         }
 
 
-def invalidate_llm_gateway_quota_cache(team_ids: Iterable[int]) -> None:
-    """Evict the LLM gateway's per-team quota entries so a raised billing limit
-    takes effect immediately instead of after the gateway's five-minute cache TTL.
-
-    The gateway caches in its own Redis (`settings.LLM_GATEWAY_REDIS_URL`, not the
-    central instance) and key shapes mirror `llm_gateway/services/quota_resolver.py`.
-    Best-effort by design: the gateway TTL already bounds staleness, so a failure
-    here must not fail the billing update that just committed.
-    """
-    id_set = {int(team_id) for team_id in team_ids}
-    if not id_set:
-        return
-    try:
-        pipeline = get_client(settings.LLM_GATEWAY_REDIS_URL).pipeline(transaction=False)
-        for team_id in id_set:
-            pipeline.incr(f"quota:generation:team:{team_id}")
-            pipeline.delete(f"quota:code_usage_billing:team:{team_id}")
-        pipeline.execute()
-    except Exception as e:
-        capture_exception(e)
-
-
 def update_org_billing_quotas(organization: Organization):
     """
     This method is basically update_all_orgs_billing_quotas but for a single org. It's called more often
@@ -1078,7 +1066,6 @@ def update_org_billing_quotas(organization: Organization):
     if recordings_transitioned_team_ids:
         dispatch_recordings_remote_config_sync(recordings_transitioned_team_ids)
 
-    invalidate_llm_gateway_quota_cache(teams_by_token.values())
     _project_llm_gateway_quota_for_org(organization)
 
 

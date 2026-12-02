@@ -371,6 +371,7 @@ class TestCreateTableFromUpload(APIBaseTest):
                 f"{MODEL_MODULE}.DataWarehouseTable.get_columns",
                 side_effect=Exception("DB::Exception: Cannot extract table structure"),
             ),
+            patch(f"{MODEL_MODULE}.DataWarehouseTable.detect_csv_double_quotes_setting", return_value=True),
             patch(f"{VIEW_MODULE}.validate_data_warehouse_table_columns.delay"),
         ):
             response = self.client.post(

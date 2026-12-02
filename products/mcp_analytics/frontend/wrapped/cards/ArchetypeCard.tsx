@@ -34,13 +34,14 @@ export function ArchetypeCard({ card }: { card: MCPWrappedArchetypeCardApi }): J
             theme={archetypeTheme(card.archetype)}
             hideHoggie
         >
-            <h2 className="MCPWrapped__pop m-0 text-4xl font-bold leading-tight">{ARCHETYPE_NAMES[card.archetype]}</h2>
+            <h2 className="MCPWrapped__pop m-0 text-4xl font-semibold leading-tight">
+                {ARCHETYPE_NAMES[card.archetype]}
+            </h2>
             <p className="MCPWrapped__rise m-0 text-base">
                 <strong className="block">{ARCHETYPE_TAGLINES[card.archetype]}</strong>
                 {describe(card)}
             </p>
-            <div className="MCPWrapped__pop relative mt-auto flex justify-center">
-                <span className="absolute bottom-6 size-56 rounded-full bg-white/20 blur-3xl" />
+            <div className="MCPWrapped__pop relative flex flex-1 items-center justify-center">
                 <Hoggie className="MCPWrapped__hero-hoggie relative size-72" loading="eager" />
             </div>
         </WrappedCard>

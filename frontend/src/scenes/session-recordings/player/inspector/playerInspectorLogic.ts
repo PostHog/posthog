@@ -1646,6 +1646,7 @@ export const playerInspectorLogic = kea<playerInspectorLogicType>([
                     'events-pageview': [],
                     'events-autocapture': [],
                     'events-exceptions': [],
+                    'events-mcp': [],
                     'console-info': [],
                     'console-warn': [],
                     'console-error': [],
