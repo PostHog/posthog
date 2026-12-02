@@ -104,8 +104,10 @@ def reject_excluded_cohort_without_members(project_id: int, prop_group: Property
             )
 
 
-class UncalculatedCohortError(exceptions.ValidationError):
-    """A refusal that names a cohort's calculation state, which a caller who can't read cohorts must not see."""
+UNCALCULATED_COHORT_MESSAGE = (
+    "Can't send to this audience until every cohort in it has calculated who's in it. "
+    "Try again when the calculation finishes. If it keeps failing, check the cohorts' conditions."
+)
 
 
 def reject_uncalculated_cohorts(project_id: int, filters: dict) -> None:
@@ -113,28 +115,17 @@ def reject_uncalculated_cohorts(project_id: int, filters: dict) -> None:
 
     Until then the query rebuilds the cohort from its conditions, and property filters read some of them differently
     from the calculation: a negated condition, an empty group or value list, the cohort's test account filters.
-    Waiting for the calculation keeps the send from reaching people the cohort leaves out.
+    Waiting for the calculation keeps the send from reaching people the cohort leaves out. The message names no
+    cohort, so a caller who can't read cohorts learns nothing about one.
     """
-    references = [
-        (prop, cohort_id)
+    cohort_ids = [
+        cohort_id
         for prop in parse_property_group_data((filters or {}).get("properties")).flat
         if prop.type in ("cohort", "static-cohort", "precalculated-cohort")
         and (cohort_id := _as_cohort_id(prop.value)) is not None
     ]
-    if not references:
-        return
-    refused = uncalculated_dynamic_cohort_ids(
-        project_id=project_id, cohort_ids=[cohort_id for _, cohort_id in references]
-    )
-    for prop, cohort_id in references:
-        if cohort_id in refused:
-            verb = "exclude" if prop.negation or prop.operator == PropertyOperator.NOT_IN.value else "send to"
-            raise UncalculatedCohortError(
-                {
-                    "filters": f"Can't {verb} cohort {cohort_id} until it has calculated who's in it. "
-                    "Try again when its calculation finishes. If it keeps failing, check the cohort's conditions."
-                }
-            )
+    if cohort_ids and uncalculated_dynamic_cohort_ids(project_id=project_id, cohort_ids=cohort_ids):
+        raise exceptions.ValidationError({"filters": UNCALCULATED_COHORT_MESSAGE})
 
 
 def _as_cohort_id(value: object) -> int | None:

@@ -191,7 +191,6 @@ from products.workflows.backend.facade.batch_jobs import (
 )
 from products.workflows.backend.facade.blast_radius import (
     SUPPORTED_DEDUPE_KEYS,
-    UncalculatedCohortError,
     audience_sizing_data_scopes,
     get_account_audience_ids_page,
     get_account_audience_size,
@@ -8055,27 +8054,20 @@ class HogFlowViewSet(
 
         reject_unusable_audience_conditions(self.team, filters)
 
+        size = get_audience_size(
+            team_id=self.team_id,
+            filters=filters,
+            group_type_index=group_type_index,
+            dedupe_key=dedupe_key,
+            sends_email=params["sends_email"],
+            email_rate_limit=params.get("email_sending_rate_limit"),
+            use_cached_counts=not params["refresh"],
+            user=cast(Optional[User], request.user),
+        )
         # The cohort API denies a scoped token without cohort:read, so this response withholds the
         # cohort's name and build state from it too.
         token_scopes = get_authenticator_scopes(request.successful_authenticator)
         reads_cohorts = token_scopes is None or bool({"*", "cohort:read", "cohort:write"} & set(token_scopes))
-        try:
-            size = get_audience_size(
-                team_id=self.team_id,
-                filters=filters,
-                group_type_index=group_type_index,
-                dedupe_key=dedupe_key,
-                sends_email=params["sends_email"],
-                email_rate_limit=params.get("email_sending_rate_limit"),
-                use_cached_counts=not params["refresh"],
-                user=cast(Optional[User], request.user),
-            )
-        except UncalculatedCohortError:
-            if reads_cohorts:
-                raise
-            raise exceptions.ValidationError(
-                {"filters": "Can't count this audience yet. Try again in a few minutes."}
-            ) from None
         realtime_cohort = size.realtime_cohort if reads_cohorts else None
         return Response(
             BlastRadiusSerializer(

@@ -28,7 +28,7 @@ _SUBSCRIBED = {"key": "subscribed", "type": "person", "value": ["true"], "operat
 _PAID = {"key": "plan", "type": "person", "value": ["paid"], "operator": "exact"}
 _FREE = {"key": "plan", "type": "person", "value": ["free"], "operator": "exact"}
 _BETA_FLAG = {"key": "beta", "type": "flag", "value": "true", "operator": "exact"}
-_NOT_CALCULATED = "until it has calculated who's in it"
+_NOT_CALCULATED = "Can't send to this audience until every cohort in it has calculated who's in it"
 _NEGATED_GROUPS = [{"type": "AND", "values": [_SUBSCRIBED, {**_FREE, "negation": True}]}]
 
 
@@ -200,7 +200,7 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
                 team_id=self.team.pk, filters=filters, group_type_index=None, dedupe_key=dedupe_key, sends_email=False
             ).affected
 
-        refusal = f"Can't send to cohort {cohort.pk} {_NOT_CALCULATED}"
+        refusal = _NOT_CALCULATED
         with self.assertRaisesMessage(ValidationError, options.get("snapshot_rejection", refusal)):
             get_batch_audience_person_ids_snapshot(
                 self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
@@ -219,7 +219,7 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         ]
         self.team.save()
         filters = {**FILTERS, "filter_test_accounts": True}
-        refusal = f"Can't exclude cohort {cohort.pk} {_NOT_CALCULATED}. Try again when its calculation finishes. If"
+        refusal = _NOT_CALCULATED
 
         with self.assertRaisesMessage(ValidationError, refusal):
             get_batch_audience_person_ids_snapshot(
