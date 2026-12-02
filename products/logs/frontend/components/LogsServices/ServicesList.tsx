@@ -242,7 +242,7 @@ function ServiceSparkline({ sparkline }: { sparkline?: ServiceSparklineData }): 
     }
     return (
         <div className="h-6">
-            <Sparkline data={sparkline.values} labels={sparkline.labels} type="line" className="w-full h-full" />
+            <Sparkline data={sparkline.values} labels={sparkline.labels} color="brand-blue" className="w-full h-full" />
         </div>
     )
 }
