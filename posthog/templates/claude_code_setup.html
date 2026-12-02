@@ -150,10 +150,40 @@
                 color: var(--ink);
             }
 
-            .note {
-                margin: 1rem 0 0;
-                font-size: 0.75rem;
-                line-height: 1rem;
+            .hero {
+                display: block;
+                width: 112px;
+                margin: -0.25rem auto 1rem;
+            }
+
+            .notes {
+                position: absolute;
+                top: 2.5rem;
+                left: 2.75rem;
+                display: none;
+                font: 600 13px/1.6 ui-monospace, 'SFMono-Regular', 'SF Mono', menlo, consolas, monospace;
+                color: var(--ink-muted);
+            }
+
+            .caret {
+                display: inline-block;
+                width: 0.55em;
+                height: 1.05em;
+                margin-left: 2px;
+                vertical-align: -0.15em;
+                background: #f7a501;
+            }
+
+            @keyframes blink {
+                50% {
+                    opacity: 0;
+                }
+            }
+
+            @media (prefers-reduced-motion: no-preference) {
+                .caret {
+                    animation: blink 1.05s steps(1) infinite;
+                }
             }
 
             @media (min-width: 576px) {
@@ -170,24 +200,33 @@
                 .card {
                     padding-inline: 2.25rem;
                 }
+
+                .notes {
+                    display: block;
+                }
             }
         </style>
     </head>
     <body>
         <main>
+            <div class="notes" aria-hidden="true">
+                // one click away
+                <br>
+                // desktop or web, your call<span class="caret"></span>
+            </div>
             <picture class="logo">
                 <source media="(prefers-color-scheme: dark)"
                         srcset="/static/posthog-logo-white.svg">
                 <img src="/static/posthog-logo.svg" alt="PostHog">
             </picture>
             <div class="card">
+                <img class="hero" src="/static/hedgehog/robot-hog.png" alt="">
                 <h1>Set up PostHog with Claude Code</h1>
-                <p>Claude Code installs PostHog in your app and checks that events arrive.</p>
+                <p>Claude Code adds PostHog to your app and checks events are coming in.</p>
                 <div class="actions">
-                    <a id="open-app" class="button button-primary" href="{{ links.app }}">Open in Claude Code</a>
-                    <a id="use-web" class="button button-secondary" href="{{ links.web }}">Use Claude Code on the web instead</a>
+                    <a id="open-app" class="button button-primary" href="{{ links.app }}">Open in the desktop app</a>
+                    <a id="use-web" class="button button-secondary" href="{{ links.web }}">Open on the web</a>
                 </div>
-                <p class="note">Open in Claude Code needs the Claude desktop app.</p>
             </div>
         </main>
     </body>
