@@ -30,8 +30,6 @@ RUN apt-get update && \
     # Upgrades the CA bundle that the pinned base image freezes.
     "ca-certificates" \
     "build-essential" \
-    # sentencepiece (aeo-sentiment group) has no wheel for this Python, so uv builds it, and its build runs cmake.
-    "cmake" \
     "git" \
     "libpq-dev" \
     "libxmlsec1=1.2.37-2" \
