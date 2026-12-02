@@ -30,7 +30,7 @@
 //                      "maxFiles":100000,"bundle":{"id","contentHash","size","path"} | null}, null
 //                      when no file is left or more than maxFiles are. It writes `<id>.jvmbundle`
 //                      into `output`, or nothing when `output` is null
-//   jvm_read           {"id","contentHash","size","fileCount"} | {"invalid":"reason"}
+//   jvm_read           {"id","contentHash","size"} | {"invalid":"reason"}
 // Each architecture of a fat Mach-O is a binary with an id of its own. `pack_native` reads each
 // list in `sources` when it packs the binaries that use it, keeps it only until they are packed,
 // and answers one `unreadable` list for it, and one container per item.

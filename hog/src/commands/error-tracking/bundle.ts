@@ -4,13 +4,10 @@ import { relative, resolve } from 'node:path'
 import { defineCommand } from '@/core/command'
 import { EXIT_USAGE, HogError } from '@/core/errors'
 import { plural } from '@/core/text'
-import type { Root } from '@/error-tracking/discover'
 import { bundleSources, removeOtherBundles } from '@/error-tracking/jvm'
-import { checkSourcesInsideProject } from '@/error-tracking/run'
+import { selectRoots } from '@/error-tracking/run'
 
 import { DRY_RUN_OPTION, warningLines } from './shared'
-
-const JVM_KIND = 'jvm'
 
 export default defineCommand({
     description: 'Bundle Java and Kotlin source files, so PostHog can show the code around each stack frame',
@@ -51,31 +48,13 @@ export default defineCommand({
             )
         }
 
-        let roots: Root[]
-        let cwd = ctx.runtime.cwd()
-        if (args.paths && args.paths.length > 0) {
-            roots = args.paths.map((path) => ({ path, kind: JVM_KIND }))
-        } else {
-            const loaded = await ctx.config()
-            roots = (loaded?.config.errorTracking?.sources ?? []).filter((source) => source.kind === JVM_KIND)
-            if (!loaded || roots.length === 0) {
-                throw new HogError(
-                    'no_paths',
-                    'Pass the source folders to bundle, or list them in posthog.json under errorTracking.sources with "kind": "jvm".',
-                    'Run `hog config schema` to see the posthog.json format.',
-                    EXIT_USAGE
-                )
-            }
-            checkSourcesInsideProject(loaded.root, roots)
-            cwd = loaded.root
-        }
-
+        const { roots, cwd } = await selectRoots(ctx, args.paths ?? [], {}, 'jvm')
         const output = dryRun ? null : resolve(ctx.runtime.cwd(), options.outputDir!)
         if (output !== null) {
             mkdirSync(output, { recursive: true })
         }
         const bundle = await bundleSources(ctx, roots, cwd, output)
-        const removed = output !== null && bundle.file !== null ? removeOtherBundles(output, bundle.file) : []
+        const removed = bundle.file === null ? [] : removeOtherBundles(output!, bundle.file)
         const shown = (path: string): string => relative(ctx.runtime.cwd(), path) || path
         return {
             dryRun,

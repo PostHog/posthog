@@ -6,7 +6,6 @@ import type { Context } from '@/core/context'
 import { EXIT_USAGE, HogError } from '@/core/errors'
 import type { Output, Report } from '@/core/output'
 import { plural } from '@/core/text'
-import { removeMeta } from '@/error-tracking/jvm'
 import type { UploadReport } from '@/error-tracking/run'
 import type { ErrorTrackingOptions, InjectedReport } from '@/error-tracking/session'
 
@@ -190,14 +189,6 @@ export async function readOptions(options: RawOptions, ctx: Context): Promise<Er
         includeSource: options.includeSource === true,
         metaOut: options.metaOut === undefined ? undefined : resolve(ctx.runtime.cwd(), options.metaOut),
         dryRun: options.dryRun === true,
-    }
-}
-
-// The first step of `upload` and `process`, before anything can fail the upload, so a build that
-// reuses its output folder never packages the ID of an earlier upload.
-export function removePreviousMeta(settings: ErrorTrackingOptions): void {
-    if (settings.metaOut !== undefined) {
-        removeMeta(settings.metaOut)
     }
 }
 

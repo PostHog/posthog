@@ -1,6 +1,7 @@
 import { defineCommand } from '@/core/command'
 import { HogError } from '@/core/errors'
 import { plural } from '@/core/text'
+import { removeMeta } from '@/error-tracking/jvm'
 import { jvmSourceRoots, processArtifacts, select } from '@/error-tracking/run'
 
 import {
@@ -11,7 +12,6 @@ import {
     renderUpload,
     SELECTION_OPTIONS,
     UPLOAD_OPTIONS,
-    removePreviousMeta,
     UPLOAD_SCOPES,
 } from './shared'
 
@@ -32,7 +32,7 @@ export default defineCommand({
 
     async run({ args, options, ctx }) {
         const settings = await readOptions(options, ctx)
-        removePreviousMeta(settings)
+        removeMeta(settings.metaOut)
         const selection = await select(ctx, args.paths ?? [], settings)
         if (selection.artifacts.length === 0 && jvmSourceRoots(selection).length === 0) {
             throw new HogError(

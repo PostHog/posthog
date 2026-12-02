@@ -5,10 +5,10 @@ import type { Context } from '@/core/context'
 import { HogError } from '@/core/errors'
 import { plural } from '@/core/text'
 
-import { isIgnored, JVM_BUNDLE_EXTENSION, type Root } from './discover'
+import { isIgnored, JVM_BUNDLE_EXTENSION, type Root, walk } from './discover'
 import type { Skip } from './session'
 import { MAX_FILE_SIZE } from './upload'
-import { commandWorker } from './worker'
+import { commandWorker, type JvmRead } from './worker'
 
 // The file the PostHog JVM SDKs read from the classpath. It holds the ID they send as `map_id` on
 // each stack frame, and the ID of the build's release, which the server SDK sends as `$release_id`
@@ -40,6 +40,17 @@ const TEST_SOURCE_SETS = new Set(['test', 'androidTest', 'testFixtures', 'integr
 
 const BYTES_PER_MB = 1024 * 1024
 
+const SOURCE_FOLDERS_HINT = 'Pass the folders that hold your .java and .kt files, such as src/main/java.'
+const SMALLER_BUNDLE_HINT = 'Bundle fewer source folders, or skip generated sources with ignore globs in posthog.json.'
+
+function tooLarge(subject: string, size: number): HogError {
+    return new HogError(
+        'jvm_bundle_too_large',
+        `${subject} ${Math.ceil(size / BYTES_PER_MB)} MB, more than the ${MAX_FILE_SIZE / BYTES_PER_MB} MB PostHog accepts.`,
+        SMALLER_BUNDLE_HINT
+    )
+}
+
 function isSkippedFolder(parent: string, name: string): boolean {
     if (name.startsWith('.') || name === 'node_modules') {
         return true
@@ -50,40 +61,18 @@ function isSkippedFolder(parent: string, name: string): boolean {
     return basename(parent) === 'src' && TEST_SOURCE_SETS.has(name)
 }
 
-// The root itself is always read, also when it is inside a build output folder.
-function walkSources(folder: string, out: string[]): void {
-    let entries
-    try {
-        entries = readdirSync(folder, { withFileTypes: true })
-    } catch {
-        return
-    }
-    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
-        const path = join(folder, entry.name)
-        if (entry.isDirectory()) {
-            if (!isSkippedFolder(folder, entry.name)) {
-                walkSources(path, out)
-            }
-        } else if (entry.isFile() && SOURCE_EXTENSIONS.some((extension) => entry.name.endsWith(extension))) {
-            out.push(path)
-        }
-    }
-}
-
 export function listSources(roots: readonly Root[], cwd: string): string[] {
     const files: string[] = []
     for (const root of roots) {
         const folder = resolve(cwd, root.path)
         if (!statSync(folder, { throwIfNoEntry: false })?.isDirectory()) {
-            throw new HogError(
-                'source_folder_not_found',
-                `${root.path} isn't a folder.`,
-                'Pass the folders that hold your .java and .kt files, such as src/main/java.'
-            )
+            throw new HogError('source_folder_not_found', `${root.path} isn't a folder.`, SOURCE_FOLDERS_HINT)
         }
-        const found: string[] = []
-        walkSources(folder, found)
-        files.push(...found.filter((file) => !isIgnored(root, folder, file)))
+        // The root itself is always read, also when it is inside a build output folder.
+        const found = { files: [] as string[], bundles: [] as string[] }
+        walk(folder, found, isSkippedFolder)
+        const isSource = (file: string): boolean => SOURCE_EXTENSIONS.some((extension) => file.endsWith(extension))
+        files.push(...found.files.filter((file) => isSource(file) && !isIgnored(root, folder, file)))
     }
     return [...new Set(files)]
 }
@@ -94,7 +83,6 @@ export interface JvmBundleReport {
     size: number
     file: string | null
     fileCount: number
-    sources: string[]
     skipped: Skip[]
     warnings: string[]
 }
@@ -111,7 +99,7 @@ export async function bundleSources(
         throw new HogError(
             'no_jvm_sources',
             `hog found no Java or Kotlin source files in ${sources.join(', ')}.`,
-            'Pass the folders that hold your .java and .kt files, such as src/main/java.'
+            SOURCE_FOLDERS_HINT
         )
     }
 
@@ -128,7 +116,7 @@ export async function bundleSources(
             throw new HogError(
                 'too_many_jvm_sources',
                 `hog found ${answer.fileCount} source files, more than the ${answer.maxFiles} PostHog accepts in one bundle.`,
-                'Bundle fewer source folders, or skip generated sources with ignore globs in posthog.json.'
+                SMALLER_BUNDLE_HINT
             )
         }
         const details = [
@@ -138,7 +126,7 @@ export async function bundleSources(
         throw new HogError(
             'no_jvm_sources',
             `None of the ${plural(files.length, 'source file')} in ${sources.join(', ')} could be bundled:${details}`,
-            'Pass the folders that hold your .java and .kt files, such as src/main/java.'
+            SOURCE_FOLDERS_HINT
         )
     }
 
@@ -146,11 +134,7 @@ export async function bundleSources(
         if (bundle.path !== null) {
             rmSync(bundle.path, { force: true })
         }
-        throw new HogError(
-            'jvm_bundle_too_large',
-            `The ${plural(answer.fileCount, 'source file')} bundle to ${Math.ceil(bundle.size / BYTES_PER_MB)} MB, more than the ${MAX_FILE_SIZE / BYTES_PER_MB} MB PostHog accepts.`,
-            'Bundle fewer source folders, or skip generated sources with ignore globs in posthog.json.'
-        )
+        throw tooLarge(`The ${plural(answer.fileCount, 'source file')} bundle to`, bundle.size)
     }
     return {
         id: bundle.id,
@@ -158,7 +142,6 @@ export async function bundleSources(
         size: bundle.size,
         file: bundle.path,
         fileCount: answer.fileCount,
-        sources,
         skipped,
         warnings,
     }
@@ -178,14 +161,11 @@ export function removeOtherBundles(output: string, kept: string): string[] {
     return removed
 }
 
-export interface ReadJvmBundle {
-    id: string
-    contentHash: string
-    size: number
-    fileCount: number
-}
-
-export async function readBundle(ctx: Context, path: string, display: string): Promise<ReadJvmBundle> {
+export async function readBundle(
+    ctx: Context,
+    path: string,
+    display: string
+): Promise<Exclude<JvmRead, { invalid: string }>> {
     const read = await commandWorker(ctx).jvmRead(path)
     if ('invalid' in read) {
         throw new HogError(
@@ -195,19 +175,17 @@ export async function readBundle(ctx: Context, path: string, display: string): P
         )
     }
     if (read.size > MAX_FILE_SIZE) {
-        throw new HogError(
-            'jvm_bundle_too_large',
-            `${display} is ${Math.ceil(read.size / BYTES_PER_MB)} MB, more than the ${MAX_FILE_SIZE / BYTES_PER_MB} MB PostHog accepts.`,
-            'Bundle fewer source folders, or skip generated sources with ignore globs in posthog.json.'
-        )
+        throw tooLarge(`${display} is`, read.size)
     }
     return read
 }
 
-// Runs before any step that can fail the upload, so a build that reuses its output folder
-// never packages the ID of an earlier upload.
-export function removeMeta(folder: string): void {
-    rmSync(join(folder, META_PROPERTIES_FILE), { force: true })
+// The first step of `upload` and `process`, before anything can fail the upload, so a build that
+// reuses its output folder never packages the ID of an earlier upload.
+export function removeMeta(folder: string | undefined): void {
+    if (folder !== undefined) {
+        rmSync(join(folder, META_PROPERTIES_FILE), { force: true })
+    }
 }
 
 // Written only after a successful upload: an app that sends an ID PostHog has no sources for gets

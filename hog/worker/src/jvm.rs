@@ -4,10 +4,14 @@ use posthog_symbol_data::{
 };
 use rayon::prelude::*;
 use serde::Serialize;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, path::Path};
 use uuid::Uuid;
 
-use crate::{node, upload::content_hash};
+use crate::{
+    node,
+    sources::read_source_file,
+    upload::{content_hash, Container},
+};
 
 pub const BUNDLE_EXTENSION: &str = "jvmbundle";
 
@@ -33,12 +37,10 @@ pub struct Conflict {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BundleFile {
     id: String,
-    content_hash: String,
-    size: usize,
-    path: Option<String>,
+    #[serde(flatten)]
+    container: Container,
 }
 
 #[derive(Serialize)]
@@ -62,7 +64,6 @@ pub enum Read {
         id: String,
         content_hash: String,
         size: usize,
-        file_count: usize,
     },
 }
 
@@ -71,19 +72,12 @@ enum Source {
     Skipped(String),
 }
 
-fn read_source(path: &Path) -> Result<Source, String> {
-    let size = fs::metadata(path)
-        .map_err(|error| node::message(&error, "stat", path))?
-        .len();
-    if size > MAX_JVM_SOURCE_FILE_BYTES as u64 {
-        return Ok(Source::Skipped(format!(
-            "it is larger than {MAX_JVM_SOURCE_FILE_BYTES} bytes, the largest source file PostHog reads"
-        )));
-    }
-    let content = match node::read_text(path) {
-        Ok(content) => content,
-        Err(message) => return Ok(Source::Skipped(message)),
-    };
+fn read_source(path: &Path) -> Source {
+    let content =
+        match read_source_file(path, MAX_JVM_SOURCE_FILE_BYTES as u64).and_then(node::utf8) {
+            Ok(content) => content,
+            Err(reason) => return Source::Skipped(reason),
+        };
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -92,7 +86,7 @@ fn read_source(path: &Path) -> Result<Source, String> {
         Some(package) => format!("{}/{file_name}", package.replace('.', "/")),
         None => file_name,
     };
-    Ok(Source::Read { key, content })
+    Source::Read { key, content }
 }
 
 /// The id comes from the bundle bytes alone, which hold only the lookup keys and file contents,
@@ -101,7 +95,7 @@ pub fn bundle(files: &[String], output: Option<&Path>) -> Result<Bundled, String
     let read: Vec<Source> = files
         .par_iter()
         .map(|path| read_source(Path::new(path)))
-        .collect::<Result<_, _>>()?;
+        .collect();
 
     let mut skipped = Vec::new();
     let mut candidates: BTreeMap<String, Vec<(&String, String)>> = BTreeMap::new();
@@ -162,21 +156,14 @@ fn write(sources: BTreeMap<String, String>, output: Option<&Path>) -> Result<Bun
     let id = bundle_id(&canonical);
     let content_hash = content_hash([&canonical]);
     let bytes = write_symbol_data(bundle).map_err(|error| error.to_string())?;
-
-    let path = match output {
-        Some(folder) => {
-            let path = folder.join(format!("{id}.{BUNDLE_EXTENSION}"));
-            fs::write(&path, &bytes).map_err(|error| node::message(&error, "open", &path))?;
-            Some(path.to_string_lossy().into_owned())
-        }
-        None => None,
-    };
-    Ok(BundleFile {
-        id,
+    let container = Container::write_as(
+        &bytes,
+        output,
+        &format!("{id}.{BUNDLE_EXTENSION}"),
         content_hash,
-        size: bytes.len(),
-        path,
-    })
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(BundleFile { id, container })
 }
 
 /// The id and content hash come from what the bundle holds, not from its file name, so a renamed
@@ -197,7 +184,6 @@ pub fn read(path: &Path) -> Result<Read, String> {
         id: bundle_id(&canonical),
         content_hash: content_hash([&canonical]),
         size: bytes.len(),
-        file_count: bundle.sources.len(),
     })
 }
 
@@ -290,7 +276,7 @@ fn skip_balanced(source: &str, open: char) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::{fs, path::PathBuf};
 
     fn scratch() -> PathBuf {
         let folder = std::env::temp_dir().join(format!("hog-worker-jvm-{}", Uuid::new_v4()));
@@ -391,7 +377,7 @@ mod tests {
             .map(|skip| skip.reason.as_str())
             .collect();
         assert!(
-            reasons[0].contains("larger than 1048576 bytes"),
+            reasons[0].contains("exceeds the source file size limit"),
             "{reasons:?}"
         );
         assert!(
@@ -432,11 +418,14 @@ mod tests {
         .unwrap();
         let Read::Bundle {
             id, content_hash, ..
-        } = read(Path::new(written.path.as_deref().unwrap())).unwrap()
+        } = read(Path::new(written.container.path.as_deref().unwrap())).unwrap()
         else {
             panic!("the bundle must read back");
         };
-        assert_eq!((id, content_hash), (written.id, written.content_hash));
+        assert_eq!(
+            (id, content_hash),
+            (written.id, written.container.content_hash)
+        );
     }
 
     #[test]

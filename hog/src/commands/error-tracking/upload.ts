@@ -1,5 +1,6 @@
 import { defineCommand } from '@/core/command'
-import { HogError } from '@/core/errors'
+import { EXIT_USAGE, HogError } from '@/core/errors'
+import { removeMeta } from '@/error-tracking/jvm'
 import { jvmSourceRoots, select, upload } from '@/error-tracking/run'
 
 import {
@@ -10,7 +11,6 @@ import {
     renderUpload,
     SELECTION_OPTIONS,
     UPLOAD_OPTIONS,
-    removePreviousMeta,
     UPLOAD_SCOPES,
 } from './shared'
 
@@ -35,9 +35,18 @@ export default defineCommand({
 
     async run({ args, options, ctx }) {
         const settings = await readOptions(options, ctx)
-        removePreviousMeta(settings)
+        removeMeta(settings.metaOut)
         const selection = await select(ctx, args.paths ?? [], settings)
-        if (selection.artifacts.length === 0 && jvmSourceRoots(selection).length === 0) {
+        const sourceRoots = jvmSourceRoots(selection)
+        if (sourceRoots.length > 0) {
+            throw new HogError(
+                'jvm_sources_not_bundled',
+                `${sourceRoots[0]!.path} holds JVM source files, and upload sends only the bundle made from them.`,
+                'Run `hog error-tracking bundle` on the folder first, or use `hog error-tracking process`, which does both.',
+                EXIT_USAGE
+            )
+        }
+        if (selection.artifacts.length === 0) {
             throw new HogError(
                 'nothing_to_upload',
                 'hog found no artifacts to upload in those paths.',

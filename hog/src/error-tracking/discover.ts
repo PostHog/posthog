@@ -128,11 +128,17 @@ function detect(
     return matched[0]
 }
 
+const skipsDependencies = (_parent: string, name: string): boolean => name === 'node_modules' || name === '.git'
+
 // Sorted, so runs on different machines visit files in the same order. Symlinks are skipped, as
 // in posthog-cli, so a link can't make hog rewrite files outside the folder. A dSYM bundle is one
 // artifact, so the walk doesn't look inside it. A folder that can't be read is skipped, as in
 // posthog-cli, which drops the walk errors.
-function walk(folder: string, out: { files: string[]; bundles: string[] }): void {
+export function walk(
+    folder: string,
+    out: { files: string[]; bundles: string[] },
+    skip: (parent: string, name: string) => boolean = skipsDependencies
+): void {
     let entries
     try {
         entries = readdirSync(folder, { withFileTypes: true })
@@ -140,7 +146,7 @@ function walk(folder: string, out: { files: string[]; bundles: string[] }): void
         return
     }
     for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
-        if (entry.name === 'node_modules' || entry.name === '.git') {
+        if (skip(folder, entry.name)) {
             continue
         }
         const path = join(folder, entry.name)
@@ -148,7 +154,7 @@ function walk(folder: string, out: { files: string[]; bundles: string[] }): void
             if (isDsymBundle(entry.name)) {
                 out.bundles.push(path)
             } else {
-                walk(path, out)
+                walk(path, out, skip)
             }
         } else if (entry.isFile()) {
             out.files.push(path)

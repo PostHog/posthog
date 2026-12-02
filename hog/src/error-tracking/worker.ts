@@ -142,7 +142,7 @@ const JvmBundled = z.object({
 })
 const JvmRead = z.union([
     z.object({ invalid: z.string() }),
-    z.object({ id: z.string(), contentHash: z.string(), size: z.number(), fileCount: z.number() }),
+    z.object({ id: z.string(), contentHash: z.string(), size: z.number() }),
 ])
 
 export type InjectAction = z.output<typeof InjectAction>
@@ -157,8 +157,8 @@ type NativeFileAnswer = z.output<typeof NativeFiles>['files'][number]
 type DsymMemberAnswer = z.output<typeof DsymMembers>['members'][number]
 type SourcePathsAnswer = z.output<typeof SourcePaths>['sources'][number]
 type PackedNative = z.output<typeof Packed>
-export type JvmBundled = z.output<typeof JvmBundled>
-type JvmRead = z.output<typeof JvmRead>
+type JvmBundled = z.output<typeof JvmBundled>
+export type JvmRead = z.output<typeof JvmRead>
 
 export interface PackItem {
     id: number
