@@ -13,13 +13,26 @@ import { urls } from 'scenes/urls'
 
 import type { ConnectedAppApi } from '~/generated/core/api.schemas'
 import { ProductKey } from '~/queries/schema/schema-general'
-import type { AvailableOnboardingProducts, OnboardingProduct, PreflightStatus, TeamPublicType, TeamType } from '~/types'
+import {
+    type AvailableOnboardingProducts,
+    type OnboardingProduct,
+    type PreflightStatus,
+    Region,
+    type TeamPublicType,
+    type TeamType,
+} from '~/types'
 
 import type { FeatureFlagsSet } from '../../../lib/logic/featureFlagLogic'
-import { buildHogSetupPrompt } from './hogSetupCommand'
 import { loadWelcomeEmptyState } from './welcomeEmptyState'
 
 const FIRST_EVENT_POLL_INTERVAL_MS = 5000
+
+const HOG_SETUP_PROMPT = 'Set up PostHog with https://posthog.com/install.sh'
+
+// hog setup logs an agent in to US Cloud unless the person asks for the EU, and an EU account would sign up again there.
+function setupPromptFor(region: Region | null | undefined): string {
+    return region === Region.EU ? `${HOG_SETUP_PROMPT}. My PostHog account is on the EU cloud.` : HOG_SETUP_PROMPT
+}
 
 export interface WelcomeProduct {
     key: ProductKey
@@ -233,7 +246,7 @@ export const onboardingWelcomeLogic = kea<onboardingWelcomeLogicType>([
         ],
         hogSetupPrompt: [
             (s) => [s.preflight],
-            (preflight: PreflightStatus | null): string => buildHogSetupPrompt(preflight?.region),
+            (preflight: PreflightStatus | null): string => setupPromptFor(preflight?.region),
         ],
     }),
     listeners(({ actions, values, cache }) => ({

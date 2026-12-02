@@ -9,7 +9,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import type { ConnectedAppApi } from '~/generated/core/api.schemas'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
-import { PreflightStatus, Region } from '~/types'
+import { type PreflightStatus, Region } from '~/types'
 
 import { onboardingWelcomeLogic, signupConnectedApp } from './onboardingWelcomeLogic'
 
@@ -99,15 +99,22 @@ describe('onboardingWelcomeLogic', () => {
         expect(signupConnectedApp(connectedApps)?.name ?? null).toBe(expectedName)
     })
 
-    it.each<[string, Region, string | null]>([
-        ['US Cloud', Region.US, 'US Cloud'],
-        ['EU Cloud', Region.EU, 'EU Cloud'],
-        ['no cloud for a dev instance', Region.DEV, null],
-    ])('the prompt names %s, so hog logs in where the account is', async (_, region, expectedCloud) => {
+    it.each<[string, Region, string]>([
+        ['US Cloud', Region.US, 'Set up PostHog with https://posthog.com/install.sh'],
+        [
+            'EU Cloud',
+            Region.EU,
+            'Set up PostHog with https://posthog.com/install.sh. My PostHog account is on the EU cloud.',
+        ],
+    ])('copies the setup prompt for an account on %s, and reports the copy', async (_, region, expectedPrompt) => {
         await mountWith({ region })
 
-        const accountLines = logic.values.hogSetupPrompt.match(/My PostHog account is on [^.]+\./g)
-        expect(accountLines).toEqual(expectedCloud ? [`My PostHog account is on ${expectedCloud}.`] : null)
+        logic.actions.copyHogSetupPrompt()
+
+        expect(clipboard).toEqual([expectedPrompt])
+        expect(captured.filter(([event]) => event.startsWith('onboarding welcome'))).toEqual([
+            ['onboarding welcome install copied', { copied: 'prompt' }],
+        ])
     })
 
     it('shows the first event once it arrives, then stops reloading the team', async () => {
@@ -123,12 +130,6 @@ describe('onboardingWelcomeLogic', () => {
     })
 
     it.each<[string, (actions: typeof logic.actions) => void, [string, unknown], string[]]>([
-        [
-            'copying the setup prompt',
-            (actions) => actions.copyHogSetupPrompt(),
-            ['onboarding welcome install copied', { copied: 'prompt' }],
-            ['PROMPT'],
-        ],
         [
             'copying a question',
             (actions) => actions.copyQuestion('top_pages', 'Which pages get the most views?'),
@@ -147,8 +148,6 @@ describe('onboardingWelcomeLogic', () => {
         act(logic.actions)
 
         expect(captured.filter(([event]) => event.startsWith('onboarding welcome'))).toEqual([expectedEvent])
-        expect(clipboard).toEqual(
-            expectedClipboard.map((text) => (text === 'PROMPT' ? logic.values.hogSetupPrompt : text))
-        )
+        expect(clipboard).toEqual(expectedClipboard)
     })
 })
