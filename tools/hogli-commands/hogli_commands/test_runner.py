@@ -889,16 +889,51 @@ def _run_changed(extra_args: list[str], skip_playwright: bool = False) -> None:
     _run_grouped(_detect_all(all_test_files), extra_args)
 
 
-def _run_product(config: TestRunConfig, dir_path: str, extra_args: list[str]) -> None:
-    """Run a product's Python tests as CI does, then its Jest tests, so the folder stays fully covered."""
+def _run_config(config: TestRunConfig, extra_args: list[str]) -> None:
     click.secho(f"Detected: {config.description}", fg="cyan")
     _warn_if_dev_stack_is_down(config.command)
     _run(
         _quiet_pytest_in_cloud_sandbox(config.command, extra_args) + extra_args, env=config.env_or_none, cwd=config.cwd
     )
-    jest_files = [f for f in _find_test_files(dir_path) if f.endswith((".test.ts", ".test.tsx"))]
+
+
+def _run_product_setup_script(product_dir: Path) -> None:
+    # pytest does not run a product's prebackend:test script, which prepares what its tests need
+    # (canvas installs its builder's node_modules there). CI runs the same install in its own step.
+    package_json = product_dir / "package.json"
+    if not package_json.exists():
+        return
+    scripts = json.loads(package_json.read_text()).get("scripts", {})
+    if "prebackend:test" in scripts:
+        _run(["pnpm", "run", "prebackend:test"], cwd=product_dir)
+
+
+def _run_product(config: TestRunConfig, extra_args: list[str]) -> None:
+    """Run a product's Python tests as CI does, then its Jest tests, so the folder stays fully covered.
+
+    Extra arguments go to pytest only, because Jest rejects pytest's flags. Both stages run even
+    when the first one fails, and the command then exits with the first failure.
+    """
+    assert config.cwd is not None
+    test_files = _find_test_files(config.cwd.relative_to(REPO_ROOT).as_posix())
+    jest_files = [f for f in test_files if f.endswith((".test.ts", ".test.tsx"))]
+    has_python_tests = any(f.endswith(".py") for f in test_files)
+    failure: SystemExit | None = None
+    # A folder with only Jest tests skips pytest, which would exit 5 because it collects nothing.
+    # A folder with no tests at all still runs pytest, so that the command reports exit 5.
+    if has_python_tests or not jest_files:
+        try:
+            _run_product_setup_script(config.cwd)
+            _run_config(config, extra_args)
+        except SystemExit as error:
+            failure = error
     if jest_files:
-        _run_grouped(_detect_all(jest_files), extra_args)
+        try:
+            _run_grouped(_detect_all(jest_files), [])
+        except SystemExit as error:
+            failure = failure or error
+    if failure is not None:
+        raise failure
 
 
 # ---------------------------------------------------------------------------
@@ -953,7 +988,8 @@ def _run_watch(file_path: str, extra_args: list[str]) -> None:
         "Auto-detect test type and run the correct test runner.\n\n"
         "Accepts files, directories, and pytest node IDs. Detects Python "
         "(pytest), Jest, Playwright, Rust (cargo test), Go (go test), and "
-        "product directories (the pytest command CI runs, then the product's Jest tests) "
+        "product directories (the pytest command CI runs, then the product's Jest tests; "
+        "extra arguments go to pytest only) "
         "based on file extension or directory context.\n\n"
         "Extra arguments are passed through to the underlying test runner.\n\n"
         "Examples:\n\n"
@@ -1007,7 +1043,7 @@ def test_command(ctx: click.Context, file_path: str | None, changed: bool, skip_
         _hint_scoped_run(resolved)
         product = _detect_product_folder(resolved)
         if product is not None:
-            _run_product(product, resolved, list(ctx.args))
+            _run_product(product, list(ctx.args))
             return
         multi_type = _check_multi_type(resolved)
         if multi_type is not None:
@@ -1019,10 +1055,4 @@ def test_command(ctx: click.Context, file_path: str | None, changed: bool, skip_
             _run_grouped(detected, list(ctx.args))
             return
 
-    config = detect_test_type(resolved)
-    click.secho(f"Detected: {config.description}", fg="cyan")
-    extra_args = list(ctx.args)
-    _warn_if_dev_stack_is_down(config.command)
-    _run(
-        _quiet_pytest_in_cloud_sandbox(config.command, extra_args) + extra_args, env=config.env_or_none, cwd=config.cwd
-    )
+    _run_config(detect_test_type(resolved), list(ctx.args))

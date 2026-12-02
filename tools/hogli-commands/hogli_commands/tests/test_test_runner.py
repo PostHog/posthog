@@ -639,15 +639,45 @@ class TestProductFolderRun:
     def test_product_with_python_and_typescript_tests_runs_both(self, mock_run: MagicMock, monkeypatch) -> None:
         monkeypatch.delenv("POSTHOG_TASK_RUN_ID", raising=False)
 
-        result = runner.invoke(cli, ["test", "products/alerts"])
+        result = runner.invoke(cli, ["test", "products/alerts", "-k", "test_funnel"])
 
         assert result.exit_code == 0, result.output
         pytest_call, jest_call = mock_run.call_args_list
         assert pytest_call.args[0][:3] == ["pytest", "-c", "../../pytest.ini"]
+        assert pytest_call.args[0][-2:] == ["-k", "test_funnel"]
         assert pytest_call.kwargs["cwd"] == REPO_ROOT / "products" / "alerts"
         assert jest_call.args[0][:4] == ["pnpm", "--filter=@posthog/frontend", "exec", "jest"]
         jest_files = jest_call.args[0][4:]
         assert jest_files and all(f.startswith("products/alerts/") and ".test.ts" in f for f in jest_files)
+
+    @patch("hogli_commands.test_runner._run")
+    def test_product_with_only_typescript_tests_runs_jest_alone(self, mock_run: MagicMock) -> None:
+        result = runner.invoke(cli, ["test", "products/persons"])
+
+        assert result.exit_code == 0, result.output
+        (jest_call,) = mock_run.call_args_list
+        assert jest_call.args[0][:4] == ["pnpm", "--filter=@posthog/frontend", "exec", "jest"]
+
+    @patch("hogli_commands.test_runner._run", side_effect=[SystemExit(1), None])
+    def test_failing_pytest_still_runs_jest_and_fails_the_command(self, mock_run: MagicMock, monkeypatch) -> None:
+        monkeypatch.delenv("POSTHOG_TASK_RUN_ID", raising=False)
+
+        result = runner.invoke(cli, ["test", "products/alerts"])
+
+        assert result.exit_code == 1
+        assert [call.args[0][0] for call in mock_run.call_args_list] == ["pytest", "pnpm"]
+
+    @patch("hogli_commands.test_runner._run")
+    def test_product_setup_script_runs_before_pytest(self, mock_run: MagicMock, monkeypatch) -> None:
+        monkeypatch.delenv("POSTHOG_TASK_RUN_ID", raising=False)
+
+        result = runner.invoke(cli, ["test", "products/canvas"])
+
+        assert result.exit_code == 0, result.output
+        setup_call, pytest_call = mock_run.call_args_list[:2]
+        assert setup_call.args[0] == ["pnpm", "run", "prebackend:test"]
+        assert setup_call.kwargs["cwd"] == REPO_ROOT / "products" / "canvas"
+        assert pytest_call.args[0][0] == "pytest"
 
     @patch("hogli_commands.test_runner._run")
     def test_watch_runs_from_the_product_folder_and_watches_the_repo(self, mock_run: MagicMock) -> None:
