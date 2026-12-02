@@ -550,7 +550,6 @@ export const signupLogic = kea<signupLogicType>([
                     const submittedEmail = values.signupEmail
                     const rejection = await signupPasswordRejection(password)
                     breakpoint()
-                    // The email stays editable while the check runs, and editing it starts this form over
                     const formChanged =
                         values.signupEmail !== submittedEmail ||
                         values.signupPanelAuth.password !== password ||
@@ -671,9 +670,8 @@ export const signupLogic = kea<signupLogicType>([
                         return
                     }
 
-                    // The strength meter and the password step's server check both fail open, so a password
-                    // neither refused can reach the server and be refused there. Send the user back to the
-                    // password step.
+                    // The strength meter and the password step's check both fail open, so the server can
+                    // still refuse a password here
                     if (error.attr === 'password') {
                         // The session lost the passkey, so a submit without a password would fail the same way
                         if (values.passkeyRegistered) {
