@@ -108,6 +108,20 @@ RUN --mount=type=bind,source=posthog,target=/schema-src/posthog \
 
 
 #
+# GeoIP stage: fetch the GeoLite2-City database
+#
+FROM debian:bookworm-slim AS fetch-geoip-db
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends "brotli" && \
+    rm -rf /var/lib/apt/lists/*
+# BuildKit keys the cache of a remote ADD on the downloaded content, so every build picks up a new
+# database from the CDN, and an unchanged database keeps this stage cached.
+ADD https://mmdbcdn.posthog.net/ /tmp/GeoLite2-City.mmdb.br
+RUN brotli --decompress --output=/tmp/GeoLite2-City.mmdb /tmp/GeoLite2-City.mmdb.br && \
+    chmod 644 /tmp/GeoLite2-City.mmdb
+
+
+#
 # Runtime stage: Minimal image with only nodejs runtime dependencies
 #
 # Trixie, not bookworm: the uWebSockets.js binary for Node 26 needs glibc 2.38, and bookworm ships 2.36.
@@ -148,6 +162,8 @@ RUN groupadd -g 10001 posthog && \
     useradd -u 10001 -g posthog -m -d /home/posthog posthog && \
     chown -R posthog:posthog /code
 USER posthog
+
+COPY --from=fetch-geoip-db --chown=posthog:posthog /tmp/GeoLite2-City.mmdb /code/share/GeoLite2-City.mmdb
 
 # Add the commit hash
 ARG COMMIT_HASH

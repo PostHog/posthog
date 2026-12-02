@@ -191,12 +191,9 @@ class TestPostHogAppReviewWebhook(SimpleTestCase):
         cache.clear()
         self.addCleanup(reset_consumer_registry)
         self.addCleanup(cache.clear)
+        self.enterContext(override_settings(GITHUB_WEBHOOK_SECRET=POSTHOG_APP_SECRET))
         # The other products' review consumers run on the same delivery and read their own tables.
         patches: tuple[tuple[str, dict[str, Any]], ...] = (
-            (
-                "posthog.credentials_service.instance_settings.get_instance_setting",
-                {"return_value": POSTHOG_APP_SECRET},
-            ),
             ("products.workflows.backend.facade.api.accept_github_event", {}),
             ("products.tasks.backend.facade.api.accept_github_pull_request_review", {}),
         )

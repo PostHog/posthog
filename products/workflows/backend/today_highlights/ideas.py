@@ -1,6 +1,6 @@
-from products.today.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
-from products.today.backend.facade.enums import HighlightLabel
-from products.today.backend.facade.highlight_helpers import exact
+from products.highlights.backend.facade.api import exact
+from products.highlights.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
+from products.highlights.backend.facade.enums import HighlightLabel
 from products.workflows.backend.facade.data_suggestions import count_waiting_data_suggestions
 
 IDEAS = "{count} workflow ideas based on your events are ready"

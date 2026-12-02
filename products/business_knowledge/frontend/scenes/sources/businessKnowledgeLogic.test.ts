@@ -14,6 +14,7 @@ jest.mock('posthog-js', () => ({
 jest.mock('../../api', () => ({
     listSources: jest.fn(),
     listLibraries: jest.fn(),
+    addLibrarySources: jest.fn(),
     updateSource: jest.fn(),
     createTextSource: jest.fn(),
     createUrlSource: jest.fn(),
@@ -196,6 +197,37 @@ describe('businessKnowledgeLogic', () => {
 
         expect(mockedApi.updateSource).toHaveBeenCalledWith(MOCK_SOURCE.id, { library_ids: [libraryId] })
     })
+
+    it.each([
+        { outcome: 'succeeds', clearsSelection: true },
+        { outcome: 'fails', clearsSelection: false },
+    ])(
+        'adds the selected sources to a library and clears the selection only when it $outcome',
+        async ({ clearsSelection }) => {
+            const libraryId = '22222222-2222-2222-2222-222222222222'
+            const sourceIds = [MOCK_SOURCE.id, '55555555-5555-5555-5555-555555555555']
+            if (clearsSelection) {
+                mockedApi.addLibrarySources.mockResolvedValue({
+                    id: libraryId,
+                    name: 'Docs',
+                    is_default: false,
+                    source_count: 2,
+                    repos: [],
+                })
+            } else {
+                mockedApi.addLibrarySources.mockRejectedValue(new Error('network'))
+            }
+            const clearSelection = jest.fn()
+
+            await expectLogic(logic, () => {
+                logic.actions.addSourcesToLibrary(sourceIds, libraryId, clearSelection)
+            }).toFinishAllListeners()
+
+            expect(mockedApi.addLibrarySources).toHaveBeenCalledWith(libraryId, sourceIds)
+            expect(clearSelection).toHaveBeenCalledTimes(clearsSelection ? 1 : 0)
+            expect(logic.values.isAddingToLibrary).toBe(false)
+        }
+    )
 
     it('fills the file source name from the file only until the user types one', () => {
         const firstFile = new File(['a'], 'refund-policy.pdf')

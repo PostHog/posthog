@@ -1,6 +1,5 @@
 """The transactional email viewsets at /api/messaging/, with the project taken from the project secret API key."""
 
-from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
@@ -10,11 +9,9 @@ from django.utils.http import parse_header_parameters
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import UnsupportedMediaType
+from rest_framework.exceptions import Throttled, UnsupportedMediaType
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
-
-from posthog.rate_limit import reserve_units
 
 from products.messaging.backend.facade.transactional_email import (
     BatchTooLarge,
@@ -41,11 +38,10 @@ from products.messaging.backend.presentation.views.message_templates import (
     TRANSACTIONAL_EMAIL_SEND_SCOPE,
     MessagingSendViewSet,
     TransactionalEmailRejected,
+    TransactionalEmailSendThrottle,
     code_email,
     code_email_usage_properties,
     require_email_batch_sends,
-    require_email_from_code,
-    transactional_email_throttles,
 )
 from products.messaging.backend.presentation.views.refusals import ExplainedRefusal
 from products.messaging.backend.presentation.views.topic_preferences import TopicPreferencesViewSet
@@ -74,10 +70,8 @@ class KeyScopedMessagingSendViewSet(MessagingSendViewSet):
             require_email_batch_sends(self.team)
             if parse_header_parameters(request.content_type)[0] != JSONParser.media_type:
                 raise UnsupportedMediaType(request.content_type)
-            if isinstance(request.data, Mapping) and "template_key" in request.data:
-                require_email_from_code(self.team)
-            else:
-                self._require_transactional_email_flag()
+            # Parse the body before the send throttle charges, so a malformed batch spends nothing.
+            request.data  # noqa: B018
 
     def body_too_large(self) -> ExplainedRefusal:
         return batch_too_large() if self.action == "email_batch" else super().body_too_large()
@@ -118,7 +112,11 @@ class KeyScopedMessagingSendViewSet(MessagingSendViewSet):
         email = code_email(data) if "template_key" in data else None
         try:
             recipients = check_email_batch(data["recipients"], message_data=data["message_data"], email=email)
-            reserve_units(transactional_email_throttles(self.team_id), request, self, len(recipients) - 1)
+            if len(recipients) > 1:
+                throttle = TransactionalEmailSendThrottle(self.team_id)
+                if not throttle.allow_units(request, len(recipients) - 1):
+                    # A retry also spends the token check_throttles takes, and one second refills at least that.
+                    raise Throttled(wait=(throttle.wait() or 0) + 1)
             if email is not None:
                 self._require_code_email_access(email.key)
                 sent = send_code_email_batch(self.team, email, recipients)

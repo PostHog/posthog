@@ -2,9 +2,8 @@ import { useValues } from 'kea'
 import { router } from 'kea-router'
 import { useRef } from 'react'
 
-import { NotFound } from 'lib/components/NotFound'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
-import { SceneExport } from 'scenes/sceneTypes'
+import { Scene, SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
@@ -16,6 +15,7 @@ import { EngagementEventsBanner } from '../EngagementEventsBanner'
 import { MessagingTabActions } from '../MessagingTabActions'
 import { ImportFromAnotherToolButton } from '../OptOuts/ImportFromAnotherToolButton'
 import { ProviderImportModal } from '../OptOuts/ProviderImportModal'
+import { useMessagingSurfaceArrival } from '../useMessagingSurfaceArrival'
 import { NewTransactionalPushModal } from './push/NewTransactionalPushModal'
 import { TransactionalNewButtons } from './TransactionalNewButtons'
 import { TransactionalRoute, transactionalRouteFor } from './transactionalRoute'
@@ -29,7 +29,6 @@ export const scene: SceneExport = {
 
 export function TransactionalScene(): JSX.Element {
     const { location } = useValues(router)
-    const showTransactional = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_EMAIL_API')
     const showWebhooks = useFeatureFlag('WORKFLOWS_EMAIL_DELIVERY_WEBHOOKS')
     const showPush = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_PUSH_API')
     // Leaving for another scene changes the URL before that scene has loaded, so this one keeps showing its last view.
@@ -37,10 +36,7 @@ export function TransactionalScene(): JSX.Element {
     const lastRoute = useRef<TransactionalRoute>(route ?? 'transactional')
     lastRoute.current = route ?? lastRoute.current
     const currentTab = lastRoute.current === 'webhooks' && !showWebhooks ? 'transactional' : lastRoute.current
-
-    if (!showTransactional) {
-        return <NotFound object="page" />
-    }
+    useMessagingSurfaceArrival(Scene.Transactional, currentTab)
 
     if (currentTab === 'new') {
         return <TransactionalEmailWizard />
