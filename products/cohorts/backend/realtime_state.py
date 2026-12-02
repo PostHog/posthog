@@ -264,6 +264,23 @@ def _unavailable_reason(
     return None, None
 
 
+def realtime_unavailable_reason(cohort: Cohort) -> CohortRealtimeUnavailableReason | None:
+    """Why this dynamic cohort's criteria, as saved, keep it out of realtime, or None when no reason names it.
+
+    A cohort the save typed off realtime gets the reason its ``daily`` state shows. A cohort that stays typed realtime
+    gets the time range that no backfill can prepare, because that is the one reason the page shows for it.
+    """
+    if cohort.cohort_type == CohortType.REALTIME:
+        return CohortRealtimeUnavailableReason.UNSUPPORTED_TIME_RANGE if _has_unsupported_time_range(cohort) else None
+    reason, _ = _unavailable_reason(
+        cohort,
+        CohortRealtimeState.DAILY,
+        plan_history_days=cache(lambda: max_realtime_history_days(cohort.team.organization)),
+        team_today=cache(lambda: day_of_instant(timezone.now(), resolve_zoneinfo(cohort.team.timezone))),
+    )
+    return reason
+
+
 def _pending_backfill_kinds(cohort: Cohort) -> set[str]:
     """The backfill kinds this cohort's current filters need and that have not stamped yet.
 

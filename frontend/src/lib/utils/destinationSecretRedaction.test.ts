@@ -30,6 +30,17 @@ describe('destination secret redaction', () => {
                 inputs: { url: 'redacted', body: { value: { insight_url: '{project.url}/insights/1' } } },
             },
         ],
+        [
+            'the raw value of a created or rolled API key',
+            {
+                id: 'key-1',
+                label: 'Terraform',
+                mask_value: 'phx_...abcd',
+                scopes: ['insight:read'],
+                value: 'phx_fake0000key',
+            },
+            { id: 'key-1', label: 'Terraform', mask_value: 'phx_...abcd', scopes: ['insight:read'], value: 'redacted' },
+        ],
     ])('masks %s', (_name, body, expected) => {
         expect(JSON.parse(redactDestinationSecrets(JSON.stringify(body)) as string)).toEqual(expected)
     })
@@ -37,6 +48,7 @@ describe('destination secret redaction', () => {
     it.each([
         ['a body with no destination secret', JSON.stringify({ name: 'Errors', threshold: 10, url: WEBHOOK })],
         ['a body that only mentions a field name in a value', JSON.stringify({ description: 'set webhook_url' })],
+        ['a key list that only holds masked values', JSON.stringify([{ id: 'key-1', mask_value: 'phx_...abcd' }])],
         ['a body the SDK already scrubbed', '[SessionRecording] Request body redacted as might contain: token'],
     ])('keeps %s byte for byte', (_name, body) => {
         expect(redactDestinationSecrets(body)).toBe(body)

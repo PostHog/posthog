@@ -38,20 +38,26 @@ describe('PostgresCohortMembershipRepository', () => {
         repository = new PostgresCohortMembershipRepository(postgres)
     })
 
-    it('returns the cohorts the person is currently in, scoped to the team', async () => {
-        const teamId = 2
-        const personUuid = new UUIDT().toString()
-        await insertCohortMemberships(postgres, [
-            { team_id: teamId, cohort_id: 101, person_id: personUuid, in_cohort: true },
-            { team_id: teamId, cohort_id: 102, person_id: personUuid, in_cohort: false }, // person left
-            { team_id: teamId + 1, cohort_id: 103, person_id: personUuid, in_cohort: true }, // another team, must not leak
-            { team_id: teamId, cohort_id: 104, person_id: personUuid, in_cohort: true },
-        ])
+    it.each([
+        ['every cohort', undefined, [101, 104]],
+        ['only the asked cohorts', [101, 102, 103, 999], [101]],
+    ])(
+        'returns the cohorts the person is currently in, scoped to the team, reading %s',
+        async (_name, cohortIds, expected) => {
+            const teamId = 2
+            const personUuid = new UUIDT().toString()
+            await insertCohortMemberships(postgres, [
+                { team_id: teamId, cohort_id: 101, person_id: personUuid, in_cohort: true },
+                { team_id: teamId, cohort_id: 102, person_id: personUuid, in_cohort: false }, // person left
+                { team_id: teamId + 1, cohort_id: 103, person_id: personUuid, in_cohort: true }, // another team, must not leak
+                { team_id: teamId, cohort_id: 104, person_id: personUuid, in_cohort: true },
+            ])
 
-        const result = await repository.getMemberCohortIds(teamId, personUuid)
+            const result = await repository.getMemberCohortIds(teamId, personUuid, cohortIds)
 
-        expect(result.sort()).toEqual([101, 104])
-    })
+            expect(result.sort()).toEqual(expected)
+        }
+    )
 
     it('returns an empty set for a person the pipeline never wrote a row for', async () => {
         const result = await repository.getMemberCohortIds(2, new UUIDT().toString())

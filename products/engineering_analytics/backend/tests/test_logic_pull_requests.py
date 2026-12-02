@@ -37,12 +37,14 @@ from products.engineering_analytics.backend.tests._logic_helpers import (
     _PR_LIST,
     _RUN_QUERY,
     _ago,
+    _ago_offset_with_duration,
     _dt,
     _EndpointsWarehouseMixin,
     _header,
     _job_row,
     _pr_list_run,
     _resp,
+    _run_detail,
     _WarehouseMixin,
 )
 
@@ -53,10 +55,11 @@ class TestPRLifecycleMapping(BaseTest):
         # The source resolver must succeed before the mocked query runs.
         connect_github_source_without_data(self.team)
 
-    def test_assembles_ordered_events_and_marks_partial(self) -> None:
+    @parameterized.expand([("named_run", "CI"), ("unnamed_run", None)])
+    def test_assembles_ordered_events_and_marks_partial(self, _name: str, workflow_name: str | None) -> None:
         header = _header("merged", merged_at=_dt("2026-01-12T15:00:00"))
-        runs = [(2001, "CI", "completed", "success", _dt("2026-01-11T09:00:00"), _dt("2026-01-11T12:00:00"))]
-        with mock.patch(_RUN_QUERY, side_effect=[_resp([header]), _resp([(*row, "github_actions") for row in runs])]):
+        runs = [_run_detail(2001, workflow_name, _dt("2026-01-11T09:00:00"), _dt("2026-01-11T12:00:00"))]
+        with mock.patch(_RUN_QUERY, side_effect=[_resp([header]), _resp(runs)]):
             lifecycle = api.get_pr_lifecycle(team=self.team, pr_number=10, repo="PostHog/posthog")
 
         assert lifecycle is not None
@@ -78,10 +81,10 @@ class TestPRLifecycleMapping(BaseTest):
         # `at` is non-nullable, so a NULL must drop that one event, not fail the whole lifecycle.
         header = _header("merged", merged_at=_dt("2026-01-12T15:00:00"))
         runs = [
-            (2001, "CI", "completed", "success", None, _dt("2026-01-11T12:00:00")),
-            (2002, "Deploy", "completed", "success", None, None),
+            _run_detail(2001, "CI", None, _dt("2026-01-11T12:00:00")),
+            _run_detail(2002, "Deploy", None, None),
         ]
-        with mock.patch(_RUN_QUERY, side_effect=[_resp([header]), _resp([(*row, "github_actions") for row in runs])]):
+        with mock.patch(_RUN_QUERY, side_effect=[_resp([header]), _resp(runs)]):
             lifecycle = api.get_pr_lifecycle(team=self.team, pr_number=10, repo="PostHog/posthog")
 
         assert lifecycle is not None
@@ -103,8 +106,8 @@ class TestPRLifecycleMapping(BaseTest):
             api.get_pr_lifecycle(team=self.team, pr_number=10, repo=repo)
 
     def test_passes_through_view_derived_fields(self) -> None:
-        header = _header("closed", merged_at=None, closed_at=_dt("2026-01-12T15:00:00"), is_bot=True, head_sha="")
-        with mock.patch(_RUN_QUERY, return_value=_resp([header])):
+        header = _header("closed", merged_at=None, closed_at=_dt("2026-01-12T15:00:00"), is_bot=True)
+        with mock.patch(_RUN_QUERY, side_effect=[_resp([header]), _resp([])]):
             lifecycle = api.get_pr_lifecycle(team=self.team, pr_number=10, repo="PostHog/posthog")
 
         assert lifecycle is not None
@@ -124,11 +127,8 @@ class TestPRLifecycleTransitionsMapping(BaseTest):
             ("convert_to_draft", _dt("2026-01-10T10:00:00"), "alice"),
             ("ready_for_review", _dt("2026-01-11T08:00:00"), "bob"),
         ]
-        runs = [(2001, "CI", "completed", "success", _dt("2026-01-11T09:00:00"), _dt("2026-01-11T12:00:00"))]
-        with mock.patch(
-            _RUN_QUERY,
-            side_effect=[_resp([header]), _resp(transitions), _resp([(*row, "github_actions") for row in runs])],
-        ):
+        runs = [_run_detail(2001, "CI", _dt("2026-01-11T09:00:00"), _dt("2026-01-11T12:00:00"))]
+        with mock.patch(_RUN_QUERY, side_effect=[_resp([header]), _resp(transitions), _resp(runs)]):
             lifecycle = api.get_pr_lifecycle(team=self.team, pr_number=10, repo="PostHog/posthog")
 
         assert lifecycle is not None
@@ -552,7 +552,7 @@ class TestPullRequestEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         matches = api.resolve_branch(team=self.team, branch="feat/reuse", timestamp=during_old)
         assert [m.number for m in matches] == [70, 71]
 
-    def test_pr_runs_span_all_commits(self) -> None:
+    def test_pr_runs_and_lifecycle_span_all_commits(self) -> None:
         self._create_table(
             "github_pull_requests",
             PULL_REQUESTS_COLUMNS,
@@ -584,12 +584,33 @@ class TestPullRequestEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         runs = api.list_pr_runs(team=self.team, pr_number=70, repo="PostHog/posthog")
         assert {r.id: r.is_merge_queue for r in runs} == {9300: False, 9301: False, 9303: True}
         assert {r.head_sha for r in runs} == {"shaA", "shaB", "shaQ"}
+        lifecycle = api.get_pr_lifecycle(team=self.team, pr_number=70, repo="PostHog/posthog")
+        assert lifecycle is not None
+        assert {e.run_id for e in lifecycle.events if e.kind == PRLifecycleEventKind.CI_STARTED} == {9300, 9301, 9303}
+
+    def test_pr_runs_and_lifecycle_skip_a_run_with_no_id(self) -> None:
+        self._create_table("github_pull_requests", PULL_REQUESTS_COLUMNS, [_pr_row(70, "alice", "open", 0, _ago(1))])
+        # The only run, because CSV seeding turns an integer column holding a NULL into floats.
+        self._create_table(
+            "github_workflow_runs",
+            WORKFLOW_RUNS_COLUMNS,
+            [_run_row(None, "CI", "shaA", "completed", "success", _ago(1), _ago(1), pr_number=70)],
+        )
+        assert api.list_pr_runs(team=self.team, pr_number=70, repo="PostHog/posthog") == []
+        lifecycle = api.get_pr_lifecycle(team=self.team, pr_number=70, repo="PostHog/posthog")
+        assert lifecycle is not None
+        assert [e.kind for e in lifecycle.events] == [PRLifecycleEventKind.OPENED]
 
     def test_pull_request_list_rollup_partitions_runs_without_a_verdict(self) -> None:
         self._create_table(
             "github_pull_requests",
             PULL_REQUESTS_COLUMNS,
-            [_pr_row(80, "alice", "open", 0, _ago(1), head_sha="sha80")],
+            [
+                _pr_row(80, "alice", "open", 0, _ago(1), head_sha="sha80"),
+                _pr_row(81, "bob", "closed", 0, _ago(5), merged_at=_ago(2), head_sha="sha81"),
+                _pr_row(82, "carol", "open", 0, _ago(4), head_sha="sha82"),
+                _pr_row(83, "dave", "open", 0, _ago(4), head_sha="sha83"),
+            ],
         )
         self._create_table(
             "github_workflow_runs",
@@ -598,10 +619,51 @@ class TestPullRequestEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 _run_row(9400, "CI", "sha80", "completed", "cancelled", _ago(1), _ago(1), pr_number=80),
                 _run_row(9401, "Lint", "sha80", "completed", "skipped", _ago(1), _ago(1), pr_number=80),
                 _run_row(9402, "Deploy", "sha80", "completed", None, _ago(1), _ago(1), pr_number=80),
+                _run_row(9403, "Build", "sha80", "in_progress", None, _ago(0), _ago(0), pr_number=80),
+                _run_row(9410, "CI", "sha81", "completed", "success", _ago(3), _ago(3), pr_number=81),
+                _run_row(9411, "Lint", "sha81", "in_progress", None, _ago(3), _ago(3), pr_number=81),
+                _run_row(9420, "Lint", "sha82", "completed", "failure", _ago(3), _ago(3), pr_number=82),
+                _run_row(9421, "Lint", "sha82", "completed", None, _ago(2), _ago(2), pr_number=82),
+                _run_row(9430, "CI", "sha83", "queued", None, "", ""),
+            ],
+        )
+        by_number = {item.number: item for item in api.list_pull_requests(team=self.team).items}
+        assert by_number[80].ci == CIStatusRollup(runs=4, passing=0, failing=0, pending=1, inconclusive=3)
+        assert [sample.pending for sample in by_number[80].push_history] == [True]
+        assert by_number[81].ci == CIStatusRollup(runs=2, passing=1, failing=0, pending=0, inconclusive=1)
+        assert [sample.pending for sample in by_number[81].push_history] == [False]
+        assert by_number[82].ci == CIStatusRollup(runs=1, passing=0, failing=0, pending=0, inconclusive=1)
+        assert [sample.failed for sample in by_number[82].push_history] == [False]
+        assert by_number[83].ci == CIStatusRollup(runs=1, passing=0, failing=0, pending=1, inconclusive=0)
+
+    def test_push_wall_time_spans_only_runs_that_did_ci_work(self) -> None:
+        early_skip_start, early_skip_end = _ago_offset_with_duration(6, 0, 3)
+        ci_start, ci_end = _ago_offset_with_duration(5, 0, 600)
+        label_start, label_end = _ago_offset_with_duration(3, 0, 30)
+        review_start, review_end = _ago_offset_with_duration(3, 60, 2)
+        skipped_start, skipped_end = _ago_offset_with_duration(1, 0, 2)
+        self._create_table(
+            "github_pull_requests",
+            PULL_REQUESTS_COLUMNS,
+            [_pr_row(81, "alice", "open", 0, _ago(6), head_sha="sha81b")],
+        )
+        self._create_table(
+            "github_workflow_runs",
+            WORKFLOW_RUNS_COLUMNS,
+            [
+                _run_row(9409, "E2E", "sha81a", "completed", "skipped", early_skip_start, early_skip_end, pr_number=81),
+                _run_row(9410, "CI", "sha81a", "completed", "success", ci_start, ci_end, pr_number=81),
+                _run_row(9412, "CI", "sha81a", "completed", "skipped", label_start, label_end, pr_number=81),
+                _run_row(9413, "Review", "sha81a", "completed", "skipped", review_start, review_end, pr_number=81),
+                _run_row(9414, "CI", "sha81b", "completed", "skipped", skipped_start, skipped_end, pr_number=81),
             ],
         )
         [item] = api.list_pull_requests(team=self.team).items
-        assert item.ci == CIStatusRollup(runs=3, passing=0, failing=0, pending=0, inconclusive=3)
+        assert item.pushes == 2
+        assert [(p.head_sha, p.started_at, p.wall_seconds) for p in item.push_history] == [
+            ("sha81a", _dt(early_skip_start), 600),
+            ("sha81b", _dt(skipped_start), None),
+        ]
 
     def test_pr_cost_aggregates_billable_jobs_across_runs(self) -> None:
         self._create_table(

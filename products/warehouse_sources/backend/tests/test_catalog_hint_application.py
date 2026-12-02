@@ -2,10 +2,11 @@ import uuid
 
 import pytest
 from posthog.test.base import BaseTest
+from unittest.mock import patch
 
 from django.utils import timezone
 
-from products.warehouse_sources.backend.logic.catalog_hint_application import HintOutcome, _record, apply_hints, decide
+from products.warehouse_sources.backend.logic.catalog_hint_application import apply_hints, decide
 from products.warehouse_sources.backend.logic.catalog_hints import hints_pending, hints_waiting
 from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
 from products.warehouse_sources.backend.models.column_annotation import WarehouseColumnAnnotation
@@ -13,10 +14,7 @@ from products.warehouse_sources.backend.models.credential import DataWarehouseCr
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
-from products.warehouse_sources.backend.types import (
-    WarehouseCatalogHintStatus,
-    WarehouseColumnAnnotationDescriptionSource as Source,
-)
+from products.warehouse_sources.backend.types import WarehouseColumnAnnotationDescriptionSource as Source
 
 
 @pytest.mark.parametrize(
@@ -132,7 +130,7 @@ class TestApplyHints(BaseTest):
             "custom_note": ("applied", ""),
         }
 
-    def test_a_hint_re_sent_during_a_run_stays_pending(self) -> None:
+    def test_a_slow_run_never_writes_old_text_over_a_re_sent_hint(self) -> None:
         source = ExternalDataSource.objects.create(
             team_id=self.team.pk,
             source_id=str(uuid.uuid4()),
@@ -140,17 +138,39 @@ class TestApplyHints(BaseTest):
             destination_id=str(uuid.uuid4()),
             source_type="Postgres",
         )
-        hint = WarehouseCatalogHint.objects.for_team(self.team.pk).create(
-            team=self.team, source=source, table_name="orders", column_name="", description="Old."
+        credential = DataWarehouseCredential.objects.create(access_key="k", access_secret="s", team=self.team)
+        table = DataWarehouseTable.objects.create(
+            name="postgres_orders",
+            format="Parquet",
+            team=self.team,
+            credential=credential,
+            url_pattern="https://bucket.s3/data/*",
+            external_data_source=source,
+            columns={"status": {"clickhouse": "Nullable(String)"}},
         )
-        read_by_the_run = WarehouseCatalogHint.objects.for_team(self.team.pk).get(id=hint.id)
-        WarehouseCatalogHint.objects.for_team(self.team.pk).filter(id=hint.id).update(
-            description="New.", updated_at=timezone.now()
-        )
+        schema = ExternalDataSchema.objects.create(name="orders", team_id=self.team.pk, source=source, table=table)
+        hints = WarehouseCatalogHint.objects.for_team(self.team.pk)
+        hint = hints.create(team=self.team, source=source, table_name="orders", column_name="", description="Old.")
+        read_by_the_slow_run = list(hints.filter(id=hint.id))
+        hints.filter(id=hint.id).update(description="New.", updated_at=timezone.now())
 
-        _record(read_by_the_run, HintOutcome(status=WarehouseCatalogHintStatus.APPLIED), timezone.now())
+        def slow_run() -> None:
+            with patch(
+                "products.warehouse_sources.backend.logic.catalog_hint_application.waiting_hints",
+                return_value=read_by_the_slow_run,
+            ):
+                apply_hints(self.team.pk, schema.id)
 
-        assert WarehouseCatalogHint.objects.for_team(self.team.pk).get(id=hint.id).status == "pending"
+        def state() -> tuple[str, list[str]]:
+            annotations = WarehouseColumnAnnotation.objects.for_team(self.team.pk).filter(table=table)
+            return hints.get(id=hint.id).status, list(annotations.values_list("description", flat=True))
+
+        slow_run()
+        assert state() == ("pending", [])
+
+        apply_hints(self.team.pk, schema.id)
+        slow_run()
+        assert state() == ("applied", ["New."])
 
     def test_a_hint_for_a_column_the_sync_skips_keeps_retrying_without_blocking_a_fast_return(self) -> None:
         source = ExternalDataSource.objects.create(

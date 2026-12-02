@@ -160,6 +160,47 @@ describe('SelectExistingFeatureFlagModal', () => {
             resetFiltersSpy.mockRestore()
         })
 
+        it('disables a flag whose experiment rules all have an experiment', async () => {
+            const allRulesTaken = {
+                ...baseFeatureFlag,
+                id: 3,
+                key: 'all-rules-taken',
+                filters: {
+                    version: 2,
+                    return_type: 'boolean',
+                    default_value: false,
+                    rules: [
+                        {
+                            id: 'rule-a',
+                            rule_type: 'experiment',
+                            targeting: { properties: [] },
+                            rollout_percentage: 100,
+                            on_rollout_miss: 'continue',
+                            assignment_algorithm: 'sha1_60_v1',
+                            seed: 'seed',
+                            paused: false,
+                            variants: [
+                                { key: 'control', weight: 50, value: false },
+                                { key: 'test', weight: 50, value: true },
+                            ],
+                        },
+                    ],
+                },
+                experiment_set_metadata: [
+                    { id: 30, name: 'Pro plan', is_running: true, feature_flag_rule_id: 'rule-a' },
+                ],
+            } as FeatureFlagType
+            logic.actions.loadFeatureFlagsSuccess({ results: [allRulesTaken, ...mockFeatureFlags], count: 3 })
+
+            render(<SelectExistingFeatureFlagModal onClose={mockOnClose} onSelect={mockOnSelect} />)
+
+            const [takenButton, freeButton] = await screen.findAllByText('Select')
+            expect(takenButton.closest('button')).toHaveAttribute('aria-disabled', 'true')
+            expect(freeButton.closest('button')).not.toHaveAttribute('aria-disabled', 'true')
+            await userEvent.click(takenButton)
+            expect(mockOnSelect).not.toHaveBeenCalled()
+        })
+
         it('calls resetFilters and onClose when modal is closed', async () => {
             const resetFiltersSpy = jest.spyOn(logic.actions, 'resetFilters')
 
