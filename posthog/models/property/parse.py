@@ -160,30 +160,36 @@ def parse_property_group_list(prop_list: Optional[list]) -> Union[list[Property]
         return parse_properties(prop_list)
 
 
-def expand_cohort_properties(prop_group: PropertyGroup, team: "Team") -> PropertyGroup:
+def expand_cohort_properties(
+    prop_group: PropertyGroup, team: "Team", *, for_cohort_calculation: bool = False
+) -> PropertyGroup:
     """Replace cohort properties with the concrete lookups they stand for.
 
-    A cohort that is not static, precalculated, or behavioral expands into its own
-    person properties, so it matches before its first calculation has run.
+    A dynamic cohort that has never calculated expands into its own conditions when a property filter reads them the
+    same way the cohort calculation does. `simplified_cohort_filter_properties` holds the rule.
     """
     from .util import clear_excess_levels  # noqa: PLC0415 — avoids a circular import
 
-    return clear_excess_levels(expand_cohort_group(prop_group, team), skip=True)
+    return clear_excess_levels(
+        expand_cohort_group(prop_group, team, for_cohort_calculation=for_cohort_calculation), skip=True
+    )
 
 
-def expand_cohort_group(prop_group: PropertyGroup, team: "Team") -> PropertyGroup:
+def expand_cohort_group(
+    prop_group: PropertyGroup, team: "Team", *, for_cohort_calculation: bool = False
+) -> PropertyGroup:
     new_values: list[Any] = []
     for value in prop_group.values:
         if isinstance(value, PropertyGroup):
-            new_values.append(expand_cohort_group(value, team))
+            new_values.append(expand_cohort_group(value, team, for_cohort_calculation=for_cohort_calculation))
         elif isinstance(value, Property):
-            new_values.append(expand_cohort_property(value, team))
+            new_values.append(expand_cohort_property(value, team, for_cohort_calculation=for_cohort_calculation))
 
     prop_group.values = new_values
     return prop_group
 
 
-def expand_cohort_property(property: Property, team: "Team") -> PropertyGroup:
+def expand_cohort_property(property: Property, team: "Team", *, for_cohort_calculation: bool = False) -> PropertyGroup:
     if property.type != "cohort":
         # PropertyOperatorType doesn't really matter here, since only one value.
         return PropertyGroup(type=PropertyOperatorType.AND, values=[property])
@@ -198,7 +204,10 @@ def expand_cohort_property(property: Property, team: "Team") -> PropertyGroup:
         return PropertyGroup(type=PropertyOperatorType.AND, values=[property])
 
     return simplified_cohort_filter_properties(
-        cohort, team, property.negation or property.operator == PropertyOperator.NOT_IN.value
+        cohort,
+        team,
+        property.negation or property.operator == PropertyOperator.NOT_IN.value,
+        for_cohort_calculation=for_cohort_calculation,
     )
 
 
