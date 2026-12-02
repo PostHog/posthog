@@ -42,6 +42,7 @@
 
 ## Docs update
 
+<!-- Update the docs in this repo that this change makes stale in this PR, not in a follow-up. Write what you changed, or why no doc needs a change. -->
 <!-- Add the `skip-inkeep-docs` label if this PR should not trigger an automatic docs update from the Inkeep agent. -->
 
 ## 🤖 Agent context
