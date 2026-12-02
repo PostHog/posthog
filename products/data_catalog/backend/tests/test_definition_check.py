@@ -106,6 +106,8 @@ class TestCheckDefinitions(BaseTest):
                     "LIMIT 500",
                     "decision_call": "SELECT jev(event, 'Is this a purchase?') AS purchase FROM events",
                     "ties": "SELECT event FROM events ORDER BY event LIMIT 5 WITH TIES",
+                    "negative_limit": "SELECT distinct_id FROM events LIMIT -5",
+                    "negative_limit_by": "SELECT event, distinct_id FROM events LIMIT -2 BY event LIMIT 3",
                 },
                 heartbeat=lambda: heartbeats.append(None),
             )
@@ -116,10 +118,23 @@ class TestCheckDefinitions(BaseTest):
             "masked_secret": DefinitionCheck(outcome=CheckOutcome.PASSED),
             "decision_call": DefinitionCheck(outcome=CheckOutcome.PASSED),
             "ties": DefinitionCheck(outcome=CheckOutcome.PASSED),
+            "negative_limit": DefinitionCheck(outcome=CheckOutcome.PASSED),
+            "negative_limit_by": DefinitionCheck(outcome=CheckOutcome.PASSED),
         }
         [sent] = [run for run in runs if "__masked_secret_1__" in run["query"].to_hogql()]
         [ties] = [run for run in runs if "ORDER BY" in run["query"].to_hogql()]
         assert (ties["query"].limit.value, ties["query"].limit_with_ties) == (5, None)
+        [negative] = [run for run in runs if run["query"].to_hogql().startswith("SELECT distinct_id")]
+        [negative_by] = [run for run in runs if run["query"].to_hogql().startswith("SELECT event, distinct_id")]
+        assert (
+            negative["query"].limit.value,
+            negative_by["query"].limit_by.n.value,
+            negative_by["query"].limit.value,
+        ) == (
+            10,
+            10,
+            3,
+        )
         assert [run for run in runs if "jev(" in run["query"].to_hogql()] == []
         assert "__masked_secret_1__" in sent["query"].to_hogql()
         assert (sent["query"].limit.value, sent["workload"], sent["team"]) == (10, Workload.OFFLINE, self.team)
@@ -130,4 +145,4 @@ class TestCheckDefinitions(BaseTest):
             sent["settings"].max_result_bytes,
             sent["settings"].result_overflow_mode,
         ) == (HogQLGlobalSettings().max_execution_time, "throw", definition_check._CHECK_RESULT_BYTES, "throw")
-        assert len(heartbeats) == 6
+        assert len(heartbeats) == 8
