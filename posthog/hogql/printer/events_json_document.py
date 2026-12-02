@@ -10,7 +10,8 @@ arrays, so a property sent as `null` has no member in the rebuilt document. The 
 source share this builder so every whole-document reader returns the same document.
 """
 
-from collections.abc import Iterable
+import re
+from collections.abc import Callable, Iterable
 
 from posthog.hogql.constants import (
     FEATURE_FLAG_PROPERTY_PREFIX,
@@ -22,6 +23,25 @@ from posthog.hogql.escape_sql import escape_clickhouse_string
 from posthog.clickhouse.events_json import EVENTS_PROPERTIES_JSON_SUBCOLUMNS, PERSON_PROPERTIES_JSON_SUBCOLUMNS
 
 _FEATURE_FLAGS_KEY = "$feature_flags"
+
+# `%2E`, the stored form of the dot in a dotted key. The percent sign is `\x25` because the driver would read a bare one
+# as the start of a query parameter.
+_ENCODED_DOT_SQL = r"'\x252E'"
+
+_MEMBER_EDGE = r'[^%_"\\{}:,\x00-\x1f]'
+_ONE_MEMBER_PATTERN = re.compile(
+    rf'%(?={_MEMBER_EDGE})(?:[^%_"\\\x00-\x1f]|(?<={_MEMBER_EDGE})_(?={_MEMBER_EDGE}))+(?<={_MEMBER_EDGE})%'
+)
+
+
+def matches_within_one_member(like_pattern: str) -> bool:
+    """Whether a LIKE pattern can match document text only inside one name or one value.
+
+    A match that spans members needs a quote, or a separator at an edge of the pattern, as in `%:5%` or `%5,%`. A `_`
+    can stand for one of those characters, so it needs an ordinary character on each side. The document text also
+    escapes quotes, backslashes and control characters, so a pattern that has one of them needs that text.
+    """
+    return _ONE_MEMBER_PATTERN.fullmatch(like_pattern) is not None
 
 
 def declared_string_paths(subcolumns: dict[str, str]) -> tuple[str, ...]:
@@ -47,6 +67,18 @@ def is_container_string_member_sql(raw_sql: str) -> str:
     return f"{starts_like_container} and isValidJSON(JSONExtractString({raw_sql}))"
 
 
+def _present_member_conditions(
+    name_sql: str, is_empty_string_sql: str, *, exclude_key: str | None, declared_string_paths: Iterable[str]
+) -> list[str]:
+    conditions = []
+    string_paths = ", ".join(escape_clickhouse_string(path) for path in declared_string_paths)
+    if string_paths:
+        conditions.append(f"not ({is_empty_string_sql} and {name_sql} in ({string_paths}))")
+    if exclude_key is not None:
+        conditions.append(f"{name_sql} != {escape_clickhouse_string(exclude_key)}")
+    return conditions
+
+
 def json_member_pairs_sql(
     document_sql: str,
     *,
@@ -65,12 +97,9 @@ def json_member_pairs_sql(
     `exclude_empty_key` names a declared object path, such as the `$feature_flags` map, that every row has and that is
     left out when it is empty.
     """
-    conditions = []
-    string_paths = ", ".join(escape_clickhouse_string(path) for path in declared_string_paths)
-    if string_paths:
-        conditions.append(f"not (kv.2 = '\"\"' and kv.1 in ({string_paths}))")
-    if exclude_key is not None:
-        conditions.append(f"kv.1 != {escape_clickhouse_string(exclude_key)}")
+    conditions = _present_member_conditions(
+        "kv.1", "kv.2 = '\"\"'", exclude_key=exclude_key, declared_string_paths=declared_string_paths
+    )
     if exclude_empty_key is not None:
         conditions.append(f"not (kv.1 = {escape_clickhouse_string(exclude_empty_key)} and kv.2 = '{{}}')")
     members = f"JSONExtractKeysAndValuesRaw(toJSONString({document_sql}))"
@@ -91,6 +120,14 @@ def json_value_sql(path_sql: str) -> str:
     return f"if(isNull({path_sql}), NULL, if({is_container}, {text}, toJSONString({path_sql})))"
 
 
+def _feature_flag_variant_sql(value_sql: str) -> str:
+    branches = ", ".join(
+        f"{value_sql} = {escape_clickhouse_string(sentinel)}, {escape_clickhouse_string(variant)}"
+        for sentinel, variant in FEATURE_FLAG_VARIANT_SENTINELS.items()
+    )
+    return f"multiIf({branches}, {value_sql})"
+
+
 def feature_flag_pairs_sql(feature_flags_sql: str) -> str:
     """`"$feature/<key>":<value>` pairs plus the `"$active_feature_flags":[...]` pair, from a `$feature_flags` map.
 
@@ -99,11 +136,7 @@ def feature_flag_pairs_sql(feature_flags_sql: str) -> str:
     evaluated to off, in map order, and is present whenever the map has an entry. A flag sent as `null` is not in the
     map, so it has no pair.
     """
-    variant_branches = ", ".join(
-        f"value = {escape_clickhouse_string(sentinel)}, {escape_clickhouse_string(variant)}"
-        for sentinel, variant in FEATURE_FLAG_VARIANT_SENTINELS.items()
-    )
-    flag_value = f"if(value in ('true', 'false'), value, toJSONString(multiIf({variant_branches}, value)))"
+    flag_value = f"if(value in ('true', 'false'), value, toJSONString({_feature_flag_variant_sql('value')}))"
     prefix = escape_clickhouse_string(FEATURE_FLAG_PROPERTY_PREFIX)
     flag_pairs = (
         f"arrayMap((key, value) -> concat(toJSONString(concat({prefix}, key)), ':', {flag_value}), "
@@ -154,3 +187,57 @@ def event_document_sql(
         pairs.append(feature_flag_pairs_sql(feature_flags_sql))
     pairs.append(json_member_pairs_sql(temporary_properties_sql))
     return f"concat('{{', arrayStringConcat(arrayConcat({', '.join(pairs)}), ','), '}}')"
+
+
+def _json_members_match_sql(
+    document_sql: str,
+    matches: Callable[[str], str],
+    *,
+    exclude_key: str | None = None,
+    declared_string_paths: Iterable[str] = (),
+) -> str:
+    decoded_name = f"replaceAll(name, {_ENCODED_DOT_SQL}, '.')"
+    conditions = [
+        f"({matches('value')} or {matches(decoded_name)})",
+        *_present_member_conditions(
+            "name", "value = ''", exclude_key=exclude_key, declared_string_paths=declared_string_paths
+        ),
+    ]
+    return (
+        f"arrayExists((name, value) -> {' and '.join(conditions)}, "
+        f"JSONAllPaths({document_sql}), JSONAllValues({document_sql}))"
+    )
+
+
+def person_document_matches_sql(person_properties_sql: str, matches: Callable[[str], str]) -> str:
+    """Whether `matches` holds for a name or a value of `person_document_sql`, without building the document."""
+    return _json_members_match_sql(
+        person_properties_sql, matches, declared_string_paths=PERSON_PROPERTIES_DECLARED_STRING_PATHS
+    )
+
+
+def event_document_matches_sql(
+    properties_sql: str,
+    temporary_properties_sql: str,
+    feature_flags_sql: str,
+    matches: Callable[[str], str],
+) -> str:
+    """Whether `matches` holds for a name or a value of `event_document_sql`, without building the document.
+
+    `matches` prints a substring test of the SQL it gets. The entries of `$active_feature_flags` are flag names, so the
+    test of `$feature/<key>` covers them.
+    """
+    flag_name = f"concat({escape_clickhouse_string(FEATURE_FLAG_PROPERTY_PREFIX)}, key)"
+    conditions = [
+        _json_members_match_sql(
+            properties_sql,
+            matches,
+            exclude_key=_FEATURE_FLAGS_KEY,
+            declared_string_paths=EVENTS_PROPERTIES_DECLARED_STRING_PATHS,
+        ),
+        f"arrayExists((key, value) -> {matches(flag_name)} or {matches(_feature_flag_variant_sql('value'))}, "
+        f"mapKeys({feature_flags_sql}), mapValues({feature_flags_sql}))",
+        f"(notEmpty({feature_flags_sql}) and {matches(escape_clickhouse_string('$active_feature_flags'))})",
+        _json_members_match_sql(temporary_properties_sql, matches),
+    ]
+    return f"or({', '.join(conditions)})"

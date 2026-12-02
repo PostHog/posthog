@@ -234,6 +234,33 @@ class TestRestrictPropertiesInHogQL(BaseTest):
         )
         assert ("JSONDropKeys" in sql) is expect_mask, sql
 
+    @parameterized.expand([("event", "properties"), ("person", "person.properties")])
+    def test_native_document_search_masks_restricted_properties(self, property_type: str, document: str) -> None:
+        self.event_prop.type = PropertyDefinition.Type[property_type.upper()]
+        self.event_prop.save()
+        PropertyAccessControl.objects.create(
+            team=self.team,
+            property_definition=self.event_prop,
+            access_level=PropertyAccessLevel.NONE.value,
+        )
+        context = HogQLContext(
+            team_id=self.team.pk,
+            team=self.team,
+            user=self.user,
+            enable_select_queries=True,
+            modifiers=HogQLQueryModifiers(
+                useNewEventsSchema=True,
+                personsOnEventsMode=PersonsOnEventsMode.PERSON_ID_NO_OVERRIDE_PROPERTIES_ON_EVENTS,
+            ),
+        )
+        sql, _ = prepare_and_print_ast(
+            parse_select(f"SELECT event FROM events WHERE toString({document}) ILIKE '%hidden%'"),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert "JSONDropKeys" in sql
+        assert "JSONAllValues" not in sql
+
     def test_user_override_allows_access(self):
         # default: none
         PropertyAccessControl.objects.create(
