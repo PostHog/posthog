@@ -10,7 +10,9 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.auth import SessionAuthentication
 from posthog.exceptions_capture import capture_exception
+from posthog.models.activity_logging.model_activity import is_impersonated_session
 from posthog.models.user import User
 
 from products.web_analytics.backend.achievements.definitions import TRACKS, TrackKey, serialize_definitions
@@ -193,6 +195,8 @@ class WebAnalyticsAchievementsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericVi
         user = cast(User, request.user)
         request_serializer = RecordVisitRequestSerializer(data=request.data)
         request_serializer.is_valid(raise_exception=True)
+        if not isinstance(request.successful_authenticator, SessionAuthentication) or is_impersonated_session(request):
+            return Response({"recorded": False})
         record_web_analytics_visit(self.team, user)
         if request_serializer.validated_data["recompute_achievements"]:
             try:

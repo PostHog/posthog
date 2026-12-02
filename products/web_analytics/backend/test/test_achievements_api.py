@@ -65,6 +65,19 @@ class TestAchievementsAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertTrue(WebAnalyticsVisit.objects.for_team(self.team.id).filter(user=viewer).exists())
 
+    def test_a_read_scoped_api_key_records_nothing(self) -> None:
+        key = self.create_personal_api_key_with_scopes(["web_analytics:read"])
+        self.client.logout()
+
+        response = self.client.post(
+            self._url("record_visit"), {}, format="json", headers={"authorization": f"Bearer {key}"}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.json()["recorded"])
+        self.assertFalse(WebAnalyticsVisit.objects.for_team(self.team.id).filter(user=self.user).exists())
+        self.assertFalse(WebAnalyticsAchievementProgress.objects.for_team(self.team.id).filter(user=self.user).exists())
+
     def test_record_interaction_recomputes_progress(self) -> None:
         with patch(f"{_TASKS}.streak_arm_for_user", return_value=None):
             response = self.client.post(self._url("record_interaction"), {"interaction_kind": "data"})
