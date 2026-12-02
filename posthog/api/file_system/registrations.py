@@ -245,6 +245,27 @@ def _cohort_post_restore(context: RestoreContext, cohort: Any) -> None:
     )
 
 
+def _cohort_pre_restore(context: RestoreContext, cohort: Any) -> None:
+    from posthog.api.cohort import (
+        validate_cohort_restorable,  # noqa: PLC0415 — keeps the cohort API off the import path
+    )
+    from posthog.permissions import request_subject  # noqa: PLC0415
+    from posthog.utils import safe_int  # noqa: PLC0415
+
+    request = context.request
+    if request is None:
+        validate_cohort_restorable(cohort, None, restored_with_it=frozenset())
+        return
+    # The undo request restores its cohorts one at a time in ref order, so a cohort that an earlier one includes can still be deleted here.
+    refs = (
+        safe_int(item.get("ref"))
+        for item in request.data.get("items", [])
+        if str(item.get("type", "")).strip() == "cohort"
+    )
+    restored_with_it = frozenset(ref for ref in refs if ref is not None)
+    validate_cohort_restorable(cohort, request_subject(request), restored_with_it=restored_with_it)
+
+
 def _action_post_delete(context: DeletionContext, action: Any) -> None:
     _log_deletion_activity(
         context,
@@ -386,6 +407,7 @@ def register_core_file_system_types() -> None:
         undo_message="Send PATCH /api/projects/@current/cohorts/{id} with deleted=false.",
     )
     register_post_delete_hook("cohort", _cohort_post_delete)
+    register_pre_restore_hook("cohort", _cohort_pre_restore)
     register_post_restore_hook("cohort", _cohort_post_restore)
 
     for hog_type in HOG_FUNCTION_TYPES:

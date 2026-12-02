@@ -554,7 +554,7 @@ export const getAutoresearchTrainingRunsIterationsCreateUrl = (projectId: string
 }
 
 /**
- * Record one iteration of an open training run. Idempotent on iteration_number: re-sending the same number updates that iteration. A new iteration_number is refused once the run's iteration_budget is used. The recipe is validated server-side: feature_sql must be a read-only SELECT from {anchors} keyed on person_id, and model_class must be set. The class allowlist applies only at completion, to a run that uploaded no bundle.
+ * Record one iteration of an open training run. Idempotent on iteration_number: re-sending the same number updates that iteration. A new iteration_number is refused once the run's iteration_budget is used. The recipe is validated server-side: feature_sql must be a read-only SELECT from {anchors} keyed on person_id, and model_class must be set. The class allowlist applies only at completion, to a run that uploaded no bundle. baseline_of_model marks the one iteration that refits the current champion's recipe on this run's data.
  * @summary Record a training iteration
  */
 export const autoresearchTrainingRunsIterationsCreate = async (

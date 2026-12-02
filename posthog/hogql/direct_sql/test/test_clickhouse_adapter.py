@@ -24,7 +24,7 @@ from posthog.hogql.parser import parse_select
 from posthog.hogql.printer.utils import prepare_and_print_ast
 from posthog.hogql.timings import HogQLTimings
 
-from products.warehouse_sources.backend.facade.source_management import ClickHouseConnectionError
+from products.warehouse_sources.backend.facade.source_management import ClickHouseConnectionError, SSHTunnelConnectError
 
 
 class TestDirectClickHouseTable(SimpleTestCase):
@@ -106,13 +106,17 @@ class TestDirectClickHouseTeamIdGuard(BaseTest):
 
 
 class TestClickHouseAdapterExecute(BaseTest):
-    def test_execute_raises_exposed_error_when_ssh_tunnel_fails(self):
+    @parameterized.expand(
+        [
+            ("forwarder_error", BaseSSHTunnelForwarderError("Could not establish session to SSH gateway")),
+            ("handshake_eof", SSHTunnelConnectError("SSH gateway closed the connection during the SSH handshake")),
+        ]
+    )
+    def test_execute_raises_exposed_error_when_ssh_tunnel_fails(self, _name: str, tunnel_error: Exception):
         source = MagicMock()
         source.id = "src"
         clickhouse_source = MagicMock()
-        clickhouse_source.direct_query_client.side_effect = BaseSSHTunnelForwarderError(
-            "Could not establish session to SSH gateway"
-        )
+        clickhouse_source.direct_query_client.side_effect = tunnel_error
 
         adapter = ClickHouseAdapter()
         request = DirectQueryRequest(
@@ -130,7 +134,7 @@ class TestClickHouseAdapterExecute(BaseTest):
             with self.assertRaises(ExposedHogQLError) as error:
                 adapter.execute(request)
 
-        self.assertEqual(str(error.exception), "Could not establish session to SSH gateway")
+        self.assertEqual(str(error.exception), str(tunnel_error))
 
     def test_execute_raises_exposed_error_when_client_connection_fails(self):
         # `_get_client` wraps connect-time failures (e.g. a read timeout waking a cold ClickHouse

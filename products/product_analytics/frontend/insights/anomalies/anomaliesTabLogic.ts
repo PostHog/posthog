@@ -41,10 +41,13 @@ export const SCORED_HISTORY_READY_DAYS = 14
 export const CHART_POINTS_MAX_ATTEMPTS = 3
 export const CHART_POINTS_RETRY_DELAY_MS = 1000
 
-// Null lists the insights of the whole project.
-export type AnomaliesScope = SignalsAnomaliesSearchRetrieveViewedWithinDays | null
+// The tab offers one view window. The search API accepts others for its other callers.
+export const VIEWED_BY_ME_DAYS = SignalsAnomaliesSearchRetrieveViewedWithinDays.Number30
 
-const DEFAULT_ANOMALIES_SCOPE: AnomaliesScope = SignalsAnomaliesSearchRetrieveViewedWithinDays.Number30
+// Null lists the insights of the whole project.
+export type AnomaliesScope = typeof VIEWED_BY_ME_DAYS | null
+
+const DEFAULT_ANOMALIES_SCOPE: AnomaliesScope = VIEWED_BY_ME_DAYS
 const ANOMALIES_SCOPE_PARAM = 'anomalies_scope'
 const WHOLE_PROJECT_SCOPE_PARAM = 'project'
 
@@ -65,22 +68,13 @@ export const DEFAULT_ANOMALIES_FILTERS: AnomaliesFilters = {
     viewedWithinDays: DEFAULT_ANOMALIES_SCOPE,
 }
 
-// An unknown value opens the default scope, so an old or edited link still loads.
+// Any other value opens the default scope, so a link with an older view window (7, 14, 45 or 90 days) still loads.
 function scopeFromUrl(value: unknown): AnomaliesScope {
-    if (value === WHOLE_PROJECT_SCOPE_PARAM) {
-        return null
-    }
-    const days = Number(value)
-    return (
-        Object.values(SignalsAnomaliesSearchRetrieveViewedWithinDays).find((d) => d === days) ?? DEFAULT_ANOMALIES_SCOPE
-    )
+    return value === WHOLE_PROJECT_SCOPE_PARAM ? null : DEFAULT_ANOMALIES_SCOPE
 }
 
 function scopeToUrl(scope: AnomaliesScope): string | undefined {
-    if (scope === DEFAULT_ANOMALIES_SCOPE) {
-        return undefined
-    }
-    return scope == null ? WHOLE_PROJECT_SCOPE_PARAM : String(scope)
+    return scope == null ? WHOLE_PROJECT_SCOPE_PARAM : undefined
 }
 
 export type AnomaliesLoadError = 'not_available' | 'failed'

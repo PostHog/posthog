@@ -72,6 +72,7 @@ const mockUsedInResponse: CohortUsedInResponseApi = {
     cohorts: { results: [], total: 0, hidden: 0, has_more: false },
     test_account_filters: { results: [], total: 0, has_more: false },
     workflows: { results: [], total: 0, hidden: 0, has_more: false },
+    experiments: { results: [], total: 0, hidden: 0, has_more: false },
 }
 
 describe('cohortEditLogic', () => {
@@ -1379,7 +1380,10 @@ describe('cohortEditLogic', () => {
             }).toDispatchActions(['submitCohortFailure'])
 
             expect(mockScrollToFormError).toHaveBeenCalledWith({
-                extraErrorSelectors: ['.CohortCriteriaRow__Criteria--error'],
+                extraErrorSelectors: [
+                    '.CohortCriteriaRow__Criteria--error',
+                    '.CohortCriteriaGroups__matching-group__error',
+                ],
                 fallbackErrorMessage:
                     'There was an error submitting this cohort. Make sure the cohort filters are correct.',
             })

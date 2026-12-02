@@ -30,6 +30,7 @@ import type {
     KnowledgeGapSuggestionApi,
     KnowledgeKeyApi,
     KnowledgeKeyCreateApi,
+    KnowledgeLibraryAddSourcesApi,
     KnowledgeLibraryApi,
     KnowledgeLibraryCreateApi,
     KnowledgeSearchRequestApi,
@@ -431,7 +432,7 @@ export const getBusinessKnowledgeLibrariesPartialUpdateUrl = (projectId: string,
 
 /**
  * Send only the fields you want to change. `source_ids` replaces every source in the library. `repos` replaces this environment's repositories and leaves repositories that only another environment allows.
- * @summary Rename a library or replace its sources and repositories
+ * @summary Rename a library, replace its sources and repositories, or choose whether learned sources join it
  */
 export const businessKnowledgeLibrariesPartialUpdate = async (
     projectId: string,
@@ -463,6 +464,28 @@ export const businessKnowledgeLibrariesDestroy = async (
     return apiMutator<void>(getBusinessKnowledgeLibrariesDestroyUrl(projectId, id), {
         ...options,
         method: 'DELETE',
+    })
+}
+
+export const getBusinessKnowledgeLibrariesAddSourcesUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/business_knowledge/libraries/${id}/add_sources/`
+}
+
+/**
+ * Adds the sources and keeps every source already in the library.
+ * @summary Add sources to a business knowledge library
+ */
+export const businessKnowledgeLibrariesAddSources = async (
+    projectId: string,
+    id: string,
+    knowledgeLibraryAddSourcesApi: KnowledgeLibraryAddSourcesApi,
+    options?: RequestInit
+): Promise<KnowledgeLibraryApi> => {
+    return apiMutator<KnowledgeLibraryApi>(getBusinessKnowledgeLibrariesAddSourcesUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(knowledgeLibraryAddSourcesApi),
     })
 }
 

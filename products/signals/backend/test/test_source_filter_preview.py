@@ -142,8 +142,12 @@ class TestSourceFilterPreview(ClickhouseTestMixin, _LinearSourceFilterTest):
             preview["malformed_count"],
         ) == (4, 1, 3, 1)
         [passing] = preview["passing"]
-        assert passing["id"] == "passes"
-        assert passing["identifier"] == "ENG-passes"
+        assert (passing["id"], passing["identifier"], passing["title"], passing["url"]) == (
+            "passes",
+            "ENG-passes",
+            "Issue passes",
+            "https://linear.example.com/issue/passes",
+        )
         assert passing["field_values"]["project_name"] == "Core"
         assert passing["field_values"]["label_names"] == ["bug"]
         assert passing["field_values"]["assignee_id"] is None
@@ -383,6 +387,12 @@ class TestSourceFilterValidate(_LinearSourceFilterTest):
 
 
 class TestPreviewSupported(SimpleTestCase):
-    @parameterized.expand([("linear_issue", "linear", "issue", True), ("github_issue", "github", "issue", False)])
+    @parameterized.expand(
+        [
+            ("linear_issue", "linear", "issue", True),
+            ("registered_without_display", "github", "issue", False),
+            ("unregistered", "linear", "comment", False),
+        ]
+    )
     def test_preview_supported(self, _name: str, source_product: str, source_type: str, expected: bool) -> None:
         assert preview_supported(source_product, source_type) is expected

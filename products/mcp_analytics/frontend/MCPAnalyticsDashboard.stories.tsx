@@ -988,7 +988,7 @@ const meta: Meta = {
         viewMode: 'story',
         mockDate: '2026-06-07T12:00:00Z',
         pageUrl: urls.mcpAnalyticsDashboard(),
-        featureFlags: [FEATURE_FLAGS.MCP_ANALYTICS_REDESIGN],
+        featureFlags: [FEATURE_FLAGS.MCP_ANALYTICS_REDESIGN, FEATURE_FLAGS.MCP_ANALYTICS_QUICK_FILTERS],
     },
 }
 export default meta
@@ -1010,7 +1010,11 @@ export const DashboardNarrow: Story = {
 
 export const DashboardWithMenuBar: Story = {
     parameters: {
-        featureFlags: [FEATURE_FLAGS.MCP_ANALYTICS_REDESIGN, FEATURE_FLAGS.SCENE_MENU_BAR],
+        featureFlags: [
+            FEATURE_FLAGS.MCP_ANALYTICS_REDESIGN,
+            FEATURE_FLAGS.MCP_ANALYTICS_QUICK_FILTERS,
+            FEATURE_FLAGS.SCENE_MENU_BAR,
+        ],
     },
 }
 
@@ -1047,7 +1051,11 @@ export const ToolQuality: Story = {
 export const IntentClustering: Story = {
     parameters: {
         pageUrl: urls.mcpAnalyticsIntentClustering(),
-        featureFlags: [FEATURE_FLAGS.MCP_ANALYTICS_REDESIGN, FEATURE_FLAGS.MCP_ANALYTICS_INTENT_ROUTING],
+        featureFlags: [
+            FEATURE_FLAGS.MCP_ANALYTICS_REDESIGN,
+            FEATURE_FLAGS.MCP_ANALYTICS_QUICK_FILTERS,
+            FEATURE_FLAGS.MCP_ANALYTICS_INTENT_ROUTING,
+        ],
     },
 }
 
@@ -1063,7 +1071,11 @@ const REDACTED_CLUSTER_SNAPSHOT = {
 export const IntentClusteringRedacted: Story = {
     parameters: {
         pageUrl: urls.mcpAnalyticsIntentClustering(),
-        featureFlags: [FEATURE_FLAGS.MCP_ANALYTICS_REDESIGN, FEATURE_FLAGS.MCP_ANALYTICS_INTENT_ROUTING],
+        featureFlags: [
+            FEATURE_FLAGS.MCP_ANALYTICS_REDESIGN,
+            FEATURE_FLAGS.MCP_ANALYTICS_QUICK_FILTERS,
+            FEATURE_FLAGS.MCP_ANALYTICS_INTENT_ROUTING,
+        ],
         msw: { mocks: { get: { '/api/projects/:team_id/mcp_analytics/intent_clusters/': REDACTED_CLUSTER_SNAPSHOT } } },
         testOptions: { waitForSelector: '[data-attr=mcp-cluster-row]' },
     },
@@ -1074,7 +1086,11 @@ export const IntentClusteringRedacted: Story = {
 export const IntentClusteringJourney: Story = {
     parameters: {
         pageUrl: urls.mcpAnalyticsIntentClustering(),
-        featureFlags: [FEATURE_FLAGS.MCP_ANALYTICS_REDESIGN, FEATURE_FLAGS.MCP_ANALYTICS_INTENT_ROUTING],
+        featureFlags: [
+            FEATURE_FLAGS.MCP_ANALYTICS_REDESIGN,
+            FEATURE_FLAGS.MCP_ANALYTICS_QUICK_FILTERS,
+            FEATURE_FLAGS.MCP_ANALYTICS_INTENT_ROUTING,
+        ],
         testOptions: {
             viewport: { width: 1280, height: 1800 },
             waitForSelector: '[data-attr=mcp-cluster-journey-sankey] [data-attr=hog-chart-sankey-node-label]',

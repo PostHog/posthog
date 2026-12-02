@@ -1746,6 +1746,7 @@ export type ActivityLogListParams = {
      * * `SandboxEnvironment` - SandboxEnvironment
      * * `SandboxCustomImage` - SandboxCustomImage
      * * `StamphogRepoConfig` - StamphogRepoConfig
+     * * `StamphogProjectSettings` - StamphogProjectSettings
      * * `ReviewRepository` - ReviewRepository
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
@@ -1873,6 +1874,7 @@ export const ActivityLogListScope = {
     SandboxEnvironment: 'SandboxEnvironment',
     SandboxCustomImage: 'SandboxCustomImage',
     StamphogRepoConfig: 'StamphogRepoConfig',
+    StamphogProjectSettings: 'StamphogProjectSettings',
     ReviewRepository: 'ReviewRepository',
     ReviewProjectSettings: 'ReviewProjectSettings',
     ReviewInstallationClaim: 'ReviewInstallationClaim',
@@ -1987,6 +1989,7 @@ export const ActivityLogListScope = {
  * * `SandboxEnvironment` - SandboxEnvironment
  * * `SandboxCustomImage` - SandboxCustomImage
  * * `StamphogRepoConfig` - StamphogRepoConfig
+ * * `StamphogProjectSettings` - StamphogProjectSettings
  * * `ReviewRepository` - ReviewRepository
  * * `ReviewProjectSettings` - ReviewProjectSettings
  * * `ReviewInstallationClaim` - ReviewInstallationClaim
@@ -2102,6 +2105,7 @@ export const ActivityLogListScopesItem = {
     SandboxEnvironment: 'SandboxEnvironment',
     SandboxCustomImage: 'SandboxCustomImage',
     StamphogRepoConfig: 'StamphogRepoConfig',
+    StamphogProjectSettings: 'StamphogProjectSettings',
     ReviewRepository: 'ReviewRepository',
     ReviewProjectSettings: 'ReviewProjectSettings',
     ReviewInstallationClaim: 'ReviewInstallationClaim',

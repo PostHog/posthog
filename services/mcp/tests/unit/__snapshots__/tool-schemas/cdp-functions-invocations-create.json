@@ -10,7 +10,7 @@
             "type": "object"
         },
         "configuration": {
-            "description": "Full function configuration to test. Omit when use_draft is true.",
+            "description": "Function configuration to test. Omit it to test the saved function, or set use_draft to test its staged draft.",
             "properties": {
                 "_create_in_folder": {
                     "type": "string"
@@ -204,6 +204,9 @@
                                 "type": "object"
                             },
                             "type": "array"
+                        },
+                        "filter_group": {
+                            "description": "Log transformations only. An AND/OR tree of log property filters; only matching records are transformed."
                         },
                         "filter_test_accounts": {
                             "type": "boolean"
@@ -425,6 +428,9 @@
                                                     "type": "object"
                                                 },
                                                 "type": "array"
+                                            },
+                                            "filter_group": {
+                                                "description": "Log transformations only. An AND/OR tree of log property filters; only matching records are transformed."
                                             },
                                             "filter_test_accounts": {
                                                 "type": "boolean"
