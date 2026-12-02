@@ -27,7 +27,7 @@ Look for the `workflows-create-push-template` and `workflows-make-push-template-
 1. Find the project's push channels: integrations of kind `firebase` (Android, and iOS through Firebase) and `apns` (iOS directly). If there are none, point the user to the push setup docs, because the app must register devices with the PostHog mobile SDK first.
 2. Create the template with `workflows-create-push-template`: `type` is `push`, and `content.push` has a `title`, a `body` and the `channels` to send through. Use `{{ variables.name }}` for each value a send passes. Add `link` for where a tap goes and `data` for string values the app's code reads. The template can't read person properties.
 3. Make it sendable with the `workflows-make-push-template-transactional` pair. The user must confirm, and it can't be undone. Transactional sends skip marketing opt-outs and frequency caps, so never do this for marketing.
-4. The user creates a project secret API key with the Transactional push notifications scope set to Write. Never ask them to paste the key into the chat.
+4. The user creates a project secret API key with the Transactional messages scope set to Write. Never ask them to paste the key into the chat.
 5. Their backend sends with `POST /api/projects/{project_id}/messaging/send/push/` and a JSON body of `template_id`, `distinct_id` and `message_data`. Show them the call in their language. Add an `Idempotency-Key` header, such as `order-shipped-<order id>`, so a retry within 24 hours doesn't send twice.
 
 ## Check a send
