@@ -102,7 +102,7 @@ describe('ImpactFunnelCard', () => {
             'the email protects sensitive data while tagging is on',
             true,
             'every-send',
-            "From sends with link tracking on. Links with a query in sensitive sends aren't measured.",
+            "From sends with link tracking on. PostHog doesn't tag links with a query in sensitive sends.",
             false,
         ],
     ] as const)(
@@ -401,7 +401,7 @@ describe('ImpactFunnelCard', () => {
 
         expect(
             await screen.findByText(
-                "From sends with link tracking on. Links with a query in sensitive sends aren't measured."
+                "From sends with link tracking on. PostHog doesn't tag links with a query in sensitive sends."
             )
         ).toBeInTheDocument()
     })

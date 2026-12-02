@@ -33,17 +33,17 @@ export interface ImpactLift {
 }
 
 const TAGGED_LINKS =
-    "In a sensitive send, PostHog tags only links to your sending domain without a query. PostHog adds no tag to a link with a query, such as a reset or sign-in link, so its clicks can't be tied to a session."
+    'In a sensitive send, PostHog tags only links to your sending domain without a query. PostHog adds no tag to a link with a query, such as a reset or sign-in link.'
 
 const SENSITIVE_SESSIONS: Record<Exclude<SensitiveSends, 'none'>, { detail: string; clicksOff: string }> = {
     'every-send': {
         detail: `This email protects sensitive data. ${TAGGED_LINKS}`,
         clicksOff:
-            ' Track link clicks in the API tab turns clicks on for its sends, and a code send can turn them on with tracking: true.',
+            ' Track link clicks in the API tab turns click tracking on for its sends, and a code send can turn them on with tracking: true.',
     },
     'by-default': {
         detail: `Sends of this email are sensitive by default. ${TAGGED_LINKS}`,
-        clicksOff: ' A send counts its clicks when it passes tracking: true.',
+        clicksOff: ' A send can count its clicks when it passes tracking: true.',
     },
 }
 
@@ -85,12 +85,12 @@ function sessionStep(
         return { ...step, value: impact.sessions, note: from }
     }
     const untagged = untaggedBefore
-        ? ` Sensitive sends can carry the tag only from ${untaggedBefore}, so clicks on earlier sends aren't counted.`
+        ? ` Sensitive sends started carrying the tag around ${untaggedBefore}, so clicks on most earlier sends aren't counted.`
         : ''
     return {
         ...step,
         value: impact.sessions,
-        note: `${from}. Links with a query in sensitive sends aren't measured.`,
+        note: `${from}. PostHog doesn't tag links with a query in sensitive sends.`,
         noteDetail: sensitiveSessions.detail + untagged,
     }
 }

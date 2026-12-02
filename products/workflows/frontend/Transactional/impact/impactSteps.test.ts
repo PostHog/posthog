@@ -175,22 +175,22 @@ describe('impactSteps', () => {
             'a sensitive template',
             'every-send',
             null,
-            "From sends with link tracking on. Links with a query in sensitive sends aren't measured.",
+            "From sends with link tracking on. PostHog doesn't tag links with a query in sensitive sends.",
             /^This email protects sensitive data\. In a sensitive send, PostHog tags only links to your sending domain without a query\./,
         ],
         [
             'a code email whose sends are sensitive unless a send says otherwise',
             'by-default',
             null,
-            "From sends with link tracking on. Links with a query in sensitive sends aren't measured.",
+            "From sends with link tracking on. PostHog doesn't tag links with a query in sensitive sends.",
             /^Sends of this email are sensitive by default\. In a sensitive send, PostHog tags only links to your sending domain/,
         ],
         [
             'a sensitive template over a period that starts before the tag',
             'every-send',
             'December 1, 2026',
-            "From sends with link tracking on. Links with a query in sensitive sends aren't measured.",
-            /Sensitive sends can carry the tag only from December 1, 2026, so clicks on earlier sends aren't counted\.$/,
+            "From sends with link tracking on. PostHog doesn't tag links with a query in sensitive sends.",
+            /Sensitive sends started carrying the tag around December 1, 2026, so clicks on most earlier sends aren't counted\.$/,
         ],
     ] as const)(
         'counts the sessions of %s and says which links it leaves out',
@@ -218,9 +218,9 @@ describe('impactSteps', () => {
         [
             'a sensitive template',
             'every-send',
-            ' Track link clicks in the API tab turns clicks on for its sends, and a code send can turn them on with tracking: true.',
+            ' Track link clicks in the API tab turns click tracking on for its sends, and a code send can turn them on with tracking: true.',
         ],
-        ['a sensitive code email', 'by-default', ' A send counts its clicks when it passes tracking: true.'],
+        ['a sensitive code email', 'by-default', ' A send can count its clicks when it passes tracking: true.'],
         ['any other email', 'none', ''],
     ] as const)('says how to count the clicks of %s whose sends all had click tracking off', (_, sensitive, how) => {
         const sessionStep = impactSteps({ ...impact, clicked: 0, clicks_untracked: 100 }, null, 'on', sensitive)[4]

@@ -36,7 +36,7 @@ const IMPACT: TransactionalEmailImpactApi = {
 }
 const WITHOUT_EVENT: TransactionalEmailImpactApi = { ...IMPACT, after_click: null, without_click: null }
 
-const TAG_DATE_NOTE = `carry the tag only from ${dayjs.utc('2026-12-01T20:00:00Z').local().format('MMMM D, YYYY')}`
+const TAG_DATE_NOTE = `started carrying the tag around ${dayjs.utc('2026-12-01T20:00:00Z').local().format('MMMM D, YYYY')}`
 
 describe('emailImpactLogic', () => {
     let logic: ReturnType<typeof emailImpactLogic.build>
@@ -378,7 +378,7 @@ describe('emailImpactLogic', () => {
                 expect(session()?.value).toBe(3)
                 expect(session()?.note).toBe(
                     sensitiveNote
-                        ? "From sends with link tracking on. Links with a query in sensitive sends aren't measured."
+                        ? "From sends with link tracking on. PostHog doesn't tag links with a query in sensitive sends."
                         : 'From sends with link tracking on'
                 )
                 expect(!!session()?.noteDetail?.includes(TAG_DATE_NOTE)).toBe(sensitiveNote)
@@ -386,7 +386,7 @@ describe('emailImpactLogic', () => {
                 logic.actions.setDays(7)
                 await jest.advanceTimersByTimeAsync(500)
 
-                expect(session()?.noteDetail?.includes('carry the tag only from')).not.toBe(true)
+                expect(session()?.noteDetail?.includes('started carrying the tag around')).not.toBe(true)
             } finally {
                 jest.useRealTimers()
             }
@@ -411,10 +411,11 @@ describe('emailImpactLogic', () => {
             expect(detail()).toContain(TAG_DATE_NOTE)
 
             jest.setSystemTime(new Date('2026-12-02T23:00:00Z'))
+            answer = [200, { ...IMPACT, sessions: 3 }]
             logic.actions.setEvent('plan upgraded')
             await jest.advanceTimersByTimeAsync(500)
 
-            expect(detail()).not.toContain('carry the tag only from')
+            expect(detail()).not.toContain('started carrying the tag around')
         } finally {
             jest.useRealTimers()
         }
