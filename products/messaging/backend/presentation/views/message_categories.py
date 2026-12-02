@@ -214,13 +214,13 @@ class MessageCategoryViewSet(
         state = get_sync_config_state(self.team_id)
         return Response(SyncConfigStateSerializer(state).data, status=status.HTTP_200_OK)
 
-    @action(detail=False, methods=["delete"])
+    @action(detail=False, methods=["delete"], permission_classes=[OrganizationAdminWritePermissions])
     def remove_customerio_app_config(self, request, **kwargs):
         """Remove the Customer.io App API integration and reset import state."""
         remove_app_config(self.team_id)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-    @action(detail=False, methods=["post"])
+    @action(detail=False, methods=["post"], permission_classes=[OrganizationAdminWritePermissions])
     def save_webhook_config(self, request, **kwargs):
         """
         Save webhook signing secret and/or toggle the Customer.io webhook sync.
@@ -241,13 +241,13 @@ class MessageCategoryViewSet(
 
         return Response(WebhookConfigStateSerializer(state).data, status=status.HTTP_200_OK)
 
-    @action(detail=False, methods=["delete"])
+    @action(detail=False, methods=["delete"], permission_classes=[OrganizationAdminWritePermissions])
     def remove_webhook_config(self, request, **kwargs):
         """Remove the Customer.io webhook integration and reset inbound sync state."""
         remove_webhook_config(self.team_id)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-    @action(detail=False, methods=["post"])
+    @action(detail=False, methods=["post"], permission_classes=[OrganizationAdminWritePermissions])
     def save_track_config(self, request, **kwargs):
         """
         Save Customer.io Track API credentials and/or toggle outbound sync.
@@ -272,7 +272,7 @@ class MessageCategoryViewSet(
 
         return Response(TrackConfigStateSerializer(state).data, status=status.HTTP_200_OK)
 
-    @action(detail=False, methods=["delete"])
+    @action(detail=False, methods=["delete"], permission_classes=[OrganizationAdminWritePermissions])
     def remove_track_config(self, request, **kwargs):
         """Remove the Customer.io Track API integration and reset outbound sync state."""
         remove_track_config(self.team_id)
