@@ -5,7 +5,6 @@ from uuid import UUID
 
 from django import forms
 from django.conf import settings
-from django.core.paginator import Paginator
 from django.db.models import Count, Q, QuerySet
 from django.http import HttpRequest
 
@@ -32,11 +31,11 @@ from posthog.admin.console.tools import (
     Notice,
     Output,
     Page,
-    Paging,
     Row,
     Stat,
     Stats,
     Table,
+    paginate,
 )
 from posthog.api.oauth.provisioning_review import (
     PARTNER_NOTE_STEP,
@@ -46,7 +45,6 @@ from posthog.api.oauth.provisioning_review import (
     partner_provisioning_status,
     review_workflow_id,
 )
-from posthog.models.instance_setting import get_instance_setting
 from posthog.models.oauth import OAuthApplication
 from posthog.models.oauth_provisioning_review import (
     CIMDProvisioningReview,
@@ -133,7 +131,7 @@ KIND_FILTERS = {
 ACTIVE_OFF = Q(_provisioning_config__active=False) | Q(_provisioning_config__active__isnull=True)
 DISABLED_OFF = Q(_provisioning_config__disabled=False) | Q(_provisioning_config__disabled__isnull=True)
 
-# These follow the partner gates, and `_provisioning_filter` adds the organization link when staff require one.
+# These follow the partner gates, and `_provisioning_filter` adds the organization link the gates also require.
 # `provisioning_status` labels the same states.
 PROVISIONING_FILTERS = {
     "partner": Q(is_provisioning_partner=True),
@@ -144,8 +142,6 @@ PROVISIONING_FILTERS = {
 
 
 def _provisioning_filter(state: str) -> Q:
-    if not get_instance_setting("CIMD_PROVISIONING_REQUIRES_ORGANIZATION"):
-        return PROVISIONING_FILTERS[state]
     # The gates also refuse an active self-registered partner with no organization behind it.
     held_back = Q(
         is_cimd_client=True,
@@ -338,12 +334,7 @@ class OAuthApplicationsTool(ConsoleTool):
     def _list_page(self, request: HttpRequest) -> Page:
         form = ApplicationFilterForm(request.GET or None)
         applications = _filtered_applications(form)
-        page = Paginator(applications, APPLICATIONS_PER_PAGE).get_page(request.GET.get("page"))
-        query = request.GET.copy()
-
-        def page_url(number: int) -> str:
-            query["page"] = str(number)
-            return f"?{query.urlencode()}"
+        paged = paginate(request, applications, noun="application", per_page=APPLICATIONS_PER_PAGE)
 
         return Page(
             blocks=(
@@ -364,22 +355,10 @@ class OAuthApplicationsTool(ConsoleTool):
                 ),
                 Table(
                     columns=("App", "Kind", "Provisioning", "Review", "Evidence", "Created"),
-                    rows=tuple(_application_row(app) for app in page.object_list),
+                    rows=tuple(_application_row(app) for app in paged.rows),
                     empty_text="No OAuth applications match.",
                 ),
-                *(
-                    (
-                        Paging(
-                            number=page.number,
-                            num_pages=page.paginator.num_pages,
-                            summary=f"{page.paginator.count} applications",
-                            previous_url=page_url(page.previous_page_number()) if page.has_previous() else None,
-                            next_url=page_url(page.next_page_number()) if page.has_next() else None,
-                        ),
-                    )
-                    if page.paginator.count
-                    else ()
-                ),
+                *((paged.paging,) if paged.paging else ()),
             )
         )
 

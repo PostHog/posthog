@@ -1,7 +1,7 @@
 from typing import Any
 
 import structlog
-from drf_spectacular.utils import OpenApiResponse
+from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import exceptions, serializers, viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -15,7 +15,7 @@ from posthog.permissions import is_authenticated_via_project_secret_api_key, leg
 from posthog.rate_limit import PersonalOrProjectSecretApiKeyRateThrottle, ProjectSecretApiKeyTeamRateThrottle
 
 from products.messaging.backend.facade.preferences import TopicsNotFound, set_preferences
-from products.messaging.backend.presentation.views.message_templates import require_transactional_email_api
+from products.messaging.backend.presentation.views.docs_order import MessagingDocsOrder
 
 logger = structlog.get_logger(__name__)
 
@@ -82,7 +82,9 @@ class TopicPreferencesTeamSustainedThrottle(ProjectSecretApiKeyTeamRateThrottle)
     rate = "20000/hour"
 
 
+@extend_schema(extensions={"x-swagger-tag": "transactional_email"})
 class TopicPreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
+    schema_docs_order = MessagingDocsOrder.PREFERENCES
     # LEGACY_SCOPE_FALLBACKS lets `hog_flow:write` satisfy this scope too, with no end date.
     scope_object = "messaging_preference"
     permission_classes = [IsAuthenticated]
@@ -124,7 +126,6 @@ class TopicPreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         # from the customer's server, so only its project secret API key can change them here.
         if not is_authenticated_via_project_secret_api_key(request):
             raise exceptions.NotAuthenticated()
-        require_transactional_email_api(self.team)
         data = request.validated_data
         topics: dict[str, bool] = data.get("topics") or {}
         try:

@@ -246,7 +246,7 @@ See [Client Types](#client-types) section for detailed explanation.
 
 ## Domain Connect access
 
-The default-off `workflows-email-from-code` flag lets OAuth tokens and Personal API Keys check whether a domain supports Domain Connect with `integration:read`, and request an email Domain Connect apply URL with `integration:write`. Scoped credentials cannot request reverse proxy apply URLs, and their `redirect_uri` must point back to PostHog. Existing session calls for email and reverse proxy setup do not require this flag.
+OAuth tokens and Personal API Keys can check whether a domain supports Domain Connect with `integration:read`, and request an email Domain Connect apply URL with `integration:write`. Scoped credentials cannot request reverse proxy apply URLs, and their `redirect_uri` must point back to PostHog.
 
 ## Available Scopes
 
@@ -258,11 +258,11 @@ For a complete list of available scopes, see [frontend/src/lib/scopes.tsx](https
 
 ### Email sender management
 
-OAuth tokens and Personal API Keys with `integration:write` can verify an existing email sender with `POST /api/projects/{project_id}/integrations/{id}/email/verify/`. When the default-off `workflows-email-from-code` flag is enabled, they can also update it with `PATCH /api/projects/{project_id}/integrations/{id}/email/`. Both operations require admin access to the project. Read-only scopes cannot perform them, and project restrictions still apply. Existing session access remains available when the flag is off.
+OAuth tokens and Personal API Keys with `integration:write` can verify an existing email sender with `POST /api/projects/{project_id}/integrations/{id}/email/verify/`. They can also update it with `PATCH /api/projects/{project_id}/integrations/{id}/email/`. Both operations require admin access to the project. Read-only scopes cannot perform them, and project restrictions still apply.
 
 The update accepts a nested `config` with `email`, `name`, `provider`, and optional `mail_from_subdomain` and `reply_to`. Supply the existing email address and provider; only the display name, MAIL FROM subdomain and reply-to address change. The update calls the existing provider configuration operation and sends no email.
 
-The same flag exposes the MCP tools `integrations-email-partial-update`, `integrations-domain-connect-check-retrieve` and `integrations-domain-connect-apply-url-create`. The `integrations-email-create`, `integrations-email-status-retrieve` and `integrations-email-verify-create` tools need no flag. The create tool accepts only the `ses` provider. An organization's read-only MCP restriction still blocks the tools that write.
+The MCP tools `integrations-email-partial-update`, `integrations-domain-connect-check-retrieve`, `integrations-domain-connect-apply-url-create`, `integrations-email-create`, `integrations-email-status-retrieve` and `integrations-email-verify-create` cover the same operations. The create tool accepts only the `ses` provider. An organization's read-only MCP restriction still blocks the tools that write.
 
 ### OpenID Connect Scopes
 
@@ -538,6 +538,7 @@ print(f"Token active: {data.get('active')}")
 - Ensure redirect_uri in request matches one configured in application, make sure you included the path and not just the base url
 - Check for trailing slashes
 - Verify HTTP vs HTTPS
+- A redirect URI on the OAuth proxy host (`OAUTH_PROXY_CALLBACK_URLS`, `https://oauth.posthog.com/oauth/callback/` by default) must be exactly the callback, or the callback followed by the application's own `<client_id>/`. Any other URI on that host is refused at registration and at authorize.
 
 ### "Invalid code_verifier"
 

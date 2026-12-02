@@ -3,6 +3,7 @@ import { LemonTagType } from '@posthog/lemon-ui'
 import { RecordingsQuery } from '~/queries/schema/schema-general'
 import { AccessControlLevel } from '~/types'
 
+import modelPricing from '../../shared/model_pricing.json'
 import { ScannerModelEnumApi } from '../generated/api.schemas'
 import type {
     PatchedReplayScannerApi,
@@ -292,12 +293,12 @@ export const ENABLED_OPTIONS: { value: EnabledFilter; label: string }[] = [
     { value: 'disabled', label: 'Disabled' },
 ]
 
-// Mirrors the backend `OBSERVATION_CREDITS_BY_MODEL` table (the scanner/estimate API responses are authoritative);
-// the picker needs a price per model before anything is saved, so it can't come from a per-instance response.
+// The backend bills from the same file, and the picker needs a price per model before anything is saved, so it can't
+// come from a per-instance response.
 export const OBSERVATION_CREDITS_BY_MODEL: Record<ScannerModelEnumApi, number> = {
-    [ScannerModelEnumApi.Gemini35FlashLite]: 2,
-    [ScannerModelEnumApi.Gemini3FlashPreview]: 5,
-    [ScannerModelEnumApi.Gemini38Flash]: 15,
+    [ScannerModelEnumApi.Gemini35FlashLite]: modelPricing.models['gemini-3.5-flash-lite'].credits_per_observation,
+    [ScannerModelEnumApi.Gemini3FlashPreview]: modelPricing.models['gemini-3-flash-preview'].credits_per_observation,
+    [ScannerModelEnumApi.Gemini38Flash]: modelPricing.models['gemini-3.8-flash'].credits_per_observation,
 }
 
 const MODEL_NAMES: Record<ScannerModelEnumApi, string> = {

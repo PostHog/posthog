@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/posthog/posthog/phrocs/internal/config"
+	"github.com/posthog/posthog/phrocs/internal/process"
 )
 
 // Result of async hogli dev:list-units call.
@@ -223,12 +224,15 @@ func (m *Model) handleDevApplyMsg(msg devApplyMsg) {
 	// p.Start calls send() synchronously, which writes to bubbletea's
 	// unbuffered msgs channel — doing this from inside Update deadlocks.
 	send := m.mgr.Send()
+	var added []*process.Process
 	for name := range newNames {
 		if !oldNames[name] {
 			m.dbg("setup: adding process %s", name)
-			p := m.mgr.Add(name, newCfg.Procs[name], newCfg.Scrollback, newCfg.Shell)
-			go func() { _ = p.Start(send) }()
+			added = append(added, m.mgr.Add(name, newCfg.Procs[name], newCfg.Scrollback, newCfg.Shell))
 		}
+	}
+	for _, p := range added {
+		go m.mgr.StartAfterDeps(p, send)
 	}
 
 	m.mgr.UpdateDefaults(newCfg)

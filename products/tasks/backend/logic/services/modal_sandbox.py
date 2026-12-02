@@ -38,6 +38,7 @@ from modal.exception import (
     ServiceError as ModalServiceError,
     TimeoutError as ModalTimeoutError,
 )
+from modal.stream_type import StreamType
 from modal.types import (
     FileInfo as ModalFileInfo,
     FileType as ModalFileType,
@@ -101,6 +102,7 @@ from products.tasks.backend.logic.services.sandbox import (
     build_bundled_skills_clear_command,
     list_dir_command,
     parse_list_dir_output,
+    read_bounded_output,
     redact_sandbox_command,
     sandbox_repo_path,
 )
@@ -180,7 +182,7 @@ SANDBOX_IMAGE = SANDBOX_BASE_IMAGE
 # Dockerfile.sandbox-slim's NODE_MAJOR / uv COPY --from pins (and with Dockerfile.sandbox-base,
 # which both mirror).
 SANDBOX_SLIM_NODE_MAJOR = 26
-SANDBOX_SLIM_UV_IMAGE = "ghcr.io/astral-sh/uv:0.13.4"
+SANDBOX_SLIM_UV_IMAGE = "ghcr.io/astral-sh/uv:0.13.10"
 # Set as image ENV, so the build step that warms the cache and every `uv run` inside the sandbox
 # use the same directory whatever HOME the sandbox process gets.
 SANDBOX_STAMPHOG_UV_CACHE_DIR = "/opt/uv-cache"
@@ -388,6 +390,18 @@ def _resource_create_kwargs(config: SandboxConfig) -> dict[str, object]:
         "cpu": (config.effective_cpu_request_cores, cpu_limit),
         "memory": (config.effective_memory_request_mb, memory_limit_mb),
     }
+
+
+def _sandbox_name(config: SandboxConfig) -> str:
+    """A name no earlier create in this provision used, so a retry cannot collide with the sandbox it replaces.
+
+    One provision makes several creates: every image candidate and every readiness recreate.
+    Modal rejects a create when the name is held by a sandbox the same provision just made.
+    Egress probes keep the fixed name because the probe runner looks them up by it.
+    """
+    if config.agent_egress_probe:
+        return config.name
+    return f"{config.name}-{uuid.uuid4().hex[:6]}"
 
 
 LOCAL_MODAL_DOCKERFILES = {
@@ -674,18 +688,21 @@ def _build_slim_template_image() -> modal.Image:
 
 
 def _build_canvas_template_image() -> modal.Image:
-    # The builder script and its platform manifest are baked in beside the
-    # npm dependencies, so a build only ships its project payload into the
-    # sandbox. node resolves /scripts/node_modules from the script's parent.
+    # The builder directory is baked in beside the npm dependencies, so a build
+    # only ships its project payload into the sandbox. node resolves
+    # /scripts/node_modules from the script's parent.
     builder_dir = Path(settings.CANVAS_BUILDER_DIR)
     return (
         _build_slim_template_image()
         .add_local_file(str(builder_dir / "package.json"), "/scripts/package.json", copy=True)
         .add_local_file(str(builder_dir / "package-lock.json"), "/scripts/package-lock.json", copy=True)
         .run_commands("npm ci --prefix /scripts --omit=dev --no-audit --no-fund")
-        .add_local_file(str(builder_dir / "build.mjs"), "/scripts/canvas-builder/build.mjs", copy=True)
-        .add_local_file(str(builder_dir / "manifest.json"), "/scripts/canvas-builder/manifest.json", copy=True)
-        .add_local_file(str(builder_dir / "canvas-sdk.mjs"), "/scripts/canvas-builder/canvas-sdk.mjs", copy=True)
+        .add_local_dir(
+            str(builder_dir),
+            "/scripts/canvas-builder",
+            copy=True,
+            ignore=["node_modules", "package.json", "package-lock.json"],
+        )
     )
 
 
@@ -1217,13 +1234,10 @@ class ModalSandbox(AgentServerLaunchMixin):
                 secret = modal.Secret.from_dict(env_dict)
                 secrets.append(secret)
 
-            sandbox_name = config.name if config.agent_egress_probe else f"{config.name}-{uuid.uuid4().hex[:6]}"
-
             region = _get_modal_region()
 
             create_kwargs: dict[str, object] = {
                 "app": app,
-                "name": sandbox_name,
                 "timeout": config.ttl_seconds,
                 **_resource_create_kwargs(config),
                 "region": region,
@@ -1399,7 +1413,12 @@ class ModalSandbox(AgentServerLaunchMixin):
         """
         for index, candidate in enumerate(candidates):
             config.dev_stack_present = candidate.has_dev_stack
-            attempt_kwargs = {**create_kwargs, "image": candidate.image, **_resource_create_kwargs(config)}
+            attempt_kwargs = {
+                **create_kwargs,
+                "name": _sandbox_name(config),
+                "image": candidate.image,
+                **_resource_create_kwargs(config),
+            }
             try:
                 modal_output: StringIO | None
                 with capture_modal_output_if_debug() as modal_output:
@@ -1636,6 +1655,22 @@ class ModalSandbox(AgentServerLaunchMixin):
             raise
         except Exception as e:
             self._raise_command_failure(e, redacted_command, timeout_seconds)
+
+    def execute_bounded(self, command: str, *, timeout_seconds: int, max_output_bytes: int) -> ExecutionResult:
+        redacted_command, timeout_seconds = self._prepare_command(command, timeout_seconds)
+        process = self._sandbox.exec(
+            "bash", "-c", command, timeout=timeout_seconds, text=False, bufsize=-1, stderr=StreamType.DEVNULL
+        )
+        output = read_bounded_output(process.stdout, max_output_bytes)
+        process.wait()
+        if process.returncode == MODAL_EXEC_TIMEOUT_RETURNCODE:
+            raise SandboxTimeoutError(
+                f"Execution timed out after {timeout_seconds} seconds",
+                {"sandbox_id": self.id, "timeout_seconds": timeout_seconds, "command": redacted_command},
+                cause=TimeoutError("The sandbox command exceeded its time limit"),
+                capture=False,
+            )
+        return ExecutionResult(stdout=output, stderr="", exit_code=process.returncode)
 
     def execute_stream(
         self,

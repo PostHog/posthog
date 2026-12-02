@@ -13,9 +13,19 @@ import { urls } from 'scenes/urls'
 import { Breadcrumb } from '~/types'
 import type { TeamPublicType } from '~/types'
 
-import { platformAlertsList, platformAlertsPartialUpdate, platformAlertsSnoozeCreate } from './generated/api'
-import { PaginatedPlatformAlertConfigurationListApi, PlatformAlertConfigurationApi } from './generated/api.schemas'
+import {
+    platformAlertsList,
+    platformAlertsPartialUpdate,
+    platformAlertsSnoozeCreate,
+    platformAlertsSnoozeGroupCreate,
+} from './generated/api'
+import {
+    PaginatedPlatformAlertConfigurationListApi,
+    PlatformAlertApi,
+    PlatformAlertConfigurationApi,
+} from './generated/api.schemas'
 import { PlatformAlertListRow, configurationListRows } from './platformAlertFormat'
+import type { GroupSnoozeDuration } from './platformAlertLogic'
 
 export const PLATFORM_ALERTS_PAGE_SIZE = 50
 
@@ -40,6 +50,7 @@ export interface platformAlertsLogicValues {
     configurationsPageLoading: boolean
     expandedIds: string[]
     listRows: PlatformAlertListRow[]
+    openedAlertId: string | null
     page: number
     updatingAlertIds: Set<string>
 }
@@ -78,6 +89,9 @@ export interface platformAlertsLogicActions {
         configuration: PlatformAlertConfigurationApi
         enabled: boolean
     }
+    setOpenedAlertId: (id: string | null) => {
+        id: string | null
+    }
     setPage: (page: number) => {
         page: number
     }
@@ -95,11 +109,29 @@ export interface platformAlertsLogicActions {
         configuration: PlatformAlertConfigurationApi
         hours: number
     }
+    snoozeGroup: (
+        configuration: PlatformAlertConfigurationApi,
+        group: PlatformAlertApi,
+        duration: GroupSnoozeDuration,
+        hours: number
+    ) => {
+        configuration: PlatformAlertConfigurationApi
+        duration: GroupSnoozeDuration
+        group: PlatformAlertApi
+        hours: number
+    }
     toggleExpanded: (id: string) => {
         id: string
     }
     unsnoozeAlert: (configuration: PlatformAlertConfigurationApi) => {
         configuration: PlatformAlertConfigurationApi
+    }
+    unsnoozeGroup: (
+        configuration: PlatformAlertConfigurationApi,
+        group: PlatformAlertApi
+    ) => {
+        configuration: PlatformAlertConfigurationApi
+        group: PlatformAlertApi
     }
 }
 
@@ -155,11 +187,22 @@ export const platformAlertsLogic = kea<platformAlertsLogicType>([
         setPage: (page: number) => ({ page }),
         setActiveTab: (activeTab: PlatformAlertsTab) => ({ activeTab }),
         toggleExpanded: (id: string) => ({ id }),
+        setOpenedAlertId: (id: string | null) => ({ id }),
         snoozeAlert: (configuration: PlatformAlertConfigurationApi, hours: number) => ({ configuration, hours }),
         unsnoozeAlert: (configuration: PlatformAlertConfigurationApi) => ({ configuration }),
         setAlertEnabled: (configuration: PlatformAlertConfigurationApi, enabled: boolean) => ({
             configuration,
             enabled,
+        }),
+        snoozeGroup: (
+            configuration: PlatformAlertConfigurationApi,
+            group: PlatformAlertApi,
+            duration: GroupSnoozeDuration,
+            hours: number
+        ) => ({ configuration, group, duration, hours }),
+        unsnoozeGroup: (configuration: PlatformAlertConfigurationApi, group: PlatformAlertApi) => ({
+            configuration,
+            group,
         }),
         setUpdatingAlertId: (id: string, updating: boolean) => ({ id, updating }),
     }),
@@ -185,6 +228,13 @@ export const platformAlertsLogic = kea<platformAlertsLogicType>([
                 toggleExpanded: (state, { id }) =>
                     state.includes(id) ? state.filter((expandedId) => expandedId !== id) : [...state, id],
                 loadCurrentTeamSuccess: () => [],
+            },
+        ],
+        openedAlertId: [
+            null as string | null,
+            {
+                setOpenedAlertId: (_, { id }) => id,
+                loadCurrentTeamSuccess: () => null,
             },
         ],
     }),
@@ -226,14 +276,20 @@ export const platformAlertsLogic = kea<platformAlertsLogicType>([
         ],
     }),
     listeners(({ actions, values, cache }) => {
+        const reloadIfRowGone = (error: any): void => {
+            if (error?.status === 404) {
+                actions.loadConfigurations()
+            }
+        }
         const change = async (
             configuration: PlatformAlertConfigurationApi,
             request: (projectId: string) => Promise<unknown>,
             event: string,
             properties: Record<string, unknown>,
-            done: string
+            done: string,
+            updatingId: string = configuration.id
         ): Promise<void> => {
-            actions.setUpdatingAlertId(configuration.id, true)
+            actions.setUpdatingAlertId(updatingId, true)
             try {
                 await request(String(values.currentTeamId))
                 posthog.capture(event, {
@@ -245,8 +301,9 @@ export const platformAlertsLogic = kea<platformAlertsLogicType>([
                 actions.loadConfigurations()
             } catch (error: any) {
                 lemonToast.error(error?.detail ?? "Couldn't update the alert. Try again.")
+                reloadIfRowGone(error)
             } finally {
-                actions.setUpdatingAlertId(configuration.id, false)
+                actions.setUpdatingAlertId(updatingId, false)
             }
         }
         return {
@@ -282,6 +339,32 @@ export const platformAlertsLogic = kea<platformAlertsLogicType>([
                     { enabled },
                     enabled ? 'Alert enabled' : 'Alert disabled'
                 ),
+            snoozeGroup: ({ configuration, group, duration, hours }) =>
+                change(
+                    configuration,
+                    (projectId) =>
+                        platformAlertsSnoozeGroupCreate(projectId, configuration.id, {
+                            grouping_key: group.grouping_key,
+                            snooze_until: dayjs().add(hours, 'hour').toISOString(),
+                        }),
+                    'platform alert group snoozed',
+                    { duration },
+                    'Group snoozed',
+                    group.id
+                ),
+            unsnoozeGroup: ({ configuration, group }) =>
+                change(
+                    configuration,
+                    (projectId) =>
+                        platformAlertsSnoozeGroupCreate(projectId, configuration.id, {
+                            grouping_key: group.grouping_key,
+                            snooze_until: null,
+                        }),
+                    'platform alert group unsnoozed',
+                    { duration: null },
+                    'Group unsnoozed',
+                    group.id
+                ),
             setPage: () => {
                 actions.loadConfigurations()
             },
@@ -309,12 +392,22 @@ export const platformAlertsLogic = kea<platformAlertsLogicType>([
             router.values.hashParams,
             { replace: true },
         ],
+        // pinned: the `alert_id` search param is a shareable link to an alert open in the drawer
+        setOpenedAlertId: ({ id }) => [
+            urls.platformAlerts(),
+            { ...router.values.searchParams, alert_id: id ?? undefined },
+            router.values.hashParams,
+        ],
     })),
     urlToAction(({ actions, values }) => ({
         [urls.platformAlerts()]: (_, searchParams) => {
             const tab: PlatformAlertsTab = searchParams.tab === 'routing' ? 'routing' : 'alerts'
             if (tab !== values.activeTab) {
                 actions.setActiveTab(tab)
+            }
+            const openedAlertId = searchParams.alert_id ? String(searchParams.alert_id) : null
+            if (openedAlertId !== values.openedAlertId) {
+                actions.setOpenedAlertId(openedAlertId)
             }
         },
     })),

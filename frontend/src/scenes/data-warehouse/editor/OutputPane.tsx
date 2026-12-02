@@ -28,7 +28,7 @@ import {
     IconScreen,
     IconWarning,
 } from '@posthog/icons'
-import { LemonBanner, LemonButton, LemonDivider, LemonMenu, LemonModal, LemonTable, Tooltip } from '@posthog/lemon-ui'
+import { LemonButton, LemonDivider, LemonMenu, LemonModal, LemonTable, Tooltip } from '@posthog/lemon-ui'
 
 import { ExportButton } from 'lib/components/ExportButton/ExportButton'
 import { JSONViewer } from 'lib/components/JSONViewer'
@@ -45,7 +45,7 @@ import { Spinner } from 'lib/lemon-ui/Spinner/Spinner'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { tryJsonParse } from 'lib/utils/json'
-import { InsightErrorState, StatelessInsightLoadingState } from 'scenes/insights/EmptyStates'
+import { InsightErrorState, InsightValidationError, StatelessInsightLoadingState } from 'scenes/insights/EmptyStates'
 import { insightLogic } from 'scenes/insights/insightLogic'
 
 import { themeLogic } from '~/layout/navigation-3000/themeLogic'
@@ -53,8 +53,6 @@ import { dataNodeLogic } from '~/queries/nodes/DataNode/dataNodeLogic'
 import { ElapsedTime } from '~/queries/nodes/DataNode/ElapsedTime'
 import { LoadPreviewText } from '~/queries/nodes/DataNode/LoadNext'
 import { QueryExecutionDetails } from '~/queries/nodes/DataNode/QueryExecutionDetails'
-import { WarehouseSyncWarningList } from '~/queries/nodes/DataNode/WarehouseSyncWarningList'
-import { warehouseSyncWarnings } from '~/queries/nodes/DataNode/warehouseSyncWarnings'
 import { DataTableRow } from '~/queries/nodes/DataTable/dataTableLogic'
 import { PartOfWholeChart } from '~/queries/nodes/DataVisualization/Components/Charts/PartOfWholeChart'
 import { SqlBoxPlot } from '~/queries/nodes/DataVisualization/Components/Charts/SqlBoxPlot'
@@ -71,12 +69,8 @@ import { DataTableVisualizationProps } from '~/queries/nodes/DataVisualization/D
 import { dataVisualizationLogic } from '~/queries/nodes/DataVisualization/dataVisualizationLogic'
 import { displayLogic } from '~/queries/nodes/DataVisualization/displayLogic'
 import { renderHogQLX } from '~/queries/nodes/HogQLX/render'
-import {
-    type AccessControlFilterWarning,
-    type DataTableNode,
-    type HogQLQueryResponse,
-    NodeKind,
-} from '~/queries/schema/schema-general'
+import { extractValidationError, extractValidationErrorCode } from '~/queries/nodes/InsightViz/utils'
+import { type DataTableNode, type HogQLQueryResponse, NodeKind } from '~/queries/schema/schema-general'
 import {
     AccessControlLevel,
     AccessControlResourceType,
@@ -98,7 +92,8 @@ import {
 } from '../../../queries/nodes/DataTable/clipboardUtils'
 import { EditorQueryScanBanner } from './components/EditorQueryScanBanner'
 import { FixErrorButton } from './components/FixErrorButton'
-import { QueryIndexUsageBar } from './output-pane-tabs/QueryIndexUsageBar'
+import { QuerySpeedTips } from './components/QuerySpeedTips'
+import { QueryTrustNotice } from './components/QueryTrustNotice'
 import { OutputTab, outputPaneLogic } from './outputPaneLogic'
 import { sqlEditorLogic } from './sqlEditorLogic'
 import TabScroller from './TabScroller'
@@ -648,6 +643,7 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
         responseError,
         queryId,
         pollResponse,
+        queryScan,
     } = useValues(dataNodeLogic)
     const { queryCancelled, isChartSettingsPanelOpen } = useValues(dataVisualizationLogic)
     const { toggleChartSettingsPanel } = useActions(dataVisualizationLogic)
@@ -967,14 +963,6 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
 
     return (
         <div className="OutputPane @container/sql-output flex flex-col w-full flex-1 min-h-0 bg-white dark:bg-black">
-            <QueryIndexUsageBar
-                predicates={metadata?.index_usage ?? []}
-                refreshing={metadataLoading}
-                stale={indexReportStale}
-                onApplyQuickfix={applyIndexQuickfix}
-                onFixWithAI={fixIndexUsageWithAI}
-                fixWithAILoading={fixWithAILoading}
-            />
             {choosingChart ? (
                 <div
                     className="flex flex-1 min-h-0 flex-col items-center justify-center gap-3 p-4 border-t"
@@ -997,6 +985,15 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
                     {response && !responseError ? <LoadPreviewText localResponse={response} /> : null}
                 </div>
                 <div className="flex items-center gap-4">
+                    <QuerySpeedTips
+                        predicates={metadata?.index_usage ?? []}
+                        queryScan={biMode ? null : queryScan}
+                        refreshing={metadataLoading}
+                        stale={indexReportStale}
+                        onApplyQuickfix={applyIndexQuickfix}
+                        onFixWithAI={fixIndexUsageWithAI}
+                        fixWithAILoading={fixWithAILoading}
+                    />
                     <ElapsedTime />
                     <QueryExecutionDetails />
                 </div>
@@ -1160,43 +1157,6 @@ function InternalDataTableVisualization(
     )
 }
 
-// The shared `warnings` field is a tagged union; render one banner per warning kind present.
-const QueryWarningsBanner = ({ warnings }: { warnings?: HogQLQueryResponse['warnings'] }): JSX.Element | null => {
-    if (!warnings || warnings.length === 0) {
-        return null
-    }
-    const syncWarnings = warehouseSyncWarnings(warnings)
-    const acWarnings = warnings.filter((w): w is AccessControlFilterWarning => w.type === 'access_control')
-    return (
-        <>
-            {syncWarnings.length > 0 && (
-                <LemonBanner
-                    type="warning"
-                    className="m-2 flex-shrink-0"
-                    data-attr="sql-editor-output-pane-sync-warnings"
-                >
-                    Some warehouse sources used by this query are out of date — results may not reflect current data:
-                    <WarehouseSyncWarningList warnings={syncWarnings} />
-                </LemonBanner>
-            )}
-            {acWarnings.length > 0 && (
-                <LemonBanner
-                    type="warning"
-                    className="m-2 flex-shrink-0"
-                    data-attr="sql-editor-output-pane-access-control-warnings"
-                >
-                    {/* The backend emits at most one access control warning; its message is the full sentence. */}
-                    {acWarnings.map((warning, index) => (
-                        <div key={index} className="font-semibold">
-                            {warning.message}
-                        </div>
-                    ))}
-                </LemonBanner>
-            )}
-        </>
-    )
-}
-
 const ErrorState = ({
     responseError,
     sourceQuery,
@@ -1204,28 +1164,38 @@ const ErrorState = ({
     response,
     showQueryScan,
 }: any): JSX.Element | null => {
+    const { responseErrorObject } = useValues(dataNodeLogic)
+    const validationError = !queryCancelled && extractValidationError(responseErrorObject)
     const error = queryCancelled
         ? 'The query was cancelled'
         : response && 'error' in response && !!response.error
           ? response.error
           : responseError
+    const fixWithAI = <FixErrorButton contentOverride="Fix error with AI" type="primary" source="query-error" />
 
     return (
         <div className={clsx('flex-1 absolute top-0 left-0 right-0 bottom-0 overflow-auto')}>
             <div className="flex min-h-full flex-col justify-center">
-                <InsightErrorState
-                    query={sourceQuery}
-                    excludeDetail
-                    title={
-                        <pre className="text-xs bg-danger-highlight p-2 rounded overflow-auto max-h-40 max-w-[80%] mx-auto text-left whitespace-pre-wrap break-words">
-                            {error}
-                        </pre>
-                    }
-                    excludeActions={queryCancelled} // Don't display fix/debugger buttons if the query was cancelled
-                    fixWithAIComponent={
-                        <FixErrorButton contentOverride="Fix error with AI" type="primary" source="query-error" />
-                    }
-                />
+                {validationError ? (
+                    <InsightValidationError
+                        query={sourceQuery}
+                        detail={validationError}
+                        validationErrorCode={extractValidationErrorCode(responseErrorObject)}
+                        fixWithAIComponent={fixWithAI}
+                    />
+                ) : (
+                    <InsightErrorState
+                        query={sourceQuery}
+                        excludeDetail
+                        title={
+                            <pre className="text-xs bg-danger-highlight p-2 rounded overflow-auto max-h-40 max-w-[80%] mx-auto text-left whitespace-pre-wrap break-words">
+                                {error}
+                            </pre>
+                        }
+                        excludeActions={queryCancelled}
+                        fixWithAIComponent={fixWithAI}
+                    />
+                )}
                 {showQueryScan && <EditorQueryScanBanner />}
             </div>
         </div>
@@ -1360,8 +1330,7 @@ const Content = ({
 
         return (
             <div className="absolute inset-0 flex flex-col border-t overflow-hidden">
-                <QueryWarningsBanner warnings={response?.warnings} />
-                {showQueryScan && <EditorQueryScanBanner />}
+                <QueryTrustNotice warnings={response?.warnings} />
                 <div className="flex flex-col flex-1 min-h-0 hide-scrollbar overflow-auto">
                     <InternalDataTableVisualization
                         uniqueKey={vizKey}
@@ -1408,7 +1377,7 @@ const Content = ({
                 : 'Query results will be visualized here.'
         return (
             <div
-                className="flex flex-1 flex-col justify-center items-center border-t px-4 py-6 gap-4 text-center"
+                className="flex flex-1 min-h-0 flex-col justify-center-safe items-center overflow-y-auto border-t px-4 py-6 gap-4 text-center"
                 data-attr="sql-editor-output-pane-empty-state"
             >
                 {singleStatement ? (
@@ -1440,8 +1409,7 @@ const Content = ({
     if (activeTab === OutputTab.Results) {
         return (
             <div className="flex flex-col flex-1 min-h-0 w-full overflow-hidden">
-                <QueryWarningsBanner warnings={response?.warnings} />
-                {showQueryScan && <EditorQueryScanBanner />}
+                <QueryTrustNotice warnings={response?.warnings} />
                 {rows.length === 0 ? (
                     <EmptyResultsState />
                 ) : (

@@ -18,18 +18,20 @@ from posthog.temporal.common.search_attributes import (
 with wf.unsafe.imports_passed_through():
     from django.conf import settings
 
-from products.replay_vision.backend.models.replay_observation import ObservationTrigger
-from products.replay_vision.backend.temporal.activities import (
-    advance_scanner_watermark_activity,
-    sweep_scanner_tick_activity,
-)
-from products.replay_vision.backend.temporal.constants import (
+from products.replay_vision.backend.core.constants import (
     APPLY_SCANNER_EXECUTION_TIMEOUT,
     APPLY_SCANNER_WORKFLOW_NAME,
+    build_apply_scanner_workflow_id,
+)
+from products.replay_vision.backend.models.replay_observation import ObservationTrigger
+from products.replay_vision.backend.temporal.activities.advance_scanner_watermark import (
+    advance_scanner_watermark_activity,
+)
+from products.replay_vision.backend.temporal.activities.sweep_scanner_tick import sweep_scanner_tick_activity
+from products.replay_vision.backend.temporal.constants import (
     SWEEP_SCANNER_TICK_SCHEDULE_TO_CLOSE,
     SWEEP_SCANNER_TICK_TIMEOUT,
     SWEEP_SCANNER_WORKFLOW_NAME,
-    build_apply_scanner_workflow_id,
 )
 from products.replay_vision.backend.temporal.sweep_types import (
     CandidateSessionPayload,

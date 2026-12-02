@@ -20,16 +20,14 @@ from products.feature_flags.backend.ownership import (
     flag_owner_label,
 )
 
-from .models.experiment import Experiment
+from .models.experiment import Experiment, ExperimentQuerySet
 
 
-def _other_owning_experiments(experiment: Experiment):
+def _other_owning_experiments(experiment: Experiment) -> ExperimentQuerySet[Experiment]:
     """The live experiments that hold this flag apart from this one.
 
     Reads through `live_objects` rather than `live_experiments_for_flag`, because the question
-    here is who owns the flag and the flag ownership table reads that manager. The two differ on
-    an experiment whose `deleted` is null: the manager counts it as an owner, and the helper's
-    `deleted=False` does not. Using the helper would refuse a deletion that releases nothing.
+    here is who owns the flag and the flag ownership table reads that manager.
     """
     return Experiment.live_objects.filter(feature_flag_id=experiment.feature_flag_id).exclude(pk=experiment.pk)
 

@@ -10,10 +10,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@pierre/diffs": "^1.2.10",
+    "@pierre/diffs": "^1.2.11",
     "@posthog/brand": "catalog:",
     "@posthog/shared": "workspace:*",
-    "posthog-js": "1.450.0",
+    "posthog-js": "1.456.6",
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "zod": "^4.4.3"

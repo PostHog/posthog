@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react'
+import { within } from '@testing-library/dom'
 import { useState } from 'react'
 
 import { FEATURE_FLAGS } from 'lib/constants'
@@ -6,6 +7,8 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { mswDecorator } from '~/mocks/browser'
 
 import type { SignalScoutConfigApi as SignalScoutConfig } from 'products/signals/frontend/generated/api.schemas'
+
+import { userEvent } from 'storybook/test'
 
 import { mockScoutConfigs } from '../../../__mocks__/scoutConfigs'
 import { ScoutConfigForm } from './ScoutConfigControls'
@@ -120,4 +123,44 @@ export const StructuredOutput: Story = {
             }}
         />
     ),
+}
+
+// A scout with a message route, opened. The header names the route count and the daily limit, and
+// the open section shows the route's name, its condition, and who it messages.
+export const MessageRoutes: Story = {
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/projects/:team_id/integrations/': () => [
+                    200,
+                    { results: [{ id: 1, kind: 'slack', display_name: 'PostHog', config: {}, errors: null }] },
+                ],
+            },
+        }),
+    ],
+    parameters: {
+        featureFlags: { [FEATURE_FLAGS.PRODUCT_AUTONOMY]: true, [FEATURE_FLAGS.SCOUT_SEND_MESSAGE]: true },
+        testOptions: { snapshotBrowsers: [] },
+    },
+    render: () => (
+        <EditableConfigForm
+            initialConfig={{
+                ...mockScoutConfigs[0],
+                output_destinations: {
+                    slack: { integration_id: 1 },
+                    messages: [
+                        {
+                            key: 'outside-team-change',
+                            when: 'A pull request from outside the team changes the billing code',
+                            to: [{ type: 'slack_channel', channel: 'C123|#billing' }],
+                        },
+                    ],
+                },
+            }}
+        />
+    ),
+    play: async ({ canvasElement }) => {
+        const header = await within(canvasElement).findByText('Messages')
+        await userEvent.click(header)
+    },
 }

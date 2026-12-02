@@ -2,14 +2,16 @@ import json
 import uuid
 import datetime as dt
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
-from django.core.cache import cache
-from django.db import connection
+from django.core.cache import cache, caches
+from django.core.management import call_command
+from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -21,19 +23,41 @@ from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal
-from posthog.rate_limit import AEOKeywordReportBurstRateThrottle
+from posthog.rate_limit import (
+    AEOBrandDetailBurstRateThrottle,
+    AEOKeywordReportBurstRateThrottle,
+    AEOLastRunBurstRateThrottle,
+    AEORankingsBurstRateThrottle,
+    AEOSearchDetailBurstRateThrottle,
+    AEOTopicBrandPromptsBurstRateThrottle,
+    AEOTopicRelabelBurstRateThrottle,
+)
 
-from products.aeo.backend import brand, catalog
+from products.aeo.backend import brand, catalog, run_stats
 from products.aeo.backend.check_brands import enrich_check_brands
 from products.aeo.backend.engine_settings import engine_schedule
 from products.aeo.backend.engines import top_domains
+from products.aeo.backend.facade import api as facade_api
 from products.aeo.backend.facade.api import (
     RECOMPUTE_DEBOUNCE_SECONDS,
+    _window,
+    _window_key,
     create_keywords,
     get_prompt_set_overview,
     refresh_stored_results,
 )
-from products.aeo.backend.models import AEOBrand, AEOCitationCheck, AEOKeyword, AEOPrompt, AEOPromptVersion
+from products.aeo.backend.facade.contracts import BrandedSegment
+from products.aeo.backend.models import (
+    AEOBrand,
+    AEOCheckBrand,
+    AEOCitationCheck,
+    AEOKeyword,
+    AEOPrompt,
+    AEOPromptVersion,
+    AEORun,
+)
+from products.aeo.backend.stored_results import bump_data_version, bump_data_version_on_commit, stored_result
+from products.aeo.backend.suggestions import SUGGESTION_CACHE_ALIAS
 from products.aeo.backend.test.factories import create_citation_check, create_own_brand, store_what_the_runner_stores
 
 
@@ -382,6 +406,136 @@ class TestAEOPromptAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json() == [{"topic": "", "prompts": 1}, {"topic": "Replay", "prompts": 2}]
 
+    def _topic_fixture(self) -> dict[str, str]:
+        ids = self._import_prompts(
+            [
+                {"prompt": "a?", "topic": "Pricing"},
+                {"prompt": "b?", "topic": "pricing"},
+                {"prompt": "c?", "topic": "Plans"},
+                {"prompt": "d?"},
+            ]
+        )
+        self._record_check(ids["a?"], "exa-answer", minutes_ago=10)
+        self._record_check(ids["c?"], "exa-answer", minutes_ago=10)
+        self.client.delete(f"{self.url}{ids['b?']}/")
+        return ids
+
+    def _topics_now(self) -> tuple[dict[str, str], list[str]]:
+        prompts = dict(AEOPrompt.objects.for_team(self.team.id).values_list("prompt", "topic"))
+        checks = sorted(AEOCitationCheck.objects.for_team(self.team.id).values_list("prompt_topic", flat=True))
+        return prompts, checks
+
+    @parameterized.expand(
+        [
+            ("rename", "topics/rename/", {"topic": "PRICING", "new_topic": " Cost "}, "Cost"),
+            ("rename_letter_case", "topics/rename/", {"topic": "pricing", "new_topic": "PRICING"}, "PRICING"),
+            ("merge_keeps_the_target_spelling", "topics/merge/", {"topic": "pricing", "into_topic": "plans"}, "Plans"),
+            ("remove", "topics/remove/", {"topic": "Pricing"}, ""),
+        ]
+    )
+    def test_topic_edits_relabel_every_prompt_and_past_check_of_the_topic(
+        self, _name: str, path: str, body: dict, expected: str
+    ) -> None:
+        create_own_brand(self.team, "example.com")
+        self._topic_fixture()
+        assert {row["topic"] for row in self.client.get(f"{self.url}overview/").json()["topics"]} == {
+            "",
+            "Plans",
+            "Pricing",
+        }
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(f"{self.url}{path}", body, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json() == {"prompts": 2, "checks": 1}
+        prompts, checks = self._topics_now()
+        assert prompts == {"a?": expected, "b?": expected, "c?": "Plans", "d?": ""}
+        assert checks == sorted([expected, "Plans"])
+        # The topic is not part of a version, so the edit leaves every prompt on its first and only version.
+        assert set(AEOPrompt.objects.for_team(self.team.id).values_list("current_version", flat=True)) == {1}
+        assert AEOPromptVersion.objects.for_team(self.team.id).count() == 4
+        # The overview reads a stored result, so a missing bump would still show the old topic here.
+        assert {row["topic"] for row in self.client.get(f"{self.url}overview/").json()["topics"]} == {
+            "",
+            "Plans",
+            expected,
+        }
+
+    @parameterized.expand(
+        [
+            ("rename_onto_another_topic", "topics/rename/", {"topic": "Pricing", "new_topic": "plans"}, 409),
+            ("rename_a_missing_topic", "topics/rename/", {"topic": "Support", "new_topic": "Help"}, 404),
+            ("rename_to_blank", "topics/rename/", {"topic": "Pricing", "new_topic": "   "}, 400),
+            ("merge_into_itself", "topics/merge/", {"topic": "Pricing", "into_topic": "PRICING"}, 400),
+            ("merge_into_a_missing_topic", "topics/merge/", {"topic": "Pricing", "into_topic": "Support"}, 404),
+            ("remove_a_missing_topic", "topics/remove/", {"topic": "Support"}, 404),
+            ("remove_no_topic", "topics/remove/", {"topic": ""}, 400),
+            # Renaming a topic to its own name would rewrite every past check and change nothing.
+            ("rename_to_the_same_name", "topics/rename/", {"topic": "Plans", "new_topic": "Plans"}, 400),
+            # A rename relabels archived prompts too, so a name only archived prompts hold is taken.
+            ("rename_onto_an_archived_topic", "topics/rename/", {"topic": "Plans", "new_topic": "BILLING"}, 409),
+        ]
+    )
+    def test_refused_topic_edits_change_nothing(self, _name: str, path: str, body: dict, expected: int) -> None:
+        self._topic_fixture()
+        archived = self._import_prompts([{"prompt": "e?", "topic": "Billing"}])["e?"]
+        self.client.delete(f"{self.url}{archived}/")
+        before = self._topics_now()
+
+        response = self.client.post(f"{self.url}{path}", body, format="json")
+
+        assert response.status_code == expected, response.json()
+        assert self._topics_now() == before
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_topic_relabels_are_throttled_for_the_whole_project(self, _rate_limit_enabled: MagicMock) -> None:
+        self._topic_fixture()
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        # Each relabel rewrites the topic's past checks, so even a session in the browser has a budget.
+        with patch.object(AEOTopicRelabelBurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.post(
+                    f"{self.url}topics/rename/", {"topic": old, "new_topic": new}, format="json"
+                ).status_code
+                for old, new in [("Plans", "Cost"), ("Cost", "Plans"), ("Plans", "Cost")]
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
+
+    def test_bulk_set_topic_changes_only_the_chosen_prompts(self) -> None:
+        ids = self._topic_fixture()
+
+        response = self.client.post(
+            f"{self.url}bulk_set_topic/", {"prompt_ids": [ids["a?"], ids["d?"]], "topic": " PLANS "}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json() == {"prompts": 2, "checks": 0}
+        prompts, checks = self._topics_now()
+        # A new spelling of an existing topic joins it, and the past checks keep the topic they ran with.
+        assert prompts == {"a?": "Plans", "b?": "pricing", "c?": "Plans", "d?": "Plans"}
+        assert checks == ["Plans", "Pricing"]
+        assert AEOPromptVersion.objects.for_team(self.team.id).count() == 4
+
+        self.client.post(f"{self.url}bulk_set_topic/", {"prompt_ids": [ids["a?"]], "topic": ""}, format="json")
+        assert self._topics_now()[0]["a?"] == ""
+
+    @parameterized.expand([("archived_prompt", "b?", 400), ("prompt_of_another_project", None, 404)])
+    def test_bulk_set_topic_refuses_the_whole_request(self, _name: str, other: str | None, expected: int) -> None:
+        ids = self._topic_fixture()
+        before = self._topics_now()
+        other_id = ids[other] if other else str(uuid.uuid4())
+
+        response = self.client.post(
+            f"{self.url}bulk_set_topic/", {"prompt_ids": [ids["a?"], other_id], "topic": "Support"}, format="json"
+        )
+
+        assert response.status_code == expected, response.json()
+        assert self._topics_now() == before
+
     def test_list_returns_the_latest_check_per_engine(self) -> None:
         create_own_brand(self.team, "example.com")
         prompts = [{"prompt": "checked?", "topic": "a"}, {"prompt": "never checked?", "topic": "b"}]
@@ -536,6 +690,36 @@ class TestAEOPromptAPI(APIBaseTest):
         assert [q["sql"] for q in repeated.captured_queries if "posthog_aeo_citation_check" in q["sql"]] == []
         assert answers(after_write) == expected + 1
 
+    @parameterized.expand(
+        [
+            ("overview", "overview/", False),
+            ("rankings", "rankings/", False),
+            ("overview_from_run_stats", "overview/", True),
+            ("rankings_from_run_stats", "rankings/", True),
+        ]
+    )
+    def test_current_prompts_leaves_out_the_answers_to_archived_prompts(
+        self, _name: str, path: str, run_stats_written: bool
+    ) -> None:
+        def answers(body: dict) -> int:
+            return body["current"]["checks"] if path == "overview/" else body["answers"]
+
+        create_own_brand(self.team, "example.com")
+        self.client.post(
+            f"{self.url}bulk_import/", {"prompts": [{"prompt": "archived?"}, {"prompt": "current?"}]}, format="json"
+        )
+        ids = {row["prompt"]: row["id"] for row in self.client.get(self.url).json()["results"]}
+        for prompt_id in ids.values():
+            self._record_check(prompt_id, "exa-answer", minutes_ago=30, cited_urls=["https://rival.io/a"])
+        AEOPrompt.objects.for_team(self.team.id).filter(id=ids["archived?"]).update(archived_at=timezone.now())
+        if run_stats_written:
+            with self.captureOnCommitCallbacks(execute=True):
+                run_stats.write_pending_run_stats(self.team.pk)
+            assert run_stats.ready(self.team.pk, timezone_name=self.team.timezone)
+
+        assert answers(self.client.get(f"{self.url}{path}").json()) == 2
+        assert answers(self.client.get(f"{self.url}{path}?current_prompts=true").json()) == 1
+
     def test_refresh_stores_the_views_the_page_opens_on(self) -> None:
         create_own_brand(self.team, "example.com")
         self._record_check(self._import_one_prompt(), "exa-answer", minutes_ago=30)
@@ -594,7 +778,7 @@ class TestAEOPromptAPI(APIBaseTest):
         second = self.client.get(f"{self.url}{prompt_id}/checks/?limit=2&offset=2{filters}").json()
 
         assert first["count"] == len(expected)
-        answers = [row["answer_text"] for row in first["results"] + second["results"]]
+        answers = [row["answer_snippet"] for row in first["results"] + second["results"]]
         assert [answer.split("\n")[0] for answer in answers] == expected
         assert answers[0] == "c\nwith a line break"
 
@@ -606,16 +790,10 @@ class TestAEOPromptAPI(APIBaseTest):
                 status.HTTP_200_OK,
                 [("exa-answer", "c"), ("claude-web-search", "b")],
             ),
-            (
-                "without_answer_text",
-                "include_answer_text=false",
-                status.HTTP_200_OK,
-                [("exa-answer", None), ("claude-web-search", None), ("exa-answer", None)],
-            ),
             ("invalid_since", "since=yesterday", status.HTTP_400_BAD_REQUEST, None),
         ]
     )
-    def test_checks_list_filters_by_date_and_drops_answer_text_on_request(
+    def test_checks_list_filters_by_date(
         self, _name: str, query: str, expected_status: int, expected: list[tuple[str, str | None]] | None
     ) -> None:
         prompt_id = self._import_one_prompt()
@@ -629,7 +807,31 @@ class TestAEOPromptAPI(APIBaseTest):
         assert response.status_code == expected_status, response.json()
         if expected is not None:
             assert response.json()["count"] == len(expected)
-            assert [(row["engine"], row["answer_text"]) for row in response.json()["results"]] == expected
+            assert [(row["engine"], row["answer_snippet"]) for row in response.json()["results"]] == expected
+
+    def test_checks_list_returns_snippets_and_one_check_its_whole_answer(self) -> None:
+        ids = self._import_prompts([{"prompt": "best replay tool?"}, {"prompt": "best analytics tool?"}])
+        prompt_id = ids["best replay tool?"]
+        long_answer = "Example records every session. " * 2_000
+        long_id = self._record_check(prompt_id, "exa-answer", minutes_ago=10, answer_text=long_answer)
+        self._record_check(prompt_id, "exa-answer", minutes_ago=20, answer_text="Rival does replay.")
+        stored_id = self._record_check(prompt_id, "exa-answer", minutes_ago=30, answer_text="Rival is fine.")
+        AEOCitationCheck.objects.for_team(self.team.id).filter(id=stored_id).update(
+            answer_snippet="Stored when the check ran.", answer_truncated=True
+        )
+
+        listed = self.client.get(f"{self.url}{prompt_id}/checks/").json()["results"]
+        one = self.client.get(f"{self.url}{prompt_id}/checks/{long_id}/")
+        under_another_prompt = self.client.get(f"{self.url}{ids['best analytics tool?']}/checks/{long_id}/")
+
+        assert [(row["answer_text"], row["answer_snippet"], row["answer_truncated"]) for row in listed] == [
+            (None, long_answer[:300], True),
+            (None, "Rival does replay.", False),
+            (None, "Stored when the check ran.", True),
+        ]
+        assert one.status_code == status.HTTP_200_OK, one.json()
+        assert (one.json()["answer_text"], one.json()["answer_truncated"]) == (long_answer, True)
+        assert under_another_prompt.status_code == status.HTTP_404_NOT_FOUND
 
     @parameterized.expand([("default", "", 20), ("capped", "?limit=1000", 100)])
     def test_checks_page_size_is_bounded(self, _name: str, query: str, expected: int) -> None:
@@ -875,6 +1077,39 @@ class TestAEOPromptAPI(APIBaseTest):
         assert [engine.name for engine in schedule.weekly] == ["claude-no-search"]
         assert "claude-no-search" not in [engine.name for engine in schedule.daily]
 
+    def test_last_run_is_the_latest_run_of_the_team_that_ended(self) -> None:
+        url = f"/api/projects/{self.team.id}/aeo_engines/last_run/"
+        before_any_run = self.client.get(url)
+        ended = dt.datetime(2026, 10, 20, 9, 0, tzinfo=dt.UTC)
+        other_team = Team.objects.create(organization=self.organization)
+        for team_id, ended_at in [
+            (self.team.id, ended - dt.timedelta(days=1)),
+            (self.team.id, ended),
+            (self.team.id, None),
+            (other_team.id, ended + dt.timedelta(hours=1)),
+        ]:
+            AEORun.objects.for_team(team_id, canonical=True).create(
+                run_id=uuid.uuid4(), team_id=team_id, ended_at=ended_at, stats_requested_at=ended
+            )
+
+        response = self.client.get(url)
+
+        assert before_any_run.json() == {"ended_at": None}
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json() == {"ended_at": "2026-10-20T09:00:00Z"}
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_last_run_is_throttled_for_the_session_authenticated_ui(self, _rate_limit_enabled: MagicMock) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch.object(AEOLastRunBurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(f"/api/projects/{self.team.id}/aeo_engines/last_run/").status_code for _ in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
+
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
     def test_overview_counts_the_set_per_window_engine_and_topic(self) -> None:
         create_own_brand(self.team, "example.com")
@@ -1050,6 +1285,138 @@ class TestAEOPromptAPI(APIBaseTest):
         ]
 
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_search_detail_ranks_the_sites_and_searches_of_the_answers_that_ran_it(self) -> None:
+        create_own_brand(self.team, "example.com")
+        create_keywords(self.team.pk, ["pricing", "session replay"])
+        ids = self._import_prompts([{"prompt": "pricing?"}, {"prompt": "cheapest?"}])
+        rivals = [f"https://rival{index}.dev/" for index in range(11)]
+        # Every rival is cited twice and the own site once, so it ranks below the top ten and still gets a row.
+        self._record_check(
+            ids["pricing?"],
+            "openai-web-search",
+            minutes_ago=60,
+            cited_urls=rivals,
+            search_queries=["acme pricing", "acme free tier"],
+        )
+        self._record_check(
+            ids["cheapest?"],
+            "openai-web-search",
+            minutes_ago=120,
+            cited=True,
+            position=12,
+            cited_urls=[*rivals, "https://docs.example.com/pricing"],
+            search_queries=["Acme  Pricing", "acme free tier", "acme vs rival"],
+        )
+        # Left out: another engine when the request names one, a failed answer, and an answer that ran other searches.
+        self._record_check(
+            ids["pricing?"], "claude-web-search", minutes_ago=60, cited_urls=rivals, search_queries=["acme pricing"]
+        )
+        self._record_check(
+            ids["pricing?"], "openai-web-search", minutes_ago=30, check_failed=True, search_queries=["acme pricing"]
+        )
+        self._record_check(
+            ids["cheapest?"], "openai-web-search", minutes_ago=30, cited_urls=rivals, search_queries=["acme free tier"]
+        )
+
+        response = self.client.get(
+            f"{self.url}search_detail/",
+            {"search": "  ACME pricing ", "engine": "openai-web-search", "date_from": "-7d"},
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        detail = response.json()
+        assert (detail["query"], detail["answers"], detail["prompts"], detail["cited"], detail["engines"]) == (
+            "acme pricing",
+            2,
+            2,
+            1,
+            ["openai-web-search"],
+        )
+        assert (detail["domains_cited"], detail["target_rank"]) == (12, 12)
+        assert [(row["domain"], row["share_of_answers"], row["is_target"]) for row in detail["domains"]] == [
+            *[(f"rival{index}.dev", 1.0, False) for index in sorted(range(11), key=str)[:10]],
+            ("example.com", 0.5, True),
+        ]
+        assert [(row["query"], row["answers"], row["share_of_answers"]) for row in detail["related_searches"]] == [
+            ("acme free tier", 2, 1.0),
+            ("acme vs rival", 1, 0.5),
+        ]
+        assert detail["keywords"] == ["pricing"]
+        assert sorted(prompt["text"] for prompt in detail["top_prompts"]) == ["cheapest?", "pricing?"]
+
+        # The generated client sends an unset filter as the text 'null', which counts every engine and topic.
+        unfiltered = self.client.get(
+            f"{self.url}search_detail/",
+            {"search": "acme pricing", "engine": "null", "topic": "null", "date_from": "-7d"},
+        ).json()
+        assert (unfiltered["answers"], unfiltered["engines"]) == (3, ["claude-web-search", "openai-web-search"])
+
+    @parameterized.expand(
+        [
+            ("read_scope", ["web_analytics:read"], status.HTTP_200_OK),
+            ("other_scope", ["insight:read"], status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_search_detail_reads_with_a_personal_api_key(self, _name: str, scopes: list[str], expected: int) -> None:
+        # Session auth skips scope checks, so only a scoped key catches an action left out of the read actions.
+        value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user, label="aeo read", secure_value=hash_key_value(value), scopes=scopes
+        )
+        self.client.logout()
+
+        response = self.client.get(
+            f"{self.url}search_detail/", {"search": "acme pricing"}, headers={"authorization": f"Bearer {value}"}
+        )
+
+        assert response.status_code == expected, response.json()
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_search_detail_is_throttled_for_the_session_authenticated_ui(self, _rate_limit_enabled: MagicMock) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch.object(AEOSearchDetailBurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(f"{self.url}search_detail/", {"search": f"nonce {index}"}).status_code
+                for index in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
+
+    @parameterized.expand([("from_checks", False), ("from_run_stats", True)])
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_overview_averages_the_own_brand_place_by_first_mention(self, _name: str, from_run_stats: bool) -> None:
+        ids = self._import_prompts([{"prompt": "funnels?"}])
+        create_own_brand(self.team, "example.com")
+        with team_scope(self.team.pk):
+            for name, kind, status in [
+                ("Acme", "competitor", "confirmed"),
+                ("Rival", "competitor", "suggested"),
+                ("Skipped", "competitor", "ignored"),
+                ("Daily", "publisher", "confirmed"),
+            ]:
+                AEOBrand.objects.create(
+                    team=self.team, name=name, domain=f"{name.lower()}.io", kind=kind, status=status, source="manual"
+                )
+        for answer in [
+            "Acme and Rival lead, then Example.",
+            "Skipped and Daily say Example is first, then Acme.",
+            "Example, then Acme, then Example again.",
+            "Only Acme.",
+        ]:
+            self._record_check(ids["funnels?"], "claude-web-search", minutes_ago=10, answer_text=answer)
+        self._record_check(ids["funnels?"], "claude-web-search", minutes_ago=10, check_failed=True)
+        if from_run_stats:
+            run_stats.write_pending_run_stats(self.team.pk)
+            assert run_stats.ready(self.team.pk, timezone_name=self.team.timezone)
+
+        overview = self.client.get(f"{self.url}overview/").json()
+
+        assert overview["avg_mention_place"] == pytest.approx(5 / 3)
+        assert overview["tracked_competitors"] == 2
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
     def test_rankings_use_the_competitors_confirmed_in_the_catalog(self) -> None:
         ids = self._import_prompts([{"prompt": "funnels?"}])
         with team_scope(self.team.pk):
@@ -1088,6 +1455,42 @@ class TestAEOPromptAPI(APIBaseTest):
             ("acme.co.uk", "Acme", 1),
             ("example.com", "example", 1),
         ]
+        with team_scope(self.team.pk):
+            catalog_ids = dict(AEOBrand.objects.values_list("domain", "id"))
+        assert [row["brand_id"] for row in rankings["brands"]] == [
+            str(catalog_ids["acme.co.uk"]),
+            str(catalog_ids["example.com"]),
+        ]
+        assert {row["domain"]: row["positive_share"] for row in rankings["brands"]} == {
+            "acme.co.uk": None,
+            "example.com": None,
+        }
+
+        with team_scope(self.team.pk), self.captureOnCommitCallbacks(execute=True), transaction.atomic():
+            AEOCheckBrand.objects.filter(team=self.team, brand__domain="acme.co.uk").update(sentiment="positive")
+            bump_data_version_on_commit(self.team.id)
+        rankings = self.client.get(f"{self.url}rankings/").json()
+
+        # A competitor's share comes from its own brand rows, not from the own brand's sentiment on the check.
+        assert {row["domain"]: row["positive_share"] for row in rankings["brands"]} == {
+            "acme.co.uk": 1.0,
+            "example.com": None,
+        }
+
+        with team_scope(self.team.pk):
+            acme_id = AEOBrand.objects.get(team=self.team, domain="acme.co.uk").id
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/aeo_brands/{acme_id}/", {"status": "suggested"}, format="json"
+            )
+        assert response.status_code == 200, response.json()
+        rankings = self.client.get(f"{self.url}rankings/").json()
+
+        assert rankings["competitors_confirmed"] is False
+        assert {row["domain"]: row["name"] for row in rankings["brands"] if not row["is_target"]} == {
+            "acme.co.uk": "Acme",
+            "rival.io": "Rival",
+        }
 
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
     def test_rankings_fallback_skips_brands_ignored_or_labeled_otherwise(self) -> None:
@@ -1118,6 +1521,233 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert rankings["competitors_confirmed"] is False
         assert [row["domain"] for row in rankings["brands"]] == ["third.io", "example.com"]
+
+    def _record_topic_matrix_checks(self) -> dict[str, str]:
+        ids = self._import_prompts(
+            [
+                {"prompt": "pricing?", "topic": "Pricing"},
+                {"prompt": "cheapest?", "topic": "pricing"},
+                {"prompt": "replay?", "topic": "Replay"},
+                {"prompt": "is example good at replay?", "topic": "Replay"},
+            ]
+        )
+        with team_scope(self.team.pk):
+            AEOBrand.objects.create(
+                team=self.team, name="Acme", domain="acme.io", kind="competitor", status="confirmed", source="manual"
+            )
+        create_own_brand(self.team, "example.com")
+        self._record_check(ids["pricing?"], "claude-web-search", minutes_ago=10, answer_text="Acme beats Example.")
+        self._record_check(ids["pricing?"], "claude-web-search", minutes_ago=20, answer_text="Example only.")
+        # Cited past the hosts the check keeps, so the own brand is visible here without a place in the text.
+        self._record_check(ids["cheapest?"], "claude-web-search", minutes_ago=10, answer_text="Nothing.", cited=True)
+        self._record_check(ids["replay?"], "exa-answer", minutes_ago=10, answer_text="Acme is good.")
+        self._record_check(
+            ids["is example good at replay?"], "exa-answer", minutes_ago=10, answer_text="Yes, Example, then Acme."
+        )
+
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        with team_scope(other_team.pk):
+            other_prompt = AEOPrompt.objects.create(
+                team=other_team,
+                prompt="pricing?",
+                prompt_hash="other",
+                prompt_source=AEOPrompt.Source.MANUAL,
+                topic="Pricing",
+            )
+        self._record_check(
+            str(other_prompt.id), "claude-web-search", minutes_ago=10, answer_text="Acme.", team=other_team
+        )
+        return ids
+
+    @parameterized.expand(
+        [
+            (
+                "every_check",
+                {},
+                [
+                    ("Pricing", "example.com", 3, 3, 1.0, 2, 1.5),
+                    ("Pricing", "acme.io", 3, 1, 1 / 3, 1, 1.0),
+                    ("Replay", "example.com", 2, 1, 0.5, 1, 1.0),
+                    ("Replay", "acme.io", 2, 2, 1.0, 2, 1.5),
+                ],
+            ),
+            (
+                "one_engine",
+                {"engine": "exa-answer"},
+                [
+                    ("Replay", "example.com", 2, 1, 0.5, 1, 1.0),
+                    ("Replay", "acme.io", 2, 2, 1.0, 2, 1.5),
+                ],
+            ),
+            (
+                "non_branded",
+                {"branded": "non_branded"},
+                [
+                    ("Pricing", "example.com", 3, 3, 1.0, 2, 1.5),
+                    ("Pricing", "acme.io", 3, 1, 1 / 3, 1, 1.0),
+                    ("Replay", "example.com", 1, 0, 0.0, 0, None),
+                    ("Replay", "acme.io", 1, 1, 1.0, 1, 1.0),
+                ],
+            ),
+            (
+                "one_topic",
+                {"topic": "replay"},
+                [("Replay", "example.com", 2, 1, 0.5, 1, 1.0), ("Replay", "acme.io", 2, 2, 1.0, 2, 1.5)],
+            ),
+        ]
+    )
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_rankings_topic_matrix_counts_each_brand_per_topic(
+        self, _name: str, query: dict[str, str], expected: list[tuple[str, str, int, int, float, int, float | None]]
+    ) -> None:
+        self._record_topic_matrix_checks()
+
+        rankings = self.client.get(f"{self.url}rankings/", query).json()
+
+        assert [
+            (
+                cell["topic"],
+                cell["domain"],
+                cell["answers"],
+                cell["answers_mentioning"],
+                cell["visibility"],
+                cell["answers_placed"],
+                cell["average_place"],
+            )
+            for cell in rankings["topic_brands"]
+        ] == expected
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_topic_brand_prompts_compare_the_brand_with_one_ranked_brand(self) -> None:
+        ids = self._record_topic_matrix_checks()
+
+        response = self.client.get(f"{self.url}topic_brand_prompts/", {"brand": "acme.io", "brand_topic": "pricing"})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        body = response.json()
+        assert (body["topic"], body["domain"], body["name"], body["is_target"]) == ("pricing", "acme.io", "Acme", False)
+        assert [
+            (
+                row["prompt_id"],
+                row["prompt"],
+                row["answers"],
+                row["target_visibility"],
+                row["target_average_place"],
+                row["brand_visibility"],
+                row["brand_average_place"],
+            )
+            for row in body["prompts"]
+        ] == [
+            (ids["pricing?"], "pricing?", 2, 1.0, 1.5, 0.5, 1.0),
+            (ids["cheapest?"], "cheapest?", 1, 1.0, None, 0.0, None),
+        ]
+
+        filtered = self.client.get(
+            f"{self.url}topic_brand_prompts/",
+            {"brand": "acme.io", "brand_topic": "Replay", "branded": "non_branded", "engine": "exa-answer"},
+        ).json()
+        assert [(row["prompt"], row["answers"], row["brand_visibility"]) for row in filtered["prompts"]] == [
+            ("replay?", 1, 1.0)
+        ]
+
+        unranked = self.client.get(f"{self.url}topic_brand_prompts/", {"brand": "rival.io", "brand_topic": "Pricing"})
+        assert unranked.status_code == status.HTTP_404_NOT_FOUND
+
+    @parameterized.expand(
+        [
+            ("every_prompt", {}, ["pricing?", "cheapest?"]),
+            ("current_prompts", {"current_prompts": "true"}, ["pricing?"]),
+        ]
+    )
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_topic_brand_prompts_keep_the_rankings_current_prompts_filter(
+        self, _name: str, query: dict[str, str], expected: list[str]
+    ) -> None:
+        ids = self._record_topic_matrix_checks()
+        with team_scope(self.team.pk):
+            AEOPrompt.objects.filter(id=ids["cheapest?"]).update(archived_at=timezone.now())
+
+        body = self.client.get(
+            f"{self.url}topic_brand_prompts/", {"brand": "acme.io", "brand_topic": "pricing", **query}
+        ).json()
+
+        assert [row["prompt"] for row in body["prompts"]] == expected
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_topic_brand_prompts_never_store_brands_read_before_a_version_bump(self) -> None:
+        self._record_topic_matrix_checks()
+        cache.clear()
+        self.addCleanup(cache.clear)
+        read_rankings = facade_api.get_prompt_set_rankings
+
+        def rankings_then_a_brand_edit(*args: Any, **kwargs: Any) -> Any:
+            ranked = read_rankings(*args, **kwargs)
+            with team_scope(self.team.pk):
+                AEOBrand.objects.filter(domain="acme.io").update(name="Acme Labs")
+            bump_data_version(self.team.id)
+            return ranked
+
+        query = {"brand": "acme.io", "brand_topic": "pricing"}
+        with patch.object(facade_api, "get_prompt_set_rankings", side_effect=rankings_then_a_brand_edit):
+            self.client.get(f"{self.url}topic_brand_prompts/", query)
+
+        assert self.client.get(f"{self.url}topic_brand_prompts/", query).json()["name"] == "Acme Labs"
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_rankings_are_throttled_for_the_session_authenticated_ui(self, _rate_limit_enabled: MagicMock) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch.object(AEORankingsBurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(f"{self.url}rankings/", {"topic": f"nonce {index}"}).status_code for index in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_topic_brand_prompts_are_throttled_for_the_session_authenticated_ui(
+        self, _rate_limit_enabled: MagicMock
+    ) -> None:
+        self._record_topic_matrix_checks()
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch.object(AEOTopicBrandPromptsBurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(
+                    f"{self.url}topic_brand_prompts/", {"brand": "acme.io", "brand_topic": f"nonce {index}"}
+                ).status_code
+                for index in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
+
+    @parameterized.expand(
+        [
+            ("read_scope", ["web_analytics:read"], status.HTTP_200_OK),
+            ("other_scope", ["insight:read"], status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_topic_brand_prompts_reads_with_a_personal_api_key(
+        self, _name: str, scopes: list[str], expected: int
+    ) -> None:
+        self._record_topic_matrix_checks()
+        value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user, label="aeo read", secure_value=hash_key_value(value), scopes=scopes
+        )
+        self.client.logout()
+
+        response = self.client.get(
+            f"{self.url}topic_brand_prompts/",
+            {"brand": "acme.io", "brand_topic": "pricing"},
+            headers={"authorization": f"Bearer {value}"},
+        )
+
+        assert response.status_code == expected, response.json()
 
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
     def test_rankings_compare_the_brand_with_competitors_from_cited_domains(self) -> None:
@@ -1188,8 +1818,8 @@ class TestAEOPromptAPI(APIBaseTest):
             for row in rankings["top_domains"]
         ] == [
             ("example.com", 2, 2, True, False),
-            ("rival.io", 2, 2, False, True),
-            ("acme.co.uk", 1, 1, False, True),
+            ("rival.io", 2, 2, False, False),
+            ("acme.co.uk", 1, 1, False, False),
             ("example.de", 1, 1, False, False),
             ("reddit.com", 1, 1, False, False),
         ]
@@ -1202,6 +1832,19 @@ class TestAEOPromptAPI(APIBaseTest):
             "https://www.example.com/pricing": True,
             "https://www.reddit.com/r/a": False,
         }
+
+        rival = AEOBrand.objects.for_team(self.team.id).get(domain="rival.io")
+        with self.captureOnCommitCallbacks(execute=True):
+            labeled = self.client.patch(
+                f"/api/projects/{self.team.id}/aeo_brands/{rival.id}/", {"kind": "competitor"}, format="json"
+            )
+        assert labeled.status_code == status.HTTP_200_OK, labeled.json()
+        rankings = self.client.get(f"{self.url}rankings/").json()
+        assert [(row["domain"], row["is_competitor"]) for row in rankings["top_domains"][:3]] == [
+            ("example.com", False),
+            ("rival.io", True),
+            ("acme.co.uk", False),
+        ]
 
     @parameterized.expand(
         [
@@ -1527,6 +2170,31 @@ class TestAEOPromptAPI(APIBaseTest):
                 "change": 3 / 16,
             }
 
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_pages_count_once_whatever_tracking_parameters_the_engines_added(self) -> None:
+        create_own_brand(self.team, "example.com")
+        prompt_id = self._import_one_prompt()
+        page = "https://example.com/docs/feature-flags"
+        for minutes_ago, cited_urls in [
+            (35 * 24 * 60, ["https://rival.io/x"]),
+            (35 * 24 * 60, ["https://rival.io/x"]),
+            (35 * 24 * 60, ["https://rival.io/x"]),
+            (10, [f"{page}?utm_source=openai"]),
+            (10, [page]),
+            # Both variants in one answer still make one answer that cites the page.
+            (10, [f"{page}?utm_source=chatgpt.com&utm_medium=referral", page]),
+        ]:
+            self._record_check(prompt_id, "exa-answer", minutes_ago=minutes_ago, cited_urls=cited_urls, cited=True)
+
+        movers = self.client.get(f"{self.url}movers/").json()
+        rankings = self.client.get(f"{self.url}rankings/").json()
+        citations = self.client.get(f"{self.url}citations/", {"url": f"{page}?utm_source=openai"}).json()
+
+        assert [(row["url"], row["answers_citing"]) for row in movers["page_gainers"]] == [(page, 3)]
+        assert [(row["url"], row["answers"]) for row in rankings["top_pages"] if row["is_target"]] == [(page, 3)]
+        assert {row["domain"]: row["urls"] for row in rankings["top_domains"]}["example.com"] == 1
+        assert citations["count"] == 3
+
     @parameterized.expand(
         [
             ("unknown_branded", "overview", "branded=yes"),
@@ -1554,6 +2222,9 @@ class TestAEOPromptAPI(APIBaseTest):
             ("longer_window", "domain=example.com&date_from=-60d", ["best funnel tools?", "best funnel tools?"]),
             ("past_range", "domain=example.com&date_from=-60d&date_to=-30d", ["best funnel tools?"]),
             ("engine", "domain=example.com&engine=claude-web-search", []),
+            ("topic", "domain=example.com&topic=Flags", []),
+            ("no_topic", "domain=example.com&topic=", ["best funnel tools?"]),
+            ("unset_filters_sent_as_null", "domain=example.com&engine=null&topic=null", ["best funnel tools?"]),
             ("search_normalized", "search=%20FUNNEL%20%20tools%20", ["best funnel tools?"]),
             ("search_branded", "search=funnel%20tools%20pricing&branded=branded", ["is example good?"]),
             ("search_non_branded", "search=funnel%20tools%20pricing&branded=non_branded", []),
@@ -1616,7 +2287,7 @@ class TestAEOPromptAPI(APIBaseTest):
             assert row["prompt_id"] == ids[row["prompt_text"]]
             assert row["answer_text"] is None
 
-    def test_citations_flag_mentions_and_return_answers_on_request(self) -> None:
+    def test_citations_flag_mentions_and_return_answer_snippets(self) -> None:
         create_own_brand(self.team, "example.com")
         ids = self._import_prompts([{"prompt": "best replay tool?", "topic": "Replay"}])
         for minutes_ago, answer in ((10, "Example does replay."), (20, "Rival does replay.")):
@@ -1628,12 +2299,10 @@ class TestAEOPromptAPI(APIBaseTest):
                 cited_urls=["https://rival.example.org/replay"],
             )
 
-        rows = self.client.get(
-            f"{self.url}citations/?domain=rival.example.org&include_answer_text=true&limit=1&offset=1"
-        ).json()
+        rows = self.client.get(f"{self.url}citations/?domain=rival.example.org&limit=1&offset=1").json()
 
         assert rows["count"] == 2
-        assert [(row["answer_text"], row["mentioned"], row["prompt_topic"]) for row in rows["results"]] == [
+        assert [(row["answer_snippet"], row["mentioned"], row["prompt_topic"]) for row in rows["results"]] == [
             ("Rival does replay.", False, "Replay")
         ]
 
@@ -1650,11 +2319,15 @@ class TestAEOPromptAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("write_scope", ["web_analytics:write"], status.HTTP_200_OK),
-            ("read_scope_only", ["web_analytics:read"], status.HTTP_403_FORBIDDEN),
+            ("write_scope", "bulk_import/", ["web_analytics:write"], status.HTTP_200_OK),
+            ("read_scope_only", "bulk_import/", ["web_analytics:read"], status.HTTP_403_FORBIDDEN),
+            ("topic_rename_read_scope_only", "topics/rename/", ["web_analytics:read"], status.HTTP_403_FORBIDDEN),
+            ("topic_merge_read_scope_only", "topics/merge/", ["web_analytics:read"], status.HTTP_403_FORBIDDEN),
+            ("topic_remove_read_scope_only", "topics/remove/", ["web_analytics:read"], status.HTTP_403_FORBIDDEN),
+            ("set_topic_read_scope_only", "bulk_set_topic/", ["web_analytics:read"], status.HTTP_403_FORBIDDEN),
         ]
     )
-    def test_bulk_import_with_a_personal_api_key(self, _name: str, scopes: list[str], expected: int) -> None:
+    def test_writes_with_a_personal_api_key(self, _name: str, path: str, scopes: list[str], expected: int) -> None:
         # Session auth skips scope checks, so only a scoped key catches a custom action left out of the write actions.
         value = generate_random_token_personal()
         PersonalAPIKey.objects.create(
@@ -1663,13 +2336,94 @@ class TestAEOPromptAPI(APIBaseTest):
         self.client.logout()
 
         response = self.client.post(
-            f"{self.url}bulk_import/",
+            f"{self.url}{path}",
             {"prompts": [{"prompt": "Best session replay tool?"}]},
             format="json",
             headers={"authorization": f"Bearer {value}"},
         )
 
         assert response.status_code == expected, response.json()
+
+    def _active_prompts(self) -> list[str]:
+        return sorted(
+            AEOPrompt.objects.for_team(self.team.id)
+            .filter(active=True, archived_at__isnull=True)
+            .values_list("prompt", flat=True)
+        )
+
+    def _project_at_limit(self, limit: int) -> dict[str, str]:
+        ids = self._import_prompts([{"prompt": text} for text in ("on one?", "on two?", "off?", "archived?")])
+        self.client.patch(f"{self.url}{ids['off?']}/", {"active": False}, format="json")
+        self.client.delete(f"{self.url}{ids['archived?']}/")
+        call_command("set_aeo_prompt_limit", team_id=self.team.id, max_active_prompts=limit)
+        return ids
+
+    def _assert_refused_by_the_limit(self, response: Any, expected_detail: str) -> None:
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "prompt_limit_reached"
+        assert response.json()["detail"] == expected_detail
+        assert self._active_prompts() == ["on one?", "on two?"]
+        assert AEOPrompt.objects.for_team(self.team.id).count() == 4
+
+    @parameterized.expand(
+        [
+            (
+                "past_the_room_left",
+                3,
+                ["new?", "newer?"],
+                "This would turn on 2 prompts, but only 1 more fit in this project's limit of 3 tracked prompts. "
+                "Turn off some prompts first.",
+            ),
+            (
+                "when_full",
+                2,
+                ["new?"],
+                "You're tracking 2 prompts, and this project can track up to 2. Turn off some prompts first.",
+            ),
+        ]
+    )
+    def test_an_import_past_the_limit_is_refused_whole(
+        self, _name: str, limit: int, texts: list[str], expected_detail: str
+    ) -> None:
+        self._project_at_limit(limit)
+
+        response = self.client.post(
+            f"{self.url}bulk_import/", {"prompts": [{"prompt": text} for text in texts]}, format="json"
+        )
+
+        self._assert_refused_by_the_limit(response, expected_detail)
+
+    @parameterized.expand(
+        [
+            ("turn_on", "off?", {"active": True}),
+            ("restore_turned_on", "archived?", {"archived": False, "active": True}),
+        ]
+    )
+    def test_turning_a_prompt_on_when_full_is_refused(self, _name: str, prompt: str, body: dict) -> None:
+        ids = self._project_at_limit(2)
+
+        response = self.client.patch(f"{self.url}{ids[prompt]}/", body, format="json")
+
+        self._assert_refused_by_the_limit(
+            response,
+            "You're tracking 2 prompts, and this project can track up to 2. Turn off some prompts first.",
+        )
+
+    def test_a_project_over_a_lowered_limit_keeps_its_prompts_and_can_only_turn_them_off(self) -> None:
+        ids = self._import_prompts([{"prompt": "first?"}, {"prompt": "second?"}, {"prompt": "third?"}])
+        call_command("set_aeo_prompt_limit", team_id=self.team.id, max_active_prompts=1)
+
+        retopic = self.client.patch(f"{self.url}{ids['first?']}/", {"topic": "Replay"}, format="json")
+        turn_off = self.client.patch(f"{self.url}{ids['second?']}/", {"active": False}, format="json")
+        turn_back_on = self.client.patch(f"{self.url}{ids['second?']}/", {"active": True}, format="json")
+
+        assert (retopic.status_code, turn_off.status_code, turn_back_on.status_code) == (
+            status.HTTP_200_OK,
+            status.HTTP_200_OK,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        assert self._active_prompts() == ["first?", "third?"]
+        assert self.client.get(f"/api/projects/{self.team.id}/aeo_setup/context/").json()["max_active_prompts"] == 1
 
     def _brand(self, team: Team, domain: str, kind: str = "unknown") -> str:
         brand = AEOBrand.objects.for_team(team.id).create(
@@ -1685,16 +2439,37 @@ class TestAEOPromptAPI(APIBaseTest):
 
         first_page = self.client.get(f"{url}?limit=2").json()
         second_page = self.client.get(f"{url}?limit=2&offset=2").json()
-        response = self.client.patch(
-            f"{url}{amplitude_id}/",
-            {
-                "kind": "competitor",
-                "status": "confirmed",
-                "aliases": [" Amplitude Analytics ", "Amplitude Analytics"],
-            },
-            format="json",
-        )
+        # A later shadow run that did not ask about amplitude.com leaves its trace alone.
+        caches[SUGGESTION_CACHE_ALIAS].set(f"aeo_shadow_trace:{self.team.id}:amplitude.com", "trace-amplitude")
+        caches[SUGGESTION_CACHE_ALIAS].set(f"aeo_shadow_trace:{self.team.id}:statsig.com", "trace-later")
+        with (
+            patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value="shadow"),
+            patch("products.aeo.backend.shadow.capture_internal") as capture,
+            patch("products.aeo.backend.shadow.get_team_api_token", return_value="phc_test"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.patch(
+                f"{url}{amplitude_id}/",
+                {
+                    "kind": "competitor",
+                    "status": "confirmed",
+                    "aliases": [" Amplitude Analytics ", "Amplitude Analytics"],
+                },
+                format="json",
+            )
 
+        # The person's verdict is the ground truth the shadow models are scored against.
+        reviewed = capture.call_args.kwargs
+        assert reviewed["event_name"] == "aeo brand reviewed"
+        assert {
+            k: reviewed["properties"][k]
+            for k in ("aeo_brand_domain", "aeo_is_competitor", "aeo_previous_kind", "aeo_shadow_trace_id")
+        } == {
+            "aeo_brand_domain": "amplitude.com",
+            "aeo_is_competitor": True,
+            "aeo_previous_kind": "unknown",
+            "aeo_shadow_trace_id": "trace-amplitude",
+        }
         assert first_page["count"] == 3
         assert [brand["domain"] for brand in first_page["results"] + second_page["results"]] == [
             "amplitude.com",
@@ -1711,6 +2486,28 @@ class TestAEOPromptAPI(APIBaseTest):
         assert [brand["domain"] for brand in competitors] == ["amplitude.com"]
         searched = self.client.get(f"{url}?search=STAT").json()["results"]
         assert [brand["domain"] for brand in searched] == ["statsig.com"]
+
+    def test_brand_reviews_carry_each_edit_as_saved_and_a_failed_enqueue_keeps_the_edit(self) -> None:
+        url = f"/api/projects/{self.team.id}/aeo_brands/{self._brand(self.team, 'amplitude.com')}/"
+        with (
+            patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value="shadow"),
+            patch("products.aeo.backend.tasks.tasks.capture_aeo_brand_reviewed_task.delay") as delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            # Both edits land before any worker runs, so the confirmation must not be read back as ignored.
+            self.client.patch(url, {"kind": "competitor", "status": "confirmed"}, format="json")
+            self.client.patch(url, {"status": "ignored"}, format="json")
+            delay.side_effect = ConnectionError
+            failed = self.client.patch(url, {"status": "confirmed"}, format="json")
+
+        reviews = [call.args[1] for call in delay.call_args_list]
+        assert [(r["aeo_previous_status"], r["aeo_is_competitor"]) for r in reviews] == [
+            ("suggested", True),
+            ("confirmed", False),
+            ("ignored", True),
+        ]
+        assert failed.status_code == status.HTTP_200_OK
+        assert AEOBrand.objects.for_team(self.team.id).get(domain="amplitude.com").status == "confirmed"
 
     @parameterized.expand(
         [
@@ -1819,17 +2616,236 @@ class TestAEOPromptAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "Update the existing brand" in json.dumps(response.json())
 
-    @parameterized.expand([("get", None), ("patch", {"status": "ignored"})])
-    def test_another_teams_brand_is_not_found(self, method: str, body: dict | None) -> None:
+    @parameterized.expand(
+        [
+            ("create_with_one_character_name", "post", {"domain": "x.com", "kind": "competitor", "name": "X"}, "name"),
+            ("update_with_punctuation_alias", "patch", {"aliases": ["Acme", "!!"]}, "aliases"),
+        ]
+    )
+    def test_brands_reject_a_name_answers_cannot_be_searched_for(
+        self, _name: str, method: str, body: dict, field: str
+    ) -> None:
+        brand_id = self._brand(self.team, "example.com")
+        url = f"/api/projects/{self.team.id}/aeo_brands/" + (f"{brand_id}/" if method == "patch" else "")
+
+        response = getattr(self.client, method)(url, body, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"].startswith(field)
+        assert AEOBrand.objects.for_team(self.team.id).count() == 1
+        assert AEOBrand.objects.for_team(self.team.id).get(id=brand_id).aliases == []
+
+    @parameterized.expand(
+        [("get", "", None), ("patch", "", {"status": "ignored"}), ("detail", "detail/", None)],
+    )
+    def test_another_teams_brand_is_not_found(self, name: str, suffix: str, body: dict | None) -> None:
         other_team = Team.objects.create(organization=self.organization, name="Other")
         brand_id = self._brand(other_team, "amplitude.com")
+        method = "patch" if name == "patch" else "get"
 
         response = getattr(self.client, method)(
-            f"/api/projects/{self.team.id}/aeo_brands/{brand_id}/", body, format="json"
+            f"/api/projects/{self.team.id}/aeo_brands/{brand_id}/{suffix}", body, format="json"
         )
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
         assert AEOBrand.objects.for_team(other_team.id).get(id=brand_id).status == "suggested"
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_brand_detail_counts_the_answers_that_name_a_competitor(self) -> None:
+        create_own_brand(self.team, "example.com")
+        acme_id = self._brand(self.team, "acme.com", kind="competitor")
+        ids = self._import_prompts([{"prompt": "best crm?", "topic": "CRM"}, {"prompt": "cheap crm?"}])
+        named = self._record_check(
+            ids["best crm?"],
+            "openai-web-search",
+            minutes_ago=60,
+            answer_text="Acme is great for teams. Other tools exist.",
+            cited_urls=[
+                "https://acme.com/pricing?utm_source=openai",
+                "https://acme.com/pricing",
+                "https://www.g2.com/acme",
+                "https://example.com/blog",
+            ],
+            search_queries=["acme pricing"],
+        )
+        # Names only another brand of the catalog, so it counts as an answer but not as one naming Acme.
+        self._record_check(
+            ids["best crm?"],
+            "openai-web-search",
+            minutes_ago=70,
+            answer_text="example.com is cheaper.",
+            cited_urls=["https://www.g2.com/x"],
+        )
+        slow = self._record_check(
+            ids["cheap crm?"],
+            "claude-web-search",
+            minutes_ago=80,
+            answer_text="Acme is slow.",
+            search_queries=["acme pricing", "acme review"],
+        )
+        unscorable = self._record_check(
+            ids["cheap crm?"], "openai-web-search", minutes_ago=90, answer_text="We like Acme."
+        )
+        # Left out: a failed answer, and the window before, which only feeds the comparison.
+        self._record_check(ids["cheap crm?"], "openai-web-search", minutes_ago=30, check_failed=True)
+        ten_days = 10 * 24 * 60
+        self._record_check(ids["best crm?"], "openai-web-search", minutes_ago=ten_days, answer_text="Acme works.")
+        self._record_check(ids["best crm?"], "openai-web-search", minutes_ago=ten_days + 1, answer_text="No idea.")
+        with team_scope(self.team.pk):
+            rows = AEOCheckBrand.objects.filter(brand_id=acme_id)
+            rows.filter(citation_check_id=named).update(sentiment="positive")
+            rows.filter(citation_check_id=slow).update(sentiment="negative")
+            rows.filter(citation_check_id=unscorable).update(sentiment="unscorable")
+
+        response = self.client.get(f"/api/projects/{self.team.id}/aeo_brands/{acme_id}/detail/", {"date_from": "-7d"})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        detail = response.json()
+        assert (detail["brand"]["domain"], detail["domains"], detail["days_with_answers"]) == (
+            "acme.com",
+            ["acme.com"],
+            1,
+        )
+        rates = ("answers", "answers_mentioning", "visibility", "citation_rate", "average_position", "positive_share")
+        assert [detail["current"][key] for key in rates] == [4, 3, 0.75, 0.25, 1.0, 0.5]
+        assert [detail["previous"][key] for key in rates] == [2, 1, 0.5, 0.0, None, None]
+        assert detail["latest_date"] == "2026-10-20"
+        assert [
+            (row["text"], row["topic"], row["answers"], row["mention_rate"], row["engines"])
+            for row in detail["prompts"]
+        ] == [
+            ("cheap crm?", None, 2, 1.0, ["claude-web-search", "openai-web-search"]),
+            ("best crm?", "CRM", 2, 0.5, ["openai-web-search"]),
+        ]
+        assert [
+            (
+                site["domain"],
+                site["relation"],
+                round(site["share_of_answers"], 3),
+                [page["url"] for page in site["pages"]],
+            )
+            for site in detail["cited_sites"]
+        ] == [
+            ("acme.com", "owned", 0.333, ["https://acme.com/pricing"]),
+            ("example.com", "competitor", 0.333, ["https://example.com/blog"]),
+            ("g2.com", "other", 0.333, ["https://www.g2.com/acme"]),
+        ]
+        sentiment = detail["sentiment"]
+        assert (
+            sentiment["scored"],
+            sentiment["positive_share"],
+            sentiment["neutral_share"],
+            sentiment["negative_share"],
+        ) == (
+            2,
+            0.5,
+            0.0,
+            0.5,
+        )
+        assert [(example["sentiment"], example["sentence"]) for example in sentiment["examples"]] == [
+            ("negative", "Acme is slow."),
+            ("positive", "Acme is great for teams."),
+        ]
+        assert [(row["query"], row["answers"], row["prompts"], row["engines"]) for row in detail["searches"]] == [
+            ("acme pricing", 2, 2, ["claude-web-search", "openai-web-search"]),
+            ("acme review", 1, 1, ["claude-web-search"]),
+        ]
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_citations_of_a_brand_list_only_the_answers_that_name_it(self) -> None:
+        acme_id = self._brand(self.team, "acme.com", kind="competitor")
+        prompt_id = self._import_one_prompt()
+        named = self._record_check(
+            prompt_id, "openai-web-search", minutes_ago=10, answer_text="Acme is fine.", cited_urls=["https://g2.com/a"]
+        )
+        self._record_check(
+            prompt_id,
+            "openai-web-search",
+            minutes_ago=20,
+            answer_text="Try a spreadsheet.",
+            cited_urls=["https://g2.com/b"],
+        )
+
+        listed = self.client.get(f"{self.url}citations/", {"domain": "g2.com", "brand": acme_id})
+        everyone = self.client.get(f"{self.url}citations/", {"domain": "g2.com"})
+        unknown = self.client.get(f"{self.url}citations/", {"domain": "g2.com", "brand": str(uuid.uuid4())})
+
+        assert listed.status_code == status.HTTP_200_OK, listed.json()
+        assert [row["id"] for row in listed.json()["results"]] == [named]
+        assert everyone.json()["count"] == 2
+        assert unknown.status_code == status.HTTP_404_NOT_FOUND
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_brand_detail_is_throttled_for_the_session_authenticated_ui(self, _rate_limit_enabled: MagicMock) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+        acme_id = self._brand(self.team, "acme.com", kind="competitor")
+
+        with patch.object(AEOBrandDetailBurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(
+                    f"/api/projects/{self.team.id}/aeo_brands/{acme_id}/detail/", {"topic": f"t{index}"}
+                ).status_code
+                for index in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_rankings_ignore_a_result_stored_before_brand_ids(self) -> None:
+        create_own_brand(self.team, "example.com")
+        timezone_name = self.team.timezone
+        # What a release before `brand_id` left in the cache for the default request.
+        stored_result(
+            self.team.id,
+            "rankings",
+            _window_key(timezone_name, _window(timezone_name, None, None), BrandedSegment.ALL, None, None),
+            lambda: "a result with the old fields",
+        )
+
+        response = self.client.get(f"{self.url}rankings/", {"branded": "all"})
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert [row["brand_id"] for row in response.json()["brands"]] == [
+            str(AEOBrand.objects.for_team(self.team.id).get(domain="example.com").id)
+        ]
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_brand_detail_of_an_own_brand_counts_every_own_brand_and_the_checks_cited_flag(self) -> None:
+        create_own_brand(self.team, "example.com")
+        create_own_brand(self.team, "example.org")
+        own_id = str(AEOBrand.objects.for_team(self.team.id).get(domain="example.org").id)
+        prompt_id = self._import_one_prompt()
+        named = self._record_check(
+            prompt_id,
+            "openai-web-search",
+            minutes_ago=10,
+            cited=True,
+            position=1,
+            answer_text="example.com is fine.",
+            cited_urls=["https://example.com/a"],
+        )
+        # Cited past the hosts the check keeps: only its cited flag knows.
+        self._record_check(prompt_id, "openai-web-search", minutes_ago=20, cited=True, position=5, answer_text="Hmm.")
+        self._record_check(prompt_id, "openai-web-search", minutes_ago=30, answer_text="Nothing here.")
+        with team_scope(self.team.pk):
+            AEOCitationCheck.objects.filter(id=named).update(
+                brand_sentiment="positive",
+                brand_sentiment_sentences=[{"start": 0, "end": 20, "label": "positive", "score": 0.9}],
+            )
+            bump_data_version_on_commit(self.team.id)
+
+        detail = self.client.get(f"/api/projects/{self.team.id}/aeo_brands/{own_id}/detail/").json()
+
+        assert detail["domains"] == ["example.com", "example.org"]
+        assert [round(detail["current"][key], 3) for key in ("visibility", "citation_rate", "average_position")] == [
+            0.667,
+            0.667,
+            3.0,
+        ]
+        assert detail["sentiment"]["positive_share"] == 1.0
+        assert [example["sentence"] for example in detail["sentiment"]["examples"]] == ["example.com is fine."]
+        assert [site["relation"] for site in detail["cited_sites"]] == ["owned"]
 
     def test_competitor_candidates_lists_brands_answers_name_and_cite(self) -> None:
         ids = self._import_prompts([{"prompt": "which lighting tools?"}])
@@ -1859,10 +2875,10 @@ class TestAEOPromptAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("answer", True, "completed", ["Best session replay tool?"], 1),
-            ("paused", True, "completed", ["Best session replay tool?"], 2),
-            ("cut_off", True, "completed", ["Best session replay tool?"], 1),
-            ("timeout", True, "failed", [], 1),
+            ("answer", True, "completed", ["Best session replay tool?"], 2),
+            ("paused", True, "completed", ["Best session replay tool?"], 3),
+            ("cut_off", True, "completed", ["Best session replay tool?"], 2),
+            ("timeout", True, "failed", [], 2),
             ("answer", False, None, [], 0),
         ]
     )
@@ -1895,17 +2911,20 @@ class TestAEOPromptAPI(APIBaseTest):
             "stop_reason": "max_tokens",
             "content": [{"type": "text", "text": json.dumps(items[:1])[:-1] + ', {"prompt": "Half'}],
         }
+        top_up = MagicMock(status_code=200)
+        top_up.json.return_value = {"stop_reason": "end_turn", "content": [{"type": "text", "text": "[]"}]}
         post = MagicMock(
             side_effect={
-                "answer": [answered],
-                "paused": [paused, answered],
-                "cut_off": [cut_off],
+                "answer": [answered, top_up],
+                "paused": [paused, answered, top_up],
+                "cut_off": [cut_off, top_up],
                 "timeout": requests.Timeout(),
             }[outcome]
         )
         gateway = MagicMock(url="http://gateway", api_key="test-key")
 
         with (
+            patch("products.aeo.backend.suggestions.TRANSIENT_RETRY_SECONDS", 0),
             patch("products.aeo.backend.suggestions.resolve_ai_gateway_config", return_value=gateway),
             patch("products.aeo.backend.suggestions.requests.Session.post", post),
         ):
@@ -2134,7 +3153,9 @@ class TestAEOKeywordAPI(APIBaseTest):
         assert rows["zebra"]["answer_rate"] == 0.0
         assert rows["zebra"]["uses_per_answer"] is None
 
-        self.client.post(self.url, {"keywords": ["acme"]}, format="json")
+        # A keyword added after the answers gets its history from the match its creation queues.
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(self.url, {"keywords": ["acme"]}, format="json")
         refreshed = self.client.get(f"{self.url}report/?date_from=-7d").json()
         assert [row["keyword"] for row in refreshed["keywords"]] == ["acme", "pricing", "session replay", "zebra"]
         assert next(row for row in refreshed["keywords"] if row["keyword"] == "acme")["answer_checks"] == 2

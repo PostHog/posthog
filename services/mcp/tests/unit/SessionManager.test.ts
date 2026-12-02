@@ -8,6 +8,28 @@ vi.mock('uuid', () => ({
     v7: vi.fn(() => 'test-uuid-12345'),
 }))
 
+class InMemoryCache {
+    private readonly store = new Map<string, State[keyof State]>()
+
+    async get(key: string): Promise<State[keyof State] | undefined> {
+        const value = this.store.get(key)
+        await Promise.resolve()
+        return value
+    }
+
+    async set(key: string, value: State[keyof State]): Promise<void> {
+        this.store.set(key, value)
+    }
+
+    async setIfAbsent(key: string, value: State[keyof State]): Promise<boolean> {
+        if (this.store.has(key)) {
+            return false
+        }
+        this.store.set(key, value)
+        return true
+    }
+}
+
 describe('SessionManager', () => {
     let mockCache: ScopedCache<State>
     let sessionManager: SessionManager
@@ -16,6 +38,7 @@ describe('SessionManager', () => {
         mockCache = {
             get: vi.fn(),
             set: vi.fn(),
+            setIfAbsent: vi.fn(),
             delete: vi.fn(),
             clear: vi.fn(),
             has: vi.fn(),
@@ -46,12 +69,13 @@ describe('SessionManager', () => {
             const sessionId = 'test-session-123'
 
             ;(mockCache.get as any).mockResolvedValue(null)
+            ;(mockCache.setIfAbsent as any).mockResolvedValue(true)
 
             const result = await sessionManager.getSessionUuid(sessionId)
 
             expect(result).toBe('test-uuid-12345')
             expect(mockCache.get).toHaveBeenCalledWith('session:test-session-123')
-            expect(mockCache.set).toHaveBeenCalledWith('session:test-session-123', {
+            expect(mockCache.setIfAbsent).toHaveBeenCalledWith('session:test-session-123', {
                 uuid: 'test-uuid-12345',
             })
         })
@@ -60,13 +84,31 @@ describe('SessionManager', () => {
             const sessionId = 'test-session-123'
 
             ;(mockCache.get as any).mockResolvedValue({})
+            ;(mockCache.setIfAbsent as any).mockResolvedValue(true)
 
             const result = await sessionManager.getSessionUuid(sessionId)
 
             expect(result).toBe('test-uuid-12345')
-            expect(mockCache.set).toHaveBeenCalledWith('session:test-session-123', {
+            expect(mockCache.setIfAbsent).toHaveBeenCalledWith('session:test-session-123', {
                 uuid: 'test-uuid-12345',
             })
+        })
+    })
+
+    describe('getSessionUuid across separate request contexts', () => {
+        it('hands every concurrent caller the same uuid for an unseen session', async () => {
+            const { v7 } = await import('uuid')
+            vi.mocked(v7)
+                .mockReturnValueOnce('uuid-1' as never)
+                .mockReturnValueOnce('uuid-2' as never)
+                .mockReturnValueOnce('uuid-3' as never)
+            const shared = new InMemoryCache() as unknown as ScopedCache<State>
+
+            const uuids = await Promise.all(
+                [1, 2, 3].map(() => new SessionManager(shared).getSessionUuid('client-conversation:key:abc'))
+            )
+
+            expect(new Set(uuids).size).toBe(1)
         })
     })
 
@@ -172,13 +214,14 @@ describe('SessionManager', () => {
         it('should handle multiple sequential operations', async () => {
             const sessionId = 'test-session'
 
+            ;(mockCache.setIfAbsent as any).mockResolvedValue(true)
             ;(mockCache.get as any).mockResolvedValueOnce(null)
             ;(mockCache.get as any).mockResolvedValueOnce({ uuid: 'test-uuid-12345' })
             ;(mockCache.get as any).mockResolvedValueOnce(null)
 
             const uuid1 = await sessionManager.getSessionUuid(sessionId)
             expect(uuid1).toBe('test-uuid-12345')
-            expect(mockCache.set).toHaveBeenCalled()
+            expect(mockCache.setIfAbsent).toHaveBeenCalled()
 
             const hasSession = await sessionManager.hasSession(sessionId)
             expect(hasSession).toBe(true)

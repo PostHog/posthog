@@ -221,4 +221,53 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "locations": "Region IDs where the plan is available.",
         },
     },
+    "bare_metal_bandwidth": {
+        "description": (
+            "Daily incoming and outgoing bandwidth per bare metal server, one row per server per UTC day. "
+            "Vultr returns only a rolling window of recent days, so older days drop out of the table."
+        ),
+        "docs_url": "https://www.vultr.com/api/#tag/baremetal/operation/get-bandwidth-baremetal",
+        "columns": {
+            "bare_metal_id": "ID of the bare metal server.",
+            "date": "UTC date of the usage (YYYY-MM-DD).",
+            "incoming_bytes": "Total bytes the server received on the date.",
+            "outgoing_bytes": "Total bytes the server sent on the date.",
+        },
+    },
+    "account": {
+        "description": "The Vultr account of the API key, with its balance and payment figures. Holds one row.",
+        "docs_url": "https://www.vultr.com/api/#tag/account/operation/get-account",
+        "columns": {
+            "name": "Name of the user that owns the API key.",
+            "email": "Email address of the user that owns the API key.",
+            "acls": "Permissions granted to the user.",
+            "balance": "Current account balance, in US dollars. A negative value is a credit.",
+            "pending_charges": "Charges not yet billed for the current month, in US dollars.",
+            "last_payment_date": "Date of the last payment.",
+            "last_payment_amount": "Amount of the last payment, in US dollars.",
+        },
+    },
+    "operating_systems": {
+        "description": "Operating systems Vultr offers. Resolves the os_id on instances, bare metals and snapshots.",
+        "docs_url": "https://www.vultr.com/api/#tag/os",
+        "columns": {
+            "id": "Unique ID of the operating system, as used in the os_id column of other tables.",
+            "name": "Name of the operating system.",
+            "arch": "Architecture of the operating system.",
+            "family": "Family of the operating system, for example ubuntu or windows.",
+        },
+    },
+    "applications": {
+        "description": "One-click and marketplace applications. Resolves the app_id and image_id on instances.",
+        "docs_url": "https://www.vultr.com/api/#tag/application",
+        "columns": {
+            "id": "Unique ID of the application, as used in the app_id column of instances.",
+            "name": "Name of the application.",
+            "short_name": "Short name of the application.",
+            "deploy_name": "Long description of the application.",
+            "type": "Application type: one-click (deployed by app_id) or marketplace (deployed by image_id).",
+            "vendor": "Name of the application vendor.",
+            "image_id": "Unique ID of a marketplace application, as used in the image_id column of instances.",
+        },
+    },
 }
