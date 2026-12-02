@@ -22,6 +22,8 @@ from .borrowed_credential import BORROWED_POSTHOG_CREDENTIAL_DETAIL, BorrowedCre
 from .models import MCPAuditEvent, MCPGatewayServer, MCPServerInstallation, MCPServerInstallationTool
 from .oauth import TokenRefreshError, TokenRefreshRejectedError, is_token_expiring, refresh_installation_token
 from .policy import GatewayCaller, PolicyContext, legacy_state_for_caller
+from .facade.contracts import RunCaller
+from .run_tool_approvals import HeldRunCallOutcome, RunToolCall, settle_held_run_call
 from .url_policy import resolve_mcp_url_policy, trust_environment_proxy
 
 logger = structlog.get_logger(__name__)
@@ -40,6 +42,13 @@ TOOL_NEEDS_APPROVAL_CODE = -32001
 TOOL_DISABLED_CODE = -32002
 BATCH_REJECTED_CODE = -32000
 METHOD_NOT_FOUND_CODE = -32601
+
+# Read by the agent, which cannot wait for the person. It ends its turn, and the person's answer starts the next one.
+APPROVAL_REQUESTED_MESSAGE = (
+    "Tool '{tool_name}' requires approval before it can be called. The user was asked to approve this call. "
+    "Do not call the tool again now. Tell the user that you need their approval, then end your turn. "
+    "When they answer, you get a message. If they approved, call the tool again with the same arguments."
+)
 
 
 def _normalized_origin(url: str) -> tuple[str, str, int | None] | None:
@@ -303,6 +312,38 @@ def resolve_call_decision(
     return "blocked", "disabled"
 
 
+def settle_held_call_for_run(
+    run_caller: RunCaller | None,
+    installation: MCPServerInstallation,
+    tool: MCPServerInstallationTool,
+    arguments: object,
+    policy_context: PolicyContext | None,
+    *,
+    caller_owns_installation: bool,
+) -> HeldRunCallOutcome | None:
+    """For a call that needs approval, let it through on a person's grant or ask a person. None when no run made it."""
+    if run_caller is None:
+        return None
+    return settle_held_run_call(
+        RunToolCall(
+            caller=run_caller,
+            installation_id=str(installation.id),
+            tool_name=tool.tool_name,
+            arguments=arguments if isinstance(arguments, dict) else {},
+        ),
+        installation,
+        tool,
+        policy_context,
+        caller_owns_installation=caller_owns_installation,
+    )
+
+
+def _needs_approval_message(tool_name: str, outcome: HeldRunCallOutcome | None) -> str:
+    if outcome == "asked":
+        return APPROVAL_REQUESTED_MESSAGE.format(tool_name=tool_name)
+    return f"Tool '{tool_name}' requires approval before it can be called"
+
+
 def record_tool_call_audit(
     installation: MCPServerInstallation,
     gateway_server: MCPGatewayServer,
@@ -322,6 +363,8 @@ def _evaluate_tool_call(
     audit_entries: list[tuple[str, str]] | None,
     *,
     caller_owns_installation: bool,
+    installation: MCPServerInstallation,
+    run_caller: RunCaller | None = None,
 ) -> dict[str, Any] | None:
     """Check a single JSON-RPC item against the installation's tool approval state.
 
@@ -356,18 +399,29 @@ def _evaluate_tool_call(
             f"Tool '{tool_name}' is no longer available on the upstream server",
         )
 
+    arguments = params.get("arguments") if isinstance(params, dict) else None
     if policy_context is not None:
         decision, blocked = _gateway_decision(policy_context, tool)
+        outcome = (
+            settle_held_call_for_run(
+                run_caller,
+                installation,
+                tool,
+                arguments,
+                policy_context,
+                caller_owns_installation=caller_owns_installation,
+            )
+            if decision == "pending"
+            else None
+        )
+        if outcome == "granted":
+            decision, blocked = "approved", False
         if audit_entries is not None:
             audit_entries.append((tool_name, decision))
         if not blocked:
             return None
         if decision == "pending":
-            return _jsonrpc_error(
-                request_id,
-                TOOL_NEEDS_APPROVAL_CODE,
-                f"Tool '{tool_name}' requires approval before it can be called",
-            )
+            return _jsonrpc_error(request_id, TOOL_NEEDS_APPROVAL_CODE, _needs_approval_message(tool_name, outcome))
         return _jsonrpc_error(
             request_id,
             TOOL_DISABLED_CODE,
@@ -378,11 +432,12 @@ def _evaluate_tool_call(
     if state == "approved":
         return None
     if state == "needs_approval":
-        return _jsonrpc_error(
-            request_id,
-            TOOL_NEEDS_APPROVAL_CODE,
-            f"Tool '{tool_name}' requires approval before it can be called",
+        outcome = settle_held_call_for_run(
+            run_caller, installation, tool, arguments, None, caller_owns_installation=caller_owns_installation
         )
+        if outcome == "granted":
+            return None
+        return _jsonrpc_error(request_id, TOOL_NEEDS_APPROVAL_CODE, _needs_approval_message(tool_name, outcome))
     if state == "do_not_use":
         return _jsonrpc_error(
             request_id,
@@ -450,6 +505,7 @@ def enforce_tool_approval(
     audit_entries: list[tuple[str, str]] | None = None,
     *,
     caller_user_id: int | None,
+    run_caller: RunCaller | None = None,
 ) -> HttpResponse | None:
     """Inspect a JSON-RPC body and short-circuit tools/call that isn't approved.
 
@@ -468,8 +524,14 @@ def enforce_tool_approval(
         any_blocked = False
         any_passthrough = False
         for item in data:
+            # No run approvals in a batch: a rejected batch would use up a person's grant and run nothing.
             blocked = _evaluate_tool_call(
-                tools_by_name, item, policy_context, audit_entries, caller_owns_installation=caller_owns_installation
+                tools_by_name,
+                item,
+                policy_context,
+                audit_entries,
+                caller_owns_installation=caller_owns_installation,
+                installation=installation,
             )
             if blocked is not None:
                 responses.append(blocked)
@@ -508,7 +570,13 @@ def enforce_tool_approval(
         return None
     tools_by_name = _tools_by_name(installation, _requested_tool_names(data))
     blocked = _evaluate_tool_call(
-        tools_by_name, data, policy_context, audit_entries, caller_owns_installation=caller_owns_installation
+        tools_by_name,
+        data,
+        policy_context,
+        audit_entries,
+        caller_owns_installation=caller_owns_installation,
+        installation=installation,
+        run_caller=run_caller,
     )
     if blocked is None:
         return None
@@ -563,6 +631,7 @@ def proxy_mcp_request(
     actor_label: str = "",
     credential_owner_id: int | None = None,
     grant_scope: str = "",
+    run_caller: RunCaller | None = None,
 ) -> HttpResponseBase:
     """Forward one MCP request upstream, enforcing tool policy and auditing it.
 
@@ -613,6 +682,7 @@ def proxy_mcp_request(
             policy_context,
             audit_entries,
             caller_user_id=caller.user_id if caller is not None and caller.kind == "member" else None,
+            run_caller=run_caller,
         )
     if gateway_server is not None and caller is not None and audit_entries:
         _write_audit_events(

@@ -4,6 +4,7 @@ import uuid
 import asyncio
 import ipaddress
 from contextlib import ExitStack
+from datetime import timedelta
 
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, QueryMatchingTest
 from unittest.mock import MagicMock, patch
@@ -17,10 +18,14 @@ import httpx
 from asgiref.sync import async_to_sync
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.test import APIClient
 
 from posthog.models import Organization, Team, User
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.security.url_validation import PinnedUrlVerdict
 
+from products.mcp_store.backend.facade.api import grant_tool_call_once
+from products.mcp_store.backend.facade.contracts import ToolApprovalRequest
 from products.mcp_store.backend.models import (
     MCPAuditEvent,
     MCPGatewayServer,
@@ -718,6 +723,76 @@ class TestMCPProxyToolApproval(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
         assert body["error"]["code"] == -32001
         assert "approval" in body["error"]["message"].lower()
         mock_client_cls.assert_not_called()
+
+    def _sandbox_client(self) -> APIClient:
+        application = OAuthApplication.objects.create(
+            name="Sandbox run",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            redirect_uris="https://example.com/callback",
+            algorithm="RS256",
+            organization=self.organization,
+            user=self.user,
+        )
+        token = OAuthAccessToken.objects.create(
+            user=self.user,
+            application=application,
+            token="pha_sandbox_run_approval",
+            expires=timezone.now() + timedelta(hours=1),
+            scope="project:read project:write",
+            scoped_teams=[self.team.id],
+            sandbox_task_id=uuid.uuid4(),
+        )
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {token.token}")
+        return client
+
+    @patch("products.mcp_store.backend.proxy.pinned_client")
+    def test_run_call_that_needs_approval_asks_and_a_grant_lets_the_same_call_through_once(self, mock_client_cls):
+        installation = self._installation()
+        self._tool(installation, "search", "needs_approval")
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.content = b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        mock_client = MagicMock()
+        mock_client.send.return_value = mock_response
+        mock_client_cls.return_value = mock_client
+        asked: list[ToolApprovalRequest] = []
+        client = self._sandbox_client()
+
+        def call(query: str) -> dict:
+            response = client.post(
+                self._proxy_url(installation.id),
+                data={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "search", "arguments": {"query": query}},
+                },
+                format="json",
+            )
+            assert response.status_code == 200
+            return response.json()
+
+        def ask(request: ToolApprovalRequest) -> bool:
+            asked.append(request)
+            return True
+
+        with patch("products.mcp_store.backend.facade.tool_approval_hooks._requesters", [ask]):
+            held = call("signups")
+            assert held["error"]["code"] == -32001
+            assert "asked to approve" in held["error"]["message"]
+            assert [(r.tool_name, r.arguments, r.can_always_allow) for r in asked] == [
+                ("search", {"query": "signups"}, True)
+            ]
+
+            grant_tool_call_once(asked[0])
+            assert call("churn")["error"]["code"] == -32001
+            assert "error" not in call("signups")
+            assert call("signups")["error"]["code"] == -32001
+
+        assert mock_client.send.call_count == 1
 
     @patch("products.mcp_store.backend.proxy.pinned_client")
     def test_do_not_use_tool_call_blocked_with_distinct_error_code(self, mock_client_cls):

@@ -104,3 +104,31 @@ class SandboxInstallations:
 
     mounted: tuple[ActiveInstallation, ...]
     unmounted: tuple[UnmountedInstallation, ...] = ()
+
+
+@dataclass(frozen=True)
+class RunCaller:
+    """The run behind the sandbox token that made a call."""
+
+    team_id: int
+    user_id: int
+    sandbox_task_id: str
+
+
+@dataclass(frozen=True)
+class ToolApprovalRequest:
+    """A tool call that a run's sandbox made, which the policy holds until a person approves it."""
+
+    team_id: int
+    # The person whose sandbox token made the call. Only this person may approve it.
+    user_id: int
+    sandbox_task_id: str
+    installation_id: str
+    server_name: str
+    tool_name: str
+    arguments: dict[str, Any] = field(repr=False)
+    # Identifies this exact call, arguments included, so that a grant lets only the same call through.
+    call_fingerprint: str
+    # False when the person may not approve the tool for good: the connection is borrowed, or a team rule or ceiling
+    # keeps the tool held.
+    can_always_allow: bool

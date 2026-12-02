@@ -42,6 +42,7 @@ from products.mcp_store.backend.facade.contracts import (
     ConnectorCallOutcome,
     ConnectorTool,
     SandboxInstallations,
+    ToolApprovalRequest,
     UnconnectedTeamTool,
     UnmountedInstallation,
     UnmountedInstallationReason,
@@ -79,6 +80,7 @@ from products.mcp_store.backend.proxy import (
     resolve_call_decision,
     validate_installation_auth,
 )
+from products.mcp_store.backend.run_tool_approvals import always_allow_run_tool, grant_run_tool_call
 from products.mcp_store.backend.tasks import sync_installation_tools_task
 from products.mcp_store.backend.tools import (
     ToolCallError,
@@ -1171,6 +1173,16 @@ def call_member_server_tool(
         structured_content=result.get("structuredContent"),
         is_error=bool(result.get("isError")),
     )
+
+
+def grant_tool_call_once(request: ToolApprovalRequest) -> None:
+    """Let the run's next call that matches the request through once, because the person approved it."""
+    grant_run_tool_call(request)
+
+
+def always_allow_tool(request: ToolApprovalRequest) -> bool:
+    """Approve the tool on the person's own connection. False when a team rule or ceiling keeps it held."""
+    return always_allow_run_tool(request)
 
 
 def member_server_hosts(team_id: int, user_id: int) -> list[str]:

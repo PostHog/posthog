@@ -38,7 +38,7 @@ from .models import MCPGatewayServer, MCPOrgRule, MCPServerInstallation, MCPTool
 #
 # Safe to ignore because an explicit choice is recorded elsewhere: the legacy
 # toggle mirrors every write into a member MCPToolPolicy row
-# (views._mirror_tool_approval_to_gateway), and scope rows outrank legacy ones.
+# (mirror_tool_approval_to_gateway), and scope rows outrank legacy ones.
 # The gap is a pre-gateway member who explicitly picked needs_approval and was
 # never mirrored. That only changes behaviour on teams whose admin has set a
 # permissive preset — with no preset the resolve() fallback is needs_approval
@@ -484,3 +484,20 @@ class PolicyContext:
             return ResolvedPolicy(state=ceiling_state, decided_by=ceiling_source, team_state=ceiling_state)
 
         return ResolvedPolicy(state="needs_approval", decided_by="default", team_state=team_state)
+
+
+def mirror_tool_approval_to_gateway(installation: MCPServerInstallation, tool_name: str, new_state: str) -> None:
+    """Keep the gateway policy row in sync with the legacy per-installation
+    approval toggle: an installation's states are the owner's member scope."""
+    if not installation.gateway_server_id:
+        return
+    policy_team_id = resolve_effective_team_id(installation.team_id)
+    MCPToolPolicy.objects.for_team(policy_team_id, canonical=True).update_or_create(
+        team_id=policy_team_id,
+        gateway_server_id=installation.gateway_server_id,
+        tool_name=tool_name,
+        scope_type="member",
+        scope_user=installation.user,
+        scope_service_account=None,
+        defaults={"state": new_state},
+    )
