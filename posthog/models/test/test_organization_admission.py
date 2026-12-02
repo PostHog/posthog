@@ -51,6 +51,14 @@ def test_admission_by_team_and_organization(is_active: bool | None, expected: Ad
 
 
 @pytest.mark.django_db
+def test_a_deactivated_organization_without_teams_is_deactivated() -> None:
+    organization = Organization.objects.create(name="Admission test org", is_active=False)
+    admission = OrganizationAdmission(clock=FakeClock())
+
+    assert admission.check(organization_id=organization.id) == Admission.DEACTIVATED
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize(
     "tenant,expected",
     [
