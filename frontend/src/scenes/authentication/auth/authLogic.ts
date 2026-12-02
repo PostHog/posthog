@@ -7,7 +7,12 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { isEmail } from 'lib/utils/url'
 import { AuthEntry, AuthStep } from 'scenes/authentication/shared/authStepViewed'
-import { type CloudRegion, hasAccountInRegion, otherCloudRegion } from 'scenes/authentication/shared/otherRegion'
+import {
+    type CloudRegion,
+    hasAccountInRegion,
+    isAuthorizeRequest,
+    otherCloudRegion,
+} from 'scenes/authentication/shared/otherRegion'
 import {
     pendingOAuthConnectionLogic,
     readPendingOAuthConnection,
@@ -465,12 +470,14 @@ export const authLogic = kea<authLogicType>([
             actions.setPanel(0)
             actions.precheckSignupEmail(email)
 
+            // The cookie outlives the flow and both regions read it, so the page must also be
+            // finishing an authorize request
             const otherRegion = otherCloudRegion(values.preflight)
             if (
                 otherRegion &&
                 accountExists === false &&
                 readPendingOAuthConnection() &&
-                values.otherRegionAccountEmail !== email
+                isAuthorizeRequest(router.values.searchParams.next)
             ) {
                 actions.checkOtherRegionAccount({ email, region: otherRegion })
             }

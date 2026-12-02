@@ -3,6 +3,7 @@ import {
     setPendingOAuthConnectionCookie,
 } from 'scenes/authentication/shared/pendingOAuthConnection.mock'
 
+import { waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import { HttpResponse } from 'msw'
@@ -188,7 +189,7 @@ describe('authLogic', () => {
         const OTHER_REGION_PRECHECK = 'https://eu.posthog.com/api/login/precheck/'
 
         let loginPrecheck: () => [number, Record<string, any>]
-        let otherRegionPrecheck: () => [number, Record<string, any>] | Response
+        let otherRegionPrecheck: () => [number, Record<string, any>] | Response | Promise<[number, Record<string, any>]>
         let otherRegionRequests: {
             body: unknown
             credentials: string
@@ -299,12 +300,40 @@ describe('authLogic', () => {
             expect(otherRegionAccountEvents()).toEqual([])
         })
 
-        it('does not ask the other region when no connection is pending', async () => {
-            setPendingOAuthConnectionCookie(null)
+        it.each([
+            ['no connection is pending', () => setPendingOAuthConnectionCookie(null)],
+            ['the page is not finishing an authorize request', () => router.actions.replace('/login')],
+        ])('does not ask the other region when %s', async (_name, arrange) => {
+            arrange()
 
             await submitEmailToSignup()
 
             expect(otherRegionRequests).toEqual([])
+        })
+
+        it("keeps an email's notice when a check for an email the person left answers late", async () => {
+            await submitEmailToSignup()
+            let answerLeftEmail: (answer: [number, Record<string, any>]) => void = () => {}
+            otherRegionPrecheck = () => {
+                const { email } = otherRegionRequests[otherRegionRequests.length - 1].body as { email: string }
+                return email === 'person@example.com'
+                    ? [200, { account_exists: true, saml_available: false }]
+                    : new Promise((resolve) => {
+                          answerLeftEmail = resolve
+                      })
+            }
+
+            loginLogic.actions.setLoginValue('email', 'someone-else@example.com')
+            authLogic.actions.chooseAccountPath('signup', false)
+            await waitFor(() => expect(otherRegionRequests).toHaveLength(2))
+            loginLogic.actions.setLoginValue('email', 'person@example.com')
+            authLogic.actions.chooseAccountPath('signup', false)
+            answerLeftEmail([200, { account_exists: false, saml_available: false }])
+            await expectLogic(authLogic).toFinishAllListeners()
+
+            await expectLogic(authLogic).toMatchValues({
+                otherRegionAccount: expect.objectContaining({ region: Region.EU }),
+            })
         })
 
         it('does not ask the other region when this region could not say whether the account exists', async () => {

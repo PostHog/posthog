@@ -41,13 +41,22 @@ function originOf(url: string | null): string | null {
     }
 }
 
-export function oauthProxySwitchRegionUrl(next: unknown, region: CloudRegion): string | null {
+function authorizeRequestIn(next: unknown): URL | null {
     const nextPath = typeof next === 'string' ? getRelativeNextPath(next, location) : null
     if (!nextPath) {
         return null
     }
     const authorize = new URL(nextPath, location.origin)
-    if (!['/oauth/authorize', '/oauth/authorize/'].includes(authorize.pathname)) {
+    return ['/oauth/authorize', '/oauth/authorize/'].includes(authorize.pathname) ? authorize : null
+}
+
+export function isAuthorizeRequest(next: unknown): boolean {
+    return authorizeRequestIn(next) !== null
+}
+
+export function oauthProxySwitchRegionUrl(next: unknown, region: CloudRegion): string | null {
+    const authorize = authorizeRequestIn(next)
+    if (!authorize) {
         return null
     }
     const proxyOrigin = originOf(authorize.searchParams.get('redirect_uri'))
