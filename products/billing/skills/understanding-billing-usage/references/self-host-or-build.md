@@ -107,7 +107,7 @@ Show the working, so the user can change any input and see the result move.
 Use these only when the user can't give their own numbers.
 They are rough planning figures for a production setup, not quotes.
 
-Staffing, One-off build cost, Who the engineers are, and Infrastructure are for an events pipeline only.
+The "Staffing", "One-off build cost", "Who the engineers are", and "Infrastructure" sections are for an events pipeline only.
 Engineer cost and the ownership floor apply to every product.
 
 ### Staffing
@@ -234,7 +234,7 @@ For both products:
 ### Session replay
 
 - The bill lines are recordings and mobile recordings, with separate rates and free tiers.
-- Recording is the easy part, and the page says storage is often the smallest line in the ledger.
+- Recording is the easy part. The page says storage is often the smallest line in the ledger.
   The cost is the rest of the system the page describes: a recorder that doesn't slow the product down, masking on the device, ingest that doesn't lose data, retention, a player, and search.
 - A build loses the links from a recording to the events, errors, and people in PostHog.
   Ask whether the team uses them.
@@ -244,7 +244,7 @@ For both products:
 ### Feature flags
 
 - The bill line is feature flag requests.
-  A request is one call to the `/flags` endpoint, whatever the number of flags it returns.
+  A request is one call to the `/flags` endpoint, however many flags it returns.
   `$feature_flag_called` events are not flag requests.
 - Experiments bill as flag requests.
   Ask whether the team runs experiments; a flag build has to replace them too.
