@@ -65,21 +65,47 @@ static SCHEME_RELATIVE: LazyLock<Regex> = LazyLock::new(|| {
 
 static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
     let shapes = [
-        format!("ph[sxarhe]{UNDERSCORE}{}+", body("A-Za-z0-9")),
         format!(
-            "ghs{UNDERSCORE}{}+{UNDERSCORE}{}+",
+            "{}{}{UNDERSCORE}{}+",
+            literal("ph"),
+            one_of("sxarhe"),
+            body("A-Za-z0-9")
+        ),
+        format!(
+            "{}{UNDERSCORE}{}+{UNDERSCORE}{}+",
+            literal("ghs"),
             body("A-Za-z0-9"),
             body("A-Za-z0-9_.-")
         ),
-        format!("gh[pousr]{UNDERSCORE}{}+", body("A-Za-z0-9")),
-        format!("github{UNDERSCORE}pat{UNDERSCORE}{}+", body("A-Za-z0-9_")),
-        format!("sk{HYPHEN}ant{HYPHEN}{}+", body("A-Za-z0-9_-")),
-        format!("sk{HYPHEN}{}{{16,}}", body("A-Za-z0-9_-")),
-        format!("xox[abeoprs]{HYPHEN}{}+", body("A-Za-z0-9-")),
-        format!("xapp{HYPHEN}{}+", body("A-Za-z0-9-")),
+        format!(
+            "{}{}{UNDERSCORE}{}+",
+            literal("gh"),
+            one_of("pousr"),
+            body("A-Za-z0-9")
+        ),
+        format!(
+            "{}{UNDERSCORE}{}{UNDERSCORE}{}+",
+            literal("github"),
+            literal("pat"),
+            body("A-Za-z0-9_")
+        ),
+        format!(
+            "{}{HYPHEN}{}{HYPHEN}{}+",
+            literal("sk"),
+            literal("ant"),
+            body("A-Za-z0-9_-")
+        ),
+        format!("{}{HYPHEN}{}{{16,}}", literal("sk"), body("A-Za-z0-9_-")),
+        format!(
+            "{}{}{HYPHEN}{}+",
+            literal("xox"),
+            one_of("abeoprs"),
+            body("A-Za-z0-9-")
+        ),
+        format!("{}{HYPHEN}{}+", literal("xapp"), body("A-Za-z0-9-")),
     ];
     Regex::new(&format!(
-        r"(?:(?-u:\b)|(?P<encoded>{ESCAPE}))(?:{})",
+        r"(?:(?-u:\b)|(?P<encoded>{ESCAPE})|(?P<before>[^A-Za-z0-9_]))(?:{})",
         shapes.join("|")
     ))
     .expect("the secret shape patterns are valid")
@@ -90,8 +116,6 @@ const NOT_ENCODED_SPACE: &str = "%(?:0[0-8BCEFbcef]|2[1-9A-Fa-f]|[13-9A-Fa-f][0-
 const KEY_ESCAPE: &str = "%(?:3[0-9]|[46][1-9A-Fa-f]|[57][0-9Aa]|5[Ff]|2[Dd])";
 
 static BEARER: LazyLock<Regex> = LazyLock::new(|| bearer_pattern("A-Za-z0-9._~+/=-"));
-
-static BEARER_IN_QUERY: LazyLock<Regex> = LazyLock::new(|| bearer_pattern("A-Za-z0-9._~/=-"));
 
 fn bearer_pattern(token_chars: &str) -> Regex {
     Regex::new(&format!(
@@ -132,12 +156,16 @@ static URL_AHEAD: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static TOKEN_VALUE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:[A-Za-z0-9._~+/=:@*$?-]|%[0-9A-Fa-f]{2})*")
+    Regex::new(r"^(?:[A-Za-z0-9._~+/=:@*$?!-]|%[0-9A-Fa-f]{2})*")
         .expect("the token value pattern is valid")
 });
 
-static QUOTE_IN_USER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[^:]*'|^[^:]*:[0-9]*'").expect("the quote in user pattern is valid")
+static PORT_THEN_QUOTE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[^:]*:[0-9]+'").expect("the port then quote pattern is valid"));
+
+static SCHEME_AND_SLASHES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}")
+        .expect("the scheme and slashes pattern is valid")
 });
 
 static AUTHORIZATION_BEARER: LazyLock<Regex> = LazyLock::new(|| {
@@ -156,6 +184,29 @@ static NESTED_USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"((?-u:\b)[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})(?:[^/\\?#@':]*(?::[0-9]*(?:[^/\\?#@0-9'][^/\\?#@]*)?)?@)+")
         .expect("the nested user info pattern is valid")
 });
+
+fn escape_of(c: char) -> String {
+    let hex: String = format!("{:02X}", u32::from(c))
+        .chars()
+        .map(|digit| match digit {
+            'A'..='F' => format!("[{digit}{}]", digit.to_ascii_lowercase()),
+            _ => digit.to_string(),
+        })
+        .collect();
+    format!("%{hex}")
+}
+
+fn literal(chars: &str) -> String {
+    chars
+        .chars()
+        .map(|c| format!("(?:{c}|{})", escape_of(c)))
+        .collect()
+}
+
+fn one_of(chars: &str) -> String {
+    let escapes: Vec<String> = chars.chars().map(escape_of).collect();
+    format!("(?:[{chars}]|{})", escapes.join("|"))
+}
 
 fn body(chars: &str) -> String {
     format!("(?:[{chars}]|{KEY_ESCAPE})")
@@ -239,7 +290,10 @@ fn next_url(text: &str, mut from: usize) -> Option<(usize, usize)> {
         if slashes_end_on_escape(text, scheme_end) {
             continue;
         }
-        return Some((start, end_of_url(text, url_rest_end(text, scheme_end))));
+        return Some((
+            start,
+            end_of_url(text, start, url_rest_end(text, scheme_end)),
+        ));
     }
 }
 
@@ -256,14 +310,58 @@ fn url_rest_end(text: &str, from: usize) -> usize {
         .map_or(text.len(), |(at, _)| at)
 }
 
-fn end_of_url(text: &str, mut end: usize) -> usize {
-    while let Some(field) = FIELD_AHEAD.captures(&text[end..]) {
-        if !is_credential_name(&field[1]) {
-            break;
+fn end_of_url(text: &str, start: usize, mut end: usize) -> usize {
+    loop {
+        let resume = match FIELD_AHEAD.captures(&text[end..]) {
+            Some(field) if is_credential_name(&field[1]) => Some(end + field[0].len()),
+            _ => credential_name_across_break(text, start, end)
+                .max(user_info_across_quote(text, start, end)),
+        };
+        match resume {
+            Some(resume) => end = url_rest_end(text, resume),
+            None => return end,
         }
-        end = url_rest_end(text, end + field[0].len());
     }
-    end
+}
+
+fn credential_name_across_break(text: &str, start: usize, end: usize) -> Option<usize> {
+    if !text[end..].starts_with(['\t', '\n', '\r']) {
+        return None;
+    }
+    let mark = text[start..end].rfind(['?', '&', '='])? + start;
+    if text[mark..].starts_with('=') {
+        return None;
+    }
+    let equals = text[end..]
+        .char_indices()
+        .find(|&(_, c)| !matches!(c, '\t' | '\n' | '\r') && is_name_stop(c))
+        .map_or(text.len(), |(offset, _)| end + offset);
+    (text[equals..].starts_with('=') && is_credential_name(name_in_text(&text[mark + 1..equals])))
+        .then_some(equals)
+}
+
+fn is_name_stop(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '"' | '<' | '>' | '`' | ',' | '=' | '&' | '?' | '#')
+}
+
+fn is_authority_end(c: char) -> bool {
+    matches!(c, '/' | '\\' | '?' | '#' | '@')
+}
+
+fn user_info_across_quote(text: &str, start: usize, end: usize) -> Option<usize> {
+    if !text[end..].starts_with('"') {
+        return None;
+    }
+    let slashes_end = start + SCHEME_AND_SLASHES.find(&text[start..end])?.end();
+    if text[slashes_end..end].contains(is_authority_end) {
+        return None;
+    }
+    let after_quote = end + 1;
+    let at = text[after_quote..]
+        .char_indices()
+        .find(|&(_, c)| c.is_whitespace() || matches!(c, '"' | ',') || is_authority_end(c))
+        .map_or(text.len(), |(offset, _)| after_quote + offset);
+    text[at..].starts_with('@').then_some(at)
 }
 
 fn slashes_end_on_escape(text: &str, scheme_end: usize) -> bool {
@@ -283,7 +381,12 @@ fn url_start(captures: &Captures) -> usize {
 }
 
 fn looks_like_token(token: &str) -> bool {
-    token.len() >= 16 && has_digit(token)
+    token.len() >= 16 && (has_digit(token) || has_mixed_case(token))
+}
+
+fn has_mixed_case(token: &str) -> bool {
+    let decoded = decode_escapes(token);
+    decoded.iter().any(u8::is_ascii_lowercase) && decoded.iter().skip(1).any(u8::is_ascii_uppercase)
 }
 
 fn has_digit(token: &str) -> bool {
@@ -314,10 +417,14 @@ fn decode_escapes(token: &str) -> Vec<u8> {
 }
 
 fn looks_like_token_in_url(token: &str) -> bool {
-    token.len() >= 16
-        || decode_escapes(token)
-            .iter()
-            .any(|byte| byte.is_ascii_digit() || b"._~/=-".contains(byte))
+    token.split('+').any(looks_like_token_part)
+}
+
+fn looks_like_token_part(part: &str) -> bool {
+    let decoded = decode_escapes(part);
+    part.len() >= 16
+        || decoded.iter().any(|byte| b"._~+/=-".contains(byte))
+        || (decoded.iter().any(u8::is_ascii_digit) && decoded.iter().any(u8::is_ascii_alphabetic))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -349,7 +456,7 @@ fn scrub_url(input: &str, place: Place) -> String {
     let scrubbed = format!(
         "{}{}",
         redact_bearer_in_url(&BEARER, &strip_nested_user_info(head), place),
-        redact_bearer_in_url(&BEARER_IN_QUERY, &params, place)
+        redact_bearer_in_url(&BEARER, &params, place)
     );
     redact_secret_shapes(&scrubbed).into_owned()
 }
@@ -358,7 +465,8 @@ fn redact_bearer_in_url<'a>(bearer: &Regex, text: &'a str, place: Place) -> Cow<
     bearer.replace_all(text, |found: &Captures| {
         let start = found.get(0).expect("a match has a whole group").start();
         let escape_letter = place == Place::InText && starts_on_escape_letter(text, start);
-        if looks_like_token_in_url(&found["token"]) && !escape_letter {
+        let token = place == Place::Alone || looks_like_token_in_url(&found["token"]);
+        if token && !escape_letter {
             redaction(found)
         } else {
             found[0].to_owned()
@@ -371,8 +479,8 @@ fn redact_secret_shapes(text: &str) -> Cow<'_, str> {
 }
 
 fn redaction(found: &Captures) -> String {
-    let encoded = found.name("encoded").map_or("", |prefix| prefix.as_str());
-    format!("{encoded}{REDACTED}")
+    let kept = |group: &str| found.name(group).map_or("", |prefix| prefix.as_str());
+    format!("{}{}{REDACTED}", kept("before"), kept("encoded"))
 }
 
 fn replace_if_changed<'a>(
@@ -424,7 +532,7 @@ fn strip_user_info(text: &str, place: Place) -> Cow<'_, str> {
         }
     }
     match at {
-        Some(at) if place == Place::InText && QUOTE_IN_USER.is_match(&text[start..at]) => {
+        Some(at) if place == Place::InText && keeps_quoted_user(&text[start..at]) => {
             Cow::Borrowed(text)
         }
         Some(at) => Cow::Owned(format!("{}{}", &text[..start], &text[at + 1..])),
@@ -432,13 +540,19 @@ fn strip_user_info(text: &str, place: Place) -> Cow<'_, str> {
     }
 }
 
+fn keeps_quoted_user(user_info: &str) -> bool {
+    (user_info.contains('\'') && !user_info.contains(':')) || PORT_THEN_QUOTE.is_match(user_info)
+}
+
 fn clear_parsed_user_info(text: Cow<'_, str>, place: Place) -> Cow<'_, str> {
     let Ok(mut url) = Url::parse(&text) else {
         return text;
     };
     let user_info = format!("{}:{}", url.username(), url.password().unwrap_or(""));
-    let quoted_user = place == Place::InText
-        && (QUOTE_IN_USER.is_match(&user_info) || url.username().contains("%27"));
+    let quoted_user_alone = url.password().is_none()
+        && (url.username().contains('\'') || url.username().contains("%27"));
+    let quoted_user =
+        place == Place::InText && (quoted_user_alone || PORT_THEN_QUOTE.is_match(&user_info));
     if (url.username().is_empty() && url.password().is_none()) || quoted_user {
         return text;
     }
@@ -522,7 +636,7 @@ fn redact_credential_params(params: &str, place: Place) -> String {
         let value_start = name_end + 1;
         let has_value = params[name_end..].starts_with('=');
         let judged_name = match place {
-            Place::InText => trailing_word(name),
+            Place::InText => name_in_text(name),
             Place::Alone => name,
         };
         if has_value && is_credential_name(judged_name) {
@@ -565,13 +679,34 @@ fn redact_credential_params(params: &str, place: Place) -> String {
     kept
 }
 
-fn trailing_word(name: &str) -> &str {
-    let length = name
-        .bytes()
+fn name_in_text(name: &str) -> &str {
+    let start = name
+        .char_indices()
         .rev()
-        .take_while(|byte| byte.is_ascii_alphanumeric() || b"_.%-".contains(byte))
-        .count();
-    &name[name.len() - length..]
+        .find(|&(_, c)| is_name_break(c))
+        .map_or(0, |(at, c)| at + c.len_utf8());
+    &name[start..]
+}
+
+fn is_name_break(c: char) -> bool {
+    (c.is_whitespace() && !matches!(c, '\t' | '\n' | '\r'))
+        || matches!(
+            c,
+            '(' | ')'
+                | '\''
+                | '"'
+                | '`'
+                | ','
+                | ';'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '<'
+                | '>'
+                | '|'
+                | '\\'
+        )
 }
 
 fn safe_value_end(params: &str, value_start: usize) -> Option<usize> {
@@ -667,7 +802,7 @@ mod tests {
             ("bearer_encoded_token", "https://example.com/?h=Bearer%20fake%2Ejwt%2Dtoken&x=1".into(), "https://example.com/?h=[REDACTED]&x=1".into()),
             ("encoded_token_body", "https://example.com/?a=phx_fake%31secret&b=1".into(), "https://example.com/?a=[REDACTED]&b=1".into()),
             ("bearer_with_slash", "Bearer fake/token+x=1 sent".into(), "[REDACTED] sent".into()),
-            ("bearer_search_term_kept", "GET https://example.com/search?q=bearer+bond done".into(), "GET https://example.com/search?q=bearer+bond done".into()),
+            ("short_bearer_value", "https://example.com/?h=Bearer%20fixture".into(), "https://example.com/?h=[REDACTED]".into()),
             ("secret_after_encoded_delimiter", "https://example.com/?next=%2Fkeys%2Fphx_fakeSecret123".into(), "https://example.com/?next=%2Fkeys%2F[REDACTED]".into()),
             ("secret_with_encoded_separator", "https://example.com/keys/phx%5FfakeSecret123/x".into(), "https://example.com/keys/[REDACTED]/x".into()),
             ("anthropic_and_openai_keys", "https://example.com/?a=sk-ant-fake_key-1&b=sk-fakeFakeFakeFake1234".into(), "https://example.com/?a=[REDACTED]&b=[REDACTED]".into()),
@@ -747,7 +882,7 @@ mod tests {
             ("question_mark_in_fragment_credential", "open https://example.com/cb#access_token=fa?ke&state=s now", "open https://example.com/cb#access_token=[REDACTED]&state=s now"),
             ("question_mark_in_hash_router_credential", "open https://example.com/#/reset?token=fake?tail&step=2 now", "open https://example.com/#/reset?token=[REDACTED]&step=2 now"),
             ("apostrophe_in_password", "GET https://user:pa'ss@example.com/a failed", "GET https://example.com/a failed"),
-            ("quoted_url_then_user_info", "see 'https://example.com'user:pw@example.org", "see 'https://example.com'user:pw@example.org"),
+            ("quoted_url_then_user_info", "see 'https://example.com'user:pw@example.org", "see 'https://example.org"),
             ("apostrophes_in_host", "see https://host'by'someone@example.com", "see https://host'by'someone@example.com"),
             ("comma_separated_urls", "urls=https://example.com/a,https://u:pw@example.org/b done", "urls=https://example.com/a,https://example.org/b done"),
             ("json_escape_before_key", r#"{"message":"line one\nphx_fakeSecret123"}"#, r#"{"message":"line one\n[REDACTED]"}"#),
@@ -835,6 +970,20 @@ mod tests {
             ("fragment_then_fields", "Read (https://example.com/help#setup),status=failed", "Read (https://example.com/help#setup),status=failed"),
             ("non_url_schemes", "mailto:someone@example.com and file:///build@cache/report.log", "mailto:someone@example.com and file:///build@cache/report.log"),
             ("unicode_and_emoji", "🦔 café 日本語 https://example.com/日本?q=café", "🦔 café 日本語 https://example.com/日本?q=café"),
+            ("json_field_with_an_email_after_a_url_kept", "{\"url\":\"https://example.com\",\"owner\":\"alice@example.org\"}", "{\"url\":\"https://example.com\",\"owner\":\"alice@example.org\"}"),
+            ("url_then_comma_field_with_an_email_kept", "url=\"https://example.com\",owner=alice@example.org", "url=\"https://example.com\",owner=alice@example.org"),
+            ("tab_inside_a_credential_name", "GET https://example.com/?to\tken=fixture-secret&x=1 done", "GET https://example.com/?to\tken=[REDACTED]&x=1 done"),
+            ("quote_inside_a_password", "GET https://user:pa\"ss@example.com/path done", "GET https://example.com/path done"),
+            ("apostrophe_in_a_user_name_with_a_password", "GET https://o'brien:fixture@example.com/x done", "GET https://example.com/x done"),
+            ("exclamation_mark_in_a_password", "GET https://example.com/?password=!hunter2 done", "GET https://example.com/?password=[REDACTED] done"),
+            ("plus_joined_name_ending_in_a_credential_word_kept", "GET https://example.com/?page+code=500&x=1 done", "GET https://example.com/?page+code=500&x=1 done"),
+            ("colon_in_a_parameter_name_kept", "GET https://example.com/?filter:code=200&x=1 done", "GET https://example.com/?filter:code=200&x=1 done"),
+            ("unicode_parameter_name_ending_in_a_credential_word_kept", "GET https://example.com/reports?エラーcode=404&x=1 done", "GET https://example.com/reports?エラーcode=404&x=1 done"),
+            ("percent_encoded_key_prefix_in_path", "GET https://example.com/keys/%70hx_fakeSecret123/x done", "GET https://example.com/keys/[REDACTED]/x done"),
+            ("bearer_with_encoded_plus_in_url", "GET https://example.com/?h=Bearer%20abc%2Bdef done", "GET https://example.com/?h=[REDACTED] done"),
+            ("bearer_token_after_a_short_word_and_plus_in_url", "GET https://example.com/?h=Bearer%20ab+cd3.ef4 done", "GET https://example.com/?h=[REDACTED] done"),
+            ("mixed_case_bearer_token_in_prose", "sent Bearer aBcDeFgHiJkLmNoPqRs ok", "sent [REDACTED] ok"),
+            ("bearer_search_of_a_year_kept", "GET https://example.com/search?q=bearer+2026 done", "GET https://example.com/search?q=bearer+2026 done"),
             ("empty", "", ""),
         ];
         for (name, input, expected) in cases {
