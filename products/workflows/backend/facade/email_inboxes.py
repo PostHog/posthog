@@ -13,7 +13,10 @@ from products.workflows.backend.services.inbound_email import inbound_email_enab
 from ee.hogai.utils.untrusted import as_untrusted_data, neutralize_markup
 
 # Any scheme or protocol-relative URL, a www. host, and Markdown reference definitions such as `[x]: //evil/pixel`.
-_LINK_RE = re.compile(r"(?:[a-z][a-z0-9+.-]*:)?//\S+|www\.\S+|^\s*\[[^\]]*\]:\s*\S+", re.IGNORECASE | re.MULTILINE)
+# The scheme is bounded so a long run of letters with no URL stays linear, not quadratic.
+_LINK_RE = re.compile(
+    r"(?:\b[a-z][a-z0-9+.-]{0,31}:)?//\S+|www\.\S+|^[ \t]*\[[^\]\n]*\]:[ \t]*\S+", re.IGNORECASE | re.MULTILINE
+)
 _UNTRUSTED_SOURCE = "an email that anyone could have sent to this inbox"
 
 
