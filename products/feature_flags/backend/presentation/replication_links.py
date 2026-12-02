@@ -10,7 +10,7 @@ from posthog.api.mixins import validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
-from posthog.permissions import request_subject
+from posthog.permissions import credential_admits_team, request_subject
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
@@ -23,6 +23,7 @@ from products.feature_flags.backend.facade.replication import (
 )
 
 ADMIN_OF_BOTH_PROJECTS_ERROR = "You need admin access to both projects to link them."
+ADMIN_TO_UNLINK_ERROR = "You need admin access to this project to remove the link."
 
 
 class ReplicationLinkProjectSerializer(serializers.Serializer):
@@ -54,7 +55,8 @@ class FeatureFlagReplicationLinkViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
     pagination_class = None
 
     def _can_admin(self, request: Request, project_id: int) -> bool:
-        return authorization.check(
+        # The URL scopes the credential to this project only, so the other project of a link needs its own check.
+        return credential_admits_team(request, project_id, self.team.organization_id) and authorization.check(
             resource=Resource.project(project_id), action=Action.EDIT, subject=request_subject(request)
         )
 
@@ -92,14 +94,17 @@ class FeatureFlagReplicationLinkViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
     @validated_request(
         responses={204: None},
         summary="Remove a replication link",
-        description="Stop sending feature flags between the two projects. Requires admin access to both projects.",
+        description=(
+            "Stop sending feature flags between the two projects. Requires admin access to this project, "
+            "so either project can stop the replication."
+        ),
     )
     def destroy(self, request: Request, *args, **kwargs) -> Response:
         link = next((link for link in links_of_project(self.team.pk) if str(link.id) == str(kwargs["pk"])), None)
         if link is None:
             raise NotFound("Link not found.")
-        if not (self._can_admin(request, link.source_project.id) and self._can_admin(request, link.target_project.id)):
-            raise PermissionDenied(ADMIN_OF_BOTH_PROJECTS_ERROR)
+        if not self._can_admin(request, self.team.pk):
+            raise PermissionDenied(ADMIN_TO_UNLINK_ERROR)
         delete_replication_link(
             self.team.pk, link.id, user=cast(User, request.user), was_impersonated=is_impersonated(request)
         )

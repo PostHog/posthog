@@ -8,7 +8,9 @@ from rest_framework import status
 
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team import Team
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.feature_flags.backend.models.replication import FeatureFlagReplicationLink
 
@@ -82,6 +84,29 @@ class TestFeatureFlagReplicationLinks(APIBaseTest):
         assert (
             self.client.delete(f"{self._links_url(self.production)}{link.id}/").status_code == status.HTTP_403_FORBIDDEN
         )
+
+    def test_key_scoped_to_one_project_cannot_link_another(self, _flag_enabled: Any) -> None:
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Scoped key",
+            user=self.user,
+            secure_value=hash_key_value(key_value),
+            scopes=["*"],
+            scoped_teams=[self.team.id],
+        )
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key_value}")
+
+        assert self._link(self.team, self.production).status_code == status.HTTP_403_FORBIDDEN
+        assert not FeatureFlagReplicationLink.objects.unscoped().exists()
+
+    def test_cannot_remove_a_link_of_other_projects(self, _flag_enabled: Any) -> None:
+        link = FeatureFlagReplicationLink.objects.unscoped().create(team=self.eu, target_team=self.production)
+
+        response = self.client.delete(f"{self._links_url(self.team)}{link.id}/")
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert FeatureFlagReplicationLink.objects.unscoped().filter(pk=link.pk).exists()
 
     def test_link_needs_the_feature_flag(self, flag_enabled: Any) -> None:
         flag_enabled.return_value = False

@@ -1,7 +1,8 @@
 """Project links for feature flag replication: which project sends flags to which.
 
 A project sends or receives, never both, and receives from at most one project.
-Both projects belong to the same organization. Callers check admin access to both projects.
+Both projects belong to the same organization. Callers check admin access to both projects to link them, and to
+one of them to unlink them.
 """
 
 from collections.abc import Iterable
@@ -40,7 +41,7 @@ def links_of_team(team_id: int) -> list[FeatureFlagReplicationLink]:
     return list(
         FeatureFlagReplicationLink.objects.unscoped()
         .filter(Q(team_id=team_id) | Q(target_team_id=team_id))
-        .select_related("team", "target_team", "created_by")
+        .select_related("team", "target_team")
         .order_by("created_at", "id")
     )
 
@@ -112,8 +113,10 @@ def create_link(source: Team, target: Team, *, user: User, was_impersonated: boo
 
 def delete_link(link: FeatureFlagReplicationLink, *, user: User | None, was_impersonated: bool) -> None:
     with transaction.atomic():
-        link.delete()
-        _log_link_change(link, user, was_impersonated, "deleted")
+        # A concurrent delete of the same link already logged it.
+        deleted, _ = FeatureFlagReplicationLink.objects.unscoped().filter(pk=link.pk).delete()
+        if deleted:
+            _log_link_change(link, user, was_impersonated, "deleted")
 
 
 def remove_links_of_teams(team_ids: Iterable[int], *, user: User | None, was_impersonated: bool) -> None:
