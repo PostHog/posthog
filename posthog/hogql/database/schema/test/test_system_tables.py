@@ -132,8 +132,7 @@ from products.messaging.backend.facade.testing import (
 )
 from products.notebooks.backend.models import Notebook, ResourceNotebook
 from products.product_analytics.backend.facade.models import Insight, InsightVariable
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerOrigin, ScannerType
-from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
+from products.replay_vision.backend.facade import testing as replay_vision_testing
 from products.signals.backend.models import (
     SignalReport,
     SignalReportAction,
@@ -152,6 +151,7 @@ from products.slack_app.backend.models import SlackThreadTaskMapping
 from products.surveys.backend.models import Survey, SurveyResponseArchive
 from products.tasks.backend.facade import testing as tasks_testing
 from products.tasks.backend.models import Channel, SandboxEnvironment, Task, TaskRun
+from products.warehouse_sources.backend.facade.api import effective_source_status
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable as DataWarehouseTableModel,
     ExternalDataJob,
@@ -827,14 +827,8 @@ def _create_logs_alert(team: Team, label: str) -> LogsAlertConfiguration:
     )
 
 
-def _create_replay_scanner(team: Team, label: str) -> ReplayScanner:
-    return ReplayScanner.objects.create(
-        team=team,
-        name=f"replay_scanner_{label}",
-        scanner_type=ScannerType.MONITOR,
-        scanner_config={"prompt": "p"},
-        model=ScannerModel.GEMINI_3_8_FLASH,
-    )
+def _create_replay_scanner(team: Team, label: str) -> uuid.UUID:
+    return replay_vision_testing.create_scanner(team=team, name=f"replay_scanner_{label}")
 
 
 def _create_evaluation_directory(team: Team, label: str) -> EvaluationDirectory:
@@ -1440,6 +1434,52 @@ class TestSystemTablesTeamIsolation(NonAtomicBaseTest):
 
     @parameterized.expand(
         [
+            ("no_schemas", []),
+            ("never_ran", [(None, True)]),
+            ("all_completed", [("Completed", True)]),
+            ("one_failed", [("Completed", True), ("Failed", True)]),
+            ("failed_but_disabled", [("Completed", True), ("Failed", False)]),
+            ("running_but_disabled", [("Completed", True), ("Running", False)]),
+            ("billing_limit", [("Completed", True), ("BillingLimitReached", True)]),
+            ("all_disabled", [("Completed", False)]),
+            ("failed_but_deleted", [("Completed", True), ("Failed", True, True)]),
+        ]
+    )
+    def test_data_warehouse_sources_status_matches_the_source_api(self, _name, schema_states):
+        source = ExternalDataSource.objects.create(
+            team=self.team, source_id="status", connection_id="status", status="Running", source_type="Stripe"
+        )
+        schemas = [
+            ExternalDataSchema.objects.create(
+                team=self.team,
+                source=source,
+                name=f"schema_{index}",
+                should_sync=state[1],
+                status=state[0],
+                deleted=state[2] if len(state) > 2 else False,
+            )
+            for index, state in enumerate(schema_states)
+        ]
+        # A second source keeps its own rollup: the join must not mix schemas across sources.
+        other = ExternalDataSource.objects.create(
+            team=self.team, source_id="other", connection_id="other", status="Running", source_type="Stripe"
+        )
+        ExternalDataSchema.objects.create(team=self.team, source=other, name="other", should_sync=True, status="Failed")
+        live = [schema for schema in schemas if not schema.deleted]
+
+        response = execute_hogql_query(
+            "SELECT id, status FROM system.data_warehouse_sources", team=self.team, user=self.user
+        )
+
+        assert {str(source_id): status for source_id, status in response.results} == {
+            str(source.id): effective_source_status(
+                [schema for schema in live if schema.should_sync], has_schemas=bool(live), fallback=source.status
+            ),
+            str(other.id): "Failed",
+        }
+
+    @parameterized.expand(
+        [
             ("never_ran", None, None, None),
             # Rows whose last run predates the column only have the sync stamp.
             ("synced_only", datetime(2026, 11, 1, tzinfo=UTC), None, datetime(2026, 11, 1, tzinfo=UTC)),
@@ -1991,21 +2031,13 @@ class TestSystemTablesReplayScannersInlineExclusion(NonAtomicBaseTest):
 
     def test_inline_scanners_excluded(self):
         configured = _create_replay_scanner(self.team, "configured")
-        inline = ReplayScanner.objects.create(
-            team=self.team,
-            name="inline",
-            scanner_type=ScannerType.MONITOR,
-            scanner_config={"prompt": "p"},
-            model=ScannerModel.GEMINI_3_8_FLASH,
-            origin=ScannerOrigin.INLINE,
-            inline_key="inline-key",
-        )
+        inline = replay_vision_testing.create_scanner(team=self.team, name="inline", inline_key="inline-key")
 
         response = execute_hogql_query("SELECT id FROM system.replay_scanners", team=self.team, user=self.user)
         ids = {str(row[0]) for row in response.results}
 
-        assert str(configured.pk) in ids
-        assert str(inline.pk) not in ids
+        assert str(configured) in ids
+        assert str(inline) not in ids
 
 
 class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
@@ -2020,13 +2052,17 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
         other_project = Project.objects.create(id=Team.objects.increment_id_sequence(), organization=other_org)
         self.other_team = Team.objects.create(id=other_project.id, project=other_project, organization=other_org)
 
-    def _scanner_with_sweep_state(self, team: Team, label: str, estimate: int, swept_at: datetime) -> ReplayScanner:
-        scanner = _create_replay_scanner(team, label)
+    def _scanner_with_sweep_state(
+        self, team: Team, label: str, estimate: int, swept_at: datetime, created_by_id: int | None = None
+    ) -> uuid.UUID:
         # Written past the scanner row, so a column read from the scanner table would not return these values.
-        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
-            estimated_monthly_observations=estimate, last_swept_at=swept_at
+        return replay_vision_testing.create_scanner(
+            team=team,
+            name=f"replay_scanner_{label}",
+            created_by_id=created_by_id,
+            estimated_monthly_observations=estimate,
+            last_swept_at=swept_at,
         )
-        return scanner
 
     @parameterized.expand(
         [
@@ -2042,14 +2078,14 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
         main = self._scanner_with_sweep_state(self.team, "main", 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))
         child = self._scanner_with_sweep_state(self.child_team, "child", 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))
         self._scanner_with_sweep_state(self.other_team, "other", 33, datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC))
-        assert ReplayScannerSweepState.objects.unscoped().get(pk=child.pk).team_id == self.team.pk
+        assert replay_vision_testing.sweep_state_stored_under_team(child, team_id=self.team.pk)
 
         def rows(team: Team) -> list[tuple]:
             response = execute_hogql_query(query, team=team, user=self.user)
             return [tuple(row[position] for position in positions) for row in response.results]
 
-        assert rows(self.team) == [(main.pk, 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))]
-        assert rows(self.child_team) == [(child.pk, 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))]
+        assert rows(self.team) == [(main, 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))]
+        assert rows(self.child_team) == [(child, 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))]
 
     @parameterized.expand([("denied", False), ("denied_but_created_by_the_user", True)])
     def test_a_denied_scanner_shows_its_sweep_columns_only_to_its_creator(self, _name, created_by_user):
@@ -2061,11 +2097,11 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
         swept_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
-        scanner = self._scanner_with_sweep_state(self.team, "denied", 11, swept_at)
-        if created_by_user:
-            ReplayScanner.objects.filter(pk=scanner.pk).update(created_by=self.user)
+        scanner = self._scanner_with_sweep_state(
+            self.team, "denied", 11, swept_at, created_by_id=self.user.pk if created_by_user else None
+        )
         AccessControl.objects.create(
-            team=self.team, resource="replay_scanner", resource_id=str(scanner.pk), access_level="none"
+            team=self.team, resource="replay_scanner", resource_id=str(scanner), access_level="none"
         )
 
         joined = execute_hogql_query(
@@ -2079,8 +2115,8 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
             user=self.user,
         )
 
-        assert joined.results == ([(scanner.pk, 11, swept_at)] if created_by_user else [])
-        assert direct.results == ([(scanner.pk, 11)] if created_by_user else [])
+        assert joined.results == ([(scanner, 11, swept_at)] if created_by_user else [])
+        assert direct.results == ([(scanner, 11)] if created_by_user else [])
 
     @parameterized.expand([("main_environment", False), ("child_environment", True)])
     def test_the_sweep_state_read_is_bounded_to_the_project_in_postgres(self, _name, from_child):
@@ -2108,7 +2144,7 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
             user=self.user,
         )
 
-        assert response.results == [(main.pk, 11)]
+        assert response.results == [(main, 11)]
 
 
 class TestSystemTablesActivityLogsCanvasIdCoercion(NonAtomicBaseTest):

@@ -263,7 +263,7 @@ async def name_theme(team_id: int, theme_id: uuid.UUID, now: datetime) -> str | 
     if not await sync_to_async(_is_naming_candidate)(team_id, theme_id, now):
         return None
     if not await sync_to_async(_reserve_naming_budget)(team_id, now):
-        logger.info("replay_vision.watch_themes.naming_budget_spent", team_id=team_id)
+        logger.info("replay_vision.highlight_themes.naming_budget_spent", team_id=team_id)
         return None
     # A caller that loses the claim hands its reservation back, so two callers racing for one theme cost one call.
     claimed = await sync_to_async(_claim_naming)(team_id, theme_id)

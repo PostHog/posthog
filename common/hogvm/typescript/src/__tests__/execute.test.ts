@@ -2437,6 +2437,77 @@ describe('hogvm execute', () => {
         })
     })
 
+    test.each([
+        ['a property name', 'push', 'Invalid upvalue in VM state'],
+        ['a negative index', -1, 'Invalid upvalue in VM state'],
+        ['an index past the stack', 0, 'Invalid upvalue location: 0'],
+    ])('refuses a VM state whose open upvalue location is %s', (_, location, error) => {
+        const bytecode = ['_H', 1, op.GET_UPVALUE, 0, op.RETURN]
+        const closure = {
+            __hogClosure__: true,
+            callable: { __hogCallable__: 'local', name: '', argCount: 0, upvalueCount: 1, ip: 2, chunk: 'root' },
+            upvalues: [1],
+        }
+        const state: any = {
+            bytecodes: { root: { bytecode } },
+            stack: [],
+            upvalues: [{ __hogUpValue__: true, id: 1, location, closed: false, value: null }],
+            callStack: [{ ip: 2, chunk: 'root', stackStart: 0, argCount: 0, closure }],
+            throwStack: [],
+            declaredFunctions: {},
+            ops: 0,
+            asyncSteps: 0,
+            syncDuration: 0,
+            maxMemUsed: 0,
+        }
+
+        const run = (): void => {
+            const result = exec(state)
+            if (result.error) {
+                throw result.error
+            }
+        }
+        expect(run).toThrow(error)
+    })
+
+    test.each([
+        ['a frame stackStart', { callStack: [{ stackStart: '' }] }],
+        ['a frame ip', { callStack: [{ ip: 'length' }] }],
+        ['a throw frame stackLen', { throwStack: [{ callStackLen: 0, stackLen: 'splice', catchIp: 0 }] }],
+        [
+            'an upvalue id',
+            { upvalues: [{ __hogUpValue__: true, id: '__proto__', location: 0, closed: true, value: 1 }] },
+        ],
+    ])('refuses a VM state with a non-integer %s', (_, override: Record<string, any>) => {
+        const frame = {
+            ip: 2,
+            chunk: 'root',
+            stackStart: 0,
+            argCount: 0,
+            closure: {
+                __hogClosure__: true,
+                callable: { __hogCallable__: 'local', name: '', argCount: 0, upvalueCount: 0, ip: 2, chunk: 'root' },
+                upvalues: [],
+            },
+        }
+        const state: any = {
+            bytecodes: { root: { bytecode: ['_H', 1, op.GET_LOCAL, '', op.RETURN] } },
+            stack: [],
+            upvalues: [],
+            callStack: [frame],
+            throwStack: [],
+            declaredFunctions: {},
+            ops: 0,
+            asyncSteps: 0,
+            syncDuration: 0,
+            maxMemUsed: 0,
+            ...override,
+            ...(override.callStack ? { callStack: [{ ...frame, ...override.callStack[0] }] } : {}),
+        }
+
+        expect(() => exec(state)).toThrow('Invalid call frame in VM state')
+    })
+
     test('can serialize/unserialize upvalues', () => {
         // fn outer() {
         //   let x := 'outside'

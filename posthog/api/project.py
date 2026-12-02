@@ -5,7 +5,7 @@ from typing import Any, Optional, cast
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Model
+from django.db.models import Model, QuerySet
 from django.db.models.functions import Trim
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -125,6 +125,7 @@ from posthog.permissions import (
     UserCanCreateProjectPermission,
     get_authenticator_scoped_organization_ids,
     get_organization_from_view,
+    get_personal_api_key_blocked_organization_ids,
     request_subject,
 )
 from posthog.project_creation_limits import (
@@ -1746,6 +1747,8 @@ class ProjectViewSet(
     # :KLUDGE: Exposed for compatibility reasons for permission classes.
     @cached_property
     def team(self) -> Team:
+        if self.lookup_field not in self.kwargs:
+            raise KeyError(self.lookup_field)
         return self.get_object().passthrough_team
 
     def perform_destroy(self, project: Project):
@@ -2397,6 +2400,38 @@ class RootProjectViewSet(ProjectViewSet):
     # NOTE: We don't want people creating projects via the "current_organization" concept, but rather specify the org ID
     # in the URL - hence this is hidden from the API docs, but used in the app
     hide_api_docs = True
+
+    def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
+        queryset = super().safely_get_queryset(queryset)
+        if self.action == "list":
+            if blocked_org_ids := get_personal_api_key_blocked_organization_ids(self.request):
+                queryset = queryset.exclude(organization_id__in=blocked_org_ids)
+        return queryset
+
+    @cached_property
+    def _detail_project(self) -> Project:
+        queryset = self.filter_queryset(self.get_queryset())
+        return super().safely_get_object(queryset)
+
+    def safely_get_object(self, queryset: QuerySet) -> Project:
+        if self.lookup_field in self.kwargs:
+            return self._detail_project
+        return super().safely_get_object(queryset)
+
+    # Root routes carry no organization_id, so TeamAndOrgViewSetMixin would fall back to user.current_organization.
+    @cached_property
+    def organization(self) -> Organization:
+        if self.lookup_field in self.kwargs:
+            return self._detail_project.organization
+        if self.action == "create":
+            return super().organization
+        raise AttributeError("Not valid for non-detail routes.")
+
+    @cached_property
+    def organization_id(self) -> str:
+        if self.lookup_field in self.kwargs:
+            return str(self._detail_project.organization_id)
+        return super().organization_id
 
 
 class PremiumMultiProjectPermission(BasePermission):

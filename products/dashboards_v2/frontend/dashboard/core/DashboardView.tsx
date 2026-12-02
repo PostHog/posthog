@@ -37,6 +37,7 @@ import {
     appliedFilters,
     filterValue,
     validFilterValues,
+    withDefaultValues,
     withLockedValues,
 } from '../../filters/filtersContext'
 import { TIME_FILTER_TYPE, defaultTime, parseTimeRange, pickableTimeFilterId } from '../../filters/time/timeFilterSpec'
@@ -49,6 +50,7 @@ import { PanelHostContext } from '../../panels/core/panelHostContext'
 import { sizeOfPanels } from '../../panels/core/panelSpec'
 import { AddTileMenu } from '../../tiles/menu/AddTileMenu'
 import { TileSlideshow } from '../../tiles/TileSlideshow'
+import { LockFiltersDialog } from '../actions/LockFiltersDialog'
 import { useDashboardImage } from '../actions/useDashboardImage'
 import { useDashboardRefresh } from '../actions/useDashboardRefresh'
 import { type Dashboard, GRID, activeGridTab } from '../document/dashboardTypes'
@@ -264,6 +266,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
     }, [controller.dashboard])
     const rootRef = useRef<HTMLDivElement>(null)
     const [slideshowTileId, showSlideshow] = useState<string | null>(null)
+    const [lockingFilters, showLockFilters] = useState(false)
     const refresh = useDashboardRefresh(controller.refresh)
     const { capturing, downloadImage, downloadAllTabsImage, copyImage } = useDashboardImage(
         rootRef,
@@ -294,6 +297,8 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
             downloadingImage,
             slideshowTileId,
             showSlideshow,
+            lockingFilters,
+            showLockFilters,
             refresh: refresh.button,
             refreshTile: refresh.refreshTile,
             tileRefreshes: refresh.tileCounts,
@@ -309,6 +314,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         copyImage,
         downloadingImage,
         slideshowTileId,
+        lockingFilters,
         refresh.button,
         refresh.refreshTile,
         refresh.tileCounts,
@@ -349,7 +355,11 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         if (!rawFilters) {
             return undefined
         }
-        const picked = withLockedValues(rawFilters.values, savedFilters ?? [], canLockFilters)
+        const picked = withDefaultValues(
+            withLockedValues(rawFilters.values, savedFilters ?? [], canLockFilters),
+            savedFilters ?? [],
+            rawFilters.kinds
+        )
         return { ...rawFilters, values: validFilterValues(picked, savedFilters ?? [], rawFilters.kinds) }
     }, [rawFilters, savedFilters, canLockFilters])
     const panelHost = useMemo(() => ({ refresh: refresh.count, timing, timezone }), [refresh.count, timing, timezone])
@@ -424,42 +434,63 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                         className={clsx('DashboardV2', downloadingImage && 'DashboardView--capturing')}
                                     >
                                         {header}
-                                        {filtersOn && filters && (
-                                            <div className="DashboardView__filters">
-                                                <div className="DashboardView__filter-bar">
-                                                    <FilterBar
-                                                        filters={savedFilters ?? []}
-                                                        kinds={filters.kinds}
-                                                        values={filters.values}
-                                                        onValueChange={filters.onValueChange}
-                                                        onAdd={
-                                                            can('addFilter')
-                                                                ? (filter) =>
-                                                                      state.onEdit({
-                                                                          edit: 'addFilter',
-                                                                          filter,
-                                                                      })
-                                                                : undefined
-                                                        }
-                                                        onRemove={
-                                                            can('removeFilter')
-                                                                ? (id) => state.onEdit({ edit: 'removeFilter', id })
-                                                                : undefined
-                                                        }
-                                                        onLockedChange={
-                                                            canLockFilters
-                                                                ? (id, value) =>
-                                                                      state.onEdit({
-                                                                          edit: 'setFilterLocked',
-                                                                          id,
-                                                                          value,
-                                                                      })
-                                                                : undefined
-                                                        }
-                                                    />
+                                        {filters &&
+                                            filters.kinds.length > 0 && (
+                                                // Stays mounted while hidden, so showing and hiding the bar can animate its height.
+                                                <div
+                                                    className={clsx(
+                                                        'DashboardView__filters',
+                                                        !filtersOn && 'DashboardView__filters--hidden'
+                                                    )}
+                                                >
+                                                    <div className="DashboardView__filter-bar">
+                                                        <FilterBar
+                                                            filters={savedFilters ?? []}
+                                                            kinds={filters.kinds}
+                                                            values={filters.values}
+                                                            onValueChange={filters.onValueChange}
+                                                            onAdd={
+                                                                can('addFilter')
+                                                                    ? (filter) =>
+                                                                          state.onEdit({
+                                                                              edit: 'addFilter',
+                                                                              filter,
+                                                                          })
+                                                                    : undefined
+                                                            }
+                                                            onRemove={
+                                                                can('removeFilter')
+                                                                    ? (id) => state.onEdit({ edit: 'removeFilter', id })
+                                                                    : undefined
+                                                            }
+                                                            onUpdate={
+                                                                can('updateFilter')
+                                                                    ? (id, change) =>
+                                                                          state.onEdit({
+                                                                              edit: 'updateFilter',
+                                                                              id,
+                                                                              ...change,
+                                                                          })
+                                                                    : undefined
+                                                            }
+                                                            onPlace={
+                                                                can('setFilterPlacement')
+                                                                    ? (id, placement) =>
+                                                                          state.onEdit({
+                                                                              edit: 'setFilterPlacement',
+                                                                              id,
+                                                                              placement,
+                                                                          })
+                                                                    : undefined
+                                                            }
+                                                            canChangeLocked={canLockFilters}
+                                                            onLockClick={
+                                                                canLockFilters ? () => showLockFilters(true) : undefined
+                                                            }
+                                                        />
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        )}
+                                            )}
 
                                         <DashboardTabs locked={downloadingImage} />
                                         <div
@@ -490,6 +521,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                         </div>
                                     </div>
                                     <TileSlideshow />
+                                    <LockFiltersDialog />
                                 </CapturingTileContext.Provider>
                             </TileMountContext.Provider>
                         </PanelHostContext.Provider>
