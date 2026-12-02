@@ -7,15 +7,8 @@ import { isActorsQuery } from '~/queries/schema/node-guards'
 import { isEventsQuery, isGroupsQuery, isSessionsQuery } from '~/queries/utils'
 
 export function DataTableCount({ nouns }: { nouns?: [string, string] }): JSX.Element | null {
-    const {
-        totalCount,
-        totalCountIsApproximate,
-        totalCountLoading,
-        filteredCount,
-        filteredCountLoading,
-        hasActiveFilters,
-        query,
-    } = useValues(dataNodeLogic)
+    const { totalCount, totalCountLoading, filteredCount, filteredCountLoading, hasActiveFilters, query } =
+        useValues(dataNodeLogic)
 
     const loading = totalCountLoading || filteredCountLoading
 
@@ -29,7 +22,8 @@ export function DataTableCount({ nouns }: { nouns?: [string, string] }): JSX.Ele
 
     const entityType = nouns ? { singular: nouns[0], plural: nouns[1] } : getEntityType(query)
     const displayFilteredCount = filteredCount !== null ? filteredCount : 0
-    const approximately = totalCountIsApproximate ? 'about ' : ''
+    // The persons total is an estimate, see PERSONS_COUNT_QUERY in dataNodeLogic.
+    const approximately = isActorsQuery(query) ? 'about ' : ''
 
     const text = hasActiveFilters
         ? `${pluralize(displayFilteredCount, entityType.singular, entityType.plural)} matched out of ${approximately}${totalCount.toLocaleString()}`

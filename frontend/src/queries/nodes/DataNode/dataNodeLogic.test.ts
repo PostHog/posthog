@@ -598,26 +598,19 @@ describe('dataNodeLogic', () => {
         }
     )
 
-    it.each([
-        { kind: NodeKind.ActorsQuery, rawIds: 65536, approximate: false },
-        { kind: NodeKind.ActorsQuery, rawIds: 65537, approximate: true },
-        { kind: NodeKind.EventsQuery, rawIds: undefined, approximate: false },
-    ])(
-        'marks a $kind total with $rawIds raw ids as approximate: $approximate',
-        async ({ kind, rawIds, approximate }) => {
-            mockedQuery.mockResolvedValue({ results: [[65000, rawIds]] })
-            logic = dataNodeLogic({
-                autoLoad: false,
-                key: 'approximate-count',
-                query: setLatestVersionsOnQuery({ kind, select: ['*'] }),
-            })
-            logic.mount()
+    it('shows a negative persons estimate as zero', async () => {
+        mockedQuery.mockResolvedValue({ results: [[-253]] })
+        logic = dataNodeLogic({
+            autoLoad: false,
+            key: 'negative-persons-count',
+            query: setLatestVersionsOnQuery({ kind: NodeKind.ActorsQuery, select: ['*'] }),
+        })
+        logic.mount()
 
-            await expectLogic(logic, () => logic.actions.loadTotalCount())
-                .toFinishAllListeners()
-                .toMatchValues({ totalCount: 65000, totalCountIsApproximate: approximate })
-        }
-    )
+        await expectLogic(logic, () => logic.actions.loadTotalCount())
+            .toFinishAllListeners()
+            .toMatchValues({ totalCount: 0 })
+    })
 
     it('clamps EventsQuery pagination to the maximum accumulated rows', async () => {
         const results = [

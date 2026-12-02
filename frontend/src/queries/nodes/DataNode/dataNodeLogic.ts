@@ -176,14 +176,13 @@ export interface DataNodeLogicProps {
 
 export const AUTOLOAD_INTERVAL = 30000
 const LOAD_MORE_ROWS_LIMIT = 10000
-// The persons total uses ClickHouse `uniq`, because an exact deduplicated count runs out of memory on large projects.
-// `uniq` keeps a hash of every id up to 65,536 ids (UNIQUES_HASH_MAX_SIZE), so a smaller total is exact apart from rare hash collisions.
-// Above that size `uniq` samples the hashes, so the total is an estimate and the UI labels it "about".
-// Smaller projects get no label because their total is effectively exact.
-const PERSONS_COUNT_APPROXIMATE_ABOVE = 65_536
+// An exact deduplicated count over `persons` runs out of memory on large projects, so the persons total is an estimate.
+// It subtracts two `uniq` estimates over the raw rows: a person who was deleted and later recreated is not counted until
+// ClickHouse merges the old row away, and with many deleted ids the difference can be far off or below zero.
+// DataTableCount labels every persons total "about" for these reasons, not only large ones.
 const PERSONS_COUNT_QUERY: HogQLQuery = {
     kind: NodeKind.HogQLQuery,
-    query: 'SELECT uniq(id) - uniqIf(id, is_deleted = 1), uniq(id) FROM raw_persons',
+    query: 'SELECT uniq(id) - uniqIf(id, is_deleted = 1) FROM raw_persons',
 }
 
 // Backoff before each ask for a slow run's scan, holding at 30 s: the job starts with the run, so
@@ -401,7 +400,6 @@ export interface dataNodeLogicValues {
     shouldCalculateCount: boolean
     timings: QueryTiming[] | null
     totalCount: number | null
-    totalCountIsApproximate: boolean
     totalCountLoading: boolean
     totalCountQuery: DataNode | null
     variableOverridesAreSet: boolean
@@ -803,9 +801,6 @@ export interface dataNodeLogicActions {
             | TraceSpansQueryResponse
             | TraceSpansTreeQueryResponse
     }
-    setTotalCountIsApproximate: (approximate: boolean) => {
-        approximate: boolean
-    }
     startAutoLoad: () => {
         value: true
     }
@@ -1132,7 +1127,6 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
         setLoadingTime: (seconds: number) => ({ seconds }),
         resetLoadingTimer: true,
         setQueryLogQueryId: (queryId: string) => ({ queryId }),
-        setTotalCountIsApproximate: (approximate: boolean) => ({ approximate }),
         loadFilteredCount: true,
         pollQueryScan: true,
         setQueryScanResult: (analysis: QueryScanAnalysis, cacheKey: string) => ({ analysis, cacheKey }),
@@ -1683,15 +1677,8 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
             },
         ],
         shouldCalculateCount: [false, { loadTotalCount: () => true, loadFilteredCount: () => true }],
-        totalCountIsApproximate: [
-            false,
-            {
-                loadTotalCount: () => false,
-                setTotalCountIsApproximate: (_, { approximate }) => approximate,
-            },
-        ],
     })),
-    lazyLoaders(({ actions, values, props }) => ({
+    lazyLoaders(({ values, props }) => ({
         totalCount: [
             null as number | null,
             {
@@ -1705,11 +1692,8 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                         const response = await performQuery(query, {
                             captureQueryTelemetry: props.captureQueryTelemetry,
                         })
-                        const [count, rawPersonIds] = response?.results?.[0] ?? []
-                        actions.setTotalCountIsApproximate(
-                            isActorsQuery(values.query) && rawPersonIds > PERSONS_COUNT_APPROXIMATE_ABOVE
-                        )
-                        return count || 0
+                        // Extract count from first row, first column
+                        return Math.max(0, response?.results?.[0]?.[0] || 0)
                     } catch (error) {
                         if (props.captureQueryTelemetry !== false) {
                             posthog.captureException(error, { action: 'load total count in dataNodeLogic' })
