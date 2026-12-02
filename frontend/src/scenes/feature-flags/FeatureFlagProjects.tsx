@@ -367,6 +367,8 @@ export default function FeatureFlagProjects(): JSX.Element {
                                   `Select ${currentOrganization?.teams?.find((t) => t.id === record.team_id)?.name ?? 'project'}`,
                               headerAriaLabel: 'Select all projects',
                               noun: ['project', 'projects'],
+                              // Other tables get this space from the scene's `gap-y-4`, which this tab does not have.
+                              barClassName: 'mb-4',
                               // A reload after a delete drops the deleted rows, so the selection must not outlive it.
                               // Keyed on the row set, because a status toggle also replaces the array.
                               clearSelectionKey: projectsWithCurrentFlag
