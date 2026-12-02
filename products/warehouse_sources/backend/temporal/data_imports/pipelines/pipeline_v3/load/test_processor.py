@@ -90,6 +90,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     ExportSignalMessage,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.replace_scope import manifest_table
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.table_rebuild import (
+    TABLE_REBUILD_RUN_KEY,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.test_mocks import mock_delta_table
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import ReplaceScope
 from products.warehouse_sources.backend.types import ExternalDataSourceType
@@ -482,6 +485,13 @@ class TestProcessMessageOwnershipGate:
 
 
 class TestProcessMessageProjections:
+    @parameterized.expand(
+        [
+            ("unknown_projection", {"projections": [IDENTITY_PROJECTION, "every_version_twice"]}),
+            # A change stream keeps its history through its own write mode until it moves to the projection.
+            ("change_stream_history", {"projections": [IDENTITY_PROJECTION, SCD2_PROJECTION], "sync_type": "cdc"}),
+        ]
+    )
     @patch(f"{_PROCESSOR}.posthoganalytics")
     @patch(f"{_PROCESSOR}.DeltaWriter")
     @patch(f"{_PROCESSOR}.DeltaTableRef")
@@ -489,6 +499,8 @@ class TestProcessMessageProjections:
     @patch(f"{_PROCESSOR}.close_old_connections")
     def test_a_projection_this_loader_cannot_write_fails_before_any_write(
         self,
+        _name: str,
+        overrides: dict[str, Any],
         _close: MagicMock,
         _job_model: MagicMock,
         _helper_cls: MagicMock,
@@ -496,8 +508,8 @@ class TestProcessMessageProjections:
         _analytics: MagicMock,
     ) -> None:
         # Writing the table alone would mark the batch done and lose its history rows for good.
-        with pytest.raises(ValueError, match="projections"):
-            process_message(_message(projections=[IDENTITY_PROJECTION, "every_version_twice"]))
+        with pytest.raises(ValueError, match=f"run {_message()['run_uuid']}"):
+            process_message(_message(**overrides))
 
         mock_writer_cls.return_value.write.assert_not_called()
 
@@ -1105,31 +1117,36 @@ class TestFileCountAfterWrite:
 class TestHistoryProjection:
     @parameterized.expand(
         [
-            ("table_and_history", [IDENTITY_PROJECTION, SCD2_PROJECTION], 1),
-            ("history_only", [SCD2_PROJECTION], 0),
+            ("table_and_history_final", [IDENTITY_PROJECTION, SCD2_PROJECTION], True, None, ["table", "history"], 2),
+            ("history_only_final", [SCD2_PROJECTION], True, None, ["history"], 2),
+            # Staged, and published only by the final batch.
+            ("not_final", [IDENTITY_PROJECTION, SCD2_PROJECTION], False, None, [], None),
+            # A later attempt clears what this one staged, so its late batches must stage nothing.
+            ("replaced_attempt", [IDENTITY_PROJECTION, SCD2_PROJECTION], True, "wf-a2", [], None),
         ]
     )
     @patch(f"{_PROCESSOR}.BatchQueue.get_unfinished_earlier_batches_sync", return_value=_COMPLETE_RUN)
     @patch(f"{_PROCESSOR}.mark_batch_as_processed")
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False)
     @patch(f"{_DELIVERY}.deliver_batch_to_destinations")
-    @patch(f"{_PROCESSOR}._finalize_run")
     @patch(f"{_PROCESSOR}._complete_run")
     @patch(f"{_PROCESSOR}.DeltaWriter")
     @patch(f"{_PROCESSOR}.posthoganalytics")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
     @patch(f"{_PROCESSOR}.close_old_connections")
-    def test_the_final_batch_publishes_history_before_the_job_completes(
+    def test_history_is_published_after_the_table_and_before_the_job_completes(
         self,
         _name: str,
         projections: list[str],
-        table_writes: int,
+        is_final_batch: bool,
+        rebuild_run: str | None,
+        expected_post_loads: list[str],
+        expected_history_rows: int | None,
         _close: MagicMock,
         mock_job_model: MagicMock,
         _analytics: MagicMock,
         mock_writer_cls: MagicMock,
         mock_complete: MagicMock,
-        mock_finalize: MagicMock,
         _deliver: MagicMock,
         _already: MagicMock,
         _mark: MagicMock,
@@ -1138,10 +1155,13 @@ class TestHistoryProjection:
         batch = pa.table({"id": pa.array([1, 2], pa.int64()), "updated_at": pa.array(["2026-01-01", None])})
         config: dict[str, Any] = {SCD2_VALID_FROM_COLUMN_KEY: "updated_at"}
         pin_history_naming(config, HISTORY_NAMING)
+        if rebuild_run is not None:
+            config[TABLE_REBUILD_RUN_KEY] = rebuild_run
         job = mock_job_model.objects.prefetch_related.return_value.get.return_value
         job.created_at = dt.datetime(2026, 2, 1, tzinfo=dt.UTC)
         job.schema = MagicMock(sync_type_config=config)
         job.schema.name = "orders"
+        post_loads: list[str] = []
         history_rows_at_completion: list[int] = []
 
         with tempfile.TemporaryDirectory() as root:
@@ -1149,29 +1169,43 @@ class TestHistoryProjection:
             async def _local_uri(ref: DeltaTableRef) -> str:
                 return f"{root}/{ref.resource_name}"
 
-            def _history_rows(*_args: Any, **_kwargs: Any) -> None:
-                history_rows_at_completion.append(DeltaTable(f"{root}/orders_history").to_pyarrow_table().num_rows)
+            def _post_load(name: str) -> AsyncMock:
+                async def _record(**_kwargs: Any) -> PostLoadResult:
+                    post_loads.append(name)
+                    return _POST_LOAD_RESULT
 
-            mock_complete.side_effect = _history_rows
-            mock_finalize.side_effect = _history_rows
+                return AsyncMock(side_effect=_record)
+
+            mock_complete.side_effect = lambda *_a, **_k: history_rows_at_completion.append(
+                DeltaTable(f"{root}/orders_history").to_pyarrow_table().num_rows
+            )
             mock_writer_cls.return_value.write = AsyncMock(return_value=MagicMock())
             with (
                 patch.object(DeltaTableRef, "_get_delta_table_uri", autospec=True, side_effect=_local_uri),
                 patch.object(DeltaTableRef, "_get_credentials", return_value={}),
                 patch(f"{_PROCESSOR}.read_parquet", return_value=batch),
                 patch(f"{_HISTORY_PROJECTION}.read_parquet_first_values", return_value=batch),
-                patch(f"{_HISTORY_PROJECTION}.run_post_load_operations", new=AsyncMock(return_value=_POST_LOAD_RESULT)),
+                patch(f"{_PROCESSOR}.run_post_load_operations", new=_post_load("table")),
+                patch(f"{_HISTORY_PROJECTION}.run_post_load_operations", new=_post_load("history")),
                 patch(f"{_PROCESSOR}._apply_partitioning", side_effect=lambda _s, table, *_a: table),
                 patch(f"{_PROCESSOR}._handle_partial_data_loading", new=AsyncMock()),
             ):
                 process_message(
-                    _message(projections=projections, batch_index=0, is_final_batch=True, total_rows=2),
+                    _message(
+                        run_uuid="wf-a1",
+                        projections=projections,
+                        batch_index=0,
+                        is_final_batch=is_final_batch,
+                        total_rows=2,
+                    ),
                     verify_ownership=None,
                 )
+            staged = Path(f"{root}/orders_history_ph_staging").exists()
 
-        # The table's completion completes the job, and it must find the history already published.
-        assert history_rows_at_completion == [2]
-        assert mock_writer_cls.return_value.write.await_count == table_writes
+        # The table's post-load moves the schema's sync bookkeeping, so history waits for the table's final write.
+        assert post_loads == expected_post_loads
+        assert history_rows_at_completion == ([] if expected_history_rows is None else [expected_history_rows])
+        assert staged is (rebuild_run is None)
 
 
 class TestHistoryLaneFinalBatch:
@@ -1269,6 +1303,7 @@ class TestHistoryLaneFinalBatch:
                 signal = MagicMock(
                     cdc_write_mode="scd2_append",
                     sync_type="incremental",
+                    projections=[IDENTITY_PROJECTION],
                     primary_keys=["id"],
                     resource_name="orders_history",
                     total_rows=1,

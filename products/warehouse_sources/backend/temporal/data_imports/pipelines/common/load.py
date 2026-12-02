@@ -745,8 +745,8 @@ async def run_post_load_operations(
     # In this case we must NOT touch schema.table (the snapshot table) and must register the companion
     # table independently, otherwise we overwrite the snapshot queryable_folder with the SCD2 path.
     is_cdc_companion = writes_history or cdc_write_mode == "scd2_append"
-    if cdc_write_mode == "scd2_append":
-        # Lanes write history through a companion job. Removing lanes waits until none has been seen.
+    if cdc_write_mode == "scd2_append" and schema.sync_type != ExternalDataSchema.SyncType.CDC:
+        # Incremental lanes write history through a companion job. Removing them waits until none has been seen.
         logger.info("history_written_by_companion_job", external_data_schema_id=str(schema.id))
     is_cdc_schema = schema.sync_type == ExternalDataSchema.SyncType.CDC
     # Read before the bookkeeping below sets the flag, which would otherwise make every run

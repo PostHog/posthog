@@ -32,6 +32,7 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table 
     HISTORY_STAGING_SUFFIX,
     HistoryTableNameTakenError,
     incremental_history_naming,
+    pinned_history_naming,
     registered_stamped_history_table,
 )
 from products.warehouse_sources.backend.temporal.data_imports.cdc.load_resolution import SCD2_APPEND_MODE
@@ -140,6 +141,21 @@ def attach_history_lanes(
         source_response.name = history_lane.name
     else:
         source_response.lanes = [OutputLane(name=source_response.name), history_lane]
+
+
+def projected_history_resource_name(schema: ExternalDataSchema) -> str:
+    """The history table the `scd2` projection writes. Its naming is pinned on the schema before the first run."""
+    naming = pinned_history_naming(schema)
+    # The history writer names its columns `HISTORY_NAMING`; a legacy table keeps writing through lanes.
+    if naming != HISTORY_NAMING:
+        raise ValueError(f"{schema.name} writes a history table, but its history naming is {naming}")
+    return companion_resource_name(schema.name, naming)
+
+
+def stamp_history_versions(table: pa.Table, *, schema_name: str, cursor: str, tracked_since: datetime) -> pa.Table:
+    return stamp_history_batch(
+        table, schema_name=schema_name, cursor=cursor, naming=HISTORY_NAMING, tracked_since=tracked_since
+    )
 
 
 def stamp_history_batch(

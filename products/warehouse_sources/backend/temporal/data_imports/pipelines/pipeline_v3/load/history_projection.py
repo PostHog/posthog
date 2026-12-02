@@ -14,13 +14,12 @@ import structlog
 
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
-from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import HISTORY_NAMING, companion_resource_name
-from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import pinned_history_naming
 from products.warehouse_sources.backend.temporal.data_imports.incremental_history import (
     finalize_history_lane,
     history_staging_ref,
+    projected_history_resource_name,
     stage_history_batch,
-    stamp_history_batch,
+    stamp_history_versions,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import (
     PostLoadResult,
@@ -48,10 +47,7 @@ class HistoryProjection:
     """Where one schema's history table is, and how its versions are stamped and ordered."""
 
     def __init__(self, schema: ExternalDataSchema, job: ExternalDataJob) -> None:
-        naming = pinned_history_naming(schema)
-        # The history writer names its columns `HISTORY_NAMING`; a legacy table keeps writing through lanes.
-        if naming != HISTORY_NAMING:
-            raise ValueError(f"{schema.name} writes a history table, but its history naming is {naming}")
+        resource_name = projected_history_resource_name(schema)
         config = schema.sync_type_config or {}
         valid_from_column = config.get(SCD2_VALID_FROM_COLUMN_KEY)
         if not isinstance(valid_from_column, str) or not valid_from_column:
@@ -60,15 +56,14 @@ class HistoryProjection:
         self._job = job
         self._valid_from_column = normalize_column_name(valid_from_column)
         self.order_columns: Sequence[str] = [normalize_column_name(c) for c in config.get(ROW_ORDER_COLUMNS_KEY) or []]
-        self.table = DeltaTableRef(resource_name=companion_resource_name(schema.name, naming), job=job, logger=logger)
+        self.table = DeltaTableRef(resource_name=resource_name, job=job, logger=logger)
         self.staging = history_staging_ref(self.table)
 
     def stamp(self, batch: pa.Table) -> pa.Table:
-        return stamp_history_batch(
+        return stamp_history_versions(
             batch,
             schema_name=self._schema.name,
             cursor=self._valid_from_column,
-            naming=HISTORY_NAMING,
             # A row without a version time starts when its run did, so a reload versions it again.
             tracked_since=self._job.created_at,
         )

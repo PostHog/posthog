@@ -1367,40 +1367,48 @@ def _finalize_run(
 
     with _record_post_load_phases(run_signal):
         report_phase("post_load")
-        if stages_history(run_signal.cdc_write_mode, run_signal.sync_type):
-            # Versions written past a batch that never loaded would make its rows look older on the re-read.
+        post_load_result: PostLoadResult | None = None
+        if SCD2_PROJECTION in run_signal.projections:
             _refuse_incomplete_run(run_signal)
-            # Before post-load, which registers and publishes the history table this writes.
-            async_to_sync(finalize_history_lane)(
-                delta_table_ref,
-                run_signal.primary_keys or [],
-                run_uuid=run_signal.run_uuid,
-                batch_index=run_signal.batch_index,
-            )
-            history_table = async_to_sync(delta_table_ref.get_delta_table)()
-            if history_table is not None:
-                # Only the batch tells a JSON string from a plain one, so those types carry over from it.
-                batch_types = internal_schema.to_hogql_types()
-                internal_schema = HogQLSchema()
-                internal_schema.add_pyarrow_schema(pyarrow_schema_from_arrow_exportable(history_table.schema()))
-                internal_schema.schema.update(
-                    {
-                        name: hogql_type
-                        for name, hogql_type in batch_types.items()
-                        if hogql_type == StringJSONDatabaseField.__name__ and name in internal_schema.schema
-                    }
+        if IDENTITY_PROJECTION in run_signal.projections:
+            if stages_history(run_signal.cdc_write_mode, run_signal.sync_type):
+                # Versions written past a batch that never loaded would make its rows look older on the re-read.
+                _refuse_incomplete_run(run_signal)
+                # Before post-load, which registers and publishes the history table this writes.
+                async_to_sync(finalize_history_lane)(
+                    delta_table_ref,
+                    run_signal.primary_keys or [],
+                    run_uuid=run_signal.run_uuid,
+                    batch_index=run_signal.batch_index,
                 )
-        post_load_result = async_to_sync(run_post_load_operations)(
-            job=job,
-            schema=schema,
-            source=schema.source,
-            delta_table_ref=delta_table_ref,
-            row_count=run_signal.total_rows or 0,
-            table_schema_dict=internal_schema.to_hogql_types(),
-            resource_name=run_signal.resource_name,
-            logger=logger,
-            cdc_write_mode=run_signal.cdc_write_mode,
-        )
+                history_table = async_to_sync(delta_table_ref.get_delta_table)()
+                if history_table is not None:
+                    # Only the batch tells a JSON string from a plain one, so those types carry over from it.
+                    batch_types = internal_schema.to_hogql_types()
+                    internal_schema = HogQLSchema()
+                    internal_schema.add_pyarrow_schema(pyarrow_schema_from_arrow_exportable(history_table.schema()))
+                    internal_schema.schema.update(
+                        {
+                            name: hogql_type
+                            for name, hogql_type in batch_types.items()
+                            if hogql_type == StringJSONDatabaseField.__name__ and name in internal_schema.schema
+                        }
+                    )
+            post_load_result = async_to_sync(run_post_load_operations)(
+                job=job,
+                schema=schema,
+                source=schema.source,
+                delta_table_ref=delta_table_ref,
+                row_count=run_signal.total_rows or 0,
+                table_schema_dict=internal_schema.to_hogql_types(),
+                resource_name=run_signal.resource_name,
+                logger=logger,
+                cdc_write_mode=run_signal.cdc_write_mode,
+            )
+        if SCD2_PROJECTION in run_signal.projections:
+            history_post_load = _publish_history_projection(run_signal, job, schema)
+            post_load_result = post_load_result or history_post_load
+        assert post_load_result is not None
 
         # Post-load can run minutes (compaction, S3 prep) — re-check before
         # completion promotes the cursor and releases the lock under a new owner.
@@ -1598,21 +1606,26 @@ def _refuse_unsupported_projections(export_signal: ExportSignalMessage) -> None:
             f"Batch {export_signal.batch_index} of run {export_signal.run_uuid} asks for projections "
             f"{export_signal.projections}, and this loader writes only {list(_KNOWN_PROJECTIONS)}"
         )
+    # A change stream and a lane's batch keep their history through their own write mode for now.
+    if SCD2_PROJECTION in export_signal.projections and (
+        export_signal.sync_type == "cdc" or export_signal.cdc_write_mode is not None
+    ):
+        raise ValueError(
+            f"Batch {export_signal.batch_index} of run {export_signal.run_uuid} asks for {SCD2_PROJECTION} "
+            f"with sync type {export_signal.sync_type} and write mode {export_signal.cdc_write_mode}"
+        )
 
 
-def _write_history_projection(
+def _stage_history_projection(
     export_signal: ExportSignalMessage,
     job: ExternalDataJob,
     schema: ExternalDataSchema,
     verify_ownership: Callable[[], None] | None,
     attempt: int,
-) -> PostLoadResult | None:
-    """Stage this batch in the history table, and at the run's final batch write and publish its versions.
-
-    Returns the history table's post-load result at the final batch, else None. It never completes the job.
-    """
+) -> pa.Table | None:
+    """Stage this batch for the history table. Returns the batch it read, or None when it was staged already."""
     history = HistoryProjection(schema, job)
-    already_staged = is_batch_already_processed(
+    if is_batch_already_processed(
         export_signal.team_id,
         export_signal.schema_id,
         export_signal.run_uuid,
@@ -1620,25 +1633,28 @@ def _write_history_projection(
         delta_table_ref=history.staging,
         is_first_attempt=attempt <= 1,
         projection=SCD2_PROJECTION,
-    )
-    if not already_staged:
-        batch = history.stamp(read_parquet(export_signal.s3_path))
-        if verify_ownership is not None:
-            verify_ownership()
-        async_to_sync(history.stage)(batch, export_signal)
-        mark_batch_as_processed(
-            export_signal.team_id,
-            export_signal.schema_id,
-            export_signal.run_uuid,
-            export_signal.batch_index,
-            projection=SCD2_PROJECTION,
-        )
-    if not export_signal.is_final_batch:
+    ):
         return None
-    _refuse_incomplete_run(export_signal)
+    batch = read_parquet(export_signal.s3_path)
+    stamped = history.stamp(batch)
     if verify_ownership is not None:
         verify_ownership()
-    return async_to_sync(history.finalize_and_publish)(export_signal)
+    async_to_sync(history.stage)(stamped, export_signal)
+    mark_batch_as_processed(
+        export_signal.team_id,
+        export_signal.schema_id,
+        export_signal.run_uuid,
+        export_signal.batch_index,
+        projection=SCD2_PROJECTION,
+    )
+    return batch
+
+
+def _publish_history_projection(
+    run_signal: ExportSignalMessage, job: ExternalDataJob, schema: ExternalDataSchema
+) -> PostLoadResult:
+    """Write the run's staged versions into the history table and publish it."""
+    return async_to_sync(HistoryProjection(schema, job).finalize_and_publish)(run_signal)
 
 
 def _process_message_reported(
@@ -1692,19 +1708,8 @@ def _process_message_reported(
             expect_missing=export_signal.is_first_ever_sync and export_signal.batch_index == 0,
         )
 
-        if SCD2_PROJECTION in export_signal.projections:
-            if constituents is not None:
-                raise CoalescingDeclined("a history batch loads one batch at a time")
-            if not warehouse_is_a_destination(export_signal):
-                raise ValueError(f"Run {export_signal.run_uuid} keeps history, which lives in the warehouse only")
-            # Before the table, so the table's completion, which completes the job, comes last.
-            history_post_load = _write_history_projection(export_signal, job, schema, verify_ownership, attempt)
-            if IDENTITY_PROJECTION not in export_signal.projections:
-                if history_post_load is not None:
-                    if verify_ownership is not None:
-                        verify_ownership()
-                    _complete_run(export_signal, history_post_load)
-                return
+        if SCD2_PROJECTION in export_signal.projections and not warehouse_is_a_destination(export_signal):
+            raise ValueError(f"Run {export_signal.run_uuid} keeps history, which lives in the warehouse only")
 
         if not warehouse_is_a_destination(export_signal):
             # The customer asked for their data elsewhere and not here, so there is no delta
@@ -1742,6 +1747,23 @@ def _process_message_reported(
                     run_uuid=export_signal.run_uuid,
                     batch_index=export_signal.batch_index,
                 )
+                return
+
+        history_batch: pa.Table | None = None
+        if SCD2_PROJECTION in export_signal.projections:
+            # Staged before the table is written, so a retry after a failed table write still has it.
+            # The versions are published at completion, after the table's final write.
+            history_batch = _stage_history_projection(export_signal, job, schema, verify_ownership, attempt)
+            if IDENTITY_PROJECTION not in export_signal.projections:
+                if export_signal.is_final_batch:
+                    _finalize_run(
+                        export_signal,
+                        job=job,
+                        schema=schema,
+                        delta_table_ref=delta_table_ref,
+                        internal_schema=HogQLSchema(),
+                        verify_ownership=verify_ownership,
+                    )
                 return
 
         with timer.step("idempotency_check"):
@@ -1801,6 +1823,9 @@ def _process_message_reported(
             with _record_post_load_phases(export_signal):
                 report_phase("post_load")
                 post_load_result = _run_post_load_for_already_processed_batch(export_signal)
+                if SCD2_PROJECTION in export_signal.projections:
+                    _refuse_incomplete_run(export_signal)
+                    _publish_history_projection(export_signal, job, schema)
                 # Post-load can run minutes (compaction, S3 prep) — re-check before
                 # completion promotes the cursor and releases the lock under a new owner.
                 if verify_ownership is not None:
@@ -1842,7 +1867,7 @@ def _process_message_reported(
             if constituents is not None:
                 pa_table = _read_constituents(constituents)
             else:
-                pa_table = read_parquet(export_signal.s3_path)
+                pa_table = history_batch if history_batch is not None else read_parquet(export_signal.s3_path)
 
         logger.debug(
             "parquet_file_read",
