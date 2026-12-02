@@ -1,4 +1,6 @@
+import json
 import asyncio
+import hashlib
 import dataclasses
 from collections.abc import Callable, Coroutine, Iterator, Mapping
 from typing import Any
@@ -109,11 +111,17 @@ class GradedReport:
     effort: str | None
     started_at: str
     tool_names: tuple[str, ...]
+    scenarios_digest: str
     grader_models: dict[str, str]
     grades: tuple[TrialGrade, ...]
 
     def to_dict(self) -> dict[str, object]:
         return dataclasses.asdict(self)
+
+
+def scenarios_digest(scenarios: tuple[Scenario, ...]) -> str:
+    definitions = [scenario.model_dump(mode="json") for scenario in sorted(scenarios, key=lambda s: s.id)]
+    return hashlib.sha256(json.dumps(definitions).encode()).hexdigest()
 
 
 async def grade_trial(scenario: Scenario, trial: AgentTrial, graders: Mapping[str, Grader]) -> TrialGrade:

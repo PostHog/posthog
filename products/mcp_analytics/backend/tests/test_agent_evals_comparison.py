@@ -31,6 +31,7 @@ def _report(
     effort: str | None = "low",
     grader_model: str = "deterministic",
     tool_names: tuple[str, ...] = ("tool-a", "tool-b"),
+    scenarios_digest: str = "digest-a",
 ) -> GradedReport:
     grades = tuple(
         TrialGrade(
@@ -48,6 +49,7 @@ def _report(
         effort=effort,
         started_at="2000-01-01T00:00:00+00:00",
         tool_names=tool_names,
+        scenarios_digest=scenarios_digest,
         grader_models={grader: grader_model},
         grades=grades,
     )
@@ -191,6 +193,7 @@ class TestCompareReports(SimpleTestCase):
             ("model", {"model": "model-b"}, "agent model differs: baseline model-a, candidate model-b"),
             ("effort", {"effort": None}, "agent effort differs: baseline low, candidate None"),
             ("tools", {"tool_names": ("tool-c", "tool-a")}, "offered tools differ. Only in baseline: tool-b. Only in candidate: tool-c."),
+            ("scenario_definitions", {"scenarios_digest": "digest-b"}, "scenario definitions differ between the reports, so the two arms were given different tasks"),
         ]
     )  # fmt: skip
     def test_a_different_agent_setup_is_a_note_not_an_error(

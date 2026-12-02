@@ -82,6 +82,8 @@ def compare_reports(
         notes.append(f"agent model differs: baseline {baseline.model}, candidate {candidate.model}")
     if baseline.effort != candidate.effort:
         notes.append(f"agent effort differs: baseline {baseline.effort}, candidate {candidate.effort}")
+    if baseline.scenarios_digest != candidate.scenarios_digest:
+        notes.append("scenario definitions differ between the reports, so the two arms were given different tasks")
     if set(baseline.tool_names) != set(candidate.tool_names):
         notes.append(f"offered tools differ. {_only_in_one(set(baseline.tool_names), set(candidate.tool_names))}")
     return Comparison(graders=tuple(sorted(comparisons, key=lambda c: c.grader)), notes=tuple(sorted(notes)))

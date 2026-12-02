@@ -25,6 +25,7 @@ from products.mcp_analytics.backend.agent_evals.grading import (
     TrialGrade,
     format_grade_summary,
     grade_trial,
+    scenarios_digest,
 )
 from products.mcp_analytics.backend.agent_evals.model_graders import (
     DEFAULT_GRADERS,
@@ -97,6 +98,7 @@ class Command(BaseCommand):
             effort=run.effort,
             started_at=run.started_at,
             tool_names=run.tool_names,
+            scenarios_digest=scenarios_digest(run.scenarios),
             grader_models={name: models[name] for name in graders},
             grades=asyncio.run(_grade_all(run.trials, scenarios, graders, concurrency)),
         )
