@@ -1,9 +1,8 @@
 import { useActions, useValues } from 'kea'
 import { useState } from 'react'
 
-import { LemonBanner, LemonButton } from '@posthog/lemon-ui'
+import { LemonBanner } from '@posthog/lemon-ui'
 
-import { ProductIntroduction } from 'lib/components/ProductIntroduction/ProductIntroduction'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { Spinner } from 'lib/lemon-ui/Spinner'
@@ -15,6 +14,7 @@ import { EmailSetupModal } from '../../../Channels/EmailSetup/EmailSetupModal'
 import { sandboxSenderLogic } from '../../../Channels/sandboxSenderLogic'
 import { workflowsEmailSuspensionLogic } from '../../../workflowsEmailSuspensionLogic'
 import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
+import { NoVerifiedSender } from './NoVerifiedSender'
 
 export function SenderStep(): JSX.Element {
     const { draft } = useValues(transactionalEmailWizardLogic)
@@ -43,10 +43,9 @@ export function SenderStep(): JSX.Element {
 }
 
 function SenderStepContent({ onAddSender }: { onAddSender: () => void }): JSX.Element {
-    const { draft, senders, testSenderOffered, sendsFromTestSender } = useValues(transactionalEmailWizardLogic)
-    const { updateEmail, chooseTestSender } = useActions(transactionalEmailWizardLogic)
+    const { draft, senders, sendsFromTestSender } = useValues(transactionalEmailWizardLogic)
+    const { updateEmail } = useActions(transactionalEmailWizardLogic)
     const { integrations, integrationsLoading } = useValues(integrationsLogic)
-    const { loadIntegrations } = useActions(integrationsLogic)
     const { sandboxStatusLoading } = useValues(sandboxSenderLogic)
     const { suspensionStatusLoading } = useValues(workflowsEmailSuspensionLogic)
 
@@ -76,47 +75,7 @@ function SenderStepContent({ onAddSender }: { onAddSender: () => void }): JSX.El
     }
 
     if (senders.length === 0) {
-        return (
-            <ProductIntroduction
-                titleOverride={testSenderOffered ? 'No verified sending domain yet' : 'Set up a sending domain first'}
-                thingName="email sender"
-                description={
-                    testSenderOffered
-                        ? 'Transactional emails send from a verified domain. Set one up here, or write the email now with the PostHog test sender and save it. It goes live once your domain is verified.'
-                        : "Transactional emails send from a verified domain. Set one up here. Once it's verified, you can finish this email."
-                }
-                isEmpty
-                actionElementOverride={
-                    <div className="flex gap-2 flex-wrap">
-                        {testSenderOffered ? (
-                            <LemonButton
-                                type="primary"
-                                onClick={chooseTestSender}
-                                data-attr="transactional-email-wizard-use-test-sender"
-                            >
-                                Use the PostHog test sender
-                            </LemonButton>
-                        ) : null}
-                        <LemonButton
-                            type={testSenderOffered ? 'secondary' : 'primary'}
-                            onClick={onAddSender}
-                            data-attr="transactional-email-wizard-setup-sender"
-                        >
-                            Set up a sending domain
-                        </LemonButton>
-                        {/* Verification can finish after the setup closes, so this picks up the sender then. */}
-                        <LemonButton
-                            type="secondary"
-                            onClick={loadIntegrations}
-                            loading={integrationsLoading}
-                            data-attr="transactional-email-wizard-check-senders"
-                        >
-                            Check again
-                        </LemonButton>
-                    </div>
-                }
-            />
-        )
+        return <NoVerifiedSender onAddSender={onAddSender} />
     }
 
     const from = senderFrom(draft.email)
