@@ -152,7 +152,9 @@ def test_custom_percentile_uses_math_percentile(math_percentile: float, expected
     assert isinstance(quantile_call, ast.Call)
     assert quantile_call.name == "quantile"
     assert quantile_call.params is not None
-    assert quantile_call.params[0].value == pytest.approx(expected_level)
+    level = quantile_call.params[0]
+    assert isinstance(level, ast.Constant)
+    assert level.value == pytest.approx(expected_level)
 
 
 @pytest.mark.parametrize("math_percentile", [None, -1, 100.5])

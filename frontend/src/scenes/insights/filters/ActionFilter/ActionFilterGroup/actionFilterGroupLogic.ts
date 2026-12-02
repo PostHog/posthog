@@ -3,15 +3,15 @@ import { subscriptions } from 'kea-subscriptions'
 
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { uuid } from 'lib/utils/dom'
-import { isCustomPercentileMath } from 'lib/utils/mathSettings'
+import { MathSettingsValues } from 'lib/utils/mathSettings'
 
 import { AnyEntityNode, GroupNode, NodeKind } from '~/queries/schema/schema-general'
 import type { DataWarehouseNode } from '~/queries/schema/schema-general'
 import { AnyPropertyFilter, FilterLogicalOperator } from '~/types'
 
 import {
-    DEFAULT_CUSTOM_PERCENTILE,
     MathCategory,
+    mathSettingsForSelection,
     mathTypeToApiValues,
     mathsLogic,
 } from 'products/product_analytics/frontend/insights/trends/mathsLogic'
@@ -103,8 +103,8 @@ export interface actionFilterGroupLogicActions {
     setMathHogQL: (hogql: string) => {
         hogql: string
     }
-    setMathPercentile: (percentile: number) => {
-        percentile: number
+    setMathSettings: (settings: MathSettingsValues) => {
+        settings: MathSettingsValues
     }
     setMathProperty: (
         property: string,
@@ -172,7 +172,7 @@ export const actionFilterGroupLogic = kea<actionFilterGroupLogicType>([
         }),
         setMathProperty: (property: string, propertyType: TaxonomicFilterGroupType) => ({ property, propertyType }),
         setMathHogQL: (hogql: string) => ({ hogql }),
-        setMathPercentile: (percentile: number) => ({ percentile }),
+        setMathSettings: (settings: MathSettingsValues) => ({ settings }),
         setHogQLDropdownVisible: (visible: boolean) => ({ visible }),
         syncNestedRows: (nodes: AnyEntityNode[]) => ({ nodes }),
     }),
@@ -286,9 +286,7 @@ export const actionFilterGroupLogic = kea<actionFilterGroupLogicType>([
                             mathDef?.category === MathCategory.HogQLExpression
                                 ? (groupNode.math_hogql ?? defaultMathHogQLExpression)
                                 : undefined,
-                        math_percentile: isCustomPercentileMath(selectedMath)
-                            ? (groupNode.math_percentile ?? DEFAULT_CUSTOM_PERCENTILE)
-                            : undefined,
+                        ...mathSettingsForSelection(selectedMath, groupNode),
                         math_property_type: groupNode.math_property_type,
                     }
                 } else {
@@ -297,7 +295,7 @@ export const actionFilterGroupLogic = kea<actionFilterGroupLogicType>([
                         math_property: undefined,
                         math_property_type: undefined,
                         math_hogql: undefined,
-                        math_percentile: undefined,
+                        ...mathSettingsForSelection(undefined, {}),
                         math_group_type_index: undefined,
                     }
                 }
@@ -333,15 +331,14 @@ export const actionFilterGroupLogic = kea<actionFilterGroupLogicType>([
                 const newNodes = values.nestedNodes.map((f) => ({ ...f, ...mathProps }) as AnyEntityNode)
                 updateGroup(newNodes, { math: groupNode.math, ...mathProps })
             },
-            setMathPercentile: ({ percentile }) => {
+            setMathSettings: ({ settings }) => {
                 const groupNode = values.groupNode
                 if (!groupNode) {
                     return
                 }
 
-                const mathProps = { math_percentile: percentile }
-                const newNodes = values.nestedNodes.map((f) => ({ ...f, ...mathProps }) as AnyEntityNode)
-                updateGroup(newNodes, { math: groupNode.math, ...mathProps })
+                const newNodes = values.nestedNodes.map((f) => ({ ...f, ...settings }) as AnyEntityNode)
+                updateGroup(newNodes, { math: groupNode.math, ...settings })
             },
         }
     }),

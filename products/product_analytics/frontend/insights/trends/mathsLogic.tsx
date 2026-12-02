@@ -3,6 +3,7 @@ import { MakeLogicType, connect, kea, path, selectors } from 'kea'
 import { groupsAccessLogic } from 'lib/introductions/groupsAccessLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
+import { MathSettingsValues, isCustomPercentileMath } from 'lib/utils/mathSettings'
 
 import { groupsModel } from '~/models/groupsModel'
 import type { Noun } from '~/models/groupsModel'
@@ -430,6 +431,16 @@ export const COUNT_PER_ACTOR_MATH_DEFINITIONS: Record<CountPerActorMathType, Mat
 
 /** The percentile a custom percentile series starts at, before the user enters their own. */
 export const DEFAULT_CUSTOM_PERCENTILE = 80
+
+/** The settings a series needs once `math` is picked: its current values, or the defaults when it has none.
+ * Math types that don't use a setting get undefined for it, so switching away clears it. */
+export function mathSettingsForSelection(math: string | undefined, current: MathSettingsValues): MathSettingsValues {
+    return {
+        math_percentile: isCustomPercentileMath(math)
+            ? (current.math_percentile ?? DEFAULT_CUSTOM_PERCENTILE)
+            : undefined,
+    }
+}
 
 /** Deserialize a math selector value.
  *
