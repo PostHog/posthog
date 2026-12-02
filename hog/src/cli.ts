@@ -41,7 +41,7 @@ import { joinList, kebabCase } from '@/core/text'
 import { checkWorker } from '@/error-tracking/worker'
 import { ApiError } from '@/posthog/api'
 import { resolveCredentials } from '@/posthog/credentials'
-import { canStepUp, stepUpCommand, workloadScopesHint } from '@/posthog/scope-challenge'
+import { addToKeyHint, canStepUp, stepUpCommand, workloadScopesHint } from '@/posthog/scope-challenge'
 import { UpdateCheck, updateChecksOff } from '@/updates/check'
 import { Notices } from '@/updates/notices'
 import { shippedBinaries, targetFor } from '@/updates/targets'
@@ -136,9 +136,14 @@ function helpText(command: Command): string {
         .join('\n')
 }
 
+// An access_denied failure is a request PostHog refused that a command wrapped, keeping the status in details.
+function refusedByPostHog(error: unknown): error is HogError {
+    return error instanceof ApiError || (error instanceof HogError && error.code === 'access_denied')
+}
+
 // A 403 without a step-up challenge names the scopes the command declares, which the API client doesn't know about.
 async function withScopeHint(error: unknown, scopes: readonly string[] | undefined, ctx: Context): Promise<unknown> {
-    if (!(error instanceof ApiError) || error.status !== 403 || error.code === 'step_up_required' || !scopes?.length) {
+    if (!refusedByPostHog(error) || httpStatus(error) !== 403 || error.code === 'step_up_required' || !scopes?.length) {
         return error
     }
     const credentials = await ctx.requestedCredentials?.catch(() => undefined)
@@ -146,9 +151,7 @@ async function withScopeHint(error: unknown, scopes: readonly string[] | undefin
         return error.withHint(workloadScopesHint(scopes))
     }
     if (!canStepUp(credentials)) {
-        return error.withHint(
-            `Check that the personal API key has the ${scopes.join(', ')} scope and access to this project.`
-        )
+        return error.withHint(`${addToKeyHint(scopes)} Check that the key can access this project too.`)
     }
     const { scopesNotCovered } = await import('@/posthog/scopes')
     const missing = scopesNotCovered(credentials?.key.status().scopes ?? [], scopes)
