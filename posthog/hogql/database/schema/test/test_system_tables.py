@@ -132,8 +132,7 @@ from products.messaging.backend.facade.testing import (
 )
 from products.notebooks.backend.models import Notebook, ResourceNotebook
 from products.product_analytics.backend.facade.models import Insight, InsightVariable
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerOrigin, ScannerType
-from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
+from products.replay_vision.backend.facade import testing as replay_vision_testing
 from products.signals.backend.models import (
     SignalReport,
     SignalReportAction,
@@ -827,14 +826,8 @@ def _create_logs_alert(team: Team, label: str) -> LogsAlertConfiguration:
     )
 
 
-def _create_replay_scanner(team: Team, label: str) -> ReplayScanner:
-    return ReplayScanner.objects.create(
-        team=team,
-        name=f"replay_scanner_{label}",
-        scanner_type=ScannerType.MONITOR,
-        scanner_config={"prompt": "p"},
-        model=ScannerModel.GEMINI_3_8_FLASH,
-    )
+def _create_replay_scanner(team: Team, label: str) -> uuid.UUID:
+    return replay_vision_testing.create_scanner(team=team, name=f"replay_scanner_{label}")
 
 
 def _create_evaluation_directory(team: Team, label: str) -> EvaluationDirectory:
@@ -1991,21 +1984,13 @@ class TestSystemTablesReplayScannersInlineExclusion(NonAtomicBaseTest):
 
     def test_inline_scanners_excluded(self):
         configured = _create_replay_scanner(self.team, "configured")
-        inline = ReplayScanner.objects.create(
-            team=self.team,
-            name="inline",
-            scanner_type=ScannerType.MONITOR,
-            scanner_config={"prompt": "p"},
-            model=ScannerModel.GEMINI_3_8_FLASH,
-            origin=ScannerOrigin.INLINE,
-            inline_key="inline-key",
-        )
+        inline = replay_vision_testing.create_scanner(team=self.team, name="inline", inline_key="inline-key")
 
         response = execute_hogql_query("SELECT id FROM system.replay_scanners", team=self.team, user=self.user)
         ids = {str(row[0]) for row in response.results}
 
-        assert str(configured.pk) in ids
-        assert str(inline.pk) not in ids
+        assert str(configured) in ids
+        assert str(inline) not in ids
 
 
 class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
@@ -2020,13 +2005,17 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
         other_project = Project.objects.create(id=Team.objects.increment_id_sequence(), organization=other_org)
         self.other_team = Team.objects.create(id=other_project.id, project=other_project, organization=other_org)
 
-    def _scanner_with_sweep_state(self, team: Team, label: str, estimate: int, swept_at: datetime) -> ReplayScanner:
-        scanner = _create_replay_scanner(team, label)
+    def _scanner_with_sweep_state(
+        self, team: Team, label: str, estimate: int, swept_at: datetime, created_by_id: int | None = None
+    ) -> uuid.UUID:
         # Written past the scanner row, so a column read from the scanner table would not return these values.
-        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
-            estimated_monthly_observations=estimate, last_swept_at=swept_at
+        return replay_vision_testing.create_scanner(
+            team=team,
+            name=f"replay_scanner_{label}",
+            created_by_id=created_by_id,
+            estimated_monthly_observations=estimate,
+            last_swept_at=swept_at,
         )
-        return scanner
 
     @parameterized.expand(
         [
@@ -2042,14 +2031,14 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
         main = self._scanner_with_sweep_state(self.team, "main", 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))
         child = self._scanner_with_sweep_state(self.child_team, "child", 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))
         self._scanner_with_sweep_state(self.other_team, "other", 33, datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC))
-        assert ReplayScannerSweepState.objects.unscoped().get(pk=child.pk).team_id == self.team.pk
+        assert replay_vision_testing.sweep_state_team_id(child) == self.team.pk
 
         def rows(team: Team) -> list[tuple]:
             response = execute_hogql_query(query, team=team, user=self.user)
             return [tuple(row[position] for position in positions) for row in response.results]
 
-        assert rows(self.team) == [(main.pk, 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))]
-        assert rows(self.child_team) == [(child.pk, 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))]
+        assert rows(self.team) == [(main, 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))]
+        assert rows(self.child_team) == [(child, 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))]
 
     @parameterized.expand([("denied", False), ("denied_but_created_by_the_user", True)])
     def test_a_denied_scanner_shows_its_sweep_columns_only_to_its_creator(self, _name, created_by_user):
@@ -2061,11 +2050,11 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
         swept_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
-        scanner = self._scanner_with_sweep_state(self.team, "denied", 11, swept_at)
-        if created_by_user:
-            ReplayScanner.objects.filter(pk=scanner.pk).update(created_by=self.user)
+        scanner = self._scanner_with_sweep_state(
+            self.team, "denied", 11, swept_at, created_by_id=self.user.pk if created_by_user else None
+        )
         AccessControl.objects.create(
-            team=self.team, resource="replay_scanner", resource_id=str(scanner.pk), access_level="none"
+            team=self.team, resource="replay_scanner", resource_id=str(scanner), access_level="none"
         )
 
         joined = execute_hogql_query(
@@ -2079,8 +2068,8 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
             user=self.user,
         )
 
-        assert joined.results == ([(scanner.pk, 11, swept_at)] if created_by_user else [])
-        assert direct.results == ([(scanner.pk, 11)] if created_by_user else [])
+        assert joined.results == ([(scanner, 11, swept_at)] if created_by_user else [])
+        assert direct.results == ([(scanner, 11)] if created_by_user else [])
 
     @parameterized.expand([("main_environment", False), ("child_environment", True)])
     def test_the_sweep_state_read_is_bounded_to_the_project_in_postgres(self, _name, from_child):
@@ -2108,7 +2097,7 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
             user=self.user,
         )
 
-        assert response.results == [(main.pk, 11)]
+        assert response.results == [(main, 11)]
 
 
 class TestSystemTablesActivityLogsCanvasIdCoercion(NonAtomicBaseTest):
