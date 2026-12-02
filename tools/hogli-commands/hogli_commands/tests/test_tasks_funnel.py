@@ -144,7 +144,9 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
     monkeypatch.setattr(funnel.subprocess, "run", fake.fake_run)
     monkeypatch.setattr(funnel.subprocess, "Popen", popen)
     monkeypatch.setattr(funnel.os, "kill", fake.kill)
-    monkeypatch.setattr(funnel, "_port_open", lambda _port: bool(fake.spawned))
+    monkeypatch.setattr(funnel, "_local_port_is_available", lambda _port: not fake.spawned)
+    monkeypatch.setattr(funnel, "_wait_until_public", lambda _dns, _ports: True)
+    monkeypatch.setattr(funnel, "_skip_startup_wait", lambda: None)
     monkeypatch.setattr("requests.request", request)
     monkeypatch.setattr(funnel.coder, "tailscale_self_dns", lambda: _DNS)
     monkeypatch.setattr(funnel.coder, "tailscale_cli", lambda: ("/bin/tailscale", None))
@@ -153,7 +155,7 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
     monkeypatch.setattr(funnel.secrets_lend, "REFERENCES_FILE", tmp_path / "no-references.env")
     monkeypatch.setattr(funnel.secrets_lend, "get_workspace_shares", lambda _name: fake.shares)
     monkeypatch.setattr(funnel.coder, "_coder_bin", lambda: "/bin/coder")
-    monkeypatch.setattr(funnel.coder, "list_user_workspaces", lambda: [{"name": _BOX}])
+    monkeypatch.setattr(funnel, "resolve_workspace_name", lambda target: (target, None))
     monkeypatch.setattr(_shared.gateway, "token_status", token_status)
     monkeypatch.setattr(_shared.gateway, "mint_token", mint_token)
     return fake
@@ -498,3 +500,16 @@ def test_caddyfile_validates(tmp_path: Path) -> None:
     )
 
     assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize("answers,ready", [([True], True), ([False], False)])
+def test_wait_until_public_needs_clean_rounds_from_every_relay(
+    monkeypatch: pytest.MonkeyPatch, answers: list[bool], ready: bool
+) -> None:
+    clock = iter(range(0, 10_000, 100))
+    monkeypatch.setattr(funnel, "_public_ips", lambda _host: ["203.0.113.1", "203.0.113.2"])
+    monkeypatch.setattr(funnel, "_relay_answers", lambda _ip, _host, _port: answers[0])
+    monkeypatch.setattr(funnel.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(funnel.time, "sleep", lambda _seconds: None)
+
+    assert funnel._wait_until_public(_DNS, [443, 10000]) is ready

@@ -24,7 +24,7 @@ import contextlib
 import subprocess
 import webbrowser
 import urllib.parse
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
@@ -2122,14 +2122,18 @@ def run_in_workspace(
     timeout: float,
     input: str | None = None,
     env: Mapping[str, str] | None = None,
+    in_flox: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run one command in the workspace like :func:`exec_replace`, but capture its result.
 
     For callers that must act on the remote exit code and output instead of
     handing the terminal over to the command.
     """
+    remote_command = shlex.join(command)
+    if in_flox:
+        remote_command = f"cd {REMOTE_REPO_PATH} && exec flox activate -- {remote_command}"
     return subprocess.run(
-        ["ssh", _ssh_host_alias(name), shlex.join(command)],
+        ["ssh", _ssh_host_alias(name), remote_command],
         input=input,
         capture_output=True,
         text=True,
@@ -2138,9 +2142,21 @@ def run_in_workspace(
     )
 
 
-def remote_hogli(args: list[str], *, runner: Sequence[str] = ()) -> list[str]:
+def remote_hogli(args: list[str]) -> list[str]:
     script = f'cd {REMOTE_REPO_PATH} && for bin in .flox/run/*/bin; do PATH="$PWD/$bin:$PATH"; done && '
-    return ["bash", "-lc", script + shlex.join([*runner, "./bin/hogli", *args])]
+    return ["bash", "-lc", script + shlex.join(["./bin/hogli", *args])]
+
+
+def remote_json(output: str) -> dict[str, Any] | None:
+    lines = output.splitlines()
+    starts = [index for index, line in enumerate(lines) if line.lstrip().startswith("{")]
+    for start in reversed(starts):
+        try:
+            payload = json.loads("\n".join(lines[start:]))
+        except ValueError:
+            continue
+        return payload if isinstance(payload, dict) else None
+    return None
 
 
 def workspace_dotfiles_uri(name: str) -> str | None:
