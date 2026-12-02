@@ -14,7 +14,8 @@ from posthog.models.organization import Organization
 REFRESH_INTERVAL_SECONDS = 30.0
 READ_TIMEOUT_MILLISECONDS = 5_000
 CONNECT_TIMEOUT_SECONDS = 3
-READ_DEADLINE_SECONDS = 15.0
+READ_DEADLINE_SECONDS = 10.0
+MAX_STUCK_READS_PER_DATABASE = 3
 RELOAD_THREAD_NAME = "organization-admission-reload"
 
 _Deactivated = tuple[frozenset[uuid.UUID], frozenset[int]]
@@ -98,17 +99,20 @@ class OrganizationAdmission:
             self._reloader = None
 
     def _reload_forever(self, on_reload: Callable[[Exception | None], None]) -> None:
-        stuck: dict[str, threading.Thread] = {}
+        stuck: dict[str, list[threading.Thread]] = {}
         while not self._stop.is_set():
+            started = time.monotonic()
             error = self._reload_within_deadline(stuck)
             with contextlib.suppress(Exception):
                 on_reload(error)
-            self._stop.wait(self._refresh_interval)
+            self._stop.wait(max(0.0, self._refresh_interval - (time.monotonic() - started)))
 
-    def _reload_within_deadline(self, stuck: dict[str, threading.Thread]) -> Exception | None:
-        error: Exception = DatabaseError("every database read is stuck")
+    def _reload_within_deadline(self, stuck: dict[str, list[threading.Thread]]) -> Exception | None:
+        error: Exception = DatabaseError("every database has too many stuck reads")
         for database in self._databases():
-            if database in stuck and stuck[database].is_alive():
+            pending = [reader for reader in stuck.get(database, []) if reader.is_alive()]
+            stuck[database] = pending
+            if len(pending) >= MAX_STUCK_READS_PER_DATABASE:
                 continue
             loaded_at = self._clock()
             result: list[_Deactivated | Exception] = []
@@ -116,10 +120,9 @@ class OrganizationAdmission:
             reader.start()
             reader.join(self._read_deadline)
             if reader.is_alive():
-                stuck[database] = reader
+                pending.append(reader)
                 error = TimeoutError(f"the reload read from {database} passed its deadline")
                 continue
-            stuck.pop(database, None)
             if isinstance(result[0], Exception):
                 error = result[0]
                 continue
