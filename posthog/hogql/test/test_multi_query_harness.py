@@ -17,6 +17,8 @@ from posthog.hogql.scripts.multi_query_corpus import (
 
 from posthog.models.event.util import bulk_create_events
 
+from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+
 BATCHES = {batch.name: batch for batch in build_corpus()}
 NOW = datetime(DEFAULT_WINDOW.end.year, DEFAULT_WINDOW.end.month, DEFAULT_WINDOW.end.day) + timedelta(days=1)
 
@@ -38,6 +40,8 @@ class TestMultiQueryHarness(ClickhouseTestMixin, BaseTest):
                 "trends_breakdown",
                 "trends_total_value",
                 "set_filters",
+                "shared_subquery",
+                "shared_subquery_different_filters",
             )
         ]
     )
@@ -100,3 +104,38 @@ class TestMultiQueryHarness(ClickhouseTestMixin, BaseTest):
             {query_id: result.rows for query_id, result in report.results.items()},
             {"all": ((3, 3),), "chrome": ((1, 1),)},
         )
+
+    def test_tiles_over_one_saved_view_compute_it_once(self) -> None:
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="daily_usage",
+            query={
+                "kind": "HogQLQuery",
+                "query": "SELECT toDate(timestamp) AS day, count() AS events, uniq(distinct_id) AS people "
+                f"FROM events WHERE {DEFAULT_WINDOW.where()} GROUP BY day",
+            },
+            columns={"day": "Date", "events": "Int64", "people": "Int64"},
+        )
+        recent = "WHERE day >= '2026-01-03'"
+        batch = CorpusBatch(
+            name="saved_view",
+            description="Three tiles that read one saved view, written without a LIMIT",
+            sources=(
+                HogQLSource(query_id="events", hogql=f"SELECT day, events FROM daily_usage {recent} ORDER BY day"),
+                HogQLSource(query_id="people", hogql=f"SELECT day, people FROM daily_usage {recent} ORDER BY day"),
+                HogQLSource(query_id="total", hogql=f"SELECT sum(events) AS total FROM daily_usage {recent}"),
+            ),
+            expected_groups=(ExpectedGroup(rule="shared_subquery", query_ids=("events", "people", "total")),),
+        )
+        with time_machine.travel(NOW, tick=False):
+            bulk_create_events(list(synthetic_events(self.team, DEFAULT_WINDOW, 600)))
+
+            report = run_batch(batch, self.team)
+
+        self.assertEqual(
+            [(group.rule, group.query_ids) for group in report.plan.groups],
+            [("shared_subquery", ("events", "people", "total"))],
+        )
+        self.assertEqual(report.mismatches, ())
+        self.assertEqual(report.results["total"].rows, ((428,),))
+        self.assertLess(report.combined.rows_read, report.separate.rows_read)
