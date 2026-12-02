@@ -72,8 +72,9 @@ import {
 import {
     getNotebooksCollabStreamRetrieveUrl,
     notebooksCollabPresenceCreate,
+    notebooksPartialUpdate,
 } from 'products/notebooks/frontend/generated/api'
-import type { NotebookCollabCursorApi } from 'products/notebooks/frontend/generated/api.schemas'
+import type { NotebookApi, NotebookCollabCursorApi } from 'products/notebooks/frontend/generated/api.schemas'
 
 import type { Node } from '../../../queries/schema/schema-general'
 import type { CommentType, UserType } from '../../../types'
@@ -126,6 +127,7 @@ import {
     getNotebookVariableErrors,
     droppedSavedNotebookVariables,
     getRunnableNotebookVariables,
+    changedNotebookVariableNames,
     getSavableNotebookVariables,
     isNotebookVariableDraft,
     parseNotebookVariables,
@@ -646,8 +648,12 @@ export interface notebookLogicActions {
     setShowHistory: (showHistory: boolean) => {
         showHistory: boolean
     }
-    setVariables: (variables: NotebookVariable[]) => {
+    setVariables: (
+        variables: NotebookVariable[],
+        widgetInput?: string
+    ) => {
         variables: NotebookVariable[]
+        widgetInput: string | undefined
     }
     showMarkdownMergeConflictDetails: (conflicts: NotebookCollaborationConflict[]) => {
         conflicts: NotebookCollaborationConflict[]
@@ -821,7 +827,7 @@ export const notebookLogic = kea<notebookLogicType>([
             skipCapture,
         }),
         clearLocalContent: true,
-        setVariables: (variables: NotebookVariable[]) => ({ variables }),
+        setVariables: (variables: NotebookVariable[], widgetInput?: string) => ({ variables, widgetInput }),
         clearLocalVariables: true,
         notebookVariablesSaved: (variables: NotebookVariableApi[]) => ({ variables }),
         setPreviewContent: (jsonContent: JSONContent) => ({ jsonContent }),
@@ -1626,38 +1632,51 @@ export const notebookLogic = kea<notebookLogicType>([
     listeners(({ values, actions, cache, props, selectors }) => ({
         // Variables save on their own PATCH rather than through the markdown save path: they are
         // a notebook property, not document content. Debounced so typing a name is one request.
-        setVariables: async ({ variables }, breakpoint, _action, previousState) => {
+        setVariables: async ({ variables, widgetInput }, breakpoint, _action, previousState) => {
+            if (widgetInput) {
+                const pending: Set<string> = (cache.pendingWidgetInputs ??= new Set<string>())
+                pending.add(widgetInput)
+            }
             // Every cell that reads a changed variable now shows a result computed from the old
             // value, so mark it (and its downstream) stale — the same contract as an upstream
             // cell's run landing. Diffed against the pre-reducer state so a rename counts as
             // both halves: the old name disappeared and the new one appeared.
-            const previous = selectors.variables(previousState)
-            const previousByName = new Map(previous.map((variable) => [variable.name, variable.value]))
-            const nextByName = new Map(variables.map((variable) => [variable.name, variable.value]))
-            const affected = new Set<string>()
-            for (const [name, value] of nextByName) {
-                if (!previousByName.has(name) || previousByName.get(name) !== value) {
-                    affected.add(name)
-                }
-            }
-            for (const name of previousByName.keys()) {
-                if (!nextByName.has(name)) {
-                    affected.add(name)
-                }
-            }
+            const affected = changedNotebookVariableNames(selectors.variables(previousState), variables)
             notebookNodeStalenessLogic
                 .findMounted({ shortId: props.shortId })
-                ?.actions.variablesChanged([...affected].filter(Boolean), values.content)
+                ?.actions.variablesChanged(affected, values.content)
 
             if (values.isLocalOnly || !values.notebook) {
                 return
             }
+            const runSavedWidgetInputs = (): void => {
+                const changed: Set<string> | undefined = cache.savedWidgetInputsToRun
+                cache.pendingWidgetInputs?.clear()
+                if (changed?.size) {
+                    const names = [...changed]
+                    changed.clear()
+                    notebookNodeStalenessLogic
+                        .findMounted({ shortId: props.shortId })
+                        ?.actions.runForWidgetVariables(names, values.content)
+                }
+            }
             await breakpoint(500)
+
+            // A slider can return to its original value while the first PATCH is in flight.
+            // Compare against the value that reached the server before skipping the second save.
+            if (cache.pendingWidgetInputs?.size && cache.variableWrite) {
+                const earlier: NotebookApi | null = await cache.variableWrite.catch(() => null)
+                breakpoint()
+                if (earlier?.variables) {
+                    actions.notebookVariablesSaved(earlier.variables)
+                }
+            }
 
             // Adding a row, or typing a name the API would reject, changes nothing the server can
             // store. Saving anyway returned a 400 and an error toast for a row the person had not
             // finished filling in.
             if (!values.hasUnsavedVariables) {
+                runSavedWidgetInputs()
                 return
             }
 
@@ -1676,12 +1695,30 @@ export const notebookLogic = kea<notebookLogicType>([
                 return
             }
 
-            let response: NotebookType
+            let response: NotebookApi
             try {
-                response = await api.notebooks.update(props.shortId, { variables: savable })
+                cache.variableWrite = notebooksPartialUpdate(String(ApiConfig.getCurrentTeamId()), props.shortId, {
+                    variables: savable,
+                })
+                response = await cache.variableWrite
+                const pending: Set<string> | undefined = cache.pendingWidgetInputs
+                if (pending?.size) {
+                    const changed: Set<string> = (cache.savedWidgetInputsToRun ??= new Set<string>())
+                    for (const name of changedNotebookVariableNames(
+                        saved,
+                        parseNotebookVariables(response.variables ?? savable)
+                    )) {
+                        if (pending.has(name)) {
+                            changed.add(name)
+                        }
+                    }
+                }
             } catch (error) {
                 // The bar keeps the edit, so the next change retries it. Losing a value silently
                 // would be worse than an error the user can act on.
+                if (cache.pendingWidgetInputs?.size) {
+                    posthog.capture('notebook widget input update', { phase: 'save_failed' })
+                }
                 lemonToast.error('Could not save notebook variables')
                 posthog.captureException(error)
                 return
@@ -1692,12 +1729,35 @@ export const notebookLogic = kea<notebookLogicType>([
             // the newer save replaced. Outside the catch above: this throws to abort, not to fail.
             breakpoint()
 
-            actions.receiveNotebookUpdate(response)
+            delete cache.variableWrite
+            const editor = response.last_modified_by
+            actions.receiveNotebookUpdate({
+                ...values.notebook,
+                title: response.title ?? undefined,
+                last_modified_at: response.last_modified_at,
+                last_modified_by: editor
+                    ? {
+                          id: editor.id,
+                          uuid: editor.uuid,
+                          distinct_id: editor.distinct_id ?? '',
+                          email: editor.email,
+                          first_name: editor.first_name ?? '',
+                          last_name: editor.last_name,
+                          is_email_verified: editor.is_email_verified,
+                          role_at_organization: editor.role_at_organization,
+                          hedgehog_config:
+                              values.notebook.last_modified_by?.id === editor.id
+                                  ? values.notebook.last_modified_by.hedgehog_config
+                                  : undefined,
+                      }
+                    : null,
+            })
             // notebooksModel only holds list rows, so the notebook this logic renders from needs
             // the saved list too. Without it the bar drops back to the copy the page loaded with
             // and the row the person just named disappears. An absent field falls back to what we
             // sent, which the server accepted, rather than to "no variables".
             actions.notebookVariablesSaved(response.variables ?? savable)
+            runSavedWidgetInputs()
             // Only drop the local copy when it still matches what we just saved — a keystroke that
             // landed during the request is newer and must survive to its own save. A draft that
             // was held back lives only in the local copy, so that copy has to stay.

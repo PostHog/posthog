@@ -13,6 +13,7 @@ import {
     FieldDescription,
     FieldTitle,
     Separator,
+    Text,
 } from '@posthog/quill'
 
 import { MemberSelectMultiple } from 'lib/components/MemberSelectMultiple'
@@ -22,15 +23,15 @@ import { urls } from 'scenes/urls'
 import { UserBasicType } from '~/types'
 
 import { BrowserNotificationsSection } from '../../scenes/settings/BrowserNotificationsSection'
-import type { WorkflowTemplate } from '../../scenes/settings/NotificationsSection'
+import type { WorkflowTemplateGroup } from '../../scenes/settings/supportWorkflowTemplates'
 import { QuillSettingsSubsection } from '../QuillSettingsSubsection/QuillSettingsSubsection'
 
 export function QuillNotificationsSection({
-    workflowTemplates,
+    workflowTemplateGroups,
     notificationRecipients,
     onNotificationRecipientsChange,
 }: {
-    workflowTemplates: WorkflowTemplate[]
+    workflowTemplateGroups: WorkflowTemplateGroup[]
     notificationRecipients: number[]
     onNotificationRecipientsChange: (recipients: UserBasicType[]) => void
 }): JSX.Element {
@@ -85,34 +86,51 @@ export function QuillNotificationsSection({
                     </>
                 }
             >
-                <div className="@container max-w-200">
-                    <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
-                        {workflowTemplates.map((template) => (
-                            <Card key={template.title} size="sm">
-                                <CardHeader>
-                                    <CardTitle>{template.title}</CardTitle>
-                                    <CardDescription>{template.description}</CardDescription>
-                                </CardHeader>
-                                <CardFooter className="mt-auto flex flex-wrap items-center justify-between gap-2">
-                                    <code className="truncate text-xs text-muted-foreground">{template.trigger}</code>
-                                    <Button
-                                        variant="outline"
-                                        nativeButton={false}
-                                        render={
-                                            <LinkPrimitive
-                                                to={
-                                                    combineUrl(urls.workflowNew(), { templateId: template.templateId })
-                                                        .url
+                <div className="@container flex max-w-200 flex-col gap-6">
+                    {workflowTemplateGroups.map((group) => (
+                        <section key={group.title} className="flex flex-col gap-2">
+                            <Text size="sm" weight="semibold" render={<h4 className="m-0" />}>
+                                {group.title}
+                            </Text>
+                            <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
+                                {group.templates.map((template) => (
+                                    <Card key={template.templateId} size="sm">
+                                        <CardHeader>
+                                            <CardTitle>{template.title}</CardTitle>
+                                            <CardDescription>{template.description}</CardDescription>
+                                        </CardHeader>
+                                        <CardFooter className="mt-auto flex flex-wrap items-center justify-between gap-2">
+                                            <div
+                                                className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
+                                                title={template.triggers.join(', ')}
+                                            >
+                                                <code className="truncate">{template.triggers[0]}</code>
+                                                {template.triggers.length > 1 && (
+                                                    <span className="shrink-0">{`+${template.triggers.length - 1} more`}</span>
+                                                )}
+                                            </div>
+                                            <Button
+                                                variant="outline"
+                                                nativeButton={false}
+                                                data-attr="support-settings-use-workflow-template"
+                                                render={
+                                                    <LinkPrimitive
+                                                        to={
+                                                            combineUrl(urls.workflowNew(), {
+                                                                templateId: template.templateId,
+                                                            }).url
+                                                        }
+                                                    />
                                                 }
-                                            />
-                                        }
-                                    >
-                                        Use template
-                                    </Button>
-                                </CardFooter>
-                            </Card>
-                        ))}
-                    </div>
+                                            >
+                                                Use template
+                                            </Button>
+                                        </CardFooter>
+                                    </Card>
+                                ))}
+                            </div>
+                        </section>
+                    ))}
                 </div>
             </QuillSettingsSubsection>
         </div>

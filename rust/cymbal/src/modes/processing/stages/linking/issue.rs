@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 use chrono::{DateTime, Utc};
 use common_types::format::parse_datetime_assuming_utc;
@@ -9,17 +12,18 @@ use uuid::Uuid;
 use crate::core::types::notification::SeveritySource;
 use crate::{
     app_context::AppContext,
-    error::UnhandledError,
+    error::{contain_failure, UnhandledError},
     issue_resolution::{
         infer_issue_severity, send_fingerprint_issue_state, send_issue_created_notification,
         send_issue_reopened_notification, Issue, IssueFingerprintOverride,
     },
     metric_consts::{ISSUE_CREATED, ISSUE_LINKER_OPERATOR},
-    modes::processing::issue_changes::{
-        record_issue_change, ExceptionRef, IssueChange, IssueSnapshot,
-    },
     modes::processing::rules::assignment::{try_assignment_rules, Assignment},
     modes::processing::rules::severity::try_severity_rules,
+    modes::processing::{
+        batch_budget::{acquire_before, record_linked_event},
+        team_db_slots::{acquire_connection, ConnectionLimits},
+    },
     stages::linking::LinkingStage,
     teams::TeamManager,
     types::{
@@ -31,10 +35,17 @@ use crate::{
 #[derive(Clone)]
 pub struct IssueLinker;
 
+enum OwnLoad {
+    NotRun,
+    Ran,
+    Resolved(Issue),
+}
+
 impl IssueLinker {
     pub async fn fetch_or_create_issue(
         input: &ExceptionEvent<Fingerprinted>,
         ctx: Arc<AppContext>,
+        limits: ConnectionLimits,
     ) -> Result<Issue, UnhandledError> {
         // Extract name and description for the issue
         let name = input
@@ -57,7 +68,15 @@ impl IssueLinker {
         });
 
         // Resolve issue (create new or find existing)
-        let issue = resolve_issue(ctx.as_ref(), name, description, event_timestamp, input).await?;
+        let issue = resolve_issue(
+            ctx.as_ref(),
+            name,
+            description,
+            event_timestamp,
+            input,
+            limits,
+        )
+        .await?;
         Ok(issue)
     }
 }
@@ -74,7 +93,7 @@ impl IssueLinker {
     ) -> Result<PipelineItem<Linked>, UnhandledError> {
         match item {
             Err(error) => Ok(Err(error)),
-            Ok(input) => self.link(input, ctx).await.map(Ok),
+            Ok(input) => contain_failure(self.name(), self.link(input, ctx).await),
         }
     }
 
@@ -108,12 +127,13 @@ impl IssueLinker {
                 resolve_via_id_cache(input_for_load, &ctx_for_load).await
             })
             .await
-            .map_err(|e: Arc<UnhandledError>| UnhandledError::Other(e.to_string()))?;
+            .map_err(UnhandledError::from_shared)?;
 
         // The only `Arc` clones were captured by this call's loader closures, which have
         // all completed (or been dropped when moka deduped them), so we uniquely own the
         // event again and can reclaim it to write back the resolved issue.
         let input = Arc::into_inner(input).expect("input Arc uniquely held after cache resolution");
+        record_linked_event(ctx.budget_deadline);
         Ok(input.into_linked(issue))
     }
 }
@@ -131,33 +151,38 @@ async fn resolve_via_id_cache(
     let fingerprint = input.fingerprint().value().to_string();
     let key = (input.team_id(), fingerprint.clone());
 
-    // `try_get_with` only returns the cached value (`Uuid`), so we stash the freshly
-    // resolved Issue in a slot when we run the loader ourselves. That lets us reuse it
-    // below and skip a redundant `Issue::load` on the cache-miss path.
-    let just_resolved: Arc<std::sync::Mutex<Option<Issue>>> = Default::default();
-    let slot = just_resolved.clone();
-    let app_ctx = ctx.app_context.clone();
-    let cloned_input = input.clone();
-
-    let issue_id: Uuid = ctx
-        .issue_cache
-        .try_get_with(key.clone(), async move {
-            let issue = IssueLinker::fetch_or_create_issue(&cloned_input, app_ctx).await?;
-            let id = issue.id;
-            *slot.lock().expect("just_resolved mutex poisoned") = Some(issue);
-            Ok::<Uuid, UnhandledError>(id)
-        })
-        .await
-        .map_err(|e: Arc<UnhandledError>| UnhandledError::Other(e.to_string()))?;
-
-    // If we ran the loader, the just-resolved Issue is current — return it directly.
-    if let Some(issue) = just_resolved
-        .lock()
-        .expect("just_resolved mutex poisoned")
-        .take()
-    {
-        return Ok(issue);
-    }
+    let issue_id: Uuid = loop {
+        // `try_get_with` returns only the cached `Uuid`, so the loader we run keeps its Issue here
+        // and the cache-miss path skips a second `Issue::load`.
+        let own_load = Arc::new(Mutex::new(OwnLoad::NotRun));
+        let slot = own_load.clone();
+        let app_ctx = ctx.app_context.clone();
+        let cloned_input = input.clone();
+        let limits = ctx.limits;
+        let loaded = ctx
+            .issue_cache
+            .try_get_with(key.clone(), async move {
+                *slot.lock().expect("own_load mutex poisoned") = OwnLoad::Ran;
+                let issue =
+                    IssueLinker::fetch_or_create_issue(&cloned_input, app_ctx, limits).await?;
+                let id = issue.id;
+                *slot.lock().expect("own_load mutex poisoned") = OwnLoad::Resolved(issue);
+                Ok::<Uuid, UnhandledError>(id)
+            })
+            .await;
+        let own = std::mem::replace(
+            &mut *own_load.lock().expect("own_load mutex poisoned"),
+            OwnLoad::NotRun,
+        );
+        match (loaded, own) {
+            (Ok(_), OwnLoad::Resolved(issue)) => return Ok(issue),
+            (Ok(id), _) => break id,
+            // Another request's loader was shed under its own limits. Loading again keeps an
+            // overflow call from inheriting a main-lane shed, which Node sends to the DLQ.
+            (Err(err), OwnLoad::NotRun) if matches!(*err, UnhandledError::Shed { .. }) => continue,
+            (Err(err), _) => return Err(UnhandledError::from_shared(err)),
+        }
+    };
 
     // Cache hit (or we were deduped against a concurrent caller). Refresh by id.
     match load_and_maybe_reopen(
@@ -166,6 +191,7 @@ async fn resolve_via_id_cache(
         issue_id,
         &fingerprint,
         &input,
+        ctx.limits.deadline,
     )
     .await?
     {
@@ -173,7 +199,7 @@ async fn resolve_via_id_cache(
         None => {
             // Cached id no longer exists in PG. Invalidate and run the slow path.
             ctx.issue_cache.invalidate(&key).await;
-            IssueLinker::fetch_or_create_issue(&input, ctx.app_context.clone()).await
+            IssueLinker::fetch_or_create_issue(&input, ctx.app_context.clone(), ctx.limits).await
         }
     }
 }
@@ -188,8 +214,9 @@ async fn load_and_maybe_reopen(
     issue_id: Uuid,
     fingerprint: &str,
     event_properties: &ExceptionEvent<Fingerprinted>,
+    deadline: Option<Instant>,
 ) -> Result<Option<Issue>, UnhandledError> {
-    let mut conn = context.posthog_pool.acquire().await?;
+    let mut conn = acquire_before(deadline, context.posthog_pool.acquire()).await?;
     let Some(mut issue) = Issue::load(&mut *conn, team_id, issue_id).await? else {
         return Ok(None);
     };
@@ -202,14 +229,8 @@ async fn load_and_maybe_reopen(
             );
             Utc::now()
         });
-    let Some(assignment) = reopen_and_record(
-        context,
-        &mut conn,
-        &mut issue,
-        event_properties,
-        event_timestamp,
-    )
-    .await?
+    let Some(assignment) =
+        reopen_with_assignment(context, &mut conn, &mut issue, event_properties).await?
     else {
         return Ok(Some(issue));
     };
@@ -244,24 +265,27 @@ async fn resolve_issue(
     description: String,
     event_timestamp: DateTime<Utc>,
     event_properties: &ExceptionEvent<Fingerprinted>,
+    limits: ConnectionLimits,
 ) -> Result<Issue, UnhandledError> {
     let team_id = event_properties.team_id();
     let fingerprint = event_properties.fingerprint().value().to_string();
 
-    let mut conn = context.posthog_pool.acquire().await?;
+    // This runs only on an issue-cache miss, and once per fingerprint in a batch, so the team's
+    // slot count follows its new fingerprints and not its event volume.
+    let mut conn = acquire_connection(
+        context.team_db_slots.as_deref(),
+        &context.posthog_pool,
+        team_id,
+        limits,
+    )
+    .await?;
     // Fast path - just fetch the issue directly, and then reopen it if needed
     let existing_issue = Issue::load_by_fingerprint(&mut *conn, team_id, &fingerprint).await?;
     if let Some(result) = existing_issue {
         let (mut issue, fingerprint_first_seen) = result.into_issue();
         let first_seen_for_state = fingerprint_first_seen.unwrap_or(issue.created_at);
-        if let Some(assignment) = reopen_and_record(
-            context,
-            &mut conn,
-            &mut issue,
-            event_properties,
-            event_timestamp,
-        )
-        .await?
+        if let Some(assignment) =
+            reopen_with_assignment(context, &mut conn, &mut issue, event_properties).await?
         {
             send_fingerprint_issue_state(
                 context,
@@ -342,14 +366,8 @@ async fn resolve_issue(
 
         // Since we just loaded an issue, check if it needs to be reopened
         let first_seen_for_state = fingerprint_first_seen.unwrap_or(issue.created_at);
-        if let Some(assignment) = reopen_and_record(
-            context,
-            &mut conn,
-            &mut issue,
-            event_properties,
-            event_timestamp,
-        )
-        .await?
+        if let Some(assignment) =
+            reopen_with_assignment(context, &mut conn, &mut issue, event_properties).await?
         {
             send_fingerprint_issue_state(
                 context,
@@ -390,20 +408,6 @@ async fn resolve_issue(
             process_event_assignment(&mut txn, &context.team_manager, &issue, event_properties)
                 .await?;
 
-        if context.config.issue_change_log_enabled {
-            record_issue_change(
-                &mut *txn,
-                &issue,
-                &IssueChange::Created,
-                // The fingerprint override above records this exception's time as its first sighting.
-                &IssueSnapshot::of(&issue, assignment.as_ref(), event_timestamp),
-                &ExceptionRef {
-                    uuid: event_properties.uuid(),
-                    timestamp: event_timestamp,
-                },
-            )
-            .await?;
-        }
         let processed_properties = event_properties.processed_properties(&issue);
         // Produce before the commit on purpose. A failure here rolls the transaction back, so the
         // retry re-runs this whole slow path and produces again. Committing first would leave a
@@ -460,38 +464,23 @@ async fn process_event_severity(
 }
 
 /// Returns the assignment when the issue was reopened, and None when it was not.
-async fn reopen_and_record(
+async fn reopen_with_assignment(
     context: &AppContext,
     conn: &mut PgConnection,
     issue: &mut Issue,
     event_properties: &ExceptionEvent<Fingerprinted>,
-    event_timestamp: DateTime<Utc>,
 ) -> Result<Option<Option<Assignment>>, UnhandledError> {
     // Most events land on an active issue, and those must not pay for a transaction.
     if !issue.can_reopen() {
         return Ok(None);
     }
     let mut txn = Acquire::begin(&mut *conn).await?;
-    let Some(previous) = issue.reopen(&mut *txn).await? else {
+    if issue.reopen(&mut *txn).await?.is_none() {
         txn.rollback().await?;
         return Ok(None);
-    };
+    }
     let assignment =
         process_event_assignment(&mut txn, &context.team_manager, issue, event_properties).await?;
-    if context.config.issue_change_log_enabled {
-        let snapshot = IssueSnapshot::load(&mut txn, issue, assignment.as_ref()).await?;
-        record_issue_change(
-            &mut *txn,
-            issue,
-            &IssueChange::StatusChanged { previous },
-            &snapshot,
-            &ExceptionRef {
-                uuid: event_properties.uuid(),
-                timestamp: event_timestamp,
-            },
-        )
-        .await?;
-    }
     txn.commit().await?;
     Ok(Some(assignment))
 }

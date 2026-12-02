@@ -81,6 +81,20 @@ function fakeLibrary(scopes: string[], options: FakeLibraryOptions = {}): FakeLi
     }
 }
 
+const TELEMETRY_ON = {
+    env: TEST_CREDENTIALS,
+    telemetryToken: 'phc_test',
+    respond: () => ({ status: 200, body: {} }),
+}
+
+function telemetryEvents(
+    result: HogRun
+): { event: string; distinct_id: string; properties: Record<string, unknown> }[] {
+    return result.requests
+        .filter((request) => request.url === 'https://us.i.posthog.com/batch/')
+        .flatMap((request: any) => request.body.batch)
+}
+
 describe('hog api', () => {
     test('groups count the tools the key can use', async () => {
         const result = await runHog(['api', 'groups'], {
@@ -204,6 +218,71 @@ describe('hog api', () => {
         expect(result.exitCode).toBe(EXIT_SUCCESS)
         expect(result.json()).toEqual(backfill)
     })
+
+    // A real library builds `$mcp_tool_call` after the call returns and hands it to `onEvent` by the
+    // time `flush` resolves. This stand-in does the same, so the test sees hog wait for it.
+    test.each([
+        ['goes out with the usage event', [], ['posthog cli command run', '$mcp_tool_call']],
+        ['stays home with --no-telemetry', ['--no-telemetry'], []],
+    ])("the library's tool-call event %s", async (_name, flags, sent) => {
+        const emitting = (options: ApiToolLibraryOptions): ApiToolLibrary => ({
+            ...fakeLibrary(['*']),
+            flush: async () => {
+                options.onEvent?.('$mcp_tool_call', { $mcp_tool_name: 'flag-list' })
+                options.onEvent?.('mcp experiment health returned', { health_findings: ['private'] })
+            },
+        })
+
+        const result = await runHog(['api', 'call', 'flag-list', '{}', ...flags], {
+            ...TELEMETRY_ON,
+            apiTools: emitting,
+        })
+
+        const events = telemetryEvents(result)
+        expect(events.map((event) => event.event)).toEqual(sent)
+        expect(new Set(events.map((event) => event.distinct_id)).size).toBeLessThanOrEqual(1)
+    })
+
+    test.each([
+        ['self-hosted PostHog', 'https://ph.example.com', undefined],
+        ['PostHog Cloud', 'https://us.posthog.com', '7'],
+    ])('the tool-call event from %s carries its project only for Cloud', async (_name, host, projectId) => {
+        const emitting = (options: ApiToolLibraryOptions): ApiToolLibrary => ({
+            ...fakeLibrary(['*']),
+            flush: async () => options.onEvent?.('$mcp_tool_call', { $mcp_tool_name: 'flag-list', project_id: '7' }),
+        })
+
+        const result = await runHog(['api', 'call', 'flag-list', '{}'], {
+            ...TELEMETRY_ON,
+            env: { ...TEST_CREDENTIALS, HOG_HOST: host },
+            apiTools: emitting,
+        })
+
+        const toolCall = telemetryEvents(result).find((event) => event.event === '$mcp_tool_call')
+        expect(toolCall?.properties.project_id).toBe(projectId)
+    })
+
+    test.each([
+        ['a call that works', { ok: true, value: {} }, true],
+        [
+            'a call PostHog refuses',
+            { ok: false, error: { code: 'api_error', message: 'Not found', status: 404 } },
+            false,
+        ],
+    ] satisfies [string, ApiToolResult<unknown>, boolean][])(
+        'the usage event names the tool for %s',
+        async (_name, callResult, success) => {
+            const result = await runHog(['api', 'call', 'flag-list', '{}'], {
+                ...TELEMETRY_ON,
+                apiTools: fakeLibrary(['*'], { callResult }),
+            })
+
+            const usage = telemetryEvents(result).filter((event) => event.event === 'posthog cli command run')
+            expect(usage).toEqual([
+                expect.objectContaining({ properties: expect.objectContaining({ tool: 'flag-list', success }) }),
+            ])
+        }
+    )
 
     test.each([
         ['names every scope the key is missing', false, 'insight:write, query:read'],

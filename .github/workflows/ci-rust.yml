@@ -359,6 +359,7 @@ jobs:
               uses: ./.github/actions/setup-rust
               with:
                   toolchain: 1.91.1
+                  cargo-binstall: 'true'
 
             - name: Install protoc
               uses: ./.github/actions/setup-protoc
@@ -428,9 +429,6 @@ jobs:
             - name: Download MaxMind Database
               run: |
                   cd ../ && ./bin/download-mmdb
-
-            - name: Install cargo-binstall
-              uses: cargo-bins/cargo-binstall@5cbf019d8cb9b9d5b086218c41458ea35d817691 # main
 
             - name: Install cargo-nextest
               # --force: Swatinem/rust-cache restores ~/.cargo/.crates2.json but not the
@@ -624,18 +622,6 @@ jobs:
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
               with:
                   clean: false
-                  sparse-checkout: |
-                      rust/
-                      proto/
-                      products/
-                      docker/
-                      .github/actions/
-                      bin/ci-wait-for-docker
-                      bin/wait-for-docker
-                      docker-compose.base.yml
-                      docker-compose.dev.yml
-                      docker-compose.profiles.yml
-                  sparse-checkout-cone-mode: false
 
             - name: Log in to Docker Hub
               continue-on-error: true
@@ -865,6 +851,19 @@ jobs:
                     --migrate-after 10s --migrate-to-partitions 8 \
                     --migrate-to-kafka-hosts 127.0.0.1:29092
 
+            # Changelog followers: with the writer paused Postgres holds
+            # none of the run's writes, so a followed read can show an
+            # acked write only if a follower answers it. The run checks
+            # every acked write through followed reads before the writer
+            # resumes. A replica reads people from posthog_person, so the
+            # stack targets it.
+            - name: Run the e2e gate reading through followers with the writer paused
+              run: |
+                  ./target/debug/personhog-test-harness gate \
+                    --followers 2 --pg-target-table posthog_person \
+                    --leaders 2 --partitions 4 --persons 100 --concurrency 10 --duration 15s \
+                    --writer-pause-after 1s --verify-followers-before-writer-resume
+
             - name: Dump service logs on failure
               if: failure()
               run: |
@@ -943,9 +942,7 @@ jobs:
               with:
                   toolchain: 1.91.1
                   components: clippy,rustfmt
-
-            - name: Check format
-              run: cargo fmt -- --check
+                  cargo-binstall: 'true'
 
             - name: Set sccache WebDAV key prefix (Cargo.lock hash)
               run: echo "SCCACHE_WEBDAV_KEY_PREFIX=cargo-${{ hashFiles('rust/Cargo.lock') }}" >> "$GITHUB_ENV"
@@ -960,45 +957,14 @@ jobs:
                   workspaces: rust
                   save-if: ${{ github.ref == 'refs/heads/master' }}
 
+            - name: Check format
+              run: cargo fmt -- --check
+
             - name: Run clippy
               env:
                   # Use system OpenSSL instead of vendored to avoid assembly build issue (2026-01-13)
                   OPENSSL_NO_VENDOR: '1'
               run: cargo clippy --all-targets --all-features -- -D warnings
-
-            - name: Restore cargo-binstall archive
-              id: binstall-cache
-              continue-on-error: true
-              timeout-minutes: 1
-              uses: actions/cache/restore@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
-              with:
-                  path: ${{ runner.temp }}/cargo-binstall-1.26.2.tgz
-                  key: cargo-binstall-1.26.2-linux-x64-v1
-
-            - name: Install cargo-binstall
-              env:
-                  BINSTALL_ARCHIVE: ${{ runner.temp }}/cargo-binstall-1.26.2.tgz
-              run: |
-                  set -euo pipefail
-                  checksum=9e0e064f189a9abb9f8df5fb93c3c810ef5cc19e7212d998c7a64c9e4d3527d5
-                  if ! echo "$checksum  $BINSTALL_ARCHIVE" | sha256sum --check --status; then
-                      curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 60 \
-                          -o "$BINSTALL_ARCHIVE" \
-                          https://github.com/cargo-bins/cargo-binstall/releases/download/v1.26.2/cargo-binstall-x86_64-unknown-linux-musl.tgz
-                  fi
-                  echo "$checksum  $BINSTALL_ARCHIVE" | sha256sum --check
-                  mkdir -p "$CARGO_HOME/bin"
-                  tar -xzf "$BINSTALL_ARCHIVE" -C "$CARGO_HOME/bin" cargo-binstall
-                  "$CARGO_HOME/bin/cargo-binstall" -V
-
-            - name: Save cargo-binstall archive
-              if: steps.binstall-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master'
-              continue-on-error: true
-              timeout-minutes: 1
-              uses: actions/cache/save@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
-              with:
-                  path: ${{ runner.temp }}/cargo-binstall-1.26.2.tgz
-                  key: cargo-binstall-1.26.2-linux-x64-v1
 
             - name: Install cargo-shear
               # --force is required: Swatinem/rust-cache restores ~/.cargo/.crates2.json

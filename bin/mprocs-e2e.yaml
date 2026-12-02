@@ -9,6 +9,7 @@ procs:
     backend:
         shell: 'uv sync --active && bin/wait-for-docker && ./bin/start-backend'
         ready_pattern: 'Listening at'
+        depends_on: [docker-compose]
         env:
             DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/posthog_e2e_test'
             CLICKHOUSE_DATABASE: 'posthog_test'
@@ -24,6 +25,7 @@ procs:
     celery-worker:
         shell: 'uv sync --active && bin/wait-for-docker && ./bin/start-celery worker'
         ready_pattern: 'celery@'
+        depends_on: [docker-compose]
         env:
             DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/posthog_e2e_test'
             CLICKHOUSE_DATABASE: 'posthog_test'
@@ -33,6 +35,7 @@ procs:
             SKIP_SERVICE_VERSION_REQUIREMENTS: '1'
             DEBUG: '1'
             E2E_TESTING: '1'
+            MCP_CATALOG_SYNC_ON_WORKER_READY: '0'
             PERSONHOG_ADDR: 'localhost:50052'
 
     frontend:
@@ -68,6 +71,7 @@ procs:
             echo "=== Done ==="
         autostart: false
         ready_pattern: '=== Done ==='
+        depends_on: [docker-compose]
         env:
             PGHOST: 'localhost'
             PGPORT: '5432'

@@ -508,21 +508,25 @@ _POOLER_CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
 # <n>"). Supavisor also has an instance-wide sibling: when the pooler's total client-facing
 # connection count (across every tenant it serves, not just this one) hits its own configured cap,
 # it refuses new connects with "FATAL:  (EMAXCONN) max client connections reached, limit: <n>" — the
-# same transient capacity class, since a slot frees the moment any tenant's connection closes. All of
-# these are transient capacity conditions on the customer's database or pooler — a slot frees the
-# moment another connection closes (or a session ends) — so a fresh connect after a short backoff
-# usually succeeds. Retried in-process on the read/sync connect path (see
+# same transient capacity class, since a slot frees the moment any tenant's connection closes.
+# PgBouncer-style poolers (Supavisor included — it mimics PgBouncer's wire errors in places) report
+# the same instance-wide cap with a different literal: "FATAL:  no more connections allowed
+# (max_client_conn)". All of these are transient capacity conditions on the customer's database or
+# pooler — a slot frees the moment another connection closes (or a session ends) — so a fresh connect
+# after a short backoff usually succeeds. Retried in-process on the read/sync connect path (see
 # `_is_dropped_or_connect_timeout` / `_connect_with_dropped_retry`); kept retryable and intentionally
 # NOT added to `get_non_retryable_errors` (see source.py). The Supavisor matches are on the stable
 # "max clients reached in session mode" / "max client connections reached" phrases, excluding the
 # volatile pool_size/limit numbers and the "(EMAXCONNSESSION)" / "(EMAXCONN)" codes (mirrors the
-# `PostgresErrors` validation mapping in source.py).
+# `PostgresErrors` validation mapping in source.py). The PgBouncer-style match is the whole stable
+# phrase, which carries no volatile part.
 _CONNECTION_LIMIT_ERROR_SUBSTRINGS = (
     "sorry, too many clients already",
     "remaining connection slots are reserved",
     "too many connections for role",
     "max clients reached in session mode",
     "max client connections reached",
+    "no more connections allowed (max_client_conn)",
 )
 
 # Exception types that can carry a connection-dropped error. ProtocolViolation is
@@ -3016,6 +3020,13 @@ def _has_duplicate_primary_keys(
         # negative and double the error-tracking noise. Propagate so it surfaces once, through
         # the same non-retryable classification (where the message names an access denial) as the
         # extraction failure; a transient custom raise stays retryable either way.
+        raise
+    except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):
+        # SQLSTATE 42P01 / 42703: the table or the assumed `id` column is gone. This is common with a
+        # postgres_fdw foreign table whose remote table or view changed, because the foreign table
+        # definition still lists the old columns. The read that follows selects the same table and
+        # columns, so it fails on the same error, which `get_non_retryable_errors` classifies through
+        # its "does not exist" key. Swallowing it here would only add error-tracking noise.
         raise
     except psycopg.OperationalError:
         # A connection-level failure here (e.g. a foreign-data-wrapper server refusing a new

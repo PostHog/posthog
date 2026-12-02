@@ -229,6 +229,56 @@ function describeSyncFrequencyReset(
     }
 }
 
+function describePlanFloorClamp(logItem: ActivityLogItem, viewName: JSX.Element): HumanizedChange {
+    const freqChange = (logItem.detail?.changes ?? []).find((c) => c.field === 'sync_frequency_interval')
+    const before = humanizeInterval(freqChange?.before as string | null)
+    const after = humanizeInterval(freqChange?.after as string | null)
+    return {
+        summary: activityLogSummary(
+            logItem,
+            <>Slowed sync frequency to {after} to match your organization's plan</>,
+            viewName,
+            undefined,
+            <>PostHog</>
+        ),
+        description: (
+            <>
+                PostHog changed sync frequency from <strong>{before}</strong> to <strong>{after}</strong> on {viewName},
+                the fastest your organization's plan allowed
+            </>
+        ),
+    }
+}
+
+// A rename of another view rewrote this view's query to read the new name; without the context check the
+// rewrite reads as a hand edit. The fields must stay in sync with ModelRenameContext in
+// products/data_modeling/backend/logic/model_rename.py.
+function renameContext(logItem: ActivityLogItem): { old_name: string; new_name: string } | null {
+    const { old_name, new_name } = logItem.detail?.context ?? {}
+    return typeof old_name === 'string' && typeof new_name === 'string' ? { old_name, new_name } : null
+}
+
+function describeRenameRewrite(
+    { old_name, new_name }: { old_name: string; new_name: string },
+    logItem: ActivityLogItem,
+    user: JSX.Element,
+    viewName: JSX.Element
+): HumanizedChange {
+    const reason = (
+        <>
+            because the view <strong>{old_name}</strong> was renamed to <strong>{new_name}</strong>
+        </>
+    )
+    return {
+        summary: activityLogSummary(logItem, <>Updated the query {reason}</>, viewName),
+        description: (
+            <>
+                {user} updated the query on {viewName} {reason}
+            </>
+        ),
+    }
+}
+
 const WAREHOUSE_SUGGESTION_TRIGGER_JOB_TYPE = 'warehouse_suggestion'
 
 const SAVED_QUERY_EVENTS = new Map([
@@ -274,12 +324,21 @@ export function dataWarehouseSavedQueryActivityDescriber(
         }
     }
 
+    const rename = logItem.activity === 'updated' ? renameContext(logItem) : null
+    if (rename) {
+        return describeRenameRewrite(rename, logItem, user, viewName)
+    }
+
     if (logItem.activity === 'updated') {
         return describeSavedQueryUpdate(logItem, user, viewName)
     }
 
     if (logItem.activity === 'materialization_enabled') {
         return describeMaterializationEnabled(logItem, user, viewName)
+    }
+
+    if (logItem.activity === 'sync_frequency_plan_floor') {
+        return describePlanFloorClamp(logItem, viewName)
     }
 
     if (logItem.activity === 'sync_frequency_reset') {

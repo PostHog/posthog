@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 12 enabled ops
+ * PostHog API - MCP 14 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -26,6 +26,55 @@ export const CodeReviewApprovalsDigestsListQueryParams = () => zod.object({
         .string()
         .optional()
         .describe("Filter by the Slack channel the digest was posted to, e.g. 'C012AB3CD'."),
+})
+
+/**
+ * The auto-approval settings that apply to every repository of the project.
+ */
+export const CodeReviewApprovalsProjectSettingsRetrieveParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
+ * Change the project's auto-approval settings. Only the fields sent change. Needs the manager level, because Broadcast decides who gets asked to review.
+ */
+export const CodeReviewApprovalsProjectSettingsPartialUpdateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const codeReviewApprovalsProjectSettingsPartialUpdateBodyBroadcastSlackChannelIdMax = 64
+
+export const codeReviewApprovalsProjectSettingsPartialUpdateBodyBroadcastSlackChannelNameMax = 255
+
+export const CodeReviewApprovalsProjectSettingsPartialUpdateBody = () => zod.object({
+    broadcast_enabled: zod
+        .boolean()
+        .optional()
+        .describe(
+            'Whether every repository of the project may send pull requests to broadcast_slack_channel_id for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. A repository with broadcast_enabled set to false stays out, and one set to true uses its own channel. Turning it on needs a channel. Defaults to false.'
+        ),
+    broadcast_slack_channel_id: zod
+        .string()
+        .max(codeReviewApprovalsProjectSettingsPartialUpdateBodyBroadcastSlackChannelIdMax)
+        .optional()
+        .describe(
+            "Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests of the project's repositories that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set."
+        ),
+    broadcast_slack_channel_name: zod
+        .string()
+        .max(codeReviewApprovalsProjectSettingsPartialUpdateBodyBroadcastSlackChannelNameMax)
+        .optional()
+        .describe(
+            "Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go."
+        ),
 })
 
 /**
@@ -103,6 +152,10 @@ export const CodeReviewApprovalsRepositoriesPartialUpdateParams = () => zod.obje
 
 export const codeReviewApprovalsRepositoriesPartialUpdateBodyRoutingForkLabelsMaxOne = 50
 
+export const codeReviewApprovalsRepositoriesPartialUpdateBodyBroadcastSlackChannelIdMax = 64
+
+export const codeReviewApprovalsRepositoriesPartialUpdateBodyBroadcastSlackChannelNameMax = 255
+
 export const CodeReviewApprovalsRepositoriesPartialUpdateBody = () => zod
     .object({
         provider: zod
@@ -155,6 +208,26 @@ export const CodeReviewApprovalsRepositoriesPartialUpdateBody = () => zod
             .optional()
             .describe(
                 "Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false."
+            ),
+        broadcast_enabled: zod
+            .boolean()
+            .nullish()
+            .describe(
+                "Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on."
+            ),
+        broadcast_slack_channel_id: zod
+            .string()
+            .max(codeReviewApprovalsRepositoriesPartialUpdateBodyBroadcastSlackChannelIdMax)
+            .optional()
+            .describe(
+                "Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set."
+            ),
+        broadcast_slack_channel_name: zod
+            .string()
+            .max(codeReviewApprovalsRepositoriesPartialUpdateBodyBroadcastSlackChannelNameMax)
+            .optional()
+            .describe(
+                "Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go."
             ),
     })
     .describe(
@@ -319,6 +392,10 @@ export const CodeReviewApprovalsRunsCreateParams = () => zod.object({
         ),
 })
 
+export const codeReviewApprovalsRunsCreateBodyAllowBroadcastDefault = false
+export const codeReviewApprovalsRunsCreateBodyNoteDefault = ``
+export const codeReviewApprovalsRunsCreateBodyNoteMax = 200
+
 export const CodeReviewApprovalsRunsCreateBody = () => zod
     .object({
         repository: zod
@@ -327,6 +404,19 @@ export const CodeReviewApprovalsRunsCreateBody = () => zod
                 "Full name of the GitHub repository, e.g. 'PostHog\/posthog'. It must be connected and enabled for auto-approval."
             ),
         pr_number: zod.number().min(1).describe('Pull request number on GitHub.'),
+        allow_broadcast: zod
+            .boolean()
+            .default(codeReviewApprovalsRunsCreateBodyAllowBroadcastDefault)
+            .describe(
+                "Also ask people to review. Auto-approval reviews first. When it does not approve, it posts the pull request to the repository's Slack channel for people to review. When it approves, nothing is posted. The repository must have broadcasting turned on. Asking again returns the request that is already active. Only set it when the user asks for people to review."
+            ),
+        note: zod
+            .string()
+            .max(codeReviewApprovalsRunsCreateBodyNoteMax)
+            .default(codeReviewApprovalsRunsCreateBodyNoteDefault)
+            .describe(
+                'A short note for the people who review, shown in Slack only and never on GitHub. Needs allow_broadcast set to true. A request that is already active keeps its note.'
+            ),
     })
     .describe('Request body for asking auto-approval to review one pull request.')
 

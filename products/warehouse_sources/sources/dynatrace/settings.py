@@ -18,7 +18,7 @@ class DynatraceEndpointConfig:
     # Row fields that identify a record. A tuple is needed where no single field is unique, as on
     # metric data points (one row per metric, dimension tuple and timestamp).
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
-    # None where the endpoint takes no page-size param (the metrics query and both synthetic
+    # None where the endpoint takes no page-size param (the metrics query and the synthetic
     # endpoints return their whole result in one response).
     page_size: Optional[int] = 100
     # Server-side timeframe filter: the endpoint accepts `from`/`to` params. Only endpoints where
@@ -271,6 +271,13 @@ DYNATRACE_ENDPOINTS: dict[str, DynatraceEndpointConfig] = {
         default_from="now-6h",
         max_lookback=timedelta(hours=6),
     ),
+    "synthetic_locations": DynatraceEndpointConfig(
+        name="synthetic_locations",
+        path="/api/v2/synthetic/locations",
+        data_key="locations",
+        primary_keys=["entityId"],
+        page_size=None,
+    ),
 }
 
 ENDPOINTS = tuple(DYNATRACE_ENDPOINTS.keys())
@@ -312,4 +319,5 @@ ENDPOINT_SCOPES: dict[str, str] = {
     "slos": "slo.read",
     "synthetic_monitors": "ReadSyntheticData",
     "synthetic_executions": "syntheticExecutions.read",
+    "synthetic_locations": "syntheticLocations.read",
 }

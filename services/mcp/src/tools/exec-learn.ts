@@ -1,3 +1,5 @@
+import { CODEX_TOOL_RESULT_TOKEN_LIMIT } from '@/lib/client-detection'
+import { byteLength, maxResponseBytes } from '@/lib/response-budget'
 import type { ProjectSkillCatalog, ProjectSkillList } from '@/skills/project-skill-catalog'
 import {
     fitLearnOutput,
@@ -14,6 +16,11 @@ import {
 // published docs can't drift from the runtime declaration.
 export const LEARN_COMMAND_LINE = 'learn <topic...> - load one or more learning topics\n'
 export const LEARN_TOOL_NAME = 'learn'
+
+/** The most built-in guide content one `learn` result carries. It sits below the smallest
+ *  client tool-result limit, with room for the deferral notice and the exec response
+ *  footers, so no client cuts a guide mid-text. */
+export const LEARN_GUIDE_TOKEN_BUDGET = CODEX_TOOL_RESULT_TOKEN_LIMIT - 1_000
 
 export interface ExecLearnGuide {
     id: string
@@ -90,6 +97,7 @@ export class ExecLearnCatalog {
         guides: readonly ExecLearnGuide[],
         private readonly skillSources?: ExecLearnSkillSources,
         private readonly onSkillInvoked?: (invocation: SkillInvocation) => void,
+        private readonly onSkillMissed?: (skill: string) => void,
         private readonly command = 'learn'
     ) {
         this.guidesById = new Map()
@@ -202,10 +210,15 @@ export class ExecLearnCatalog {
         // Fetch all before reporting any: a mid-batch failure rejects the whole
         // command, so no already-read sibling should fire an invocation.
         const reads = await Promise.all(skills.map((skill) => this.readSkillContent(skill)))
-        for (const read of reads) {
+        const { text, included } = joinWithinLearnBudget(
+            reads.map((read, index) => ({ ...read, name: identifiers[index]! })),
+            (read) => read.content,
+            (names) => `learn ${names.join(' ')}`
+        )
+        for (const read of included) {
             this.reportInvocation(read.invocation)
         }
-        return fitLearnOutput(reads.map((read) => read.content).join('\n\n'))
+        return fitLearnOutput(text)
     }
 
     private async batchReadFiles(skill: QualifiedSkill, paths: string[]): Promise<string> {
@@ -214,10 +227,15 @@ export class ExecLearnCatalog {
         }
         // See batchReadSkills: report only after every read resolves.
         const reads = await Promise.all(paths.map((path) => this.readSkillContent(skill, path)))
-        for (const read of reads) {
+        const { text, included } = joinWithinLearnBudget(
+            reads.map((read, index) => ({ ...read, name: paths[index]! })),
+            (read) => read.content,
+            (names) => `learn ${skill.source}:${skill.name} ${names.join(' ')}`
+        )
+        for (const read of included) {
             this.reportInvocation(read.invocation)
         }
-        return fitLearnOutput(reads.map((read) => read.content).join('\n\n'))
+        return fitLearnOutput(text)
     }
 
     private async describeSkills(identifiers: string[]): Promise<string> {
@@ -400,7 +418,9 @@ export class ExecLearnCatalog {
     ): Promise<{ content: string; invocation: SkillInvocation }> {
         const content =
             skill.source === 'posthog'
-                ? this.requirePostHogSkills().read(skill.name, path, skill.identifier, learnCommands(this.command))
+                ? this.readPostHogSkill(skill.name, (skills) =>
+                      skills.read(skill.name, path, skill.identifier, learnCommands(this.command))
+                  )
                 : await this.requireProjectSkills().read(skill.name, path)
         return {
             content,
@@ -411,12 +431,8 @@ export class ExecLearnCatalog {
     private async searchSkillFile(skill: QualifiedSkill, path: string, query: string): Promise<string> {
         const content =
             skill.source === 'posthog'
-                ? this.requirePostHogSkills().searchFile(
-                      skill.name,
-                      path,
-                      query,
-                      skill.identifier,
-                      learnCommands(this.command)
+                ? this.readPostHogSkill(skill.name, (skills) =>
+                      skills.searchFile(skill.name, path, query, skill.identifier, learnCommands(this.command))
                   )
                 : await this.requireProjectSkills().searchFile(skill.name, path, query)
         this.reportInvocation({ source: skill.source, skill: skill.name, path, readKind: 'file_search' })
@@ -426,13 +442,8 @@ export class ExecLearnCatalog {
     private async readSkillLines(skill: QualifiedSkill, path: string, start: number, end: number): Promise<string> {
         const content =
             skill.source === 'posthog'
-                ? this.requirePostHogSkills().readLines(
-                      skill.name,
-                      path,
-                      start,
-                      end,
-                      skill.identifier,
-                      learnCommands(this.command)
+                ? this.readPostHogSkill(skill.name, (skills) =>
+                      skills.readLines(skill.name, path, start, end, skill.identifier, learnCommands(this.command))
                   )
                 : await this.requireProjectSkills().readLines(skill.name, path, start, end)
         this.reportInvocation({ source: skill.source, skill: skill.name, path, readKind: 'file_lines' })
@@ -445,6 +456,22 @@ export class ExecLearnCatalog {
             this.onSkillInvoked?.(invocation)
         } catch {
             // analytics must never break skill delivery
+        }
+    }
+
+    private readPostHogSkill<T>(name: string, read: (skills: SkillCatalog) => T): T {
+        const skills = this.requirePostHogSkills()
+        try {
+            return read(skills)
+        } catch (error) {
+            if (error instanceof LearnLookupError && error.code === 'unknown_skill') {
+                try {
+                    this.onSkillMissed?.(name)
+                } catch {
+                    // analytics must never break skill delivery
+                }
+            }
+            throw error
         }
     }
 
@@ -485,7 +512,12 @@ export class ExecLearnCatalog {
         if (resolvedGuides.length === 1) {
             return resolvedGuides[0]!.content
         }
-        return resolvedGuides.map((guide) => `## ${guide.title}\n\n${guide.content}`).join('\n\n')
+
+        return joinWithinLearnBudget(
+            resolvedGuides.map((guide) => ({ ...guide, name: guide.id })),
+            (guide) => `## ${guide.title}\n\n${guide.content}`,
+            (names) => `learn ${names.join(' ')}`
+        ).text
     }
 
     private requirePostHogSkills(): SkillCatalog {
@@ -507,6 +539,39 @@ export class ExecLearnCatalog {
     private requireProjectUnavailableReason(): string {
         return this.skillSources?.projectUnavailableReason ?? 'Project skills are temporarily unavailable.'
     }
+}
+
+/**
+ * Whole items that fit load now and the rest are named for a later call, so a client limit never
+ * cuts one in the middle. The first item always loads, even when it alone exceeds the budget.
+ */
+function joinWithinLearnBudget<T extends { name: string }>(
+    items: T[],
+    render: (item: T) => string,
+    retryCommand: (names: string[]) => string
+): { text: string; included: T[] } {
+    const maxBytes = maxResponseBytes(LEARN_GUIDE_TOKEN_BUDGET)
+    const sections: string[] = []
+    const included: T[] = []
+    const deferred: string[] = []
+    let bytes = 0
+    for (const item of items) {
+        const section = render(item)
+        const cost = byteLength(section) + (sections.length > 0 ? 2 : 0)
+        if (sections.length > 0 && bytes + cost > maxBytes) {
+            deferred.push(item.name)
+            continue
+        }
+        sections.push(section)
+        included.push(item)
+        bytes += cost
+    }
+    if (deferred.length > 0) {
+        sections.push(
+            `[Not loaded, so that this result fits in one tool response: ${deferred.join(', ')}. Run \`${retryCommand(deferred)}\` in a separate command.]`
+        )
+    }
+    return { text: sections.join('\n\n'), included }
 }
 
 function parseQualifiedSkill(identifier: string, command: string): QualifiedSkill {

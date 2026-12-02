@@ -11,6 +11,7 @@ from rest_framework import status
 from rest_framework.response import Response
 
 from posthog.models.organization import OrganizationMembership
+from posthog.models.team import Team
 
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
@@ -23,15 +24,37 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSchema,
     ExternalDataSource,
 )
+from products.warehouse_sources.backend.facade.types import ExternalDataJobStatus
 
 _MW = "products.data_warehouse.backend.presentation.views.data_warehouse.managed_warehouse"
 
 
 class TestDataWarehouseAPI(APIBaseTest):
+    @parameterized.expand([("default", "", 7), ("thirty_days", "?days=30", 30)])
+    def test_landing_history_returns_one_zero_filled_bucket_per_day(self, _name: str, query: str, days: int) -> None:
+        with patch(f"{_MW}.is_enabled", return_value=True):
+            response = self.client.get(
+                f"/api/projects/{self.team.id}/data_warehouse/managed-warehouse-landing-history/{query}"
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["days"], days)
+        self.assertEqual(len(response.json()["buckets"]), days)
+        self.assertEqual(response.json()["buckets"][0]["source_failed"], 0)
+
+    def test_landing_history_rejects_an_unsupported_window(self) -> None:
+        with patch(f"{_MW}.is_enabled", return_value=True):
+            response = self.client.get(
+                f"/api/projects/{self.team.id}/data_warehouse/managed-warehouse-landing-history/?days=5"
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
     @parameterized.expand(
         [
             ("data_status", "managed-warehouse-data-status/"),
             ("source_schemas", "managed-warehouse-source-schemas/?source_id=00000000-0000-0000-0000-000000000000"),
+            ("landing_history", "managed-warehouse-landing-history/"),
         ]
     )
     def test_overview_endpoints_require_a_managed_warehouse_flag(self, _name: str, path: str) -> None:
@@ -112,6 +135,35 @@ class TestDataWarehouseAPI(APIBaseTest):
             self.assertIsNone(body["trino"])
             mock_trino_status.assert_not_called()
 
+    @parameterized.expand(
+        [
+            ("shared_hoglake_catalog", "hoglake", None),
+            ("per_org_catalog", "org_my_warehouse", "prod"),
+        ]
+    )
+    def test_warehouse_status_presents_the_schema_the_catalog_serves(
+        self, _name: str, catalog: str, expected_schema: str | None
+    ) -> None:
+        views = "products.data_warehouse.backend.presentation.views.data_warehouse.managed_warehouse"
+        trino_status = {
+            "state": "ready",
+            "ready_at": "2026-09-01T12:00:00Z",
+            "connection": {"host": "my-warehouse.dw.example.com", "port": 443, "catalog": catalog, "username": "root"},
+            "hoglake": True,
+        }
+        with (
+            patch(f"{views}.status_for", return_value=Response({"state": "ready"}, status=200)),
+            patch(f"{views}.team_backfill_state", return_value={"has_backfill": False, "table_suffix": None}),
+            patch(f"{views}.team_onboarding_state", return_value={"team_onboarded": True, "schema_name": "prod"}),
+            patch(f"{views}.ensure_direct_connection_tables"),
+            patch(f"{views}.data_ops_variant", return_value="trino"),
+            patch(f"{views}.trino_status_for", return_value=trino_status),
+        ):
+            response = self.client.get(f"/api/projects/{self.team.id}/data_warehouse/warehouse_status/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["schema_name"], expected_schema or f"team_{self.team.id}")
+
     def test_warehouse_status_skips_the_trino_read_until_the_warehouse_is_ready(self) -> None:
         views = "products.data_warehouse.backend.presentation.views.data_warehouse.managed_warehouse"
         pgwire = {"host": "my-warehouse.dw.example.com", "port": 5432, "database": "ducklake", "username": "root"}
@@ -159,40 +211,57 @@ class TestDataWarehouseAPI(APIBaseTest):
 
     @patch("products.data_warehouse.backend.presentation.views.data_warehouse.BillingManager")
     @patch("products.data_warehouse.backend.presentation.views.data_warehouse.get_cached_instance_license")
-    def test_basic_calculation_with_billing_data(self, mock_license, mock_billing_manager):
-        """trackedBillingRows from billing; pending = db_total - tracked; totalRows = tracked + pending"""
+    def test_total_rows_counts_only_this_teams_billable_rows(self, mock_license, mock_billing_manager):
         endpoint = f"/api/projects/{self.team.id}/data_warehouse/total_rows_stats"
 
+        # Billing's usage summary is organization-wide, so it must not reach this project's total.
         mock_billing_manager.return_value.get_billing.return_value = {
             "billing_period": {
                 "current_period_start": "2023-08-01T00:00:00Z",
                 "current_period_end": "2023-09-01T00:00:00Z",
                 "interval": "month",
             },
-            "usage_summary": {"rows_synced": {"usage": 100}},
+            "usage_summary": {"rows_synced": {"usage": 25_000}},
         }
 
-        source = ExternalDataSource.objects.create(
-            source_id="test-id", connection_id="conn-id", destination_id="dest-id", team=self.team, source_type="Stripe"
-        )
-        schema = ExternalDataSchema.objects.create(name="test", team=self.team, source=source)
-
-        job = ExternalDataJob.objects.create(
-            pipeline_id=source.pk,
-            schema=schema,
-            team=self.team,
-            rows_synced=150,
-            billable=True,
-        )
-        ExternalDataJob.objects.filter(pk=job.pk).update(created_at=datetime(2023, 8, 15, tzinfo=UTC))
+        other_team = Team.objects.create(organization=self.organization, name="Other project")
+        in_period = datetime(2023, 8, 15, tzinfo=UTC)
+        for team, rows_synced, job_status, finished_at, destination_ids, billable in [
+            (self.team, 150, ExternalDataJobStatus.COMPLETED, in_period, [], True),
+            # Bills once per destination.
+            (self.team, 20, ExternalDataJobStatus.COMPLETED, in_period, ["one", "two"], True),
+            # Created before the period, so only its finish puts it inside.
+            (self.team, 5, ExternalDataJobStatus.COMPLETED, datetime(2023, 8, 1, 0, 30, tzinfo=UTC), [], True),
+            (self.team, 80, ExternalDataJobStatus.COMPLETED, in_period, [], False),
+            (self.team, 70, ExternalDataJobStatus.FAILED, in_period, [], True),
+            (self.team, 60, ExternalDataJobStatus.RUNNING, None, [], True),
+            (self.team, 40, ExternalDataJobStatus.COMPLETED, datetime(2023, 7, 31, tzinfo=UTC), [], True),
+            (self.team, 30, ExternalDataJobStatus.COMPLETED, datetime(2023, 9, 1, tzinfo=UTC), [], True),
+            (other_team, 500, ExternalDataJobStatus.COMPLETED, in_period, [], True),
+        ]:
+            source = ExternalDataSource.objects.create(
+                source_id="test-id", connection_id="conn-id", destination_id="dest-id", team=team, source_type="Stripe"
+            )
+            schema = ExternalDataSchema.objects.create(name="test", team=team, source=source)
+            job = ExternalDataJob.objects.create(
+                pipeline_id=source.pk,
+                schema=schema,
+                team=team,
+                rows_synced=rows_synced,
+                billable=billable,
+                status=job_status,
+                finished_at=finished_at,
+                destination_ids=destination_ids,
+            )
+            ExternalDataJob.objects.filter(pk=job.pk).update(created_at=datetime(2023, 7, 31, 23, 0, tzinfo=UTC))
 
         response = self.client.get(endpoint)
         data = response.json()
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(data["tracked_billing_rows"], 100)
-        self.assertEqual(data["pending_billing_rows"], 50)
-        self.assertEqual(data["total_rows"], 150)
+        self.assertEqual(data["total_rows"], 195)
+        self.assertNotIn("tracked_billing_rows", data)
+        self.assertNotIn("pending_billing_rows", data)
 
     @patch("products.data_warehouse.backend.presentation.views.data_warehouse.BillingManager")
     @patch("products.data_warehouse.backend.presentation.views.data_warehouse.get_cached_instance_license")
