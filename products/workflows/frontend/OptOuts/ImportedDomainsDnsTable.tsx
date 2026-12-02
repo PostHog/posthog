@@ -12,6 +12,7 @@ import type {
     EmailDomainStatusApi,
     EmailDomainStatusRecordApi,
 } from 'products/integrations/frontend/generated/api.schemas'
+import { RECORD_KIND_HINT } from 'products/workflows/frontend/Channels/EmailDomain/components/DnsRecordRows'
 
 import { ImportedDomainRecord, dnsRecordsAsText, dnsRecordsAsZoneFile } from './importedDomainRecords'
 import { providerImportLogic } from './providerImportLogic'
@@ -20,7 +21,7 @@ const DOMAIN_STATUS: Record<EmailDomainSetupStatusEnumApi, { label: string; type
     not_started: { label: 'Waiting for DNS records', type: 'default' },
     pending: { label: 'Waiting for DNS records', type: 'default' },
     records_found: { label: 'Records found, checking', type: 'highlight' },
-    verified: { label: 'Checking', type: 'highlight' },
+    verified: { label: 'Press Check again to finish', type: 'highlight' },
     temporary_failure: { label: "Can't see the records yet", type: 'warning' },
     failed: { label: 'Verification failed, check again', type: 'danger' },
 }
@@ -53,7 +54,7 @@ export function ImportedDomainsDnsTable(): JSX.Element | null {
 
     const copyAll = async (): Promise<void> => {
         if (await copyToClipboard(dnsRecordsAsText(importedDomainRecords), 'DNS records', { silent: true })) {
-            lemonToast.success('Copied every DNS record')
+            lemonToast.success('Copied the DNS records still to publish')
         }
     }
     const downloadZoneFile = (): void => {
@@ -115,7 +116,7 @@ export function ImportedDomainsDnsTable(): JSX.Element | null {
                                         type="secondary"
                                         icon={<IconDownload />}
                                         onClick={downloadZoneFile}
-                                        tooltip="A BIND zone file, which most DNS hosts can import"
+                                        tooltip="A BIND zone file, which most DNS hosts can import. It leaves out records you already published and the SPF record, so add or update your SPF record yourself."
                                         data-attr="imported-domains-download-zone-file"
                                     >
                                         Download zone file
@@ -140,10 +141,17 @@ export function ImportedDomainsDnsTable(): JSX.Element | null {
                                     {
                                         title: 'Value',
                                         render: (_, record) => (
-                                            <code className="text-xs break-all">
-                                                {record.priority != null ? `${record.priority} ` : ''}
-                                                {record.value}
-                                            </code>
+                                            <div className="space-y-1">
+                                                <code className="text-xs break-all">
+                                                    {record.priority != null ? `${record.priority} ` : ''}
+                                                    {record.value}
+                                                </code>
+                                                {RECORD_KIND_HINT[record.kind] ? (
+                                                    <div className="text-xs text-secondary">
+                                                        {RECORD_KIND_HINT[record.kind]}
+                                                    </div>
+                                                ) : null}
+                                            </div>
                                         ),
                                     },
                                     { title: 'Status', render: (_, record) => RECORD_STATUS[record.status] },

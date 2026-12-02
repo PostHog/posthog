@@ -30,8 +30,12 @@ export function importedDomainSenders(run: ProviderImportRunApi | null): Importe
     return senders
 }
 
+function recordsToPublish(records: ImportedDomainRecord[]): ImportedDomainRecord[] {
+    return records.filter((record) => record.status === 'pending')
+}
+
 export function dnsRecordsAsText(records: ImportedDomainRecord[]): string {
-    const rows = records.map((record) =>
+    const rows = recordsToPublish(records).map((record) =>
         [record.domain, record.type, record.hostname, record.priority ?? '', record.value].join('\t')
     )
     return ['Domain\tType\tName\tPriority\tValue', ...rows].join('\n')
@@ -54,10 +58,13 @@ function zoneValue(record: ImportedDomainRecord): string {
     }
 }
 
-/** The records in BIND zone file syntax, which most DNS hosts can import. */
+/** The records still to publish in BIND zone file syntax, which most DNS hosts can import. */
 export function dnsRecordsAsZoneFile(records: ImportedDomainRecord[]): string {
-    const lines = records.map((record) =>
-        [absoluteName(record.hostname), ZONE_TTL_SECONDS, 'IN', record.type, zoneValue(record)].join('\t')
-    )
+    // A domain can hold only one SPF record, and a moved domain usually has one, so the include is merged by hand.
+    const lines = recordsToPublish(records)
+        .filter((record) => record.kind !== 'spf')
+        .map((record) =>
+            [absoluteName(record.hostname), ZONE_TTL_SECONDS, 'IN', record.type, zoneValue(record)].join('\t')
+        )
     return [`; DNS records for sending email from PostHog`, ...lines, ''].join('\n')
 }

@@ -14,7 +14,7 @@ const record = (overrides: Partial<ImportedDomainRecord>): ImportedDomainRecord 
 })
 
 describe('importedDomainRecords', () => {
-    it('writes each record type in zone file syntax, splitting long TXT values', () => {
+    it('writes each record still to publish in zone file syntax, splitting long TXT values', () => {
         const longValue = `v=DKIM1; p=${'a'.repeat(300)}"`
         const zone = dnsRecordsAsZoneFile([
             record({ value: longValue }),
@@ -31,9 +31,12 @@ describe('importedDomainRecords', () => {
                 type: 'CNAME',
                 value: 'abc.dkim.amazonses.com',
             }),
+            record({ kind: 'spf', hostname: 'example.com', value: 'v=spf1 include:amazonses.com ~all' }),
+            record({ kind: 'dmarc', hostname: '_dmarc.example.com', value: 'v=DMARC1; p=none;', status: 'verified' }),
         ])
 
-        const [, txt, mx, cname] = zone.split('\n')
+        const [, txt, mx, cname, ...rest] = zone.split('\n')
+        expect(rest).toEqual([''])
         expect(txt).toBe(
             `_amazonses.example.com.\t3600\tIN\tTXT\t"${longValue.slice(0, 255)}" "${longValue.slice(255, -1)}\\""`
         )

@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 from django.test import SimpleTestCase
 from django.utils import timezone
 
+from botocore.exceptions import ClientError
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 
@@ -693,6 +694,21 @@ class TestResendImport(BaseTest):
         assert again.progress["domain_setup"]["counts"] == {"pending": 2, "not_verified": 1}
         assert len(IntegrationManager.email.credentials.list(self.team.id)) == 2
         assert create_ses_domain.call_count == 2
+
+    def test_an_ses_error_on_one_domain_keeps_the_others_it_added(self) -> None:
+        def create_ses_domain(domain: str, **_: Any) -> None:
+            if domain == "mail.example.org":
+                raise ClientError({"Error": {"Code": "TooManyRequestsException"}}, "CreateTenant")
+
+        self._patch("products.workflows.backend.facade.api.create_ses_email_domain", create_ses_domain)
+
+        run = self._run(["domain_setup"])
+
+        assert run.status == ProviderImportStatus.COMPLETED
+        assert run.progress["domain_setup"]["counts"] == {"created": 1, "failed": 1, "not_verified": 1}
+        assert [sender.config["domain"] for sender in IntegrationManager.email.credentials.list(self.team.id)] == [
+            "example.com"
+        ]
 
     @parameterized.expand(
         [

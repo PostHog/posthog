@@ -17,8 +17,11 @@ from typing import Any
 from urllib.parse import quote
 
 from django.conf import settings
+from django.db import transaction
 from django.utils.dateparse import parse_datetime
 
+import structlog
+from botocore.exceptions import BotoCoreError, ClientError
 from rest_framework.exceptions import ValidationError
 
 from posthog.dataclasses import frozen
@@ -102,6 +105,8 @@ from products.workflows.backend.facade.workflow_imports import (
     reuse_import_access,
 )
 from products.workflows.backend.facade.writes import defer_hog_flow_reloads
+
+logger = structlog.get_logger(__name__)
 
 # The key check runs on the request path, so it gets a short timeout and doesn't wait out a rate limit or retry.
 CREDENTIAL_CHECK_TIMEOUT_SECONDS = 10
@@ -1220,18 +1225,20 @@ def _save_domain_setup(context: ImportContext, domains: list[dict[str, Any]]) ->
             continue
         mail_from = _free_mail_from_label(domain)
         try:
-            sender = EmailIntegration.create_native_integration(
-                {
-                    "email": f"{SENDER_LOCAL_PART}@{name}",
-                    "name": team.organization.name,
-                    # A local stack has no SES, so it adds domains on Maildev like the add-domain flow does there.
-                    "provider": "maildev" if settings.DEBUG else "ses",
-                    "mail_from_subdomain": mail_from,
-                },
-                team_id=context.team_id,
-                organization_id=str(team.organization_id),
-                created_by=created_by,
-            )
+            # One domain's failure must not roll back the senders, and SES identities, added before it on this page.
+            with transaction.atomic():
+                sender = EmailIntegration.create_native_integration(
+                    {
+                        "email": f"{SENDER_LOCAL_PART}@{name}",
+                        "name": team.organization.name,
+                        # A local stack has no SES, so it adds domains on Maildev like the add-domain flow does there.
+                        "provider": "maildev" if settings.DEBUG else "ses",
+                        "mail_from_subdomain": mail_from,
+                    },
+                    team_id=context.team_id,
+                    organization_id=str(team.organization_id),
+                    created_by=created_by,
+                )
         except UnverifiedEmailDomainLimitReached:
             counts["over_limit"] += 1
             items.append(
@@ -1249,6 +1256,18 @@ def _save_domain_setup(context: ImportContext, domains: list[dict[str, Any]]) ->
         except ValidationError as e:
             counts["failed"] += 1
             items.append(ImportItem(label=name, status="failed", url=_sender_url([]), notes=(_error_text(e),)))
+            continue
+        except (ClientError, BotoCoreError):
+            logger.exception("resend_import_domain_setup_failed", team_id=context.team_id, domain=name)
+            counts["failed"] += 1
+            items.append(
+                ImportItem(
+                    label=name,
+                    status="failed",
+                    url=_sender_url([]),
+                    notes=("PostHog couldn't add this domain. Import again later, or add it under Channels.",),
+                )
+            )
             continue
         senders_by_domain[name] = [sender]
         notes = ["Publish the DNS records below so PostHog can verify this domain."]
