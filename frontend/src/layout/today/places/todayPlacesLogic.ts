@@ -364,11 +364,15 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                         return
                     }
                     if (response.version !== values.placesVersion) {
+                        const installedBeforeReseed = values.placesVersion
                         const reseeded = await todayPlacesUpdate(String(values.currentProjectId), {
                             places: defaultPlaces().map(placeToApi),
                             rail_display: response.rail_display,
                             base_version: response.version,
                         })
+                        if (!editedSince() && values.placesVersion !== installedBeforeReseed) {
+                            return
+                        }
                         if (editedSince()) {
                             cache.serverDisplay = reseeded.rail_display
                             actions.setPlacesVersion(reseeded.version)
@@ -397,6 +401,9 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                     base_version: response.version,
                 })
                 cache.editedBeforeInit = false
+                if (values.placesVersion !== null && (cache.edits ?? 0) === editsBeforeSeed) {
+                    return
+                }
                 if ((cache.edits ?? 0) !== editsBeforeSeed) {
                     cache.serverDisplay = seeded.rail_display
                     actions.setPlacesVersion(seeded.version)

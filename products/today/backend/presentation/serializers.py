@@ -1,5 +1,6 @@
 """DRF serializers for today. Response shapes come from the facade contracts."""
 
+import re
 from typing import Any
 
 from rest_framework import serializers
@@ -690,6 +691,18 @@ class SeasonalProgressSerializer(DataclassSerializer):
         dataclass = SeasonalProgress
 
 
+_PLACE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_RESERVED_PLACE_IDS = {"display", "reset", "create", "icons"}
+
+
+def _route_id(value: str, *, place: bool) -> str:
+    if not _PLACE_ID.fullmatch(value) or (place and value in _RESERVED_PLACE_IDS):
+        raise serializers.ValidationError(
+            "Use 1 to 64 letters, digits, - or _" + (", and not display, reset, create or icons." if place else ".")
+        )
+    return value
+
+
 def _known_icon(value: str | None) -> str | None:
     if not value:
         return value
@@ -737,6 +750,9 @@ class PlaceItemSerializer(DataclassSerializer):
     class Meta:
         dataclass = PlaceItem
 
+    def validate_id(self, value: str) -> str:
+        return _route_id(value, place=False)
+
     def validate_icon(self, value: str | None) -> str | None:
         return _known_icon(value)
 
@@ -769,6 +785,9 @@ class PlaceSerializer(DataclassSerializer):
 
     def validate_icon(self, value: str) -> str:
         return _known_icon(value) or ""
+
+    def validate_id(self, value: str) -> str:
+        return _route_id(value, place=True)
 
     items = PlaceItemSerializer(
         many=True, help_text="Links and section headings in the place's sidebar, in order. Empty for a link tile."

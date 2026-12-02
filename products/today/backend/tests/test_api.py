@@ -696,6 +696,13 @@ class TestTodayPlacesAPI(TodayTeamScopedTestMixin, APIBaseTest):
                 {},
                 [{**{"id": "same", "kind": "link", "label": "Docs", "href": "/insights"}, "icon": "__proto__"}],
             ),
+            ("a reserved place id", {"id": "display"}, []),
+            ("a place id with a slash", {"id": "my/place"}, []),
+            (
+                "an item id that is too long",
+                {},
+                [{"id": "x" * 65, "kind": "link", "label": "Docs", "href": "/insights"}],
+            ),
         ]
     )
     def test_an_invalid_rail_is_refused(self, _name: str, place: dict, items: list[dict]) -> None:
