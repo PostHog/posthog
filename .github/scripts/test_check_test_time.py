@@ -5,7 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from check_test_time import PytestFunction, TimedTest, changed_test_functions, junit_cases, section, timed
+from check_test_time import (
+    PytestFunction,
+    TimedTest,
+    changed_test_functions,
+    junit_cases,
+    parse_test_functions,
+    section,
+    timed,
+)
 
 BASE_FILE = "class TestX:\n    def test_slow(self):\n        assert compute() == 1\n        assert compute() != 2\n"
 
@@ -27,6 +35,9 @@ def commit(repo: Path, files: dict[str, str | None]) -> str:
     ).stdout.strip()
 
 
+TWO_COPIES = "class TestA:\n    def test_slow(self):\n        assert first()\n\nclass TestB:\n    def test_slow(self):\n        assert second()\n"
+
+
 @pytest.mark.parametrize(
     "head_files, expected_added, expected_removed",
     [
@@ -42,8 +53,9 @@ def commit(repo: Path, files: dict[str, str | None]) -> str:
             ["TestX::test_other"],
             ["TestX::test_slow"],
         ),
+        ({"a/test_x.py": None, "b/test_y.py": TWO_COPIES}, ["TestB::test_slow"], []),
     ],
-    ids=["move", "rename_with_edit", "addition", "replacement"],
+    ids=["move", "rename_with_edit", "addition", "replacement", "one_removed_explains_one_added"],
 )
 def test_counts_only_tests_that_are_new_or_gone(
     tmp_path: Path, head_files: dict[str, str | None], expected_added: list[str], expected_removed: list[str]
@@ -56,20 +68,60 @@ def test_counts_only_tests_that_are_new_or_gone(
     assert [f.qualname for f in removed] == expected_removed
 
 
-def test_times_a_test_once_and_without_its_files_warm_up(tmp_path: Path) -> None:
-    report = (
-        "<testsuites><testsuite>"
-        '<testcase classname="m.TestX" name="test_a_0_one" file="m.py" time="15.0"/>'
-        '<testcase classname="m.TestX" name="test_a_1_two" file="m.py" time="0.1"/>'
-        '<testcase classname="m.TestX" name="test_b" file="m.py" time="0.3"/>'
-        "</testsuite></testsuites>"
-    )
-    for leg in ("junit-results-backend-core-1", "junit-results-backend-json-targets-1"):
+def report(*cases: tuple[str, str, float]) -> str:
+    rows = "".join(f'<testcase classname="m.{c}" name="{n}" file="m.py" time="{t}"/>' for c, n, t in cases)
+    return f"<testsuites><testsuite>{rows}</testsuite></testsuites>"
+
+
+@pytest.mark.parametrize(
+    "source, reports, qualname, expected",
+    [
+        (
+            "class TestX:\n    def test_a(self): pass\n    def test_b(self): pass\n",
+            {
+                "junit-results-backend-core-1": [
+                    ("TestX", "test_a_0_one", 15.0),
+                    ("TestX", "test_a_1_two", 0.1),
+                    ("TestX", "test_b", 0.3),
+                ],
+                "junit-results-backend-core-1-attempt2": [
+                    ("TestX", "test_a_0_one", 15.0),
+                    ("TestX", "test_a_1_two", 0.1),
+                    ("TestX", "test_b", 0.3),
+                ],
+            },
+            "TestX::test_a",
+            (2, 0.3),
+        ),
+        (
+            "class TestX:\n    def test_b(self): pass\n    def test_a(self): pass\n    def test_a_7_days(self): pass\n",
+            {"junit-core": [("TestX", "test_b", 0.1), ("TestX", "test_a", 1.0), ("TestX", "test_a_7_days", 12.0)]},
+            "TestX::test_a",
+            (1, 1.0),
+        ),
+        (
+            "class MixinX:\n    def test_a(self): pass\n\nclass TestY(MixinX):\n    def test_b(self): pass\n",
+            {"junit-core": [("TestY", "test_b", 0.1), ("TestY", "test_a", 3.0), ("TestZ", "test_a", 3.0)]},
+            "MixinX::test_a",
+            (2, 6.0),
+        ),
+    ],
+    ids=["rerun_once_without_warm_up", "longer_sibling_name", "mixin_subclasses"],
+)
+def test_times_each_case_of_a_new_test_once(
+    tmp_path: Path,
+    source: str,
+    reports: dict[str, list[tuple[str, str, float]]],
+    qualname: str,
+    expected: tuple[int, float],
+) -> None:
+    for leg, cases in reports.items():
         (tmp_path / leg).mkdir()
-        (tmp_path / leg / "junit-core.xml").write_text(report)
-    result = timed(PytestFunction("m.py", "TestX::test_a", ""), junit_cases(tmp_path))
+        (tmp_path / leg / "junit-core.xml").write_text(report(*cases))
+    function = next(f for f in parse_test_functions(source, "m.py") if f.qualname == qualname)
+    result = timed(function, junit_cases(tmp_path))
     assert result is not None
-    assert (result.cases, round(result.seconds, 2)) == (2, 0.3)
+    assert (result.cases, round(result.seconds, 2)) == expected
 
 
 @pytest.mark.parametrize("seconds, status", [(9.9, "ok"), (10.0, "warn")])

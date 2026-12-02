@@ -28,6 +28,7 @@ import subprocess
 from collections import defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import cache
 from pathlib import Path
 from statistics import median
 
@@ -37,9 +38,13 @@ WARN_SECONDS = 10.0
 LISTED = 5
 RENAME_SIMILARITY = 0.8
 TEST_FILE = re.compile(r"(^|/)(test_[^/]*|[^/]*_test)\.py$")
-# These legs rerun tests the default leg already timed, so counting them would double a test's time.
-REPEATED_LEGS = ("-poe-", "-json-targets-", "-compat-")
 COST_LADDER = "https://github.com/PostHog/posthog/blob/master/.agents/skills/writing-tests/SKILL.md#if-you-write-it-weight-it-down-the-cost-ladder"
+
+
+@cache
+def case_pattern(name: str) -> re.Pattern[str]:
+    # pytest ids end in "[...]"; parameterized.expand appends "_<index>" and an optional "_<label>".
+    return re.compile(re.escape(name) + r"(\[.*\]|_\d+(_.*)?)?$", re.S)
 
 
 @dataclass(frozen=True)
@@ -47,10 +52,22 @@ class PytestFunction:
     path: str
     qualname: str
     body: str
+    # Sibling tests whose names extend this one, such as test_a_2 next to test_a. Their cases also
+    # match this test's parameterized.expand pattern, so they are excluded by name.
+    longer_siblings: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
         return self.qualname.rpartition("::")[2]
+
+    @property
+    def cls(self) -> str:
+        return self.qualname.rpartition("::")[0].rpartition("::")[2]
+
+    def runs_as(self, case_name: str) -> bool:
+        return bool(case_pattern(self.name).match(case_name)) and not any(
+            case_pattern(sibling).match(case_name) for sibling in self.longer_siblings
+        )
 
 
 @dataclass(frozen=True)
@@ -64,25 +81,28 @@ Cases = dict[str, list[tuple[str, str, float]]]
 
 
 def git(repo: str, *args: str) -> str:
-    return subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, text=True).stdout
+    return subprocess.run(
+        ["git", "-C", repo, *args], check=True, capture_output=True, text=True, errors="replace"
+    ).stdout
 
 
-def test_functions(source: str, path: str) -> list[PytestFunction]:
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return []
+def parse_test_functions(source: str, path: str) -> list[PytestFunction]:
     found: list[PytestFunction] = []
 
     def visit(body: list[ast.stmt], prefix: str) -> None:
+        tests = [n for n in body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name.startswith("test")]
         for node in body:
             if isinstance(node, ast.ClassDef):
                 visit(node.body, f"{prefix}{node.name}::")
-            elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name.startswith("test"):
-                body_source = ast.unparse(ast.Module(body=node.body, type_ignores=[]))
-                found.append(PytestFunction(path, f"{prefix}{node.name}", body_source))
+        for node in tests:
+            body_source = ast.unparse(ast.Module(body=node.body, type_ignores=[]))
+            longer = tuple(n.name for n in tests if n.name.startswith(f"{node.name}_"))
+            found.append(PytestFunction(path, f"{prefix}{node.name}", body_source, longer))
 
-    visit(tree.body, "")
+    try:
+        visit(ast.parse(source).body, "")
+    except (SyntaxError, ValueError, RecursionError):
+        return []
     return found
 
 
@@ -95,25 +115,31 @@ def is_same_test(added: PytestFunction, removed: PytestFunction) -> bool:
     return matcher.quick_ratio() >= RENAME_SIMILARITY and matcher.ratio() >= RENAME_SIMILARITY
 
 
+def functions_at(repo: str, rev: str, path: str) -> dict[str, PytestFunction]:
+    return {f.qualname: f for f in parse_test_functions(git(repo, "show", f"{rev}:{path}"), path)}
+
+
 def changed_test_functions(repo: str, base: str, head: str) -> tuple[list[PytestFunction], list[PytestFunction]]:
     added: list[PytestFunction] = []
     removed: list[PytestFunction] = []
-    for line in git(repo, "diff", "--name-status", "--no-renames", base, head).splitlines():
-        status, path = line.split("\t", 1)
+    fields = git(repo, "diff", "-z", "--name-status", "--no-renames", base, head).split("\0")
+    for status, path in zip(fields[0::2], fields[1::2]):
         if not TEST_FILE.search(path):
             continue
-        before = (
-            {} if status == "A" else {f.qualname: f for f in test_functions(git(repo, "show", f"{base}:{path}"), path)}
-        )
-        after = (
-            {} if status == "D" else {f.qualname: f for f in test_functions(git(repo, "show", f"{head}:{path}"), path)}
-        )
+        before = {} if status == "A" else functions_at(repo, base, path)
+        after = {} if status == "D" else functions_at(repo, head, path)
         added += [f for name, f in after.items() if name not in before]
         removed += [f for name, f in before.items() if name not in after]
-    pairs = [(a, r) for a in added for r in removed if is_same_test(a, r)]
-    moved_in = {id(a) for a, _ in pairs}
-    moved_out = {id(r) for _, r in pairs}
-    return [a for a in added if id(a) not in moved_in], [r for r in removed if id(r) not in moved_out]
+    # Each removed test explains at most one added test, preferring the same class and file.
+    unmatched = list(removed)
+    new = []
+    for function in added:
+        candidates = [r for r in unmatched if is_same_test(function, r)]
+        if candidates:
+            unmatched.remove(min(candidates, key=lambda r: (r.qualname != function.qualname, r.path != function.path)))
+        else:
+            new.append(function)
+    return new, unmatched
 
 
 def junit_cases(junit_dir: Path) -> Cases:
@@ -122,12 +148,14 @@ def junit_cases(junit_dir: Path) -> Cases:
     The first case a report runs from a file pays one-time warm-up, such as URL conf and admin
     imports or the first ClickHouse query, so it is capped at the median of the file's other cases
     in that report. A file with one case that runs first in its report is capped at the report's
-    median instead.
+    median instead. A slow test that runs first in its file is then missed, which keeps the
+    section silent rather than wrong.
+
+    A case that ran in several reports, such as another matrix leg or a re-run attempt, counts
+    once, at its fastest time.
     """
-    cases: Cases = defaultdict(list)
+    fastest: dict[tuple[str, str, str], float] = {}
     for report in junit_dir.rglob("junit-*.xml"):
-        if any(leg in str(report) for leg in REPEATED_LEGS):
-            continue
         in_report: Cases = defaultdict(list)
         for case in ElementTree.parse(report).iter("testcase"):
             if case.find("skipped") is None:
@@ -144,33 +172,30 @@ def junit_cases(junit_dir: Path) -> Cases:
             if peers:
                 cls, name, seconds = ran[0]
                 ran[0] = (cls, name, min(seconds, median(peers)))
-            cases[path] += ran
+            for cls, name, seconds in ran:
+                key = (path, cls, name)
+                fastest[key] = min(seconds, fastest.get(key, seconds))
+    cases: Cases = defaultdict(list)
+    for (path, cls, name), seconds in fastest.items():
+        cases[path].append((cls, name, seconds))
     return cases
 
 
-def case_pattern(name: str) -> re.Pattern[str]:
-    # pytest ids end in "[...]"; parameterized.expand appends "_<index>" and an optional "_<label>".
-    return re.compile(re.escape(name) + r"(\[.*\]|_\d+(_.*)?)?$", re.S)
-
-
 def timed(function: PytestFunction, cases: Cases) -> TimedTest | None:
-    cls = function.qualname.rpartition("::")[0].rpartition("::")[2]
-    pattern = case_pattern(function.name)
-    hits = [t for c, n, t in cases.get(function.path, []) if pattern.match(n) and (not cls or c == cls)]
+    file_cases = cases.get(function.path, [])
+    # A test defined on a mixin or base class runs under each subclass's name, never its own.
+    is_base_class = all(c != function.cls for c, _, _ in file_cases)
+    hits = [t for c, n, t in file_cases if function.runs_as(n) and (is_base_class or c == function.cls)]
     return TimedTest(function, len(hits), sum(hits)) if hits else None
 
 
 def master_seconds(functions: list[PytestFunction], durations: dict[str, float]) -> float:
-    by_file: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    by_file: dict[str, list[tuple[str, str, float]]] = defaultdict(list)
     for nodeid, seconds in durations.items():
         path, _, rest = nodeid.partition("::")
-        by_file[path].append((rest, seconds))
-    total = 0.0
-    for function in functions:
-        cls, _, name = function.qualname.rpartition("::")
-        pattern = re.compile((re.escape(cls) + "::" if cls else "") + case_pattern(name).pattern, re.S)
-        total += sum(s for rest, s in by_file.get(function.path, []) if pattern.match(rest))
-    return total
+        cls, _, name = rest.rpartition("::")
+        by_file[path].append((cls.rpartition("::")[2], name, seconds))
+    return sum(s for f in functions for c, n, s in by_file.get(f.path, []) if c == f.cls and f.runs_as(n))
 
 
 def counted(n: int, noun: str, verb: str = "") -> str:
@@ -229,7 +254,8 @@ def main() -> None:
     added, removed = changed_test_functions(args.repo, args.base, args.head)
     cases = junit_cases(args.junit_dir)
     timed_added = [t for t in (timed(f, cases) for f in added) if t]
-    durations = json.loads(args.durations.read_text()) if args.durations and args.durations.is_file() else {}
+    has_durations = removed and args.durations and args.durations.is_file()
+    durations = json.loads(args.durations.read_text()) if has_durations else {}
     result = section(timed_added, len(added) - len(timed_added), len(removed), master_seconds(removed, durations))
     args.out.write_text(json.dumps(result))
 

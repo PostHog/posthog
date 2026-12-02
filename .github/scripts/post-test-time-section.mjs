@@ -10,12 +10,11 @@ import { clearSectionIfPresent, postSection } from '../../frontend/bin/ci-report
 const SECTION_ID = 'test-time'
 
 const [sectionPath] = process.argv.slice(2)
-if (!sectionPath || !fs.existsSync(sectionPath)) {
-    console.info(`No section at ${sectionPath}, skipping.`)
-    process.exit(0)
-}
-
-const section = JSON.parse(fs.readFileSync(sectionPath, 'utf8'))
+// A failed check writes no section, and an earlier warning must not outlive the tests it named.
+const section =
+    sectionPath && fs.existsSync(sectionPath)
+        ? JSON.parse(fs.readFileSync(sectionPath, 'utf8'))
+        : { summary: 'not measured', body: 'This run could not time the new tests.' }
 if (section.status === 'warn') {
     await postSection({ id: SECTION_ID, ...section })
 } else {
