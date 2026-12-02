@@ -25,10 +25,43 @@ RUNTIME_SKILL_PREFIXES = (
 )
 
 
+_SKILL_NAME_RE = re.compile(SKILL_NAME_PATTERN)
+
+
+def parse_aliases(value: object, name: str) -> list[str]:
+    """Read `metadata.aliases`: other names consumers resolve to this skill, such as its name before a rename.
+
+    The Agent Skills spec makes metadata values strings, so the names are separated by commas, as in `consumers`.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, str):
+        raise ValueError("`metadata.aliases` must be skill names separated by commas")
+    aliases = [alias.strip() for alias in value.split(",") if alias.strip()]
+    for alias in aliases:
+        if not _SKILL_NAME_RE.match(alias):
+            raise ValueError(f"alias '{alias}' is not a valid skill name")
+        if alias == name:
+            raise ValueError(f"alias '{alias}' is the skill's own name")
+    if len(set(aliases)) != len(aliases):
+        raise ValueError("`metadata.aliases` lists a name twice")
+    return aliases
+
+
 class SkillFrontmatter(BaseModel):
     name: str = Field(pattern=SKILL_NAME_PATTERN)
     description: str = Field(max_length=_MAX_SKILL_DESCRIPTION_LENGTH)
     disable_model_invocation: bool = Field(default=False, alias="disable-model-invocation")
+    metadata: dict[str, object] | None = None
+
+    @property
+    def aliases(self) -> list[str]:
+        return parse_aliases((self.metadata or {}).get("aliases"), self.name)
+
+    @model_validator(mode="after")
+    def _aliases_are_skill_names(self) -> SkillFrontmatter:
+        parse_aliases((self.metadata or {}).get("aliases"), self.name)
+        return self
 
     @model_validator(mode="after")
     def _runtime_skills_stay_out_of_the_listing(self) -> SkillFrontmatter:

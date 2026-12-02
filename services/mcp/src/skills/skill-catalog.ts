@@ -43,6 +43,8 @@ export interface SkillHeader {
     audience?: string
     featureFlag?: string
     consumers?: readonly string[]
+    // Other names that resolve to this skill, such as its name before a rename. Never listed or searched.
+    aliases?: readonly string[]
 }
 
 export interface SkillManifestEntry {
@@ -115,6 +117,7 @@ const LINE_RANGE = '<start>:<end>'
 
 export class SkillCatalog {
     private readonly skillsByName: Map<string, SkillDefinition>
+    private readonly namesByAlias: Map<string, string>
 
     constructor(skills: readonly SkillDefinition[]) {
         this.skillsByName = new Map()
@@ -123,6 +126,17 @@ export class SkillCatalog {
                 throw new Error(`Duplicate skill name: "${skill.name}"`)
             }
             this.skillsByName.set(skill.name, skill)
+        }
+
+        // The builds reject a colliding alias, but this catalog can join two archives. A skill's own
+        // name always wins over an alias, and an alias two skills claim stays with the first.
+        this.namesByAlias = new Map()
+        for (const skill of skills) {
+            for (const alias of skill.aliases ?? []) {
+                if (!this.skillsByName.has(alias) && !this.namesByAlias.has(alias)) {
+                    this.namesByAlias.set(alias, skill.name)
+                }
+            }
         }
     }
 
@@ -172,24 +186,35 @@ export class SkillCatalog {
     }
 
     listHeaders(): SkillHeader[] {
-        return [...this.skillsByName.values()].map(({ name, audience, featureFlag, consumers }) => ({
+        return [...this.skillsByName.values()].map(({ name, audience, featureFlag, consumers, aliases }) => ({
             name,
             audience,
             featureFlag,
             consumers,
+            aliases,
         }))
     }
 
+    resolve(name: string): string | undefined {
+        return this.skillsByName.has(name) ? name : this.namesByAlias.get(name)
+    }
+
     has(name: string): boolean {
+        return this.resolve(name) !== undefined
+    }
+
+    /** Joining catalogs compares own names, since an alias yields to a name. */
+    hasOwnName(name: string): boolean {
         return this.skillsByName.has(name)
     }
 
     describe(name: string): string | undefined {
-        return this.skillsByName.get(name)?.description
+        return this.get(name)?.description
     }
 
     get(name: string): SkillDefinition | undefined {
-        return this.skillsByName.get(name)
+        const resolved = this.resolve(name)
+        return resolved === undefined ? undefined : this.skillsByName.get(resolved)
     }
 
     searchResults(query: string, namespace = ''): LearnSearchResult[] {
@@ -216,8 +241,9 @@ export class SkillCatalog {
         return formatLearnSearchResults(results)
     }
 
-    read(name: string, path?: string, identifier = name, commands = learnCommands()): string {
+    read(name: string, path?: string, identifier?: string, commands = learnCommands()): string {
         const skill = this.requireSkill(name, commands)
+        identifier ??= skill.name
 
         if (path) {
             const file = this.requireFile(skill, path, identifier, commands)
@@ -228,8 +254,9 @@ export class SkillCatalog {
         return formatLearnDocument(identifier, skill.description, skillFile, skill.files, commands)
     }
 
-    searchFile(name: string, path: string, query: string, identifier = name, commands = learnCommands()): string {
+    searchFile(name: string, path: string, query: string, identifier?: string, commands = learnCommands()): string {
         const skill = this.requireSkill(name, commands)
+        identifier ??= skill.name
         const file = this.requireFile(skill, path, identifier, commands)
         return searchLearnFile(identifier, file, query, commands)
     }
@@ -239,16 +266,17 @@ export class SkillCatalog {
         path: string,
         start: number,
         end: number,
-        identifier = name,
+        identifier?: string,
         commands = learnCommands()
     ): string {
         const skill = this.requireSkill(name, commands)
+        identifier ??= skill.name
         const file = this.requireFile(skill, path, identifier, commands)
         return readLearnLines(identifier, file, start, end)
     }
 
     private requireSkill(name: string, commands: LearnCommands): SkillDefinition {
-        const skill = this.skillsByName.get(name)
+        const skill = this.get(name)
 
         if (!skill) {
             throw new LearnLookupError(
@@ -276,6 +304,7 @@ export class SkillCatalog {
 }
 
 const FRONTMATTER_PATTERN = /^---\n([\s\S]*?)\n---(?:\n|$)/
+const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 export function parseFrontmatter(content: string, source: string): SkillHeader & { description: string } {
     const match = content.match(FRONTMATTER_PATTERN)
@@ -288,7 +317,7 @@ export function parseFrontmatter(content: string, source: string): SkillHeader &
     }
     const name = parsed.name.trim()
     const description = parsed.description.trim()
-    if (!name || !description || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
+    if (!name || !description || !SKILL_NAME.test(name)) {
         throw new Error(`Invalid skill metadata in "${source}"`)
     }
     const metadata = isRecord(parsed.metadata) ? parsed.metadata : {}
@@ -301,6 +330,15 @@ export function parseFrontmatter(content: string, source: string): SkillHeader &
                   .map((consumer) => consumer.trim())
                   .filter(Boolean)
             : []
+    // Comma-separated, as the Agent Skills spec makes metadata values strings. A name that isn't a skill
+    // name can never be asked for, so it is dropped.
+    const aliases =
+        typeof metadata.aliases === 'string'
+            ? metadata.aliases
+                  .split(',')
+                  .map((alias) => alias.trim())
+                  .filter((alias) => SKILL_NAME.test(alias) && alias !== name)
+            : []
     // A flag or consumer limit that is present but unreadable must not read as "no limit", which would
     // serve a gated skill to everyone. Dropping the audience leaves the skill unserved instead.
     const limitIsUnreadable =
@@ -311,6 +349,7 @@ export function parseFrontmatter(content: string, source: string): SkillHeader &
         ...(typeof metadata.audience === 'string' && !limitIsUnreadable ? { audience: metadata.audience } : {}),
         ...(hasFlag ? { featureFlag: flag } : {}),
         ...(consumers.length > 0 ? { consumers } : {}),
+        ...(aliases.length > 0 ? { aliases } : {}),
     }
 }
 

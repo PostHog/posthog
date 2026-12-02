@@ -162,7 +162,7 @@ export class ExecLearnCatalog {
         }
 
         const [identifier, ...args] = tokens
-        const skill = parseQualifiedSkill(identifier!, this.command)
+        const skill = this.canonicalSkill(parseQualifiedSkill(identifier!, this.command))
         if (args.length === 0) {
             return await this.readSkill(skill)
         }
@@ -206,7 +206,9 @@ export class ExecLearnCatalog {
         if (identifiers.length > MAX_BATCH_READS) {
             throw new Error(`${this.command} reads at most ${MAX_BATCH_READS} skills at once. Split the batch.`)
         }
-        const skills = identifiers.map((identifier) => parseQualifiedSkill(identifier, this.command))
+        const skills = identifiers.map((identifier) =>
+            this.canonicalSkill(parseQualifiedSkill(identifier, this.command))
+        )
         // Fetch all before reporting any: a mid-batch failure rejects the whole
         // command, so no already-read sibling should fire an invocation.
         const reads = await Promise.all(skills.map((skill) => this.readSkillContent(skill)))
@@ -274,10 +276,9 @@ export class ExecLearnCatalog {
                 if (!this.skillSources?.posthog) {
                     return '[posthog skills unavailable: PostHog skills are temporarily unavailable.]'
                 }
-                const description = this.skillSources.posthog.describe(skill.name)
-                return description !== undefined
-                    ? `posthog:${skill.name}: ${description}`
-                    : `[unknown skill: ${identifier}]`
+                const name = this.skillSources.posthog.resolve(skill.name)
+                const description = name === undefined ? undefined : this.skillSources.posthog.describe(name)
+                return description !== undefined ? `posthog:${name}: ${description}` : `[unknown skill: ${identifier}]`
             }
             if (projectUnavailable !== undefined) {
                 return `[project skills unavailable: ${projectUnavailable}]`
@@ -457,6 +458,11 @@ export class ExecLearnCatalog {
         } catch {
             // analytics must never break skill delivery
         }
+    }
+
+    private canonicalSkill(skill: QualifiedSkill): QualifiedSkill {
+        const name = skill.source === 'posthog' ? this.skillSources?.posthog?.resolve(skill.name) : undefined
+        return name === undefined || name === skill.name ? skill : { ...skill, name, identifier: `posthog:${name}` }
     }
 
     private readPostHogSkill<T>(name: string, read: (skills: SkillCatalog) => T): T {

@@ -6,6 +6,7 @@ import { z } from 'zod'
 
 import { hashBytes } from '@/hono/cache/SharedBlobCache'
 import { CONTEXT_MILL_URL, contextMillEntries, omnibusSkillFiles, unzipOmnibusArchives } from '@/resources/internals'
+import type { ContextMillResource } from '@/resources/manifest-types'
 import { CONTEXT_MILL_AUDIENCES, isHeaderServedToCli, PRODUCT_AUDIENCES } from '@/skills/served-skills'
 import {
     type LearnCommands,
@@ -46,6 +47,7 @@ const INSTRUMENT_SKILL_PREFIX = 'instrument-'
 // serves it once, as `<name>`, from the omnibus archive.
 const OMNIBUS_RESOURCE_PREFIX = 'omnibus-'
 const SKILL_NAMESPACE = 'posthog:'
+const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const MAX_SEARCH_LENGTH = 200
 const LINE_RANGE = /^([1-9]\d*):([1-9]\d*)$/
 
@@ -132,11 +134,6 @@ interface ContextMillRelease extends InstallableSkills {
     resourceSkill(id: string): SkillDefinition | undefined
 }
 
-interface LoadedRelease {
-    release: ContextMillRelease
-    assets: SkillAssetStatus[]
-}
-
 // The release counts as valid when its manifest loads. Every other file stays zipped until a call
 // reads it: a skill's zip to install it, or the omnibus skills for `learn`.
 function parseContextMill(bytes: Uint8Array): ContextMillRelease {
@@ -161,6 +158,7 @@ function parseContextMill(bytes: Uint8Array): ContextMillRelease {
                 return {
                     name: entry.id,
                     description,
+                    aliases: resourceAliases(entry),
                     files: [makeSkillFile('SKILL.md', `# ${entry.name}\n\n${description}\n`)],
                 }
             }),
@@ -170,6 +168,13 @@ function parseContextMill(bytes: Uint8Array): ContextMillRelease {
             return zipped ? resourceSkill(id, unzipUntrusted(zipped, `Skill archive "${entry?.file}"`)) : undefined
         },
     }
+}
+
+// The names a resource answers to besides its id. The manifest is downloaded, so a value that isn't a
+// list of skill names reads as none.
+function resourceAliases(entry: ContextMillResource): string[] {
+    const aliases = z.array(z.string().regex(SKILL_NAME)).safeParse(entry.aliases)
+    return aliases.success ? aliases.data : []
 }
 
 // `learn` serves text only, so a binary file in a resource skill is left out of what it reads.
@@ -476,7 +481,7 @@ function combineSkills(
     // name, as on the server, so a context-mill skill cannot take that name and be served in its place.
     const served = product ? servedNames(product, PRODUCT_AUDIENCES) : new Set<string>()
     const add = (skill: SkillDefinition | undefined, kind: SkillKind): boolean => {
-        if (!skill || kinds.has(skill.name) || (product?.has(skill.name) && !served.has(skill.name))) {
+        if (!skill || kinds.has(skill.name) || (product?.hasOwnName(skill.name) && !served.has(skill.name))) {
             return false
         }
 
@@ -487,7 +492,7 @@ function combineSkills(
 
     const omnibus = release?.omnibus()
     for (const name of product?.listNames() ?? []) {
-        add(product?.get(name), omnibus?.has(name) ? 'implementation' : 'learning')
+        add(product?.get(name), omnibus?.hasOwnName(name) ? 'implementation' : 'learning')
     }
     for (const name of omnibus?.listNames() ?? []) {
         add(omnibus?.get(name), 'implementation')
@@ -550,11 +555,6 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
         }
     })
 
-    const loadRelease = async (): Promise<SkillsResult<LoadedRelease>> => {
-        const { release, assets } = await loadContextMill()
-        return release ? { ok: true, value: { release, assets } } : { ok: false, error: offline(assets) }
-    }
-
     // A resource skill is listed by name and description only. A read of one gets a catalog with its files
     // in place of its listing. A skill whose archive can't be read fails the read, because serving its
     // listing would count as a read of the skill.
@@ -599,8 +599,8 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
                 return { ok: false, error: offline(assets) }
             }
 
-            const id = bareName(skill.trim())
-            if (!loaded.catalog.has(id)) {
+            const id = loaded.catalog.resolve(bareName(skill.trim()))
+            if (id === undefined) {
                 return { ok: false, error: { code: 'unknown_skill', message: `Unknown skill "${skill}".` } }
             }
 
@@ -670,20 +670,28 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
         },
 
         async instrumentSkills(): Promise<SkillsResult<{ skills: string[]; assets: SkillAssetStatus[] }>> {
-            const loaded = await loadRelease()
-            if (!loaded.ok) {
-                return loaded
+            const { loaded, assets } = await loadCatalog()
+            if (!loaded) {
+                return { ok: false, error: offline(assets) }
             }
 
-            const names = loaded.value.release.omnibus()?.listNames() ?? []
+            // Every name `read` resolves, aliases included, since a product's skill may answer to its
+            // `instrument-` name only as an alias. An alias another skill took resolves elsewhere and is left out.
+            const names = loaded.catalog
+                .listHeaders()
+                .flatMap(({ name, aliases }) => [
+                    name,
+                    ...(aliases ?? []).filter((alias) => loaded.catalog.resolve(alias) === name),
+                ])
 
             return {
                 ok: true,
                 value: {
                     skills: names
                         .filter((name) => name.startsWith(INSTRUMENT_SKILL_PREFIX))
+                        .sort((left, right) => left.localeCompare(right))
                         .map((name) => `${SKILL_NAMESPACE}${name}`),
-                    assets: loaded.value.assets,
+                    assets,
                 },
             }
         },
@@ -694,12 +702,12 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
                 return { ok: false, error: offline(assets) }
             }
 
-            const id = bareName(name)
+            const id = loaded.catalog.resolve(bareName(name))
             const options = { cwd, force, skillsDir }
 
             try {
-                const skill = loaded.catalog.get(id)
-                if (!skill) {
+                const skill = id === undefined ? undefined : loaded.catalog.get(id)
+                if (id === undefined || !skill) {
                     return { ok: false, error: { code: 'unknown_skill', message: `Unknown skill "${name}".` } }
                 }
 
