@@ -1,36 +1,8 @@
 import { IconEllipsis } from '@posthog/icons'
-import {
-    Button,
-    DropdownMenu,
-    DropdownMenuCheckboxItem,
-    DropdownMenuContent,
-    DropdownMenuGroup,
-    DropdownMenuItem,
-    DropdownMenuLabel,
-    DropdownMenuRadioGroup,
-    DropdownMenuRadioItem,
-    DropdownMenuSeparator,
-    DropdownMenuSub,
-    DropdownMenuSubContent,
-    DropdownMenuSubTrigger,
-    DropdownMenuTrigger,
-} from '@posthog/quill'
+import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@posthog/quill'
 
-import { MenuActionList, type MenuParts } from '../../menu/MenuActionList'
+import { DROPDOWN_PARTS, MenuActionList } from '../../menu/MenuActionList'
 import { useDashboardActions } from './useDashboardActions'
-
-const DROPDOWN_PARTS: MenuParts = {
-    Group: DropdownMenuGroup,
-    Label: DropdownMenuLabel,
-    Separator: DropdownMenuSeparator,
-    Item: DropdownMenuItem,
-    CheckboxItem: DropdownMenuCheckboxItem,
-    Sub: DropdownMenuSub,
-    SubTrigger: DropdownMenuSubTrigger,
-    SubContent: DropdownMenuSubContent,
-    RadioGroup: DropdownMenuRadioGroup,
-    RadioItem: DropdownMenuRadioItem,
-}
 
 export function DashboardMenu(): JSX.Element | null {
     const actions = useDashboardActions()

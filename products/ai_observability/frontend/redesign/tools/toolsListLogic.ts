@@ -18,19 +18,19 @@ import {
     type ToolListCountsApi,
     type ToolListItemApi,
 } from '../../generated/api.schemas'
-import {
-    DIAGNOSTICS_PAGE_SIZE,
-    DiagnosticsPageRequest,
-    ShownDiagnosticsPage,
-    diagnosticsListParams,
-    diagnosticsListState,
-    enumValue,
-} from '../diagnostics/diagnosticsListPage'
 import { diagnosticsTracking } from '../diagnostics/diagnosticsTracking'
 import type { ListTableState } from '../lists/components/ListTable'
 import { readAbortablePage } from '../lists/cursorPaging'
 import { ListFilters, ListFiltersLogicProps, listFiltersLogic } from '../lists/listFiltersLogic'
 import { LIST_ORDER_PARAM, TOOLS_SEARCH_PARAM } from '../lists/listParams'
+import {
+    LIST_PAGE_SIZE,
+    ListPageRequest,
+    ShownListPage,
+    enumValue,
+    listPageState,
+    listSelectionParams,
+} from '../lists/offsetListPage'
 import { pageCount, pageParams } from '../lists/offsetPaging'
 import { rangeTooLongDetail } from '../shared/rangeTooLong'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
@@ -45,9 +45,9 @@ export const TOOLS_LIST_FILTERS: ListFiltersLogicProps = {
 
 export type ToolsSelectionParams = Omit<AiObservabilityToolsListParams, 'limit' | 'offset'>
 
-export type ToolsPageRequest = DiagnosticsPageRequest<AiObservabilityToolsListParams>
+export type ToolsPageRequest = ListPageRequest<AiObservabilityToolsListParams>
 
-export type ShownToolsPage = ShownDiagnosticsPage<ToolListApi, AiObservabilityToolsListParams>
+export type ShownToolsPage = ShownListPage<ToolListApi, AiObservabilityToolsListParams>
 
 function urlOrder(search: string): AiObservabilityToolsListOrder | null {
     return enumValue(AiObservabilityToolsListOrder, rawSearchParam(search, LIST_ORDER_PARAM))
@@ -209,7 +209,7 @@ export const toolsListLogic = kea<toolsListLogicType>([
                 filterTestAccounts: boolean,
                 order: AiObservabilityToolsListOrder | null
             ): ToolsSelectionParams =>
-                diagnosticsListParams(
+                listSelectionParams(
                     filters,
                     { dateFrom, dateTo, filterTestAccounts },
                     AiObservabilityToolsListView,
@@ -242,7 +242,7 @@ export const toolsListLogic = kea<toolsListLogicType>([
         canShowNext: [
             (s) => [s.pageIndex, s.count, s.pageLoading],
             (pageIndex: number, count: number, pageLoading: boolean): boolean =>
-                pageIndex + 1 < pageCount(count, DIAGNOSTICS_PAGE_SIZE) && !pageLoading,
+                pageIndex + 1 < pageCount(count, LIST_PAGE_SIZE) && !pageLoading,
         ],
         rangeTooLongDetail: [
             (s) => [s.pageError],
@@ -250,15 +250,14 @@ export const toolsListLogic = kea<toolsListLogicType>([
         ],
         state: [
             (s) => [s.shown, s.pageError],
-            (shown: ShownToolsPage | null, pageError: unknown): ListTableState =>
-                diagnosticsListState(shown, pageError),
+            (shown: ShownToolsPage | null, pageError: unknown): ListTableState => listPageState(shown, pageError),
         ],
     }),
     listeners(({ actions, values }) => {
         const loadPage = (pageIndex: number): void => {
             actions.loadToolsPage({
                 pageIndex,
-                params: { ...values.selectionParams, ...pageParams(pageIndex, DIAGNOSTICS_PAGE_SIZE) },
+                params: { ...values.selectionParams, ...pageParams(pageIndex, LIST_PAGE_SIZE) },
             })
         }
         return {

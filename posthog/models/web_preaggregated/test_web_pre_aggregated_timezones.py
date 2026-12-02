@@ -1,3 +1,4 @@
+import pytest
 from posthog.test.base import _create_event, _create_person, flush_persons_and_events, snapshot_clickhouse_queries
 
 from parameterized import parameterized
@@ -14,6 +15,8 @@ from products.web_analytics.backend.hogql_queries.test.test_web_stats_table impo
 from products.web_analytics.backend.hogql_queries.test.web_preaggregated_test_base import (
     WebAnalyticsPreAggregatedTestBase,
 )
+
+pytestmark = pytest.mark.skip(reason="legacy pre-aggregated reads are off; removed in #145737")
 
 
 @snapshot_clickhouse_queries

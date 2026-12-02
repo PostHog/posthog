@@ -1645,7 +1645,7 @@ export interface ReplayScannerApi {
     emits_signals?: boolean
     /** The experiment this scanner's targeting watches, if any. Set null when the experiment targeting is removed. */
     experiment_targeting?: ScannerExperimentTargetingApi | null
-    /** Which sessions the scanner watches beyond its filters, and the label it gives each one. Null watches every session the filters match. Set null to remove the scope. */
+    /** Which sessions the scanner watches beyond its filters, and the label it gives each one. Null on a scanner that has no scope watches every session the filters match. A stored scope can be narrowed or widened but not removed, because its experiment is fixed after creation; make a new scanner to watch every session instead. */
     scope?: ScannerExperimentScopeApi | null
     /**
      * What this scanner's scope watches, for a reader that cannot see the experiment.
@@ -1816,7 +1816,7 @@ export interface PatchedReplayScannerApi {
     emits_signals?: boolean
     /** The experiment this scanner's targeting watches, if any. Set null when the experiment targeting is removed. */
     experiment_targeting?: ScannerExperimentTargetingApi | null
-    /** Which sessions the scanner watches beyond its filters, and the label it gives each one. Null watches every session the filters match. Set null to remove the scope. */
+    /** Which sessions the scanner watches beyond its filters, and the label it gives each one. Null on a scanner that has no scope watches every session the filters match. A stored scope can be narrowed or widened but not removed, because its experiment is fixed after creation; make a new scanner to watch every session instead. */
     scope?: ScannerExperimentScopeApi | null
     /**
      * What this scanner's scope watches, for a reader that cannot see the experiment.
@@ -2172,6 +2172,85 @@ export interface BackfillEstimateResponseApi {
     window_end: string
 }
 
+export interface TagShareApi {
+    /** The tag, configured or freeform. */
+    tag: string
+    /** Answers with this label that carried the tag. */
+    observations: number
+}
+
+/**
+ * The per-format aggregate. `kind` says which shape the rest of the object has.
+ *
+ * Only the keys of that kind are emitted, so a monitor's mix never carries a null `mean` that a
+ * reader could mistake for a scorer with no scores.
+ */
+export interface BreakdownMixApi {
+    /** monitor, classifier or scorer. */
+    kind: string
+    /** Monitor: answers that said yes. */
+    yes?: number
+    /** Monitor: answers that said no. */
+    no?: number
+    /** Monitor: answers that committed to neither. */
+    inconclusive?: number
+    /** Monitor: answers whose verdict is none of the three, so the parts reconcile. */
+    other?: number
+    /** Classifier: answers with this label, the denominator of each tag's share. */
+    observations?: number
+    /** Classifier: most-used tags first. */
+    tags?: TagShareApi[]
+    /**
+     * Scorer: mean score.
+     * @nullable
+     */
+    mean?: number | null
+    /**
+     * Scorer: lowest score.
+     * @nullable
+     */
+    minimum?: number | null
+    /**
+     * Scorer: highest score.
+     * @nullable
+     */
+    maximum?: number | null
+}
+
+export interface BreakdownReadoutApi {
+    /** The label the scope gave, such as an experiment variant key. */
+    key: string
+    /** Succeeded observations with this label. */
+    observations: number
+    /** Distinct people whose sessions carried this label. */
+    distinct_people: number
+    /** The per-format aggregate; null when the format has none. */
+    mix: BreakdownMixApi | null
+}
+
+export interface BreakdownWindowApi {
+    /** Succeeded observations across every label. */
+    total_observations: number
+    /** @nullable */
+    first_observation_at: string | null
+    /** @nullable */
+    last_observation_at: string | null
+}
+
+export interface ScannerBreakdownReadoutApi {
+    /**
+     * The scope's kind, such as experiment.
+     * @nullable
+     */
+    kind: string | null
+    /** The scanner's answer format, which decides the shape of `mix`. */
+    output_kind: string
+    breakdowns: BreakdownReadoutApi[]
+    /** Succeeded observations the scope gave no label. */
+    unattributed_count: number
+    window: BreakdownWindowApi
+}
+
 export interface ObservationStatusCountsApi {
     /** Total observations in the filtered set. */
     total: number
@@ -2505,8 +2584,8 @@ export interface SignalScoutConfigOptionsApi {
      */
     repositories?: string[]
     /**
-     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
-     * @maxItems 16
+     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
+     * @maxItems 17
      */
     write_scopes?: string[]
     /**
@@ -2919,8 +2998,8 @@ export interface SignalScoutConfigApi {
      */
     repositories?: string[]
     /**
-     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
-     * @maxItems 16
+     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
+     * @maxItems 17
      */
     readonly write_scopes: readonly string[]
     /**

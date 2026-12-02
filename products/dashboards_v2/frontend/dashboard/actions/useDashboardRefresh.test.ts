@@ -1,6 +1,8 @@
-import { startAutoRefresh } from './useDashboardRefresh'
+import { act, renderHook } from '@testing-library/react'
 
-describe('startAutoRefresh', () => {
+import { startAutoRefresh, useDashboardRefresh } from './useDashboardRefresh'
+
+describe('useDashboardRefresh', () => {
     beforeEach(() => {
         jest.useFakeTimers()
     })
@@ -29,5 +31,14 @@ describe('startAutoRefresh', () => {
         stop()
         jest.advanceTimersByTime(60_000)
         expect(refresh).toHaveBeenCalledTimes(2)
+    })
+
+    it('reaches a tile refreshed on its own with the next whole-dashboard refresh', () => {
+        const { result } = renderHook(() => useDashboardRefresh({}))
+
+        act(() => result.current.refreshTile('a'))
+        act(() => result.current.button?.onRefresh())
+
+        expect(result.current.count).toBeGreaterThan(result.current.tileCounts.a)
     })
 })

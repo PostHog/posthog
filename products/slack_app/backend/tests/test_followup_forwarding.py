@@ -1,6 +1,7 @@
 from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import Any
 
 from unittest import TestCase as UnitTestCase
 from unittest.mock import MagicMock, patch
@@ -72,6 +73,14 @@ def _make_slack_file(**overrides: object) -> dict[str, object]:
 def _make_file_ref(**overrides: object) -> SlackFileRef:
     """The same file as it reaches a thread snapshot."""
     return parse_slack_file_refs([_make_slack_file(**overrides)])[0]
+
+
+def _missing_file_scope_notices(mock_slack_instance: MagicMock) -> list[dict[str, Any]]:
+    return [
+        call.kwargs
+        for call in mock_slack_instance.client.chat_postMessage.call_args_list
+        if "missing required permissions: `files:read`" in str(call.kwargs.get("text", ""))
+    ]
 
 
 def _assert_quota_denial_posted(mock_slack_instance: MagicMock, channel: str, thread_ts: str) -> None:
@@ -707,6 +716,58 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
         mock_write.assert_called_once()
         assert mock_write.call_args.args[1] == b"log bytes"
         mock_execute_workflow.assert_called_once()
+        assert not _missing_file_scope_notices(mock_slack_instance)
+
+    @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
+    @patch("posthog.models.integration.SlackIntegration")
+    def test_initial_task_without_files_read_asks_to_reconnect_and_still_runs(
+        self, mock_slack_cls, mock_execute_workflow
+    ) -> None:
+        self.integration.config = {"scope": "app_mentions:read,chat:write"}
+        self.integration.save()
+        mock_slack_instance = MagicMock()
+        mock_slack_instance.client.token = "xoxb-test"
+        mock_slack_instance.client.chat_getPermalink.return_value = {
+            "ok": True,
+            "permalink": "https://slack.example.com/thread",
+        }
+        mock_slack_cls.return_value = mock_slack_instance
+
+        event = {
+            "channel": "C123",
+            "ts": "1234.5678",
+            "user": "U_ALICE",
+            "text": "<@BOT> what does this chart show",
+            "files": [_make_slack_file(name="chart.png", mimetype="image/png", filetype="png")],
+        }
+        inputs = PostHogCodeSlackMentionWorkflowInputs(
+            event=event,
+            integration_id=self.integration.id,
+            slack_team_id="T_SLACK",
+            user_id=self.user.id,
+        )
+
+        with patch("products.slack_app.backend.temporal.attachments._download_slack_file", return_value=b"png"):
+            create_posthog_code_task_for_repo_activity(
+                inputs,
+                "C123",
+                "1234.5678",
+                "U_ALICE",
+                self.user.id,
+                event,
+                [SlackThreadMessage(user="U_ALICE", text="what does this chart show", ts="1234.5678")],
+                None,
+            )
+
+        mock_execute_workflow.assert_called_once()
+        run = self.TaskRun.objects.get(task__team=self.team)
+        assert "`files:read`" in run.state["pending_user_message"]
+        assert run.artifacts == []
+        notices = _missing_file_scope_notices(mock_slack_instance)
+        assert len(notices) == 1
+        assert "can't read the files you attached" in notices[0]["text"]
+        assert "reconnect Slack" in notices[0]["text"]
+        assert notices[0]["thread_ts"] == "1234.5678"
 
     @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
     @patch("posthog.models.integration.SlackIntegration")
@@ -2255,6 +2316,51 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         assert "Slack attachment(s) available to the agent as task files: trace.png." in content
         assert mock_signal.call_args.kwargs["artifact_ids"] == [str(self.task_run.artifacts[0]["id"])]
 
+    def test_followup_without_files_read_asks_to_reconnect_and_still_forwards_the_text(self) -> None:
+        self.integration.config = {}
+        self.integration.save()
+        self._create_mapping()
+        event = {
+            "channel": "C123",
+            "ts": "1234.5679",
+            "thread_ts": "1234.5678",
+            "user": "U_ALICE",
+            "text": "<@BOT> compare with this export",
+            "files": [_make_slack_file(name="export.csv", mimetype="text/csv", filetype="csv")],
+        }
+        inputs = PostHogCodeSlackMentionWorkflowInputs(
+            event=event,
+            integration_id=self.integration.id,
+            slack_team_id="T_SLACK",
+            user_id=self.user.id,
+        )
+
+        with (
+            patch("posthog.models.integration.SlackIntegration") as mock_slack_cls,
+            patch("products.tasks.backend.facade.api.signal_task_run_user_message", return_value=True) as mock_signal,
+            patch("products.slack_app.backend.temporal.attachments._download_slack_file", return_value=b"csv"),
+            patch("products.slack_app.backend.services.slack_messages.collect_thread_messages", return_value=[]),
+        ):
+            mock_slack_instance = MagicMock()
+            mock_slack_instance.client.token = "xoxb-test"
+            mock_slack_instance.client.auth_test.return_value = {"bot_id": "B123"}
+            mock_slack_instance.integration = self.integration
+            mock_slack_cls.return_value = mock_slack_instance
+
+            result = forward_posthog_code_followup_activity(
+                inputs, "C123", "1234.5678", "U_ALICE", "<@BOT> compare with this export", "1234.5679"
+            )
+
+        assert result is True
+        assert mock_signal.call_args.kwargs["artifact_ids"] in (None, [])
+        content = mock_signal.call_args.kwargs["content"]
+        assert "compare with this export" in content
+        assert "`files:read`" in content
+        notices = _missing_file_scope_notices(mock_slack_instance)
+        assert len(notices) == 1
+        assert "reconnect Slack" in notices[0]["text"]
+        assert notices[0]["thread_ts"] == "1234.5678"
+
     @parameterized.expand(
         [
             ("live_run", False),
@@ -2306,6 +2412,7 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         assert "no attachment was accepted" in notice
         assert "`files:read`" in notice
         assert "reconnect Slack" in notice
+        assert not _missing_file_scope_notices(mock_slack_instance)
 
     @patch("products.tasks.backend.facade.api.signal_task_run_user_message", return_value=False)
     @patch("posthog.models.integration.SlackIntegration")

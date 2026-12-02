@@ -1995,13 +1995,23 @@ class TestDirectPostgresQuery(APIBaseTest):
 
         self.assertEqual(mock_connect.call_args.kwargs["sslmode"], expected_sslmode)
 
+    @parameterized.expand(
+        [
+            (
+                "forwarder_error",
+                BaseSSHTunnelForwarderError("Could not establish session to SSH gateway"),
+                "Could not establish session to SSH gateway",
+            ),
+            ("handshake_eof", EOFError(), "SSH gateway closed the connection during the SSH handshake"),
+        ]
+    )
     @override_settings(DEBUG=False, TEST=False)
     @patch("products.warehouse_sources.backend.models.ssh_tunnel.SSHTunnelForwarder")
     @patch("posthog.hogql.direct_sql.postgres_adapter.psycopg.connect")
-    def test_direct_postgres_ssh_tunnel_failure_raises_exposed_error(self, mock_connect, mock_tunnel_cls):
-        mock_tunnel_cls.return_value.__enter__.side_effect = BaseSSHTunnelForwarderError(
-            "Could not establish session to SSH gateway"
-        )
+    def test_direct_postgres_ssh_tunnel_failure_raises_exposed_error(
+        self, _name: str, tunnel_error: BaseException, expected_message: str, mock_connect, mock_tunnel_cls
+    ):
+        mock_tunnel_cls.return_value.__enter__.side_effect = tunnel_error
 
         source = ExternalDataSource.objects.create(
             team=self.team,
@@ -2040,7 +2050,7 @@ class TestDirectPostgresQuery(APIBaseTest):
         with self.assertRaises(ExposedHogQLError) as error:
             executor.execute()
 
-        self.assertEqual(str(error.exception), "Could not establish session to SSH gateway")
+        self.assertEqual(str(error.exception), expected_message)
         mock_connect.assert_not_called()
 
     @override_settings(DEBUG=False, TEST=False, E2E_TESTING=True)

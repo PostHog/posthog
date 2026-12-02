@@ -212,6 +212,8 @@ describe('savedDashboardLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.disabledReasonFor('moveTile')).toContain('managed outside PostHog')
+        logic.actions.openDashboard({ ...logic.values.dashboard!, title: 'Imported' })
+        expect(logic.values.dashboard!.title).toBe('Mine')
     })
 
     it.each([

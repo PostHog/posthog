@@ -54,7 +54,7 @@ class ClearNodeSuspensionsForm(forms.Form):
         widget=forms.Textarea(attrs={"rows": 3}),
         help_text="Case-sensitive. Enter one error text per line to match any of them.",
     )
-    team_id = forms.IntegerField(label="Team ID", required=False, min_value=1)
+    team_id = forms.IntegerField(label="Project ID", required=False, min_value=1)
     node_ids = forms.CharField(label="Node IDs", required=False, help_text="Comma-separated UUIDs.")
     saved_query_ids = forms.CharField(label="Saved query IDs", required=False, help_text="Comma-separated UUIDs.")
     suspended_from = forms.DateTimeField(
@@ -159,7 +159,7 @@ def preview_suspensions(request: HttpRequest, form: forms.Form) -> Page:
                 )
             ),
             Table(
-                columns=("Team", "Node", "Node ID", "Saved query", "Engine", "Suspended at", "Error"),
+                columns=("Project", "Node", "Node ID", "Saved query", "Engine", "Suspended at", "Error"),
                 rows=tuple(
                     Row(
                         cells=(
@@ -333,9 +333,9 @@ def dag_tiers_page(report: DagTierReport) -> Page:
     interval = report.sync_frequency_interval or "—"
     blocks: list = [
         Notice(
-            text=f"DAG {report.dag_name} ({report.dag_id}), team {report.team_name} ({report.team_id}). "
+            text=f"DAG {report.dag_name} ({report.dag_id}), project {report.team_name} ({report.team_id}). "
             f"DAG interval {interval}.",
-            link_text="Open the team",
+            link_text="Open the project",
             href=_team_url(report.team_id),
         ),
         _tier_summary(report),

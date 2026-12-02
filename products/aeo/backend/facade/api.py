@@ -23,18 +23,23 @@ from django.db.models import (
     Aggregate,
     Avg,
     BooleanField,
+    Case,
     Count,
     Exists,
     ExpressionWrapper,
+    F,
     Max,
     Min,
     OuterRef,
     Q,
     QuerySet,
+    TextField,
     Value,
+    When,
 )
 from django.db.models.expressions import RawSQL
-from django.db.models.functions import Coalesce, Collate, Lower, TruncDate
+from django.db.models.functions import Coalesce, Collate, Length, Lower, Substr, TruncDate
+from django.db.models.lookups import GreaterThan
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
@@ -76,6 +81,7 @@ from products.aeo.backend.check_brands import catalog_identities, identity_of, m
 from products.aeo.backend.credits import raise_if_out_of_ai_credits
 from products.aeo.backend.engines import MAX_PROMPT_LENGTH, is_target_host, top_domains
 from products.aeo.backend.facade.contracts import (
+    ANSWER_SNIPPET_CHARS,
     DEFAULT_DATE_FROM,
     KEYWORD_DEFAULT_DATE_FROM,
     PROMPT_TOPIC_MAX_LENGTH,
@@ -104,9 +110,11 @@ from products.aeo.backend.facade.contracts import (
     KeywordReport,
     KeywordSuggestionJob,
     KeywordSuggestionRequest,
+    LastRun,
     Prompt,
     PromptAuthor,
     PromptCheck,
+    PromptCheckNotFoundError,
     PromptCitation,
     PromptDailyEngineStats,
     PromptEngineCheck,
@@ -127,6 +135,7 @@ from products.aeo.backend.facade.contracts import (
     PromptSetSearch,
     PromptSetSearchDetail,
     PromptSetSearchPrompt,
+    PromptSetTopicBrandPrompts,
     PromptSetTopicCounts,
     PromptStats,
     PromptSuggestionJob,
@@ -378,10 +387,9 @@ def list_prompt_checks(
     engine: str | None = None,
     version: int | None = None,
     since: dt.datetime | None = None,
-    include_answer_text: bool = True,
 ) -> tuple[list[PromptCheck], int]:
-    """One page of a prompt's check history on every engine, newest first, and the total count. With
-    `include_answer_text` off, `answer_text` is None on every check and is not read from the database."""
+    """One page of a prompt's check history on every engine, newest first, and the total count. Each check
+    carries the start of its answer in `answer_snippet`; `answer_text` is None, and `get_prompt_check` reads it."""
     prompt = _get_prompt_row(team_id, prompt_id)
     checks = AEOCitationCheck.objects.for_team(team_id).filter(prompt_id=prompt.id)
     if engine is not None:
@@ -394,9 +402,19 @@ def list_prompt_checks(
             Q(prompt_version=version) | Q(prompt_version__isnull=True) if version == 1 else Q(prompt_version=version)
         )
         checks = checks.filter(in_version)
-    fields = _CHECK_FIELDS if include_answer_text else tuple(f for f in _CHECK_FIELDS if f != "answer_text")
-    page = checks.order_by("-created_at", "-id").values(*fields)[offset : offset + limit]
+    page = _with_answer_snippet(checks).order_by("-created_at", "-id").values(*_LIST_FIELDS)[offset : offset + limit]
     return [_to_prompt_check(row) for row in page], checks.count()
+
+
+def get_prompt_check(team_id: int, prompt_id: str, check_id: str) -> PromptCheck:
+    """One check of a prompt with its whole answer. Raises PromptCheckNotFoundError."""
+    prompt = _get_prompt_row(team_id, prompt_id)
+    checks = _with_answer_snippet(AEOCitationCheck.objects.for_team(team_id).filter(prompt_id=prompt.id))
+    try:
+        row = checks.values(*_LIST_FIELDS, "answer_text").get(id=check_id)
+    except (AEOCitationCheck.DoesNotExist, ValueError, ValidationError) as error:
+        raise PromptCheckNotFoundError(check_id) from error
+    return _to_prompt_check(row)
 
 
 # Hosts and searches live in JSON arrays, so these match one element; a value that is not a list matches nothing.
@@ -444,7 +462,6 @@ def list_prompt_set_citations(
     engine: str | None = None,
     topic: str | None = None,
     branded: BrandedSegment = BrandedSegment.ALL,
-    include_answer_text: bool = False,
     brand_id: str | None = None,
 ) -> tuple[list[PromptCitation], int]:
     """One page, newest first, of the answered web-search checks from `date_from` to `date_to` that cited
@@ -479,14 +496,14 @@ def list_prompt_set_citations(
         )
     if brand_id is not None:
         checks = checks.filter(brand_details.visible_filter(_get_brand_row(team_id, brand_id)))
-    fields = _CHECK_FIELDS if include_answer_text else tuple(f for f in _CHECK_FIELDS if f != "answer_text")
     page = (
-        checks.annotate(
+        _with_answer_snippet(checks)
+        .annotate(
             # A failed check has no `names_brand`, which makes the filter NULL, so default it to not mentioned.
             mentioned=Coalesce(ExpressionWrapper(mention_filter(), output_field=BooleanField()), Value(False))
         )
         .order_by("-created_at", "-id")
-        .values(*fields, "prompt_id", "prompt_text", "prompt_topic", "mentioned")[offset : offset + limit]
+        .values(*_LIST_FIELDS, "prompt_id", "prompt_text", "prompt_topic", "mentioned")[offset : offset + limit]
     )
     citations = [
         PromptCitation(
@@ -1144,7 +1161,7 @@ def get_prompt_set_rankings(
         team_id,
         # The name changes with the fields of `PromptSetRankings`, because its rows load their fields by position, so a
         # result stored by a release with other fields would load shifted ones.
-        "rankings_v2",
+        "rankings_v3",
         _window_key(timezone_name, window, branded, engine, topic, current_prompts),
         lambda: rankings.get_rankings(
             team_id,
@@ -1153,6 +1170,57 @@ def get_prompt_set_rankings(
             window=window,
             scope=CheckScope(segment=branded, engine=engine, topic=topic, current_prompts=current_prompts),
         ),
+        refresh=refresh,
+    )
+
+
+def get_prompt_set_topic_brand_prompts(
+    team_id: int,
+    *,
+    topic: str,
+    domain: str,
+    timezone_name: str,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    branded: BrandedSegment = BrandedSegment.ALL,
+    engine: str | None = None,
+    rankings_topic: str | None = None,
+    current_prompts: bool = False,
+    refresh: bool = False,
+) -> PromptSetTopicBrandPrompts:
+    """The prompts behind one cell of the rankings' topic matrix: `topic`'s prompts with the project's visibility
+    and mention order next to the ranked brand on `domain`. `rankings_topic` and `current_prompts` are the filters of
+    the rankings the matrix came from, so the same checks count and the same brands count ahead. Raises
+    InvalidDateRangeError, and BrandNotFoundError when `domain` is not ranked."""
+    window = _window(timezone_name, date_from, date_to)
+
+    def compute() -> PromptSetTopicBrandPrompts:
+        # Read inside the compute, so a brand edit that bumps the version mid-read leaves this result under the
+        # old version instead of storing the old brands under the new one.
+        ranked = get_prompt_set_rankings(
+            team_id,
+            timezone_name=timezone_name,
+            date_from=date_from,
+            date_to=date_to,
+            branded=branded,
+            engine=engine,
+            topic=rankings_topic,
+            current_prompts=current_prompts,
+        )
+        return rankings.get_topic_brand_prompts(
+            team_id,
+            rankings=ranked,
+            target_domains=catalog.own_domains(team_id),
+            domain=domain,
+            window=window,
+            scope=CheckScope(segment=branded, engine=engine, topic=topic, current_prompts=current_prompts),
+        )
+
+    return stored_result(
+        team_id,
+        "topic_brand_prompts",
+        (*_window_key(timezone_name, window, branded, engine, rankings_topic, current_prompts), topic, domain),
+        compute,
         refresh=refresh,
     )
 
@@ -1355,6 +1423,11 @@ def sync_brands_from_run(team_id: int, run_id: str) -> BrandSyncResult:
 def list_engine_settings(team_id: int) -> list[EngineSetting]:
     """Every engine the product knows, in display order, with whether and how often the project runs it."""
     return engine_settings.list_engine_settings(team_id)
+
+
+def get_last_run(team_id: int) -> LastRun:
+    """When the project's latest finished run ended, so a page can say how fresh its data is."""
+    return LastRun(ended_at=run_stats.latest_run_ended_at(team_id))
 
 
 def update_engine_setting(team_id: int, engine: str, change: EngineSettingUpdate) -> EngineSetting:
@@ -1818,7 +1891,7 @@ def _text_conflict(*, archived: bool) -> PromptTextConflictError:
     return PromptTextConflictError("Another prompt in the set already has this text.")
 
 
-_CHECK_FIELDS = (
+_LIST_FIELDS = (
     "id",
     "run_id",
     "engine",
@@ -1833,12 +1906,34 @@ _CHECK_FIELDS = (
     "target_best_position",
     "top_cited_domains",
     "search_queries",
-    "answer_text",
+    "snippet",
+    "truncated",
     "prompt_version",
     "brand_sentiment",
     "brand_sentiment_score",
     "brand_sentiment_sentences",
 )
+
+
+def _with_answer_snippet(checks: QuerySet[AEOCitationCheck]) -> QuerySet[AEOCitationCheck]:
+    # Only a check the snippet backfill has not reached reads a slice of its answer: CASE never
+    # evaluates the slice for the others.
+    not_backfilled = Q(answer_truncated__isnull=True)
+    return checks.annotate(
+        snippet=Case(
+            When(not_backfilled, then=Substr("answer_text", 1, ANSWER_SNIPPET_CHARS)),
+            default=F("answer_snippet"),
+            output_field=TextField(),
+        ),
+        truncated=Case(
+            When(
+                not_backfilled,
+                then=GreaterThan(Length(Substr("answer_text", 1, ANSWER_SNIPPET_CHARS + 1)), ANSWER_SNIPPET_CHARS),
+            ),
+            default=F("answer_truncated"),
+            output_field=BooleanField(),
+        ),
+    )
 
 
 def _strings(value: Any) -> tuple[str, ...]:
@@ -1875,6 +1970,8 @@ def _check_values(row: dict[str, Any]) -> dict[str, Any]:
         "top_cited_domains": _strings(row["top_cited_domains"]),
         "search_queries": _strings(row["search_queries"]),
         "answer_text": row.get("answer_text"),
+        "answer_snippet": row["snippet"],
+        "answer_truncated": bool(row["truncated"]),
         "prompt_version": row["prompt_version"],
         "brand_sentiment": row["brand_sentiment"],
         "brand_sentiment_score": row["brand_sentiment_score"],

@@ -200,6 +200,7 @@ const handlers = ({ notFound = false }: { notFound?: boolean } = {}): ReturnType
             '/api/projects/:team_id/aeo_prompts/': () => [200, { count: 0, next: null, previous: null, results: [] }],
             '/api/projects/:team_id/aeo_prompts/topics/': () => [200, EXAMPLE_PROMPT_TOPICS],
             '/api/projects/:team_id/aeo_engines/': () => [200, EXAMPLE_ENGINE_SETTINGS],
+            '/api/projects/:team_id/aeo_engines/last_run/': () => [200, { ended_at: '2026-10-29T21:00:00Z' }],
             '/api/projects/:team_id/aeo_setup/context/': () => [200, EXAMPLE_SETUP_CONTEXT],
         },
     })

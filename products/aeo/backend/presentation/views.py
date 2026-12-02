@@ -3,7 +3,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Literal, TypeVar, cast
 
-from drf_spectacular.utils import OpenApiResponse
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -26,10 +27,16 @@ from posthog.permissions import (
 from posthog.rate_limit import (
     AEOBrandDetailBurstRateThrottle,
     AEOBrandDetailSustainedRateThrottle,
+    AEOLastRunBurstRateThrottle,
+    AEOLastRunSustainedRateThrottle,
     AEOPromptSuggestionsBurstRateThrottle,
     AEOPromptSuggestionsSustainedRateThrottle,
+    AEORankingsBurstRateThrottle,
+    AEORankingsSustainedRateThrottle,
     AEOSearchDetailBurstRateThrottle,
     AEOSearchDetailSustainedRateThrottle,
+    AEOTopicBrandPromptsBurstRateThrottle,
+    AEOTopicBrandPromptsSustainedRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
     AEOTopicRelabelSustainedRateThrottle,
 )
@@ -46,11 +53,14 @@ from products.aeo.backend.facade.api import (
     create_visibility_dashboard,
     get_brand,
     get_brand_detail,
+    get_last_run,
     get_prompt,
+    get_prompt_check,
     get_prompt_set_movers,
     get_prompt_set_overview,
     get_prompt_set_rankings,
     get_prompt_set_search_detail,
+    get_prompt_set_topic_brand_prompts,
     get_prompt_stats,
     get_prompt_suggestions,
     import_prompts,
@@ -73,6 +83,7 @@ from products.aeo.backend.facade.api import (
 )
 from products.aeo.backend.facade.contracts import (
     AI_VISIBILITY_ACCESS_FLAG,
+    ANSWER_SNIPPET_CHARS,
     BRAND_DOMAIN_MAX_LENGTH,
     BRAND_NAME_MAX_LENGTH,
     COMPETITOR_CANDIDATE_DAYS,
@@ -119,11 +130,13 @@ from products.aeo.backend.facade.contracts import (
     EngineSetting,
     EngineSettingUpdate,
     InvalidDateRangeError,
+    LastRun,
     OutOfAICreditsError,
     PageMover,
     Prompt,
     PromptAuthor,
     PromptCheck,
+    PromptCheckNotFoundError,
     PromptCitation,
     PromptDailyEngineStats,
     PromptEngineCheck,
@@ -147,6 +160,7 @@ from products.aeo.backend.facade.contracts import (
     PromptSetSearch,
     PromptSetSearchDetail,
     PromptSetSearchPrompt,
+    PromptSetTopicBrandPrompts,
     PromptSetTopicCounts,
     PromptStats,
     PromptSuggestion,
@@ -166,7 +180,9 @@ from products.aeo.backend.facade.contracts import (
     RankedBrandDay,
     RankedDomain,
     RankedPage,
+    RankedTopicBrand,
     SuggestedCompetitor,
+    TopicBrandPrompt,
     VisibilityDashboard,
     is_findable_brand_name,
 )
@@ -492,8 +508,15 @@ class AEOPromptCheckSerializer(DataclassSerializer):
             "top_cited_domains": {"help_text": "Distinct hosts across the cited URLs."},
             "search_queries": {"help_text": "Web searches the engine ran to answer the prompt."},
             "answer_text": {
-                "help_text": "The engine's answer as plain text, sanitized and truncated. Null when the check failed, and on every check when the request set include_answer_text=false. "
+                "help_text": "The engine's whole answer as plain text, sanitized. Only a single check's read returns it, and it is null when the check failed. Lists return null: read 'answer_snippet', and the check by its id for the rest. "
                 + THIRD_PARTY_TEXT_HELP
+            },
+            "answer_snippet": {
+                "help_text": f"The first {ANSWER_SNIPPET_CHARS} characters of the answer. Null when the check failed. "
+                + THIRD_PARTY_TEXT_HELP
+            },
+            "answer_truncated": {
+                "help_text": "Whether the answer goes on past 'answer_snippet'. Read the check by its id to get the whole answer."
             },
             "prompt_version": {
                 "help_text": "Version of the prompt that ran. Null for checks recorded before prompts had versions."
@@ -521,10 +544,6 @@ class AEOPromptChecksQuerySerializer(serializers.Serializer):
     since = serializers.DateTimeField(
         required=False,
         help_text="Only list checks that ran at or after this time, in ISO 8601 (for example 2026-10-01T00:00:00Z).",
-    )
-    include_answer_text = serializers.BooleanField(
-        default=True,
-        help_text="Set to false to return answer_text as null on every check. Use it to page through history without the engines' answers.",
     )
 
 
@@ -954,6 +973,31 @@ class AEORankedPageSerializer(DataclassSerializer):
         }
 
 
+PLACE_HELP = (
+    "Average mention order of the brand in the answers whose text names it, counting only the ranked brands: 1 means "
+    "it was named before every other ranked brand. Lower is better. Null when no answer names it in its text."
+)
+
+
+class AEORankedTopicBrandSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = RankedTopicBrand
+        ref_name = "AEORankedTopicBrand"
+        extra_kwargs = {
+            "topic": {
+                "help_text": "The prompt topic the checks ran with. Spellings that differ only in letter case are one topic. Empty for prompts with no topic."
+            },
+            "domain": {"help_text": "The brand's registrable domain, matching a row in 'brands'."},
+            "answers": {
+                "help_text": "Answered checks in the current window for this topic: the denominator of 'visibility'."
+            },
+            "answers_mentioning": {"help_text": "Of those, the answers that named the brand or cited its domain."},
+            "visibility": {"help_text": "Share (0-1) of the topic's answers that named the brand or cited its domain."},
+            "answers_placed": {"help_text": "Answers whose text names the brand: the base of 'average_place'."},
+            "average_place": {"help_text": PLACE_HELP},
+        }
+
+
 class AEOPromptSetRankingsSerializer(DataclassSerializer):
     brands = AEORankedBrandSerializer(
         many=True,
@@ -968,6 +1012,10 @@ class AEOPromptSetRankingsSerializer(DataclassSerializer):
     )
     top_pages = AEORankedPageSerializer(
         many=True, help_text=f"The {MAX_RANKED_PAGES} pages the engines cited most in the window, most cited first."
+    )
+    topic_brands = AEORankedTopicBrandSerializer(
+        many=True,
+        help_text="Visibility and mention order per topic and ranked brand in the current window: a cell for every topic with answers and every brand in 'brands'. Topics are ordered by name, with the prompts that have no topic last.",
     )
 
     class Meta:
@@ -984,6 +1032,49 @@ class AEOPromptSetRankingsSerializer(DataclassSerializer):
             "competitors_confirmed": {
                 "help_text": "Whether the competitors are the ones confirmed in the brand catalog (matched by name and aliases). False means they were derived from the most cited domains."
             },
+        }
+
+
+class AEOTopicBrandPromptSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = TopicBrandPrompt
+        ref_name = "AEOTopicBrandPrompt"
+        extra_kwargs = {
+            "prompt_id": {"help_text": "ID of the tracked prompt."},
+            "prompt": {"help_text": "The prompt's current text."},
+            "answers": {"help_text": "Answered checks of the prompt in the window, under this topic."},
+            "target_answers_mentioning": {"help_text": "Answers that named the project's brand or cited its site."},
+            "target_visibility": {
+                "help_text": "Share (0-1) of the answers that named the project's brand or cited its site."
+            },
+            "target_average_place": {"help_text": "The project's average mention order. " + PLACE_HELP},
+            "brand_answers_mentioning": {"help_text": "Answers that named the compared brand or cited its domain."},
+            "brand_visibility": {
+                "help_text": "Share (0-1) of the answers that named the compared brand or cited its domain."
+            },
+            "brand_average_place": {"help_text": "The compared brand's average mention order. " + PLACE_HELP},
+        }
+
+
+class AEOPromptSetTopicBrandPromptsSerializer(DataclassSerializer):
+    prompts = AEOTopicBrandPromptSerializer(
+        many=True,
+        help_text="Every prompt with answers under the topic, the ones naming the compared brand most first.",
+    )
+
+    class Meta:
+        dataclass = PromptSetTopicBrandPrompts
+        ref_name = "AEOPromptSetTopicBrandPrompts"
+        extra_kwargs = {
+            "days": {"help_text": "Length of the window in days."},
+            "window_from": {"help_text": "First day of the window, in the project's timezone."},
+            "window_to": {"help_text": "Last day of the window, in the project's timezone."},
+            "branded": {"help_text": BRANDED_SEGMENT_ECHO_HELP},
+            "engine": {"help_text": ENGINE_ECHO_HELP},
+            "topic": {"help_text": "The topic the prompts ran with, as requested. Empty for prompts with no topic."},
+            "domain": {"help_text": "The compared brand's registrable domain, as requested."},
+            "name": {"help_text": "The compared brand's name, as in the rankings."},
+            "is_target": {"help_text": "Whether the compared brand is the project's own, so both sides are the same."},
         }
 
 
@@ -1131,6 +1222,18 @@ class AEOPromptSetReportQuerySerializer(AEOPromptSetOverviewQuerySerializer):
             "Count only the checks of prompts that aren't archived. Setup's first results use it, so the answers to "
             "prompts archived by a reset don't count."
         ),
+    )
+
+
+class AEOPromptSetTopicBrandPromptsQuerySerializer(AEOPromptSetReportQuerySerializer):
+    brand = serializers.CharField(
+        max_length=BRAND_DOMAIN_MAX_LENGTH,
+        help_text="Registrable domain of a brand in the rankings' 'brands', for example 'example.com'.",
+    )
+    brand_topic = serializers.CharField(
+        allow_blank=True,
+        max_length=PROMPT_TOPIC_MAX_LENGTH,
+        help_text="The topic whose prompts to list, as in the rankings' 'topic_brands'. Empty for prompts with no topic.",
     )
 
 
@@ -1672,10 +1775,6 @@ class AEOPromptCitationSerializer(AEOPromptCheckSerializer):
         ref_name = "AEOPromptCitation"
         extra_kwargs = {
             **AEOPromptCheckSerializer.Meta.extra_kwargs,
-            "answer_text": {
-                "help_text": "The engine's answer as plain text, sanitized and truncated. Null unless the request set include_answer_text=true. "
-                + THIRD_PARTY_TEXT_HELP
-            },
             "prompt_id": {"help_text": "Id of the prompt that ran. Open it with aeo_prompts/<id>/."},
             "prompt_text": {"help_text": "The prompt's text as it ran, which can differ from its current version."},
             "prompt_topic": {"help_text": "The prompt's topic when it ran. Empty when it had none."},
@@ -1716,10 +1815,6 @@ class AEOPromptSetCitationsQuerySerializer(AEOCheckScopeQuerySerializer):
             "or 'non_branded'. Pass the value the overview or rankings used so the list matches their counts. "
             + BRANDED_PROMPT_HELP
         ),
-    )
-    include_answer_text = serializers.BooleanField(
-        default=False,
-        help_text="Set to true to return each engine's answer in answer_text. Left out by default to keep pages small.",
     )
     brand = serializers.UUIDField(
         required=False,
@@ -1763,11 +1858,13 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         "retrieve",
         "topics",
         "checks",
+        "check",
         "stats",
         "versions",
         "overview",
         "search_detail",
         "rankings",
+        "topic_brand_prompts",
         "movers",
         "citations",
         "suggestion",
@@ -1903,7 +2000,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         query_serializer=AEOPromptChecksQuerySerializer,
         operation_id="aeo_prompts_checks",
         summary="List an AEO prompt's checks",
-        description="Lists every check of one prompt, newest first, one page at a time. Filter by engine, by prompt version, or with since to see only checks from a point in time on. Each check has the engine's answer, the URLs it cited, the searches it ran and the prompt version it ran. Set include_answer_text=false to leave the answers out and page through history with smaller responses.",
+        description="Lists every check of one prompt, newest first, one page at a time. Filter by engine, by prompt version, or with since to see only checks from a point in time on. Each check has the start of the engine's answer, the URLs it cited, the searches it ran and the prompt version it ran. Get one check to read its whole answer.",
         responses={200: AEOPromptCheckSerializer(many=True)},
         tags=["web_analytics"],
     )
@@ -1919,13 +2016,31 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
                 engine=request.validated_query_data.get("engine"),
                 version=request.validated_query_data.get("version"),
                 since=request.validated_query_data.get("since"),
-                include_answer_text=request.validated_query_data["include_answer_text"],
             )
         except PromptNotFoundError:
             raise NotFound()
         paginator.set_count(count)
         page = self.paginate_queryset(checks)
         return self.get_paginated_response(AEOPromptCheckSerializer(page, many=True).data)
+
+    @validated_request(
+        operation_id="aeo_prompts_check_retrieve",
+        summary="Get one check of an AEO prompt",
+        description="Gets one check of a prompt with the engine's whole answer in answer_text, the URLs it cited and the searches it ran.",
+        parameters=[OpenApiParameter("check_id", OpenApiTypes.UUID, OpenApiParameter.PATH, description="Check id.")],
+        responses={
+            200: OpenApiResponse(response=AEOPromptCheckSerializer),
+            404: OpenApiResponse(description="No such prompt or check."),
+        },
+        tags=["web_analytics"],
+    )
+    @action(detail=True, methods=["get"], url_path=r"checks/(?P<check_id>[^/.]+)", pagination_class=None)
+    def check(self, request: Request, pk: str, check_id: str, **kwargs: Any) -> Response:
+        try:
+            check = get_prompt_check(self.team_id, pk, check_id)
+        except (PromptNotFoundError, PromptCheckNotFoundError):
+            raise NotFound()
+        return Response(AEOPromptCheckSerializer(check).data)
 
     @validated_request(
         operation_id="aeo_prompts_stats",
@@ -2013,10 +2128,58 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         responses={200: OpenApiResponse(response=AEOPromptSetRankingsSerializer)},
         tags=["web_analytics"],
     )
-    @action(detail=False, methods=["get"], pagination_class=None)
+    @action(
+        detail=False,
+        methods=["get"],
+        pagination_class=None,
+        throttle_classes=[AEORankingsBurstRateThrottle, AEORankingsSustainedRateThrottle],
+    )
     def rankings(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         rankings = self._prompt_set_report(request, get_prompt_set_rankings)
         return Response(AEOPromptSetRankingsSerializer(rankings).data)
+
+    @validated_request(
+        query_serializer=AEOPromptSetTopicBrandPromptsQuerySerializer,
+        operation_id="aeo_prompts_topic_brand_prompts",
+        summary="Compare the project with one brand across a topic's prompts",
+        description=(
+            "Lists the prompts of one topic from 'date_from' to 'date_to' (default the last 30 days) in the project's "
+            "timezone, each with the share of its answers that named the project and the share that named one ranked "
+            "brand, and the average mention order of each. It is the detail behind one cell of the rankings' "
+            "'topic_brands'. Pass the 'date_from', 'date_to', 'branded', 'engine', 'topic' and 'current_prompts' values "
+            "of those rankings, so the same brands rank, with the cell's topic in 'brand_topic' and its brand in 'brand'."
+        ),
+        responses={
+            200: OpenApiResponse(response=AEOPromptSetTopicBrandPromptsSerializer),
+            404: OpenApiResponse(description="The brand is not one of the ranked brands."),
+        },
+        tags=["web_analytics"],
+    )
+    @action(
+        detail=False,
+        methods=["get"],
+        pagination_class=None,
+        throttle_classes=[AEOTopicBrandPromptsBurstRateThrottle, AEOTopicBrandPromptsSustainedRateThrottle],
+    )
+    def topic_brand_prompts(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        query = request.validated_query_data
+        with date_range_errors():
+            try:
+                prompts = get_prompt_set_topic_brand_prompts(
+                    self.team_id,
+                    topic=query["brand_topic"],
+                    domain=query["brand"],
+                    timezone_name=self.team.timezone,
+                    date_from=query["date_from"],
+                    date_to=query["date_to"],
+                    branded=BrandedSegment(query["branded"]),
+                    engine=query["engine"],
+                    rankings_topic=query["topic"],
+                    current_prompts=query["current_prompts"],
+                )
+            except BrandNotFoundError:
+                raise NotFound("That brand is not ranked for these filters.")
+        return Response(AEOPromptSetTopicBrandPromptsSerializer(prompts).data)
 
     def _prompt_set_report(self, request: ValidatedRequest, read: Callable[..., _Report]) -> _Report:
         query = request.validated_query_data
@@ -2101,7 +2264,6 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
                     engine=data["engine"],
                     topic=data["topic"],
                     branded=BrandedSegment(data["branded"]),
-                    include_answer_text=data["include_answer_text"],
                     brand_id=str(brand) if brand else None,
                 )
         except BrandNotFoundError:
@@ -2488,6 +2650,17 @@ class AEOEngineSettingSerializer(DataclassSerializer):
         }
 
 
+class AEOLastRunSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = LastRun
+        ref_name = "AEOLastRun"
+        extra_kwargs = {
+            "ended_at": {
+                "help_text": "When the project's latest run finished checking prompts and counting the results. Null before any run has finished."
+            },
+        }
+
+
 class AEOEngineSettingUpdateRequestSerializer(serializers.Serializer):
     enabled = serializers.BooleanField(
         required=False, help_text="Whether the daily run checks the project's prompts on this engine."
@@ -2501,7 +2674,7 @@ class AEOEngineSettingUpdateRequestSerializer(serializers.Serializer):
 
 class AEOEngineViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
     scope_object = "web_analytics"
-    scope_object_read_actions = ["list"]
+    scope_object_read_actions = ["list", "last_run"]
     scope_object_write_actions = ["partial_update"]
     pagination_class = None
 
@@ -2514,6 +2687,23 @@ class AEOEngineViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
     )
     def list(self, request: Request, **kwargs: Any) -> Response:
         return Response(AEOEngineSettingSerializer(list_engine_settings(self.team_id), many=True).data)
+
+    @validated_request(
+        operation_id="aeo_engines_last_run",
+        summary="Get when the AEO engines last ran",
+        description="Gets when the project's latest run finished, so a report can say how fresh its counts are. Read with the engine list, which says how often each engine runs.",
+        responses={200: AEOLastRunSerializer},
+        tags=["web_analytics"],
+    )
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="last_run",
+        pagination_class=None,
+        throttle_classes=[AEOLastRunBurstRateThrottle, AEOLastRunSustainedRateThrottle],
+    )
+    def last_run(self, request: Request, **kwargs: Any) -> Response:
+        return Response(AEOLastRunSerializer(get_last_run(self.team_id)).data)
 
     @validated_request(
         request_serializer=AEOEngineSettingUpdateRequestSerializer,
