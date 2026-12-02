@@ -5787,6 +5787,13 @@ class TestValidateCredentialsErrorMapping:
                 '(for example "postgres.<project-ref>"). Update the username to the pooler username '
                 "shown in your Supabase dashboard and try again.",
             ),
+            # Supavisor rejects a user or database name it can't parse, for example a pasted connection string.
+            (
+                'connection failed: connection to server at "203.0.113.20", port 5432 failed: FATAL:  '
+                '(EINVALIDUSERINFO) Authentication error, reason: "Invalid format for user or db_name"',
+                "Your connection pooler rejected the user or database name. Enter only the pooler user, such as "
+                "<role>.<project-ref>, and the database name, such as postgres.",
+            ),
             # Invalid SSL-negotiation response — the host/port isn't a Postgres server speaking SSL.
             (
                 'connection failed: connection to server at "66.33.22.254", port 41667 failed: '
