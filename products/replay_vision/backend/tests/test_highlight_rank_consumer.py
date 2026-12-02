@@ -22,15 +22,15 @@ from products.replay_vision.backend.embeddings import (
     EMBEDDING_PRODUCT,
     OBSERVATION_EMBEDDING_MODEL,
 )
+from products.replay_vision.backend.highlight_rank import RankRequest
+from products.replay_vision.backend.highlight_rank_consumer import HighlightRankConsumer, parse_rank_request
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_rank import RankCategory, ReplayObservationRank
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.tests.helpers import axis_anchors, set_rank, snapshot_for
-from products.replay_vision.backend.watch_rank import RankRequest
-from products.replay_vision.backend.watch_rank_consumer import WatchRankConsumer, parse_rank_request
 
-_WATCH_RANK = "products.replay_vision.backend.watch_rank"
-_CONSUMER = "products.replay_vision.backend.watch_rank_consumer"
+_HIGHLIGHT_RANK = "products.replay_vision.backend.highlight_rank"
+_CONSUMER = "products.replay_vision.backend.highlight_rank_consumer"
 
 
 def _result_message(
@@ -83,7 +83,7 @@ class TestParseRankRequest(SimpleTestCase):
         assert parse_rank_request(value) is None
 
 
-class TestWatchRankConsumer(BaseTest):
+class TestHighlightRankConsumer(BaseTest):
     _ANCHORS = axis_anchors()
 
     def _observation(self, scanner: ReplayScanner, session_id: str, **overrides: Any) -> ReplayObservation:
@@ -128,13 +128,13 @@ class TestWatchRankConsumer(BaseTest):
             observation.delete()
 
         with (
-            patch(f"{_WATCH_RANK}.anchor_vectors", AsyncMock(side_effect=anchor_error, return_value=self._ANCHORS)),
+            patch(f"{_HIGHLIGHT_RANK}.anchor_vectors", AsyncMock(side_effect=anchor_error, return_value=self._ANCHORS)),
             patch(f"{_CONSUMER}._RETRY_WINDOW_S", 0),
             patch(f"{_CONSUMER}._ERROR_RETRY_WINDOW_S", 0),
             # It would close the connection that holds the test transaction.
             patch(f"{_CONSUMER}.close_old_connections"),
         ):
-            assert async_to_sync(WatchRankConsumer(MagicMock()).handle)(message, math.inf) == outcome
+            assert async_to_sync(HighlightRankConsumer(MagicMock()).handle)(message, math.inf) == outcome
 
         if outcome == "missing":
             return
@@ -172,15 +172,15 @@ class TestWatchRankConsumer(BaseTest):
         ]
         consumer = MagicMock(**{"store_offsets.side_effect": store_error})
 
-        with patch.object(WatchRankConsumer, "handle", AsyncMock(return_value=outcome)):
-            async_to_sync(WatchRankConsumer(MagicMock()).process_batch)(consumer, messages)
+        with patch.object(HighlightRankConsumer, "handle", AsyncMock(return_value=outcome)):
+            async_to_sync(HighlightRankConsumer(MagicMock()).process_batch)(consumer, messages)
 
         assert [c.kwargs["message"] for c in consumer.store_offsets.call_args_list] == [messages[i] for i in stored]
         (seek,) = consumer.seek.call_args_list
         assert seek.args[0].offset == rewind_from
 
     def test_a_deferred_failure_keeps_its_retry_window_in_the_next_batch(self) -> None:
-        consumer = WatchRankConsumer(MagicMock())
+        consumer = HighlightRankConsumer(MagicMock())
         message = _result_message()
 
         with (
@@ -191,7 +191,7 @@ class TestWatchRankConsumer(BaseTest):
                 assert async_to_sync(consumer.handle)(message, time.monotonic()) == "deferred"
 
 
-class TestWatchRankConsumerRetries(SimpleTestCase):
+class TestHighlightRankConsumerRetries(SimpleTestCase):
     @parameterized.expand(
         [
             # The database being away waits out the full window, so a short outage costs no ranks.
@@ -201,7 +201,7 @@ class TestWatchRankConsumerRetries(SimpleTestCase):
         ]
     )
     def test_a_failure_gives_up_after_the_window_for_its_kind(self, _name: str, error: Exception, outcome: str) -> None:
-        consumer = WatchRankConsumer(MagicMock())
+        consumer = HighlightRankConsumer(MagicMock())
         consumer._first_failed_at["obs-1"] = time.monotonic() - 90
 
         with (
@@ -223,6 +223,6 @@ class TestWatchRankConsumerRetries(SimpleTestCase):
             patch(f"{_CONSUMER}.name_theme", never_returns),
             patch(f"{_CONSUMER}._NAMING_TIMEOUT_S", 0.01),
         ):
-            async_to_sync(WatchRankConsumer._name)(7, uuid.uuid4(), timezone.now())
+            async_to_sync(HighlightRankConsumer._name)(7, uuid.uuid4(), timezone.now())
 
         assert timeouts() == before + 1
