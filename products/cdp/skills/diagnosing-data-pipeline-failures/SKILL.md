@@ -30,8 +30,8 @@ WHERE deleted = 0
 
 Orient on each leg with one fleet-wide read apiece:
 
-1. **Functions state scan** — `cdp-functions-list {"enabled": true, "limit": 100}`, following `next` pages. Every entry carries `status: {state, tokens}` from the hog watcher, so one paginated scan gives fleet health without per-function calls. States: 1 healthy, 2 degraded (overflowed), 3 auto-disabled, 11 forcefully degraded, 12 forcefully disabled (11/12 are admin actions). **Footgun:** pass the `type` filter as a JSON array (`"type": ["destination", "transformation"]`); its schema description mentions comma-separated values, but a bare string is rejected outright. **Footgun:** `status` exists only on the REST tools; `system.hog_functions` has no state column.
-2. **Flows fleet stats** — `workflows-global-stats {"after": "-7d"}`: per-flow succeeded/failed counts, sorted most-failing first, one call. It returns bare `workflow_id`s — cross-reference names and lifecycle status via `system.hog_flows` (`id`, `name`, `status`), and only judge `active` flows.
+1. **Functions state scan** — `cdp-functions-list {"enabled": true, "limit": 100}`, following `next` pages. Every entry carries `status: {state, tokens}` from the hog watcher, so one paginated scan gives fleet health without per-function calls. States: 0 unknown (the watcher state was not read — not a verdict on the function), 1 healthy, 2 degraded (overflowed), 3 auto-disabled, 11 forcefully degraded, 12 forcefully disabled (11/12 are admin actions). **Footgun:** pass the `type` filter as a JSON array (`"type": ["destination", "transformation"]`); its schema description mentions comma-separated values, but a bare string is rejected outright. **Footgun:** `status` exists only on the REST tools; `system.hog_functions` has no state column.
+2. **Flows fleet stats** — `workflows-global-stats {"after": "-7d"}`: per-flow succeeded/failed counts, sorted most-failing first, one call. It returns bare `workflow_id`s — cross-reference names and lifecycle status via `system.hog_flows` (`id`, `name`, `status`), and only judge `active` flows. Batch runs do not show in it (see "Flow failure concentration").
 3. **Batch exports roster** — rosters are small, so check every live one:
 
 ```sql
@@ -76,7 +76,7 @@ From the state scan, every enabled function at state 2 or 3 is a candidate. Stat
 
 #### Delivery failure shift (destinations)
 
-The watcher tracks execution health, not delivery semantics — a destination erroring fast on every event can sit at state 1 indefinitely. There is no fleet-wide metrics endpoint and no `app_metrics` HogQL table, so don't brute-force: check the project's high-value destinations (by traffic, by name, by template) with `cdp-functions-metrics-retrieve`.
+The watcher tracks execution health, not delivery semantics — a destination erroring fast on every event can sit at state 1 indefinitely. There is no fleet-wide metrics endpoint, so don't brute-force: check the project's high-value destinations (by traffic, by name, by template) with `cdp-functions-metrics-retrieve`.
 
 Failure share = `failed / triggered` within the same window — never compare either against `filtered`, which is usually orders of magnitude larger and healthy by construction (the filter doing its job). A candidate needs sustained contradiction: share ≥ ~10% over 24h with ≥ ~50 triggered, against a flat-or-quiet history. Two special shapes worth catching:
 
@@ -87,7 +87,7 @@ Failure share = `failed / triggered` within the same window — never compare ei
 
 For each live export, read the 10 `latest_runs` off `batch-export-get`:
 
-- **`Failed` runs** are terminal — retries exhausted; that interval's data did not land and won't until someone backfills. `latest_error` carries the reason (auth expiry, schema mismatch, destination quota). One `Failed` run is already a data gap; report the interval bounds. `FailedRetryable` / `Running` / `Starting` are in-flight states — not findings.
+- **`Failed` runs** are terminal — retries exhausted; that interval's data did not land and won't until someone backfills. `latest_error` carries the reason (auth expiry, schema mismatch, destination quota). One `Failed` run is already a data gap; report the interval bounds. `FailedRetryable`, `TimedOut` and `Terminated` are failed runs too — treat them like `Failed`. A `FailedBilling` run exported nothing because of a billing limit. `Running` / `Starting` are in-flight states — not findings.
 - **Stalls** — compare the newest run's `data_interval_end` against now: a gap over ~2× the export interval with no running run means the schedule itself stopped. Use the newest run whose `backfill` is empty: a backfill run covers an old interval and can be the newest row in `latest_runs`.
 - **Record-level failures** — `records_failed > 0` on Completed runs: partial delivery, worth reporting only if it grows or persists.
 - **Volume cliffs** — `records_completed` collapsing across consecutive runs while event ingestion held steady points at a filter/config change; check `last_updated_at` and the activity log (`scopes: ["BatchExport"]`) before calling it unexplained.
@@ -96,9 +96,10 @@ For each live export, read the 10 `latest_runs` off `batch-export-get`:
 
 From `workflows-global-stats`, candidates are **active** flows with failure share ≥ ~10% and ≥ ~20 failures over the window, or any active flow failing ~100%. Then:
 
-- `workflows-stats {id, after: "-7d", breakdown_by: "kind", interval: "day"}` — the time series; date the onset. Series names here are `success` / `failure` / `other` — and `other` is the huge filtered-out bucket, not a problem; share = failure / (success + failure). Other kinds can come back too (a real flow returned `email`), so read the names that are there.
+- `workflows-stats {id, after: "-7d", breakdown_by: "kind", interval: "day"}` — the time series; date the onset. Series names here are `success` / `failure` / `other` — and `other` is the huge filtered-out bucket, not a problem; share = failure / (success + failure). Email sends are their own kind: `email_sent` and `email_failed` come back under `email`, so a failed send is not in `failure`. For a flow that sends email, also call it with `breakdown_by: "name"` and `name: "email_sent,email_failed"`, and read `email_failed` against `email_sent`. Other kinds can come back too, so read the names that are there.
 - `workflows-list-invocations {id, after: "-24h", status: "failed", limit: 50}` — the per-recipient view: `error_kind` (e.g. `http_4xx`) and `error_message`. Failures concentrated in one `error_kind` mean one broken step — a dead webhook URL, a revoked integration, a bad template. Spread across kinds points at the flow's inputs.
 - `workflows-logs {id, level: "WARN,ERROR", limit: 50}` — step-by-step trace when the invocation view isn't enough.
+- **Batch runs do not show in these calls.** A batch run (a one-off run, a broadcast or a schedule-triggered run) keys its sends, steps, outcomes and logs on the run's id, not the workflow's, so `workflows-global-stats`, `workflows-stats` and `workflows-logs` read zero for it. List the runs with `workflows-list-batch-jobs`, then read one run's counts from `app_metrics` with `execute-sql` (`app_source = 'hog_flow' AND app_source_id = '<run id>'`, grouped by `metric_name`), and who it reached or failed for from `posthog.hog_invocation_results` (`function_id = '<workflow id>' AND parent_run_id = '<run id>' AND scheduled_at >= '<run created_at>'`, `argMax(status, version)` per `invocation_id`; rows last 30 days). `workflows-version-stats {id, version}` reads the totals across every run of one published version.
 
 Messaging flows deserve weight: a failing flow that sends email/messages means real people silently not hearing from the team — reach (distinct failing `person_id`s) is the impact number.
 
@@ -116,7 +117,7 @@ Pipeline diagnostics are full of third-party and event-derived text: function lo
 - **Forced states (11/12)** as anomalies — admin actions are deliberate. A forcefully-degraded function left for weeks is at most a hygiene note.
 - **Platform machinery types** — `internal_destination` (backs alert/notification routing), `site_app` / `site_destination` (client-side, no server metrics), `broadcast` / `email` internals. Include `internal_destination` in the state scan (a state-3 one means alerts silently not delivering — that's real); skip the rest.
 - **Large `filtered` counts** — that's the filter working as designed, not loss.
-- **Self-recovered blips** — a `FailedRetryable` run that completed on retry, one bad hour in an otherwise clean week, a degraded function back at state 1 with tokens refilled.
+- **Self-recovered blips** — one bad hour in an otherwise clean week, a degraded function back at state 1 with tokens refilled.
 - **Test fixtures** — pipelines whose names mark them as deliberate failure tests or sandbox experiments. Skip them.
 - **Data warehouse / external-data syncs** — different product surface (`external-data-*` tools), covered by `diagnosing-failed-warehouse-syncs`.
 - **Subscription deliveries** (dashboard/insight emails) — owned by their product surface; only relevant if a state-3 `internal_destination` is the cause.
@@ -131,11 +132,12 @@ Say who can act. The next step can live outside the codebase: a remote endpoint 
 
 - `cdp-functions-list` — the fleet state scan: `id`, `name`, `type`, `enabled`, `status: {state, tokens}`, `template.id`, `created_at`/`updated_at`, `filters`. Filters: `enabled`, `type` (JSON **array** of type names, despite the description mentioning commas), `limit`/`offset` with `next` links.
 - `cdp-functions-retrieve` — one function's full definition (inputs minus secrets, filters, code) when you need the mechanism.
-- `cdp-functions-metrics-retrieve` — per-function time series by metric name (`triggered` / `succeeded` / `failed` / `filtered`); `after`/`before`, `interval` hour/day/week. The only metrics surface — there is no fleet-wide equivalent.
+- `cdp-functions-metrics-retrieve` — per-function time series by metric name (`triggered` / `succeeded` / `failed` / `filtered`); `after`/`before`, `interval` hour/day/week. The only metrics tool for functions — there is no fleet-wide equivalent.
 - `cdp-functions-logs-retrieve` — execution logs with level filter; the diagnosis.
 - `batch-exports-list` / `batch-export-get` — roster and per-export detail; `get` carries `latest_runs` (10 newest: status, records, `latest_error`, interval bounds).
 - `workflows-global-stats` — per-flow succeeded/failed for the whole fleet in one call, most-failing first. Hog flows only — it does not cover destinations.
 - `workflows-stats` / `workflows-list-invocations` / `workflows-logs` — one flow's time series, per-recipient outcomes (`error_kind`, `error_message`, `person_id`), and step trace.
+- `workflows-list-batch-jobs` / `workflows-version-stats` — a flow's batch runs, and the stats of one published version. Use them for batch runs, which `workflows-global-stats`, `workflows-stats` and `workflows-logs` read as zero.
 - `execute-sql` against `system.hog_functions`, `system.hog_flows`, `system.batch_exports` — bulk roster reads without pagination (name your columns; no watcher state here; integer booleans).
-- `advanced-activity-logs-list` (`scopes: ["HogFunction"]` / `["HogFlow"]` / `["BatchExport"]`) — dating config edits against delivery shifts.
+- `advanced-activity-logs-list` (`scopes: ["HogFunction"]` / `["HogFlow"]` / `["BatchExport"]`) — dating config edits against delivery shifts. It is offered only on a plan with audit logs. Without it, date the last edit from `updated_at` on `system.hog_functions` and `system.hog_flows`, and `last_updated_at` on `system.batch_exports`.
 - `workflows-get-invocation` — the payload that triggered one failed run.
