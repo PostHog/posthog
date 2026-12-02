@@ -3620,17 +3620,17 @@ Note (2026-11-19): Read the Admin API index and the per-group .md pages (tags, m
 
 ## Cloudsmith — gaps
 
-Today (11): `audit_log`, `entitlements`, `members`, `package_dependencies`, `packages`, `quota_history`, `repositories`, `repository_audit_log`, `teams`, `vulnerabilities`, `webhooks`
+Today (14): `audit_log`, `entitlements`, `license_policy_violations`, `members`, `package_dependencies`, `packages`, `quota_history`, `repositories`, `repository_audit_log`, `team_members`, `teams`, `vulnerabilities`, `vulnerability_policy_violations`, `webhooks`
 
 Diffed against: <https://api.cloudsmith.io/openapi/?format=openapi>
 
 - [ ] `Package usage metrics (GET /metrics/packages/{owner}/{repo}/)` — analyze package downloads over time and identify heavily used versions (high); skipped, the endpoint returns one repository-wide summary object (active and inactive package counts plus download and bandwidth aggregates), not per-package or per-period rows
 - [x] `Quota history (GET /quota/history/{owner}/)` — track bandwidth and storage consumption over time to forecast package hosting costs (high). Added as `quota_history`.
 - [x] `Package dependencies (GET /packages/{owner}/{repo}/{identifier}/dependencies/)` — connect packages to direct and transitive dependencies for vulnerability impact analysis (medium). Added as `package_dependencies` (fan-out over repositories, then packages).
-- [ ] `Entitlement usage metrics (GET /metrics/entitlements/{owner}/)` — attribute package consumption to customers or distribution entitlements (medium)
-- [ ] `Team members (GET /orgs/{org}/teams/{team}/members)` — connect synced teams to organization members for access and ownership analysis (medium)
-- [ ] `License policy violations (GET /orgs/{org}/license-policy-violation/)` — identify packages that breach license policies and measure compliance exposure (medium)
-- [ ] `Vulnerability policy violations (GET /orgs/{org}/vulnerability-policy-violation/)` — distinguish policy failures from scan findings and prioritize affected packages (medium)
+- [ ] `Entitlement usage metrics (GET /metrics/entitlements/{owner}/)` — attribute package consumption to customers or distribution entitlements (medium). Skipped: the endpoint returns one workspace-wide summary object (active, inactive and total token counts plus download and bandwidth aggregates), not per-token or per-period rows.
+- [x] `Team members (GET /orgs/{org}/teams/{team}/members)` — connect synced teams to organization members for access and ownership analysis (medium). Added as `team_members` (fan-out over teams).
+- [x] `License policy violations (GET /orgs/{org}/license-policy-violation/)` — identify packages that breach license policies and measure compliance exposure (medium). Added as `license_policy_violations`.
+- [x] `Vulnerability policy violations (GET /orgs/{org}/vulnerability-policy-violation/)` — distinguish policy failures from scan findings and prioritize affected packages (medium). Added as `vulnerability_policy_violations`.
 - [x] `Repository audit log (GET /audit-log/{owner}/{repo}/)` — analyze repository activity through its dedicated log beyond the namespace log currently synced (medium). Added as `repository_audit_log` (fan-out over repositories).
 
 Note: The official OpenAPI specification was parsed for all GET operations and response schemas. Existing repository requests already cover packages, entitlements, and webhooks; the audit table calls the namespace log. Dependencies need requests per package, while team membership needs requests per team. Credentials, policy configuration, and upload operations were excluded.
@@ -13273,10 +13273,10 @@ Diffed against: <https://docs.sequenzy.com/openapi.yaml>
 - [x] `Sequence events (GET /api/v1/metrics/sequences/{sequenceId}/events)` — connect recipient engagement to individual automation steps and product behavior (high) → `sequence_events` (incremental merge on `eventTime`, fan-out over `sequences`)
 - [x] `Sequence enrollments (GET /api/v1/sequences/{sequenceId}/enrollments)` — measure automation participation, current steps, waiting contacts, and completion states (high) → `sequence_enrollments` (full refresh, fan-out over `sequences`)
 - [x] `Sent emails (GET /api/v1/email-sends)` — join individual delivery outcomes and recipient records to campaigns, sequences, and transactional sends (high) → `email_sends` (merge on `createdAt`, re-reads the 14-day retained window)
-- [ ] `Recipient engagement (GET /api/v1/metrics/recipients)` — compare opens, clicked URLs, and unsubscribe behavior across recipients and campaigns (medium)
-- [ ] `Accounts and account members (GET /api/v1/accounts; GET /api/v1/accounts/{externalId}/members)` — group subscriber engagement by business account and member role (medium)
-- [ ] `Account events (GET /api/v1/accounts/{externalId}/events)` — connect account activity to subscriber engagement and automation results (medium)
-- [ ] `Conversations (GET /api/v1/conversations)` — analyze replies to campaigns and automated messages, including conversation status (medium)
+- [ ] `Recipient engagement (GET /api/v1/metrics/recipients)` — compare opens, clicked URLs, and unsubscribe behavior across recipients and campaigns (medium) Skipped: a sliding-window rollup of the open, click, and unsubscribe events that `campaign_events` and `sequence_events` already store per event, keyed only by a nullable email.
+- [x] `Accounts and account members (GET /api/v1/accounts; GET /api/v1/accounts/{externalId}/members)` — group subscriber engagement by business account and member role (medium) → `accounts` (full refresh), `account_members` (full refresh, fan-out over `accounts`)
+- [x] `Account events (GET /api/v1/accounts/{externalId}/events)` — connect account activity to subscriber engagement and automation results (medium) → `account_events` (merge on `eventTime`, fan-out over `accounts`, keeps events past the 500-event cap)
+- [x] `Conversations (GET /api/v1/conversations)` — analyze replies to campaigns and automated messages, including conversation status (medium) → `conversations` (full refresh)
 - [ ] `Subscriber notes (GET /api/v1/subscribers/{email}/notes)` — add customer context and staff observations to subscriber analysis (medium)
 - [ ] `A/B tests and statistics (GET /api/v1/ab-tests; GET /api/v1/ab-tests/{abTestId}/stats)` — compare email variants, engagement results, and the statistical significance of winners (medium)
 

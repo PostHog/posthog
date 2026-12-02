@@ -80,6 +80,46 @@ class TestSequenzyPagination:
         ]
         assert len(result.rows) == 150
 
+    @pytest.mark.parametrize(
+        ("endpoint", "selector", "pages", "expected_params"),
+        [
+            # The accounts list has no page count, so the walk stops at the first empty page.
+            (
+                "accounts",
+                "accounts",
+                [
+                    _make_http_response({"success": True, "accounts": [{"id": "acc_1"}], "hasMore": True}),
+                    _make_http_response({"success": True, "accounts": [{"id": "acc_2"}], "hasMore": False}),
+                    _make_http_response({"success": True, "accounts": [], "hasMore": False}),
+                ],
+                {"limit": "100", "sort": "createdAt", "order": "asc"},
+            ),
+            (
+                "conversations",
+                "conversations",
+                [
+                    _numbered_page("conversations", [{"id": "conv_1"}], total_pages=2),
+                    _numbered_page("conversations", [{"id": "conv_2"}], total_pages=2),
+                ],
+                {"limit": "100", "status": "all"},
+            ),
+        ],
+    )
+    def test_page_numbered_lists_walk_to_the_last_page(
+        self,
+        endpoint: str,
+        selector: str,
+        pages: list[ScriptedResponse],
+        expected_params: dict[str, str],
+    ) -> None:
+        result = _drive(endpoint, pages)
+
+        assert result.raised is None
+        assert [request.param("page") for request in result.requests] == [str(i + 1) for i in range(len(pages))]
+        for name, value in expected_params.items():
+            assert {request.param(name) for request in result.requests} == {value}
+        assert len(result.rows) == 2
+
 
 class TestSequenzyFanOut:
     @pytest.mark.parametrize(
@@ -139,6 +179,42 @@ class TestSequenzyFanOut:
         assert {r.param("sort") for r in child_requests} == {"enrolled_at_asc"}
         assert len(result.rows) == 501
         assert {row["sequenceId"] for row in result.rows} == {"seq_1"}
+
+    @pytest.mark.parametrize(
+        ("endpoint", "child", "limit", "child_row"),
+        [
+            ("account_members", "members", "5000", {"id": "mem_1", "externalId": "contact_9", "role": "owner"}),
+            ("account_events", "events", "500", {"id": "evt_1", "name": "trial_ending"}),
+        ],
+    )
+    def test_account_children_walk_every_account_with_encoded_ids(
+        self, endpoint: str, child: str, limit: str, child_row: dict[str, Any]
+    ) -> None:
+        accounts = [{"id": "acc_1", "externalId": "team/1"}, {"id": "acc_2", "externalId": "gone"}]
+        script = route(
+            {
+                f"/accounts/team%2F1/{child}": [_make_http_response({"success": True, child: [child_row]})],
+                f"/accounts/gone/{child}": [
+                    _make_http_response({"success": False, "error": "Account not found"}, status_code=404)
+                ],
+                "/accounts": [
+                    _make_http_response({"success": True, "accounts": accounts, "hasMore": False}),
+                    _make_http_response({"success": True, "accounts": [], "hasMore": False}),
+                ],
+            }
+        )
+        result = _drive(endpoint, script)
+
+        assert result.raised is None
+        parent_requests = [r for r in result.requests if r.path.endswith("/accounts")]
+        assert [r.param("page") for r in parent_requests] == ["1", "2"]
+        assert {(r.param("limit"), r.param("sort"), r.param("order")) for r in parent_requests} == {
+            ("100", "createdAt", "asc")
+        }
+        child_requests = [r for r in result.requests if r.path.endswith(f"/{child}")]
+        assert [r.path.split("/")[-2] for r in child_requests] == ["team%2F1", "gone"]
+        assert {r.param("limit") for r in child_requests} == {limit}
+        assert result.rows == [{**child_row, "accountExternalId": "team/1"}]
 
     def test_resumed_events_run_keeps_the_original_time_range(self) -> None:
         last_value = NOW - dt.timedelta(days=1)
