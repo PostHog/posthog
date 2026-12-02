@@ -1954,6 +1954,28 @@ describe('CI workflow run plans', () => {
         }
     })
 
+    it.each(['ci-nodejs-container.yml', 'ci-recording-rasterizer-container.yml'])(
+        '%s builds a PR image once the PR is ready, never for a draft',
+        (file) => {
+            const wf = workflow(file)
+            const trigger = (wf.on as { pull_request?: { types?: string[] } }).pull_request
+            expect(trigger?.types).toContain('ready_for_review')
+            const vars = { CD_DEPLOY_ENABLED: 'true' }
+            for (const [name, github, builds] of [
+                ['draft PR', pullRequest({ draft: true }), false],
+                ['draft PR labeled no-ci', pullRequest({ draft: true, labels: ['no-ci'] }), false],
+                ['PR marked ready', pullRequest({ action: 'ready_for_review' }), true],
+                ['ready PR push', pullRequest(), true],
+                ['merge queue', mergeQueue(), false],
+                ['master push', push(), true],
+            ] as const) {
+                const plan = planWorkflow(wf, { name, github, vars, steps: allFiltersChanged(wf) })
+                expect(plan.errors).toEqual([])
+                expect(plan.jobs.build?.result, name).toBe(builds ? 'success' : 'skipped')
+            }
+        }
+    )
+
     it.each([
         ['Rust-only PR', pullRequest(), 'true', 'false', true, true],
         ['missing Node filter', pullRequest(), 'true', '', true, true],

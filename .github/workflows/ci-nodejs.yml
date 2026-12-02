@@ -243,8 +243,10 @@ jobs:
                         - '!nodejs/src/cdp/templates/test/**'
                       # Every changed file. The files API stops at 3000 rows without saying so,
                       # and a count at that cap means the other filters saw a partial list.
+                      # Exclude-only, so it counts every row, even a name a `**` glob cannot
+                      # match, such as one with a newline.
                       all_files:
-                        - '**'
+                        - '!/**'
                       rust:
                         - 'rust/**'
                         - 'proto/**'
@@ -347,8 +349,8 @@ jobs:
                   RUST_AFFECTED_CRATES: ${{ steps.rust-affected.outputs.crates }}
                   NODE_E2E_CHANGED: ${{ steps.filter.outputs.node_e2e }}
                   ALL_FILES_COUNT: ${{ steps.filter.outputs.all_files_count }}
-                  # The event's row count, before any glob runs. all_files covers a base that
-                  # moved since the event; this covers a row the `**` glob cannot match.
+                  # The event's row count, a second truncation guard from outside the files
+                  # API. all_files covers a base that moved since the event.
                   CHANGED_FILE_COUNT: ${{ github.event.pull_request.changed_files }}
                   # Through env, not inline: a branch name is author-controlled.
                   HEAD_REF: ${{ github.head_ref }}
