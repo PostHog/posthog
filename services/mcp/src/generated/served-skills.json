@@ -20,6 +20,9 @@
         "analyzing-offline-evaluations": {
             "audience": "customer"
         },
+        "analyzing-survey-responses": {
+            "audience": "customer"
+        },
         "assessing-heatmaps": {
             "audience": "customer"
         },
