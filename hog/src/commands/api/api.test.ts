@@ -929,9 +929,6 @@ describe('hog api feature flags', () => {
             if (url === ME_URL) {
                 return me
             }
-            if (url === 'https://us.posthog.com/api/personal_api_keys/@current/') {
-                return { status: 200, body: { user_distinct_id: 'user-1', current_organization_id: 'org-1' } }
-            }
             if (url === 'https://us.posthog.com/api/projects/7/') {
                 return { status: 200, body: { organization: 'org-1', uuid: 'project-1' } }
             }
@@ -1053,23 +1050,10 @@ describe('hog api feature flags', () => {
     )
 
     test('asks who the user is again on the next run when PostHog failed to answer', async () => {
-        const serverError = (url: string): FlagsAnswer =>
-            url.includes('/api/users/') || url.includes('/api/personal_api_keys/')
-                ? { status: 500, body: {} }
-                : posthog(flagsOn(true))(url)
-        const failed = await info(flagsOn(true), { respond: serverError })
+        const failed = await info(flagsOn(true), { respond: posthog(flagsOn(true), { status: 500, body: {} }) })
         const recovered = await info(flagsOn(true), { files: failed.files, now: Date.UTC(2026, 0, 1, 0, 15) })
 
         expect(shown(failed)).toBe(false)
         expect(shown(recovered)).toBe(true)
-    })
-
-    test("finds the user from a personal API key's owner when the key can't read the user", async () => {
-        const result = await info(flagsOn(true), { respond: posthog(flagsOn(true), { status: 403, body: {} }) })
-
-        expect(shown(result)).toBe(true)
-        expect(flagsRequests(result)).toEqual([
-            expect.objectContaining({ distinct_id: 'user-1', groups: { organization: 'org-1', project: 'project-1' } }),
-        ])
     })
 })

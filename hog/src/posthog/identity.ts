@@ -5,7 +5,7 @@ import { parseJsonOrUndefined } from '@/core/json'
 import type { Runtime } from '@/core/runtime'
 import type { Schema } from '@/core/schema'
 
-import { PersonalAPIKey, type AccessKey } from './access-key'
+import type { AccessKey } from './access-key'
 import { posthogFile } from './credentials'
 
 const IDENTITY_FILE = 'hog-telemetry-identity.json'
@@ -79,10 +79,9 @@ export async function openLoginCache<T extends { checkedAt: number }>(
 const Text = z.string().min(1).optional().catch(undefined)
 const IdentityUser = z.object({ distinct_id: Text, organization: z.object({ id: Text }).optional().catch(undefined) })
 const IdentityProject = z.object({ organization: Text, uuid: Text })
-const IdentityKeyOwner = z.object({ user_distinct_id: Text, current_organization_id: Text })
 
 // Looks the user up once per key and keeps the answer for 30 days, or a day when PostHog had
-// none, so most runs send no extra request. A key that can't read its user stays anonymous. An
+// none, so most runs send no extra request. A key without the scopes stays anonymous. An
 // ended or failed lookup isn't saved.
 export async function cloudIdentity(
     runtime: Runtime,
@@ -136,15 +135,10 @@ async function lookup(
         get('/api/users/@me/', IdentityUser),
         get(`/api/projects/${key.projectId}/`, IdentityProject),
     ])
-    // A personal API key without user:read can still name its owner, as the MCP server reads it.
-    const owner =
-        user?.distinct_id || !(key instanceof PersonalAPIKey)
-            ? undefined
-            : await get('/api/personal_api_keys/@current/', IdentityKeyOwner)
     return {
         identity: {
-            distinctId: user?.distinct_id ?? owner?.user_distinct_id,
-            organization: project?.organization ?? user?.organization?.id ?? owner?.current_organization_id,
+            distinctId: user?.distinct_id,
+            organization: project?.organization ?? user?.organization?.id,
             project: project?.uuid,
         },
         answered,
