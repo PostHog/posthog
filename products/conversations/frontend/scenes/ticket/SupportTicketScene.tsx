@@ -1,22 +1,17 @@
 import { useActions, useValues } from 'kea'
 import { combineUrl, router } from 'kea-router'
-import { useMemo, useRef } from 'react'
+import { type CSSProperties, useMemo, useRef } from 'react'
 
-import { IconChevronDown, IconEllipsis, IconTrash } from '@posthog/icons'
-import { LemonButton, LemonCard, LemonMenu, LemonModal, LemonSelect, LemonTag, Link, Spinner } from '@posthog/lemon-ui'
+import { LemonButton, LemonModal, Link, Spinner } from '@posthog/lemon-ui'
 
 import { QuillResizer } from 'lib/components/QuillResizer/QuillResizer'
-import { TZLabel } from 'lib/components/TZLabel'
 import { FEATURE_FLAGS } from 'lib/constants'
-import { dayjs } from 'lib/dayjs'
-import { LemonCalendarSelectInput } from 'lib/lemon-ui/LemonCalendar/LemonCalendarSelect'
 import { Resizer } from 'lib/lemon-ui/Resizer/Resizer'
 import { ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { getAccessControlDisabledReason, accessLevelSatisfied } from 'lib/utils/accessControlUtils'
 import { cn } from 'lib/utils/css-classes'
 import { getCurrentTeamId } from 'lib/utils/getAppContext'
-import { newInternalTab } from 'lib/utils/newInternalTab'
 import { SceneExport } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
@@ -30,30 +25,18 @@ import { ProductKey } from '~/queries/schema/schema-general'
 import { AccessControlLevel, AccessControlResourceType, Breadcrumb } from '~/types'
 
 import { conversationsTicketsAttachmentsCreate } from 'products/conversations/frontend/generated/api'
-import { PersonDisplay } from 'products/persons/frontend/components/PersonDisplay'
-import { pickBestPersonDistinctId } from 'products/persons/frontend/person-utils'
 
-import { AssigneeIconDisplay, AssigneeLabelDisplay, AssigneeSelect } from '../../components/Assignee'
-import { ChannelsTag, getChannelThreadUrl } from '../../components/Channels/ChannelsTag'
 import { ChatView } from '../../components/Chat/ChatView'
 import type { SimplifiedRepliesProps } from '../../components/ComposerHeader/ComposerHeader'
 import { SupportMarkdown } from '../../components/Editor'
 import { IdentityBadge } from '../../components/IdentityBadge/IdentityBadge'
 import { MacroPicker } from '../../components/Macros/MacroPicker'
-import { SlaDisplay } from '../../components/SlaDisplay/SlaDisplay'
-import { SupportTicketSidebarWidgets } from '../../components/SupportTicketSidebarWidgets/SupportTicketSidebarWidgets'
-import { TicketTags } from '../../components/TicketTags'
-import {
-    type Ticket,
-    type TicketPriority,
-    type TicketStatus,
-    priorityOptions,
-    statusOptionsWithoutAll,
-} from '../../types'
+import { type Ticket, type TicketStatus, statusOptionsWithoutAll } from '../../types'
 import { supportTicketSceneLogic } from './supportTicketSceneLogic'
 import { SupportTicketSceneMenuBar } from './SupportTicketSceneMenuBar'
 import { useDiscussionTimelineExtras } from './ThreadDiscussions'
 import { reportTimelineExtras } from './ThreadReports'
+import { TicketSidebar } from './TicketSidebar'
 
 // The list's filters / saved view ride along in the ticket page's query string
 // (the ticket row carries them through on navigation). Rebuild the list URL from
@@ -77,6 +60,13 @@ const QUILL_LAYOUT: TicketLayout = {
     columns: '-mx-4 -mt-4 gap-y-0',
     thread: 'border-b border-border @min-[48rem]/main-content:border-b-0',
     sidebar: 'p-4',
+}
+
+const SIDEBAR_DEFAULT_WIDTH = 380
+const SIDEBAR_MIN_WIDTH = 300
+
+function sidebarWidth(desiredSize: number | null): number {
+    return Math.max(desiredSize ?? SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH)
 }
 
 export function ticketListBackTo(searchParams: Record<string, any>, name: string = 'Ticket list'): Breadcrumb {
@@ -120,25 +110,11 @@ export function simplifiedRepliesFor(ticket: Ticket, emailRecipients: string): S
     }
 }
 
-// Email tickets store the sender address as distinct_id, and the backend can match the person
-// by their email property instead, so that address need not be one of the person's distinct_ids.
-export function personDistinctIdForTicket(ticket: Ticket): string {
-    const personDistinctIds = ticket.person?.distinct_ids
-    if (!personDistinctIds?.length || personDistinctIds.includes(ticket.distinct_id)) {
-        return ticket.distinct_id
-    }
-    return pickBestPersonDistinctId(personDistinctIds) ?? ticket.distinct_id
-}
-
 export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Element {
     const logic = supportTicketSceneLogic({ id: ticketId || 'new' })
     const {
         ticket,
         ticketLoading,
-        status,
-        priority,
-        assignee,
-        tags,
         chatMessages,
         deliveryStatusByMessageId,
         messagesLoading,
@@ -148,14 +124,10 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
         linkedReports,
         chatPanelWidth,
         unsavedTicketChanges,
-        ticketUpdating,
-        ticketDeleting,
-        deleteDisabledReason,
         draftContent,
         draftIsPrivate,
         draftModeEnabled,
         replyRecipientDescription,
-        snoozedUntil,
         emailReplyBlockedReason,
         latestAiMessage,
         latestAiDraftId,
@@ -176,11 +148,6 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
     // unfiltered ticket list (see ticketListBackTo).
     const { searchParams } = useValues(router)
     const {
-        setStatus,
-        setPriority,
-        setAssignee,
-        setTags,
-        setSnoozedUntil,
         sendMessage,
         loadOlderMessages,
         setDraftContent,
@@ -190,7 +157,6 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
         startEditingMessage,
         cancelEditingMessage,
         deleteMessage,
-        deleteTicket,
         loadFullEmail,
         closeFullEmail,
         applyAiDraft,
@@ -255,6 +221,16 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
     }
 
     const { desiredSize } = useValues(resizerLogic(resizerLogicProps))
+
+    // Quill sizes the sidebar and gives the conversation the rest: most agents widen the conversation.
+    const sidebarRef = useRef<HTMLDivElement>(null)
+    const sidebarResizerProps: ResizerLogicProps = {
+        containerRef: sidebarRef,
+        logicKey: 'support-ticket-sidebar-resizer',
+        persistent: true,
+        placement: 'left',
+    }
+    const { desiredSize: desiredSidebarSize } = useValues(resizerLogic(sidebarResizerProps))
 
     // Above the early returns below: this scene renders a spinner and a not-found state before the
     // thread, and a hook can't be called on only some of those paths.
@@ -327,9 +303,12 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
                 )}
             >
                 <div
-                    style={{ width: chatPanelWidth(desiredSize) }}
+                    style={todayRailNav ? undefined : { width: chatPanelWidth(desiredSize) }}
                     className={cn(
-                        'relative shrink-0 max-w-full min-h-80 @min-[48rem]/main-content:max-w-[calc(100%-300px)] @min-[48rem]/main-content:h-full @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:flex @min-[48rem]/main-content:flex-col',
+                        'relative min-h-80 @min-[48rem]/main-content:h-full @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:flex @min-[48rem]/main-content:flex-col',
+                        todayRailNav
+                            ? 'min-w-0 flex-1'
+                            : 'shrink-0 max-w-full @min-[48rem]/main-content:max-w-[calc(100%-300px)]',
                         layout.thread
                     )}
                     ref={chatPanelRef}
@@ -403,331 +382,39 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
                         aiDraftApplying={aiDraftApplying}
                         onApplyAiDraft={applyAiDraft}
                     />
-                    {todayRailNav ? (
-                        <QuillResizer
-                            resizerProps={resizerLogicProps}
-                            aria-label="Resize conversation"
-                            className="absolute inset-y-0 right-0 z-20 hidden @min-[48rem]/main-content:flex"
-                            data-attr="ticket-conversation-resize-handle"
-                        />
-                    ) : (
+                    {todayRailNav ? null : (
                         <div className="hidden @min-[48rem]/main-content:block">
                             <Resizer {...resizerLogicProps} className="z-20" />
                         </div>
                     )}
                 </div>
 
-                {/* Sidebar with all metadata */}
-                <div
-                    className={cn(
-                        'space-y-4 flex-1 min-w-[300px] @min-[48rem]/main-content:h-full @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:overflow-y-auto',
-                        layout.sidebar
-                    )}
-                >
-                    <LemonCard hoverEffect={false} className="p-3">
-                        {/* Customer */}
-                        {ticket?.distinct_id && (
-                            <>
-                                <div className="flex items-center justify-between mb-3">
-                                    <h3 className="text-sm font-semibold">Customer</h3>
-                                    <LemonButton
-                                        size="small"
-                                        type="secondary"
-                                        onClick={(e) => {
-                                            e.stopPropagation()
-                                            newInternalTab(urls.personByDistinctId(personDistinctIdForTicket(ticket)))
-                                        }}
-                                    >
-                                        View person
-                                    </LemonButton>
-                                </div>
-                                <div className="flex items-center flex-wrap gap-2">
-                                    <PersonDisplay
-                                        person={
-                                            ticket.person
-                                                ? {
-                                                      id: ticket.person.id,
-                                                      distinct_id: personDistinctIdForTicket(ticket),
-                                                      distinct_ids: ticket.person.distinct_ids,
-                                                      // Merge anonymous_traits as fallback for missing person properties
-                                                      properties: {
-                                                          ...ticket.anonymous_traits,
-                                                          ...ticket.person.properties,
-                                                      },
-                                                  }
-                                                : {
-                                                      distinct_id: ticket.distinct_id,
-                                                      properties: ticket.anonymous_traits || {},
-                                                  }
-                                        }
-                                        withIcon
-                                        withCopyEmailButton
-                                        withComposeTicketButton
-                                    />
-                                    <IdentityBadge verified={ticket.identity_verified} />
-                                </div>
-                                <div className="my-3 border-t" />
-                            </>
-                        )}
-
-                        {/* Ticket info */}
-                        <div className="flex items-center justify-between gap-2 mb-2">
-                            <div className="flex items-center gap-1">
-                                <h3 className="text-sm font-semibold">Ticket info</h3>
-                                {ticketUpdating && <Spinner className="text-muted-alt" />}
-                            </div>
-                            <LemonMenu
-                                items={[
-                                    {
-                                        label: 'Delete ticket',
-                                        icon: <IconTrash />,
-                                        status: 'danger',
-                                        onClick: () => deleteTicket(),
-                                        disabledReason:
-                                            deleteDisabledReason ?? (ticketDeleting ? 'Deleting ticket…' : undefined),
-                                        'data-attr': 'ticket-delete',
-                                    },
-                                ]}
-                                placement="bottom-end"
-                            >
-                                <LemonButton
-                                    size="xsmall"
-                                    icon={<IconEllipsis />}
-                                    tooltip="More ticket actions"
-                                    aria-label="More ticket actions"
-                                    data-attr="ticket-more-menu"
-                                />
-                            </LemonMenu>
-                        </div>
-                        <div className="space-y-2 text-xs">
-                            {ticket?.created_at && (
-                                <div className="flex justify-between">
-                                    <span className="text-muted-alt">Created</span>
-                                    <span>
-                                        <TZLabel time={ticket.created_at} />
-                                    </span>
-                                </div>
-                            )}
-                            {ticket?.updated_at && (
-                                <div className="flex justify-between">
-                                    <span className="text-muted-alt">Updated</span>
-                                    <span>
-                                        <TZLabel time={ticket.updated_at} />
-                                    </span>
-                                </div>
-                            )}
-                            {ticket?.channel_source && (
-                                <div className="flex justify-between">
-                                    <span className="text-muted-alt">Channel</span>
-                                    <span className="capitalize">
-                                        <ChannelsTag
-                                            channel={ticket.channel_source}
-                                            detail={ticket.channel_detail}
-                                            to={getChannelThreadUrl(ticket)}
-                                        />
-                                    </span>
-                                </div>
-                            )}
-                            {ticket?.channel_source === 'email' && ticket?.email_subject && (
-                                <div className="flex justify-between items-start gap-2">
-                                    <span className="text-muted-alt shrink-0">Subject</span>
-                                    <span className="text-xs truncate text-right" title={ticket.email_subject}>
-                                        {ticket.email_subject}
-                                    </span>
-                                </div>
-                            )}
-                            {ticket?.channel_source === 'email' && ticket?.email_from && (
-                                <div className="flex justify-between items-start gap-2">
-                                    <span className="text-muted-alt shrink-0">From</span>
-                                    <span className="text-xs truncate text-right" title={ticket.email_from}>
-                                        {ticket.email_from}
-                                    </span>
-                                </div>
-                            )}
-                            {ticket?.channel_source === 'email' && ticket?.email_to && (
-                                <div className="flex justify-between items-start gap-2">
-                                    <span className="text-muted-alt shrink-0">To</span>
-                                    <span className="text-xs truncate text-right" title={ticket.email_to}>
-                                        {ticket.email_to}
-                                    </span>
-                                </div>
-                            )}
-                            {ticket?.channel_source === 'email' &&
-                                ticket?.cc_participants &&
-                                ticket.cc_participants.length > 0 && (
-                                    <div className="flex justify-between items-start gap-2">
-                                        <span className="text-muted-alt shrink-0">CC</span>
-                                        <span
-                                            className="text-xs truncate text-right"
-                                            title={ticket.cc_participants.join(', ')}
-                                        >
-                                            {ticket.cc_participants.join(', ')}
-                                        </span>
-                                    </div>
-                                )}
-                            {ticket?.channel_source === 'email' && ticket?.email_to && (
-                                <div className="flex justify-between items-start gap-2">
-                                    <span className="text-muted-alt shrink-0">To</span>
-                                    <span className="text-xs truncate text-right" title={ticket.email_to}>
-                                        {ticket.email_to}
-                                    </span>
-                                </div>
-                            )}
-                            {ticket?.channel_source === 'github' &&
-                                ticket?.github_repo &&
-                                ticket?.github_issue_number && (
-                                    <div className="flex justify-between items-center">
-                                        <span className="text-muted-alt">GitHub issue</span>
-                                        <Link
-                                            to={`https://github.com/${ticket.github_repo}/issues/${ticket.github_issue_number}`}
-                                            target="_blank"
-                                            className="text-xs"
-                                        >
-                                            <LemonTag type="highlight">
-                                                {ticket.github_repo}#{ticket.github_issue_number}
-                                            </LemonTag>
-                                        </Link>
-                                    </div>
-                                )}
-                            {ticket?.zendesk_ticket_id && (
-                                <div className="flex justify-between items-center">
-                                    <span className="text-muted-alt">Zendesk ID</span>
-                                    <LemonTag type="highlight">#{ticket.zendesk_ticket_id}</LemonTag>
-                                </div>
-                            )}
-                            {ticket?.intercom_conversation_id && (
-                                <div className="flex justify-between items-center">
-                                    <span className="text-muted-alt">Intercom ID</span>
-                                    <LemonTag type="highlight">#{ticket.intercom_conversation_id}</LemonTag>
-                                </div>
-                            )}
-                            {ticket?.pylon_issue_id && (
-                                <div className="flex justify-between items-center gap-2">
-                                    <span className="text-muted-alt shrink-0">Pylon ID</span>
-                                    <LemonTag type="highlight" className="truncate" title={ticket.pylon_issue_id}>
-                                        {ticket.pylon_issue_id}
-                                    </LemonTag>
-                                </div>
-                            )}
-                            {ticket?.session_context?.current_url && (
-                                <div className="flex justify-between items-start gap-2">
-                                    <span className="text-muted-alt shrink-0">Page URL</span>
-                                    <Link
-                                        to={ticket.session_context.current_url}
-                                        target="_blank"
-                                        className="text-xs truncate text-right"
-                                        title={ticket.session_context.current_url}
-                                    >
-                                        {ticket.session_context.current_url}
-                                    </Link>
-                                </div>
-                            )}
-                            <div className="flex justify-between items-center">
-                                <span className="text-muted-alt">Status</span>
-                                <LemonSelect
-                                    size="small"
-                                    value={status}
-                                    options={statusOptionsWithoutAll}
-                                    onChange={(value: TicketStatus | null) => value && setStatus(value)}
-                                    dropdownMatchSelectWidth={false}
-                                    disabledReason={sendDisabledReason}
-                                />
-                            </div>
-                            <div className="flex justify-between items-center">
-                                <span className="text-muted-alt">Priority</span>
-                                <LemonSelect
-                                    size="small"
-                                    value={priority}
-                                    options={priorityOptions}
-                                    onChange={(value: TicketPriority | null) => value && setPriority(value)}
-                                    dropdownMatchSelectWidth={false}
-                                    disabledReason={sendDisabledReason}
-                                />
-                            </div>
-                            <div className="flex justify-between items-start">
-                                <span className="text-muted-alt">Assignee</span>
-                                <div className="flex flex-col items-end gap-1">
-                                    {user?.id != null &&
-                                        !(assignee?.type === 'user' && String(assignee.id) === String(user.id)) && (
-                                            <LemonButton
-                                                size="xxsmall"
-                                                type="tertiary"
-                                                onClick={() => setAssignee({ type: 'user', id: user.id })}
-                                                disabledReason={sendDisabledReason}
-                                            >
-                                                <span className="text-accent">Assign to me</span>
-                                            </LemonButton>
-                                        )}
-                                    <AssigneeSelect
-                                        assignee={assignee}
-                                        onChange={setAssignee}
-                                        disabledReason={sendDisabledReason}
-                                    >
-                                        {(resolvedAssignee, isOpen) => (
-                                            <LemonButton
-                                                size="small"
-                                                type="secondary"
-                                                active={isOpen}
-                                                sideIcon={<IconChevronDown />}
-                                                disabledReason={sendDisabledReason}
-                                            >
-                                                <span className="flex items-center gap-1">
-                                                    <AssigneeIconDisplay assignee={resolvedAssignee} size="small" />
-                                                    <AssigneeLabelDisplay assignee={resolvedAssignee} size="small" />
-                                                </span>
-                                            </LemonButton>
-                                        )}
-                                    </AssigneeSelect>
-                                </div>
-                            </div>
-                            {ticket?.sla_due_at && (
-                                <div className="flex justify-between items-center">
-                                    <span className="text-muted-alt">SLA</span>
-                                    <SlaDisplay slaDueAt={ticket.sla_due_at} />
-                                </div>
-                            )}
-                            <div className="flex justify-between items-center">
-                                <span className="text-muted-alt">Snooze</span>
-                                <LemonCalendarSelectInput
-                                    value={snoozedUntil ? dayjs(snoozedUntil) : null}
-                                    onChange={(date) =>
-                                        setSnoozedUntil(date ? date.startOf('minute').toISOString() : null)
-                                    }
-                                    granularity="minute"
-                                    selectionPeriod="upcoming"
-                                    clearable
-                                    placeholder="Not snoozed"
-                                    applyActions={[
-                                        {
-                                            label: 'Apply and set to on hold',
-                                            onClick: (date) => {
-                                                setSnoozedUntil(date.startOf('minute').toISOString())
-                                                setStatus('on_hold')
-                                            },
-                                        },
-                                    ]}
-                                    buttonProps={{
-                                        size: 'small',
-                                        type: 'secondary',
-                                        fullWidth: false,
-                                        disabledReason: sendDisabledReason,
-                                    }}
-                                />
-                            </div>
-                            <div className="flex justify-between items-start gap-2">
-                                <span className="text-muted-alt shrink-0">Tags</span>
-                                <TicketTags
-                                    tags={tags}
-                                    onChange={setTags}
-                                    saving={false}
-                                    disabledReason={sendDisabledReason}
-                                />
-                            </div>
-                        </div>
-                    </LemonCard>
-
-                    <SupportTicketSidebarWidgets ticketId={ticketId || 'new'} />
-                </div>
+                {todayRailNav ? (
+                    <div
+                        ref={sidebarRef}
+                        // eslint-disable-next-line react/forbid-dom-props
+                        style={{ '--ticket-sidebar-width': `${sidebarWidth(desiredSidebarSize)}px` } as CSSProperties}
+                        className="relative w-full shrink-0 @min-[48rem]/main-content:h-full @min-[48rem]/main-content:min-h-0 @min-[48rem]/main-content:w-(--ticket-sidebar-width) @min-[48rem]/main-content:max-w-[50%]"
+                    >
+                        <QuillResizer
+                            resizerProps={sidebarResizerProps}
+                            aria-label="Resize ticket details"
+                            className="absolute inset-y-0 left-0 z-20 hidden @min-[48rem]/main-content:flex"
+                            data-attr="ticket-sidebar-resize-handle"
+                        />
+                        <TicketSidebar
+                            ticketId={ticketId || 'new'}
+                            sendDisabledReason={sendDisabledReason}
+                            className={layout.sidebar}
+                        />
+                    </div>
+                ) : (
+                    <TicketSidebar
+                        ticketId={ticketId || 'new'}
+                        sendDisabledReason={sendDisabledReason}
+                        className={layout.sidebar}
+                    />
+                )}
             </div>
         </SceneContent>
     )
