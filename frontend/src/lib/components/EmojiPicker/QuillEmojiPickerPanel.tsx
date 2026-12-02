@@ -1,3 +1,4 @@
+import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual'
 import { useActions, useMountedLogic, useValues } from 'kea'
 import { useId, useMemo, useRef, useState } from 'react'
 
@@ -12,17 +13,22 @@ import {
     AutocompleteList,
     AutocompleteRow,
     Skeleton,
-    Text,
     Toolbar,
     ToolbarButton,
+    cn,
 } from '@posthog/quill'
 
 import { EmojiEntry, EmojiGroup } from './emojiDataLogic'
+import { EMOJI_GRID_COLUMNS, emojiGridLayout } from './emojiGridLayout'
 import { emojiSuggestionsLogic } from './emojiSuggestionsLogic'
 import { FREQUENT_GROUP_KEY, quillEmojiPickerLogic } from './quillEmojiPickerLogic'
 import { QuillEmojiPickerSuggestions } from './QuillEmojiPickerSuggestions'
+import { QuillEmojiPreview } from './QuillEmojiPreview'
 
-const COLUMNS = 9
+const LABEL_ROW_HEIGHT = 28
+const EMOJI_ROW_HEIGHT = 32
+// Arrow keys move between rows that are mounted, so the rows next to the highlight must always be rendered.
+const OVERSCAN_ROWS = 6
 
 const CATEGORY_ICONS: Record<string, string> = {
     'smileys-emotion': '😀',
@@ -34,14 +40,6 @@ const CATEGORY_ICONS: Record<string, string> = {
     objects: '💡',
     symbols: '❤️',
     flags: '🏳️',
-}
-
-function chunk<T>(items: readonly T[], size: number): T[][] {
-    const rows: T[][] = []
-    for (let i = 0; i < items.length; i += size) {
-        rows.push(items.slice(i, i + size))
-    }
-    return rows
 }
 
 export interface QuillEmojiPickerPanelProps {
@@ -66,34 +64,42 @@ export function QuillEmojiPickerPanel({ onEmojiSelect }: QuillEmojiPickerPanelPr
         () => visibleGroups.map((group) => ({ label: group.label, items: group.emojis })),
         [visibleGroups]
     )
+    const layout = useMemo(() => emojiGridLayout(visibleGroups), [visibleGroups])
+    const virtualizer = useVirtualizer({
+        count: layout.rows.length,
+        getScrollElement: () => listRef.current,
+        estimateSize: (index) => (layout.rows[index].kind === 'label' ? LABEL_ROW_HEIGHT : EMOJI_ROW_HEIGHT),
+        getItemKey: (index) => layout.rows[index].key,
+        overscan: OVERSCAN_ROWS,
+    })
 
-    const groupLabelId = (group: EmojiGroup): string => `${pickerKey}-${group.key}`
     const searching = search.trim().length > 0
     const currentGroup = activeGroup ?? visibleGroups[0]?.key ?? null
 
     const scrollToGroup = (group: EmojiGroup): void => {
-        const list = listRef.current
-        const label = document.getElementById(groupLabelId(group))
-        if (list && label) {
-            list.scrollTo({ top: label.offsetTop - list.offsetTop, behavior: 'smooth' })
+        const offset = virtualizer.getOffsetForIndex(layout.rowOfGroup[group.key], 'start')
+        if (offset) {
+            listRef.current?.scrollTo({ top: offset[0], behavior: 'smooth' })
             setActiveGroup(group.key)
         }
     }
 
-    // The category whose label has scrolled past the top of the list is the one being read.
+    // The category of the topmost row in view is the one being read.
     const syncActiveGroup = (): void => {
-        const list = listRef.current
-        if (!list) {
-            return
+        const topRow = virtualizer.getVirtualItemForOffset((listRef.current?.scrollTop ?? 0) + 8)
+        setActiveGroup(topRow ? layout.rows[topRow.index].group.key : null)
+    }
+
+    const virtualRows = virtualizer.getVirtualItems()
+    const rowsByGroup: { group: EmojiGroup; rows: VirtualItem[] }[] = []
+    for (const virtualRow of virtualRows) {
+        const group = layout.rows[virtualRow.index].group
+        const last = rowsByGroup[rowsByGroup.length - 1]
+        if (last?.group.key === group.key) {
+            last.rows.push(virtualRow)
+        } else {
+            rowsByGroup.push({ group, rows: [virtualRow] })
         }
-        let current: string | null = null
-        for (const group of visibleGroups) {
-            const label = document.getElementById(groupLabelId(group))
-            if (label && label.offsetTop - list.offsetTop <= list.scrollTop + 8) {
-                current = group.key
-            }
-        }
-        setActiveGroup(current)
     }
 
     return (
@@ -102,6 +108,7 @@ export function QuillEmojiPickerPanel({ onEmojiSelect }: QuillEmojiPickerPanelPr
                 inline
                 open
                 grid
+                virtualized
                 filter={null}
                 items={autocompleteItems}
                 value={search}
@@ -113,7 +120,13 @@ export function QuillEmojiPickerPanel({ onEmojiSelect }: QuillEmojiPickerPanelPr
                         listRef.current?.scrollTo({ top: 0 })
                     }
                 }}
-                onItemHighlighted={(item) => setHighlighted((item as EmojiEntry | undefined) ?? null)}
+                onItemHighlighted={(item, details) => {
+                    setHighlighted((item as EmojiEntry | undefined) ?? null)
+                    // The list doesn't scroll a virtualized highlight into view on its own.
+                    if (item && details.reason === 'keyboard') {
+                        virtualizer.scrollToIndex(layout.rowOfItem[details.index], { align: 'auto' })
+                    }
+                }}
                 itemToStringValue={(item: EmojiEntry) => item.label}
             >
                 <AutocompleteInput
@@ -145,37 +158,64 @@ export function QuillEmojiPickerPanel({ onEmojiSelect }: QuillEmojiPickerPanelPr
                             <Skeleton className="h-4 w-28" />
                             {[0, 1, 2, 3, 4].map((row) => (
                                 <div key={row} className="flex gap-1">
-                                    {Array.from({ length: COLUMNS }, (_, cell) => (
+                                    {Array.from({ length: EMOJI_GRID_COLUMNS }, (_, cell) => (
                                         <Skeleton key={cell} className="size-7 rounded-md" />
                                     ))}
                                 </div>
                             ))}
                         </div>
-                    ) : (
-                        visibleGroups.map((group) => (
-                            <AutocompleteGroup key={group.key} items={group.emojis}>
-                                <AutocompleteLabel id={groupLabelId(group)}>{group.label}</AutocompleteLabel>
-                                {chunk(group.emojis, COLUMNS).map((row, rowIndex) => (
-                                    <AutocompleteRow key={rowIndex}>
-                                        {row.map((entry) => (
-                                            <AutocompleteItem
-                                                key={entry.emoji}
-                                                value={entry}
-                                                aria-label={entry.label}
-                                                title={entry.label}
-                                                render={<button type="button" />}
-                                                className="flex size-8 items-center justify-center rounded-md text-xl transition-transform duration-100 data-[highlighted]:scale-110 data-[highlighted]:bg-fill-hover data-[highlighted]:-outline-offset-2 motion-reduce:transition-none motion-reduce:data-[highlighted]:scale-100"
-                                                onClick={() => onEmojiSelect(entry.emoji)}
-                                                data-attr="emoji-picker-button"
+                    ) : layout.rows.length > 0 ? (
+                        // Spacers stand in for the rows out of view, so the scrollbar spans the whole catalog.
+                        <div
+                            // eslint-disable-next-line react/forbid-dom-props
+                            style={{
+                                paddingTop: virtualRows[0]?.start ?? 0,
+                                paddingBottom:
+                                    virtualizer.getTotalSize() - (virtualRows[virtualRows.length - 1]?.end ?? 0),
+                            }}
+                        >
+                            {rowsByGroup.map(({ group, rows }) => (
+                                <AutocompleteGroup key={group.key} items={group.emojis} className="pb-0">
+                                    {rows.map((virtualRow) => {
+                                        const row = layout.rows[virtualRow.index]
+                                        return (
+                                            <div
+                                                key={virtualRow.key}
+                                                data-index={virtualRow.index}
+                                                ref={virtualizer.measureElement}
+                                                className={cn(
+                                                    'flow-root',
+                                                    row.kind === 'label' && virtualRow.index > 0 && 'pt-1'
+                                                )}
                                             >
-                                                {entry.emoji}
-                                            </AutocompleteItem>
-                                        ))}
-                                    </AutocompleteRow>
-                                ))}
-                            </AutocompleteGroup>
-                        ))
-                    )}
+                                                {row.kind === 'label' ? (
+                                                    <AutocompleteLabel>{row.group.label}</AutocompleteLabel>
+                                                ) : (
+                                                    <AutocompleteRow>
+                                                        {row.entries.map((entry, column) => (
+                                                            <AutocompleteItem
+                                                                key={entry.emoji}
+                                                                index={row.firstItemIndex + column}
+                                                                value={entry}
+                                                                aria-label={entry.label}
+                                                                title={entry.label}
+                                                                render={<button type="button" />}
+                                                                className="flex size-8 items-center justify-center rounded-md text-xl transition-transform duration-100 data-[highlighted]:scale-110 data-[highlighted]:bg-fill-hover data-[highlighted]:-outline-offset-2 motion-reduce:transition-none motion-reduce:data-[highlighted]:scale-100"
+                                                                onClick={() => onEmojiSelect(entry.emoji)}
+                                                                data-attr="emoji-picker-button"
+                                                            >
+                                                                {entry.emoji}
+                                                            </AutocompleteItem>
+                                                        ))}
+                                                    </AutocompleteRow>
+                                                )}
+                                            </div>
+                                        )
+                                    })}
+                                </AutocompleteGroup>
+                            ))}
+                        </div>
+                    ) : null}
                 </AutocompleteList>
                 <AutocompleteEmpty className="flex flex-1 items-center justify-center p-4">
                     {searching && !emojiGroupsLoading ? (
@@ -188,28 +228,6 @@ export function QuillEmojiPickerPanel({ onEmojiSelect }: QuillEmojiPickerPanelPr
                 </AutocompleteEmpty>
                 <QuillEmojiPreview pickerKey={pickerKey} />
             </Autocomplete>
-        </div>
-    )
-}
-
-/** Its own component, so moving the highlight renders only this strip and not the whole grid. */
-function QuillEmojiPreview({ pickerKey }: { pickerKey: string }): JSX.Element {
-    const { highlighted } = useValues(quillEmojiPickerLogic({ pickerKey }))
-
-    return (
-        <div className="flex h-12 shrink-0 items-center gap-2 border-t border-border px-3" aria-hidden>
-            {highlighted ? (
-                <>
-                    <span className="text-3xl leading-none">{highlighted.emoji}</span>
-                    <Text size="xs" weight="medium" render={<span />} className="truncate">
-                        {highlighted.label}
-                    </Text>
-                </>
-            ) : (
-                <Text size="xs" variant="muted" render={<span />}>
-                    Use the arrow keys to browse, Enter to pick
-                </Text>
-            )}
         </div>
     )
 }
