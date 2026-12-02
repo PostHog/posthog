@@ -16,6 +16,13 @@ The user gets a tangible draft immediately and can refine it.
 Choose settings from the project's facts rather than asking, and say which choices are guesses.
 Bucketing is the exception: the facts cannot decide it, so ask before you create the experiment.
 
+## Flag or experiment?
+
+An experiment answers which version works better. A feature flag on its own controls who gets a change.
+Create an experiment when the person is unsure which version works better, or wants to see a change move a metric.
+When they have already decided what to ship and only want to control who gets it, such as a gradual release, a beta for some users or a kill switch, offer a feature flag instead and say why in one line.
+Create the experiment anyway if they still want one.
+
 ## Step 0: Read the project
 
 The right bucketing, metric and running time depend on the project: who sees the page, which SDKs evaluate the flag, how often the metric event happens.
