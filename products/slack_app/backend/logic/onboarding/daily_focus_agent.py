@@ -69,6 +69,10 @@ AGENT_POLL_SECONDS = 8 * 60
 AGENT_CPU_CORES = 2
 AGENT_MEMORY_GB = 4
 
+# The PostHog reads the PostHog context prompt names: the activity summary sits on the task scope and the flag reads on
+# the flag scope. A Slack message that steers the run cannot reach other project data through the token.
+POSTHOG_CONTEXT_MCP_SCOPES = ["task:read", "feature_flag:read"]
+
 # Per section, so news from the person's channels always gets room next to what is for them.
 MAX_ITEMS_PER_SECTION = 3
 
@@ -404,7 +408,7 @@ async def _ask_agent(
         context=CustomPromptSandboxContext(
             team_id=integration.team_id,
             user_id=owner_id,
-            posthog_mcp_scopes="read_only",
+            posthog_mcp_scopes=POSTHOG_CONTEXT_MCP_SCOPES if posthog_context else "read_only",
             model=AGENT_MODEL,
             runtime_adapter=AGENT_RUNTIME_ADAPTER,
             # Slack messages steer the run and it has no repository work, so it gets no GitHub credential at all.
