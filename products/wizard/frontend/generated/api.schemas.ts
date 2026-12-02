@@ -552,10 +552,10 @@ export interface WizardRunProjectOptionApi {
  * * `person` - person
  * * `default` - default
  */
-export type WizardRunProjectSelectionPickedByEnumApi =
-    (typeof WizardRunProjectSelectionPickedByEnumApi)[keyof typeof WizardRunProjectSelectionPickedByEnumApi]
+export type WizardRunProjectPickedByEnumApi =
+    (typeof WizardRunProjectPickedByEnumApi)[keyof typeof WizardRunProjectPickedByEnumApi]
 
-export const WizardRunProjectSelectionPickedByEnumApi = {
+export const WizardRunProjectPickedByEnumApi = {
     Person: 'person',
     Default: 'default',
 } as const
@@ -579,7 +579,7 @@ export interface WizardRunProjectSelectionApi {
      *
      * * `person` - person
      * * `default` - default */
-    readonly picked_by: WizardRunProjectSelectionPickedByEnumApi | null
+    readonly picked_by: WizardRunProjectPickedByEnumApi | null
     /**
      * When the run stops waiting for a pick. Null when the run is not waiting.
      * @nullable

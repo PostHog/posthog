@@ -93091,10 +93091,10 @@ export namespace Schemas {
      * * `person` - person
      * * `default` - default
      */
-    export type WizardRunProjectSelectionPickedByEnum = typeof WizardRunProjectSelectionPickedByEnum[keyof typeof WizardRunProjectSelectionPickedByEnum];
+    export type WizardRunProjectPickedByEnum = typeof WizardRunProjectPickedByEnum[keyof typeof WizardRunProjectPickedByEnum];
 
 
-    export const WizardRunProjectSelectionPickedByEnum = {
+    export const WizardRunProjectPickedByEnum = {
       Person: 'person',
       Default: 'default',
     } as const;
@@ -93118,7 +93118,7 @@ export namespace Schemas {
        *
        * * `person` - person
        * * `default` - default */
-      readonly picked_by: WizardRunProjectSelectionPickedByEnum | null;
+      readonly picked_by: WizardRunProjectPickedByEnum | null;
       /**
          * When the run stops waiting for a pick. Null when the run is not waiting.
          * @nullable
