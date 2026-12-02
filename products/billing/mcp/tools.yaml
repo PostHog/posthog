@@ -75,9 +75,9 @@ tools:
             customer is paying for, which features they have access to, or aggregate usage for the current billing
             period. For time-series breakdowns of usage call billing-usage-get; for cost (spend) breakdowns call
             billing-spend-get. To check whether the customer has access to a specific feature (e.g. group analytics,
-            white-labelling), inspect the keys and names in `available_product_features`.
-            Load the understanding-billing-usage skill before you answer what a product costs, or whether to self-host
-            PostHog or build it instead.
+            white-labelling), inspect the keys and names in `available_product_features`. Load the
+            understanding-billing-usage skill before you answer what a product costs, or whether to self-host PostHog or
+            build it instead.
         exclude_params:
             - limit
             - offset
@@ -197,9 +197,8 @@ tools:
             grant applies only to usage/spend, not billing-overview-get or billing admin actions. Use this to
             investigate cost spikes, compare spend across periods, or attribute spend to specific products or teams. Use
             the returned pricing_reset_dates to locate pricing resets; these organization-wide usage dates can differ
-            from the subscription renewal date.
-            Load the understanding-billing-usage skill before you answer what a product costs, or whether to self-host
-            PostHog or build it instead.
+            from the subscription renewal date. Load the understanding-billing-usage skill before you answer what a
+            product costs, or whether to self-host PostHog or build it instead.
         param_overrides:
             team_ids:
                 input_schema: BillingTeamIdsSchema
@@ -337,9 +336,8 @@ tools:
             usage/spend flag enabled. This member grant applies only to usage/spend, not billing-overview-get or billing
             admin actions. Use this to investigate usage spikes, compare periods, or attribute usage to specific
             projects. For a single-snapshot aggregate view call billing-overview-get when the caller has full billing
-            access; for cost (spend) breakdowns call billing-spend-get.
-            Load the understanding-billing-usage skill before you answer what a product costs, or whether to self-host
-            PostHog or build it instead.
+            access; for cost (spend) breakdowns call billing-spend-get. Load the understanding-billing-usage skill
+            before you answer what a product costs, or whether to self-host PostHog or build it instead.
         param_overrides:
             team_ids:
                 input_schema: BillingTeamIdsSchema
