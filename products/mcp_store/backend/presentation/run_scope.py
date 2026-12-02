@@ -3,6 +3,7 @@ from rest_framework.request import Request
 
 from posthog.oauth_provenance import get_oauth_access_token
 
+from ..facade.contracts import RunCaller
 from ..facade.run_scope_hooks import run_installation_allowlist
 
 
@@ -14,6 +15,15 @@ def request_run_installation_allowlist(request: Request) -> list[str] | None:
     if sandbox_task_id is None or token_id is None:
         return None
     return run_installation_allowlist(sandbox_task_id, str(token_id))
+
+
+def request_run_caller(request: Request) -> RunCaller | None:
+    """The run behind the sandbox token a request authenticated with. None for any other caller."""
+    sandbox_task_id = getattr(get_oauth_access_token(request), "sandbox_task_id", None)
+    user_id = getattr(request.user, "id", None)
+    if sandbox_task_id is None or not isinstance(user_id, int):
+        return None
+    return RunCaller(user_id=user_id, sandbox_task_id=str(sandbox_task_id))
 
 
 class DenyRunWithConnectionSelection(BasePermission):

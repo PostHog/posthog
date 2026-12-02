@@ -58,6 +58,7 @@ SLACK_APP_FORKING_FLAG = "slack-app-forking"
 SLACK_APP_ONBOARDING_FLAG = "slack-app-onboarding"
 SLACK_APP_LINK_SEARCH_SCOPES_FLAG = "slack-app-link-search-scopes"
 SLACK_APP_CONNECT_TOOL_FROM_CHAT_FLAG = "slack-app-connect-tool-from-chat"
+SLACK_APP_TOOL_APPROVAL_FLAG = "slack-app-tool-approval"
 SLACK_APP_SLACK_MCP_FLAG = "slack-app-slack-mcp"
 SLACK_APP_DAILY_FOCUS_AGENT_FLAG = "slack-app-daily-focus-agent"
 SLACK_APP_FRUSTRATION_GIF_FLAG = "slack-app-frustration-gif"
@@ -241,6 +242,15 @@ def is_slack_app_connect_tool_from_chat_enabled(integration: IntegrationRecord, 
         SLACK_APP_CONNECT_TOOL_FROM_CHAT_FLAG,
         integration,
         failure_log_key="slack_app_connect_tool_from_chat_feature_flag_check_failed",
+        distinct_id=distinct_id,
+    )
+
+
+def is_slack_app_tool_approval_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
+    return _workspace_flag_enabled(
+        SLACK_APP_TOOL_APPROVAL_FLAG,
+        integration,
+        failure_log_key="slack_app_tool_approval_feature_flag_check_failed",
         distinct_id=distinct_id,
     )
 

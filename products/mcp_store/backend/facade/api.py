@@ -35,6 +35,7 @@ from products.mcp_store.backend.borrowed_credential import is_posthog_connection
 from products.mcp_store.backend.connector_approvals import (
     ConnectorApprovalBinding,
     consume_connector_approval,
+    grant_connector_call,
     issue_connector_approval,
 )
 from products.mcp_store.backend.facade.contracts import (
@@ -42,6 +43,8 @@ from products.mcp_store.backend.facade.contracts import (
     ConnectorCallOutcome,
     ConnectorTool,
     SandboxInstallations,
+    ToolApprovalOutcome,
+    ToolApprovalRequest,
     UnconnectedTeamTool,
     UnmountedInstallation,
     UnmountedInstallationReason,
@@ -79,6 +82,7 @@ from products.mcp_store.backend.proxy import (
     resolve_call_decision,
     validate_installation_auth,
 )
+from products.mcp_store.backend.run_tool_approvals import always_allow_run_tool, answer_message
 from products.mcp_store.backend.tasks import sync_installation_tools_task
 from products.mcp_store.backend.tools import (
     ToolCallError,
@@ -1171,6 +1175,21 @@ def call_member_server_tool(
         structured_content=result.get("structuredContent"),
         is_error=bool(result.get("isError")),
     )
+
+
+def grant_tool_call_once(request: ToolApprovalRequest) -> None:
+    """Let the run's next call that matches the request through once, because the person approved it."""
+    grant_connector_call(request.team_id, request.call_fingerprint)
+
+
+def tool_approval_answer_message(request: ToolApprovalRequest, outcome: ToolApprovalOutcome) -> str:
+    """What the agent reads as the person's answer. The MCP Store owns it, because it depends on how a grant matches."""
+    return answer_message(request, outcome)
+
+
+def always_allow_tool(request: ToolApprovalRequest) -> bool:
+    """Approve the tool on the person's own connection. False when a team rule or ceiling keeps it held."""
+    return always_allow_run_tool(request)
 
 
 def member_server_hosts(team_id: int, user_id: int) -> list[str]:

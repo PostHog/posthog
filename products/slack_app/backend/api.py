@@ -67,7 +67,7 @@ from products.slack_app.backend.feature_flags import (
     is_slack_app_onboarding_enabled,
 )
 from products.slack_app.backend.helpers import local_dev_slack_email
-from products.slack_app.backend.logic import interview_recruitment, reply_suggestions
+from products.slack_app.backend.logic import interview_recruitment, reply_suggestions, tool_approval
 from products.slack_app.backend.logic.connect_tool import (
     CONNECT_TOOL_SKIP_ACTION_ID,
     capture_connect_resolved,
@@ -4826,6 +4826,86 @@ def _handle_connect_tool_skip(payload: dict) -> HttpResponse:
     return HttpResponse(status=200)
 
 
+def _handle_tool_approval_click(payload: dict) -> HttpResponse:
+    """Carry out the asked person's answer to a tool approval request, and send it to the agent as their reply."""
+    click = tool_approval.read_click(payload)
+    slack_team_id = payload.get("team", {}).get("id", "")
+    clicker_slack_user_id = payload.get("user", {}).get("id", "")
+    response_url = payload.get("response_url") or ""
+    if click is None or not slack_team_id or not clicker_slack_user_id:
+        return HttpResponse(status=200)
+    pending = tool_approval.load_pending(click.request_id)
+    if pending is None:
+        _replace_prompt(response_url, tool_approval.EXPIRED_TEXT)
+        return HttpResponse(status=200)
+    if (
+        pending.slack_team_id != slack_team_id
+        or pending.integration_id != click.integration_id
+        or pending.slack_user_id != clicker_slack_user_id
+    ):
+        return HttpResponse(status=200)
+    integration = get_workspace_integration(click.integration_id, slack_team_id)
+    if integration is None:
+        return HttpResponse(status=200)
+    # The approval rides on the asked person's own connection, so the clicker must still be that PostHog user.
+    posthog_user = _is_org_member(integration, clicker_slack_user_id)
+    if (
+        posthog_user is None
+        or posthog_user.id != pending.prompt.user_id
+        or not _can_access_team(posthog_user, integration)
+    ):
+        _replace_prompt(response_url, tool_approval.NOT_YOURS_TEXT)
+        return HttpResponse(status=200)
+    if not tool_approval.claim_pending(click.request_id):
+        return HttpResponse(status=200)
+
+    try:
+        applied = tool_approval.apply_choice(pending, click.choice)
+    except Exception:
+        tool_approval.release_pending(click.request_id, pending)
+        raise
+    if applied is None:
+        return HttpResponse(status=200)
+    _replace_prompt(response_url, tool_approval.answered_text(pending, click.choice, applied))
+
+    client = SlackIntegration(integration).client
+    client.timeout = SLACK_WEBHOOK_TIMEOUT_SECONDS
+    # A message of its own keeps the thread in order and gives the reply a ts for its idempotent message id.
+    reply_ts = (payload.get("container") or {}).get("message_ts") or pending.thread_ts
+    try:
+        posted = post_slack_thread_reply(
+            client,
+            channel=pending.channel,
+            thread_ts=pending.thread_ts,
+            text=tool_approval.thread_note(pending, applied),
+        )
+        if posted is not None and isinstance(posted.get("ts"), str):
+            reply_ts = posted["ts"]
+    except Exception:
+        logger.warning("slack_app_tool_approval_note_failed", integration_id=integration.id, exc_info=True)
+
+    _start_mention_workflow(
+        {
+            "type": "message",
+            "user": clicker_slack_user_id,
+            "channel": pending.channel,
+            "ts": reply_ts,
+            "thread_ts": pending.thread_ts,
+            "text": tool_approval.agent_message(pending, applied),
+        },
+        integration,
+        slack_team_id,
+        None,
+        posthog_user=posthog_user,
+        untagged_followup=True,
+        untagged_followup_confirmed=True,
+    )
+    tool_approval.capture_resolved(
+        integration, pending, posthog_user=posthog_user, requested=click.choice, applied=applied
+    )
+    return HttpResponse(status=200)
+
+
 @frozen
 class _WorkFocusClick:
     integration: WorkspaceIntegration
@@ -6760,6 +6840,7 @@ def posthog_code_interactivity_handler(request: HttpRequest) -> HttpResponse:
     inbox_integration_id = inbox_interactivity.extract_inbox_hints(payload)
     project_picker_integration_id = project_picker.picked_integration_id(payload)
     registered_action_integration_id = _extract_registered_action_hints(payload)
+    tool_approval_integration_id = tool_approval.integration_hint(payload)
     # Both controls a reply carries, the modal a thumbs-down opens, and the reply suggestions claim
     # the same workspace, so one hint serves all of them. The modal and the suggestions need their
     # own extractors: a view submission carries no action, and each suggestion has its own action id.
@@ -6824,6 +6905,9 @@ def posthog_code_interactivity_handler(request: HttpRequest) -> HttpResponse:
         # settled in the fork activity, and a rating is matched to its run in the feedback
         # handler.
         local = workspace_integration_exists(reply_control_integration_id, slack_team_id)
+    elif slack_team_id and tool_approval_integration_id:
+        # Routing only claims the workspace. The handler checks that the clicker is the person who was asked.
+        local = workspace_integration_exists(tool_approval_integration_id, slack_team_id)
     elif slack_team_id and registered_action_integration_id:
         # A button of another product, registered in posthog.slack.block_actions. Routing only claims
         # the workspace. Who may click is decided by the product's handler.
@@ -6934,6 +7018,8 @@ def posthog_code_interactivity_handler(request: HttpRequest) -> HttpResponse:
                 return _handle_daily_focus_off(payload)
             if action_id == CONNECT_TOOL_SKIP_ACTION_ID:
                 return _handle_connect_tool_skip(payload)
+            if tool_approval.is_tool_approval_action(action_id):
+                return _handle_tool_approval_click(payload)
             if is_onboarding_action(action_id):
                 return onboarding_interactivity.handle_onboarding_action(payload)
             if reply_suggestions.is_reply_suggestion_action(action_id) and clicked_reply_suggestion:

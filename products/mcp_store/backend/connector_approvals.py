@@ -41,3 +41,17 @@ def consume_connector_approval(token: str, binding: ConnectorApprovalBinding) ->
     if not isinstance(fingerprint, str) or not secrets.compare_digest(fingerprint, binding.fingerprint()):
         return False
     return bool(cache.delete(key))
+
+
+def _call_grant_key(team_id: int, fingerprint: str) -> str:
+    return f"mcp:connector-approval:call:{team_id}:{fingerprint}"
+
+
+def grant_connector_call(team_id: int, fingerprint: str) -> None:
+    """Let the next call whose binding has this fingerprint through once. For a caller that cannot hand a token back,
+    such as an agent that calls the tool again through the proxy."""
+    cache.set(_call_grant_key(team_id, fingerprint), True, timeout=CONNECTOR_APPROVAL_TTL_SECONDS)
+
+
+def consume_connector_call_grant(binding: ConnectorApprovalBinding) -> bool:
+    return bool(cache.delete(_call_grant_key(binding.team_id, binding.fingerprint())))
