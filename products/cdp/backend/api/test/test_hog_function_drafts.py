@@ -764,12 +764,6 @@ class TestHogFunctionDrafts(DraftTestCase):
                 status.HTTP_400_BAD_REQUEST,
             ),
             (
-                "types_a_new_url_and_masks_the_rest",
-                {"url": SENDER_URL, "region": "eu"},
-                {"url": MOVED_URL, "region": MASKED_SECRET_VALUE},
-                status.HTTP_400_BAD_REQUEST,
-            ),
-            (
                 "types_a_new_entry_named_entered",
                 {"url": SENDER_URL, STAGED_SECRET_ENTERED: SENDER_URL},
                 {"url": SENDER_URL, STAGED_SECRET_ENTERED: MOVED_URL},
@@ -804,6 +798,39 @@ class TestHogFunctionDrafts(DraftTestCase):
         else:
             assert response.json()["code"] == "secret_reentry_required"
             assert (live["target"]["value"], live["token"]["value"]) == (held_target, "live")
+
+    @parameterized.expand(
+        [
+            ("reorders_the_masked_entries", {"region": MASKED_SECRET_VALUE, "url": MASKED_SECRET_VALUE}),
+            ("types_a_new_url_and_masks_the_rest", {"url": MOVED_URL, "region": MASKED_SECRET_VALUE}),
+        ]
+    )
+    def test_publish_refuses_a_masked_value_in_an_entered_secret(self, _name: str, entered_target: dict):
+        held_target = {"url": SENDER_URL, "region": "eu"}
+        function_id = self._create(
+            hog="fetch(inputs.target.url, {'headers': {'Authorization': inputs.token}});",
+            inputs_schema=[
+                {"key": "target", "type": "dictionary", "label": "Target", "secret": True},
+                SENDER_SCHEMA[1],
+            ],
+            inputs={"target": {"value": held_target}, "token": {"value": "live"}},
+        )
+
+        with secret_reentry_flag(True):
+            self._stage(function_id, {"inputs": {"target": {"value": held_target}, "token": {"value": "staged"}}})
+            confirm_token = self._preview_publish(function_id)["confirm_token"]
+            response = self.client.post(
+                self._url(function_id, "/publish"),
+                {
+                    "confirm": True,
+                    "confirm_token": confirm_token,
+                    "inputs": {"target": {"value": entered_target}},
+                },
+            )
+
+        assert (response.status_code, response.json()["attr"]) == (status.HTTP_400_BAD_REQUEST, "inputs__target")
+        live = HogFunction.objects.get(id=function_id).encrypted_inputs
+        assert (live["target"]["value"], live["token"]["value"]) == (held_target, "live")
 
     @parameterized.expand(
         [

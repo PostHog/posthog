@@ -356,6 +356,9 @@ def _draft_with_entered_secrets(draft: dict, entered: Optional[dict], held_secre
         held = held_secrets.get(key)
         if key not in secret_keys or not held:
             errors[key] = "Only a secret the draft already holds can be entered when publishing."
+        elif _has_masked_value(item["value"]):
+            # A masked value keeps the stored one, so it would publish without re-entry, even in a new order.
+            errors[key] = "Enter the secret's value. A masked value can't be published."
         elif _is_blank_secret(item["value"]):
             errors[key] = "Enter a value for the secret."
         elif not _has_held_shape(item["value"], held.get("value") if isinstance(held, dict) else None):
@@ -372,6 +375,10 @@ def _has_held_shape(value: str | dict[str, str], held_value: Any) -> bool:
     if isinstance(held_value, dict):
         return isinstance(value, dict) and value.keys() == held_value.keys()
     return isinstance(value, str)
+
+
+def _has_masked_value(value: str | dict[str, str]) -> bool:
+    return MASKED_SECRET_VALUE in value.values() if isinstance(value, dict) else value == MASKED_SECRET_VALUE
 
 
 def _is_blank_secret(value: str | dict[str, str]) -> bool:
