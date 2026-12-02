@@ -4,9 +4,9 @@ A domain-agnostic mechanism: each third-party API constructs one :class:`EgressO
 its own metric set and, when the API reports its budget, a parser for its rate-limit response headers.
 The domain's transport records every request through that instance.
 
-Each domain keeps its own metric names (rather than one shared namespace) so existing dashboards stay
-valid and every API can name its metrics idiomatically — the reuse is in the recording mechanism and
-the endpoint-normalisation, not in a single metric series.
+A domain declared with :class:`posthog.egress.transport.domain.EgressDomain` records on the one shared
+family below (``egress_api_*``), labeled by ``domain``, so it writes no metric code. The domains that
+shipped before the declaration keep their own metric names so existing dashboards stay valid.
 """
 
 import hashlib
@@ -62,7 +62,8 @@ class EgressMetrics:
     """The Prometheus instruments one domain records on. The recorder fills labels positionally,
     so a domain's metrics must declare them in this order: the counter as
     ``(<scope>, method, endpoint, status_code, source)`` and each gauge as ``(<scope>, resource)``,
-    with the same ``<scope>`` name. Construction raises ``ValueError`` on any other order.
+    with the same ``<scope>`` name. Construction raises ``ValueError`` on any other order. The shared
+    family sets ``domain`` and puts a ``domain`` label first on every instrument.
 
     The gauges are optional. A domain whose API reports no rate-limit headers declares none, because
     a gauge that nothing can set only adds an empty series to every dashboard query.
@@ -82,20 +83,69 @@ class EgressMetrics:
     remaining_gauge: Gauge | None = None
     limit_gauge: Gauge | None = None
     reset_gauge: Gauge | None = None
+    domain: str | None = None
 
     def __post_init__(self) -> None:
         # A wrong order mislabels every series without an error, so it is refused at import.
+        leading_names = ("domain",) if self.domain is not None else ()
         counter_labels = tuple(self.request_counter._labelnames)
-        if len(counter_labels) != 5 or counter_labels[1:] != ("method", "endpoint", "status_code", "source"):
+        own_labels = counter_labels[len(leading_names) :]
+        if (
+            counter_labels[: len(leading_names)] != leading_names
+            or len(own_labels) != 5
+            or own_labels[1:] != ("method", "endpoint", "status_code", "source")
+        ):
             raise ValueError(
-                f"request_counter labels must be (<scope>, method, endpoint, status_code, source), got {counter_labels}"
+                f"request_counter labels must be {leading_names} + (<scope>, method, endpoint, status_code, source), got {counter_labels}"
             )
-        scope_label = counter_labels[0]
+        gauge_labels = (*leading_names, own_labels[0], "resource")
         for gauge in (self.remaining_gauge, self.limit_gauge, self.reset_gauge):
-            if gauge is not None and tuple(gauge._labelnames) != (scope_label, "resource"):
+            if gauge is not None and tuple(gauge._labelnames) != gauge_labels:
                 raise ValueError(
-                    f"gauge labels must be ({scope_label}, resource) to match the counter, got {tuple(gauge._labelnames)}"
+                    f"gauge labels must be {gauge_labels} to match the counter, got {tuple(gauge._labelnames)}"
                 )
+
+    def leading_labels(self) -> tuple[str, ...]:
+        """The label values the recorder puts before ``<scope>``: the domain name on the shared family."""
+        return (self.domain,) if self.domain is not None else ()
+
+
+# The gauges keep the most recent value across worker processes, because the last response any worker
+# saw is the freshest view of a budget that all workers share.
+egress_api_requests = Counter(
+    "egress_api_requests",
+    "Outbound third-party API requests made through an egress domain.",
+    labelnames=["domain", "scope", "method", "endpoint", "status_code", "source"],
+)
+egress_api_rate_limit_remaining = Gauge(
+    "egress_api_rate_limit_remaining",
+    "Most recently observed remaining count of a third-party API rate limit, from its response headers.",
+    labelnames=["domain", "scope", "resource"],
+    multiprocess_mode="mostrecent",
+)
+egress_api_rate_limit_limit = Gauge(
+    "egress_api_rate_limit_limit",
+    "Most recently observed size of a third-party API rate limit, from its response headers.",
+    labelnames=["domain", "scope", "resource"],
+    multiprocess_mode="mostrecent",
+)
+egress_api_rate_limit_reset_timestamp_seconds = Gauge(
+    "egress_api_rate_limit_reset_timestamp_seconds",
+    "Most recently observed reset time of a third-party API rate limit as a Unix timestamp, from its response headers.",
+    labelnames=["domain", "scope", "resource"],
+    multiprocess_mode="mostrecent",
+)
+
+
+def shared_egress_metrics(domain: str) -> EgressMetrics:
+    """The shared metric family, bound to one declared domain's name."""
+    return EgressMetrics(
+        request_counter=egress_api_requests,
+        remaining_gauge=egress_api_rate_limit_remaining,
+        limit_gauge=egress_api_rate_limit_limit,
+        reset_gauge=egress_api_rate_limit_reset_timestamp_seconds,
+        domain=domain,
+    )
 
 
 def default_normalize_endpoint(url: str | None) -> str:
@@ -148,7 +198,9 @@ class EgressObservability:
         transport-agnostic — sync (``requests``) and async (``aiohttp``) domains share it alike."""
         method_label = (method or request_method or "GET").upper()
         endpoint_label = endpoint if endpoint is not None else self._normalize_endpoint(request_url)
-        self._metrics.request_counter.labels(scope or "", method_label, endpoint_label, str(status_code), source).inc()
+        self._metrics.request_counter.labels(
+            *self._metrics.leading_labels(), scope or "", method_label, endpoint_label, str(status_code), source
+        ).inc()
 
         if not scope or self._parser is None:
             return
@@ -162,7 +214,7 @@ class EgressObservability:
             (self._metrics.reset_gauge, snapshot.reset_at),
         ):
             if gauge is not None and value is not None:
-                gauge.labels(scope, snapshot.resource).set(value)
+                gauge.labels(*self._metrics.leading_labels(), scope, snapshot.resource).set(value)
 
     def normalize_endpoint(self, url: str | None) -> str:
         return self._normalize_endpoint(url)
@@ -210,7 +262,9 @@ class EgressObservability:
         so a caller that only holds a URL doesn't need the domain's normaliser."""
         endpoint_label = endpoint if endpoint is not None else self._normalize_endpoint(url)
         # Uppercase to match record_response, so a method never splits into two series by case.
-        self._metrics.request_counter.labels(scope or "", method.upper(), endpoint_label, "exception", source).inc()
+        self._metrics.request_counter.labels(
+            *self._metrics.leading_labels(), scope or "", method.upper(), endpoint_label, "exception", source
+        ).inc()
 
 
 # Limiter admission decisions, domain-labeled like everything else here. Counter (not gauge) so the
