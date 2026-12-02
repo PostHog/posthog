@@ -90,6 +90,12 @@ def _wire_timestamp(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
+def _upcoming_new_york_fall_back() -> datetime:
+    year = NOW.year if NOW.month < 11 else NOW.year + 1
+    first_of_november = datetime(year, 11, 1, 6, tzinfo=UTC)
+    return first_of_november + timedelta(days=(6 - first_of_november.weekday()) % 7)
+
+
 def _action_of(name: str) -> str:
     return "email-step" if name.startswith("workflow email") else "transactional_email"
 
@@ -897,7 +903,7 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
                 "a click in the repeated hour of a fall-back night",
                 "America/New_York",
                 "jane",
-                datetime(2026, 11, 1, 6, 0, tzinfo=UTC),
+                _upcoming_new_york_fall_back(),
                 [1800],
                 [(THIS_SEND, "jane", 1800, "https://example.com/billing")],
                 [(1800, "https://example.com/billing")],
