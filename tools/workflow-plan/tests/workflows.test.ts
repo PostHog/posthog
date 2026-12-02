@@ -1921,9 +1921,11 @@ describe('CI workflow run plans', () => {
         ['master push', push(), false, true],
         ['hourly schedule', schedule(), false, true],
         ['draft PR labeled no-ci', pullRequest({ draft: true, labels: ['no-ci'] }), false, false],
+        ['no-ci PR marked ready', pullRequest({ labels: ['no-ci'], action: 'ready_for_review' }), true, true],
         ['merge queue labeled no-ci', mergeQueue({ labels: ['no-ci'] }), true, true],
     ] as const)('Node quality checks on %s', (name, github, runs, detects) => {
         const wf = workflow('ci-nodejs.yml')
+        expect((wf.on as { pull_request?: { types?: string[] } }).pull_request?.types).toContain('ready_for_review')
         const plan = planWorkflow(wf, { name, github, steps: allFiltersChanged(wf) })
         expect(plan.errors).toEqual([])
         expect(plan.jobs.lint?.result).toBe(runs ? 'success' : 'skipped')
