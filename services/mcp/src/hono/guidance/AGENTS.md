@@ -25,7 +25,9 @@ Decide the home before you write a rule, a description, or a response field.
 
 - A notice states facts that the engine observed: the arguments of the call, the result, and project state that a lookup returned.
 - A notice must not tell the agent to retry, and it must not guess a cause.
-- A notice names a tool or a skill only when `requiresTool` lists it, so it never points at something the caller lacks.
+- A notice names a tool only when `requiresTool` lists it, so it never points at a tool the caller lacks.
+  `requiresTool` takes tool names only: the engine checks each entry against the caller's tools, so a skill name there turns the rule off.
+- A notice that names a skill also says what to do without it, because the engine cannot tell whether the caller has the skill.
 
 ## Pointing at another product
 
