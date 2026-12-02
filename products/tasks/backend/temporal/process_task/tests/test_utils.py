@@ -648,6 +648,7 @@ class TestFetchUserMcpServerConfigs(SimpleTestCase):
             allowed_gateway_server_ids=None,
             has_profile=profile is not None,
             profile_agent_key=profile.mcp_agent if profile is not None else None,
+            may_run_write_tools=False,
         )
         assert configs == [
             McpServerConfig(
@@ -671,6 +672,20 @@ class TestFetchUserMcpServerConfigs(SimpleTestCase):
         configs = get_user_mcp_server_configs(self.TOKEN, self.TEAM_ID, self.USER_ID).configs
 
         assert configs[0].description == "Manage Linear issues, projects, and workflows."
+
+    @parameterized.expand([("read_only", "read_only", False), ("full", "full", True), ("default", None, False)])
+    @patch(MOCK_API_URL)
+    @patch(MOCK_FACADE)
+    def test_run_scopes_decide_whether_store_tools_may_write(
+        self, _name: str, scopes: str | None, may_write: bool, mock_facade, mock_api_url
+    ) -> None:
+        mock_api_url.return_value = self.API_BASE
+        mock_facade.return_value = SandboxInstallations(mounted=())
+        extra: dict[str, Any] = {"scopes": scopes} if scopes is not None else {}
+
+        get_user_mcp_server_configs(self.TOKEN, self.TEAM_ID, self.USER_ID, **extra)
+
+        assert mock_facade.call_args.kwargs["may_run_write_tools"] is may_write
 
     @parameterized.expand([("selection", ["keep"]), ("empty_selection", [])])
     @patch(MOCK_API_URL)
@@ -780,6 +795,7 @@ class TestFetchUserMcpServerConfigs(SimpleTestCase):
             allowed_gateway_server_ids=["server-1"],
             has_profile=False,
             profile_agent_key=None,
+            may_run_write_tools=False,
         )
         assert configs == [
             McpServerConfig(
@@ -828,6 +844,7 @@ class TestFetchUserMcpServerConfigs(SimpleTestCase):
             allowed_gateway_server_ids=None,
             has_profile=False,
             profile_agent_key=None,
+            may_run_write_tools=False,
         )
 
     @patch(MOCK_API_URL)

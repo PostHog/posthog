@@ -338,8 +338,10 @@ class PolicyContext:
                 raw_legacy[row["tool_name"]] = row["approval_state"]
         owner_id = installation.user_id if installation is not None else installation_owner_id
         caller_owns_installation = caller.user_id is not None and owner_id == caller.user_id
+        installation_disabled = {tool_name for tool_name, state in raw_legacy.items() if state == "do_not_use"}
         if caller.kind == "member" and not caller_owns_installation and owner_id is not None:
-            # A teammate follows the owner's current choice, and the owner's scope rows outrank their legacy rows.
+            # The owner's scope rows are server-wide, so they add the owner's restrictions without lifting this
+            # installation's own "Do not use".
             raw_legacy.update(
                 MCPToolPolicy.objects.for_team(canonical_team_id, canonical=True)
                 .filter(scope_type="member", scope_user_id=owner_id, gateway_server_id=gateway_server_id)
@@ -355,7 +357,7 @@ class PolicyContext:
         self._owner_disabled = (
             set()
             if caller_owns_installation
-            else {tool_name for tool_name, state in raw_legacy.items() if state == "do_not_use"}
+            else installation_disabled | {tool_name for tool_name, state in raw_legacy.items() if state == "do_not_use"}
         )
 
     @classmethod

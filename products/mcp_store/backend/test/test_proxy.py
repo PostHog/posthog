@@ -1260,6 +1260,7 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
             ),
             ("owner_non_string_method", True, {"method": ["resources/read"], "params": {}}, True, []),
             ("teammate_batch_with_a_non_object", False, ["resources/list"], False, [("invalid request", "blocked")]),
+            ("teammate_batch_of_repeated_items", False, [0, 0, 0], False, [("invalid request", "blocked")]),
             (
                 "teammate_batch_with_a_tool_call",
                 False,

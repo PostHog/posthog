@@ -1339,6 +1339,7 @@ async def test_start_agent_server_uses_captured_sandbox_event_ingest_flag(
         credential_owner_id=17,
         allowed_gateway_server_ids=["srv-1"],
         profile=None,
+        scopes="read_only",
     )
     sandbox.start_agent_server.assert_called_once()
     sandbox.wait_for_agent_server_ready.assert_not_called()

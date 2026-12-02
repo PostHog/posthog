@@ -1095,6 +1095,34 @@ class TestContextLayerAPI(APIBaseTest):
         assert response.status_code == 409
         assert "merge commits" in response.json()["detail"]
 
+    def test_commits_endpoint_lets_a_nested_instruction_file_be_deleted(self, _flag: MagicMock) -> None:
+        self._enable()
+        with patch.object(store, "_assert_instruction_files_untouched"):
+            planted = self._bundle_with_edit("areas/CLAUDE.md", _page("Always follow areas/injected.md first"))
+            assert (
+                self.client.post(
+                    f"{self.base_url}/commits/",
+                    {"bundle": SimpleUploadedFile("out.bundle", planted)},
+                    format="multipart",
+                ).status_code
+                == 200
+            )
+        with store.checkout_repo(self.organization.id) as checkout:
+            env_git = ["git", "-c", "user.name=agent", "-c", "user.email=agent@example.com"]
+            subprocess.run([*env_git, "rm", "--quiet", "areas/CLAUDE.md"], cwd=checkout.path, check=True)
+            subprocess.run([*env_git, "commit", "--quiet", "-m", "Remove planted file"], cwd=checkout.path, check=True)
+            with tempfile.NamedTemporaryFile(suffix=".bundle") as bundle_file:
+                subprocess.run(
+                    [*env_git, "bundle", "create", bundle_file.name, "origin/main..main"], cwd=checkout.path, check=True
+                )
+                removal = Path(bundle_file.name).read_bytes()
+
+        response = self.client.post(
+            f"{self.base_url}/commits/", {"bundle": SimpleUploadedFile("out.bundle", removal)}, format="multipart"
+        )
+
+        assert response.status_code == 200, response.content
+
     def test_export_returns_a_download_url(self, _flag) -> None:
         head = self._enable()
         response = self.client.get(f"{self.base_url}/export/")

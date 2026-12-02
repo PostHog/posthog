@@ -661,6 +661,7 @@ def _refresh_sandbox_mcp(
         credential_owner_id=task_run.task.mcp_credential_owner_id,
         allowed_gateway_server_ids=task_run.task.mcp_gateway_server_allowlist,
         profile=task_run.task.stored_profile,
+        scopes=scopes,
     )
     if user_mcp.configs:
         mcp_configs = mcp_configs + user_mcp.configs

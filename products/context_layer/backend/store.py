@@ -677,7 +677,10 @@ def _changed_paths(workdir: Path, base: str, tip: str) -> set[ChangedPath]:
 
 def _assert_instruction_files_untouched(workdir: Path, base: str, tip: str) -> None:
     touched = sorted(
-        change.path for change in _changed_paths(workdir, base, tip) if is_instruction_file_path(change.path)
+        change.path
+        for change in _changed_paths(workdir, base, tip)
+        # Deleting a nested one stays open so a file planted before this guard can be cleaned up.
+        if is_instruction_file_path(change.path) and not (change.status == "D" and "/" in change.path)
     )
     if touched:
         raise LintFailedError([f"{path} is maintained by the server and cannot be edited" for path in touched])

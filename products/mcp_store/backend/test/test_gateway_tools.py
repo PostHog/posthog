@@ -172,7 +172,7 @@ class TestMCPGatewayToolPoliciesAPI(APIBaseTest):
                 ("teammate", "approved", None, None, "needs_approval"),
                 ("teammate", "do_not_use", None, None, "do_not_use"),
                 ("teammate", "do_not_use", "approved", None, "do_not_use"),
-                ("teammate", "do_not_use", None, "approved", "needs_approval"),
+                ("teammate", "do_not_use", None, "approved", "do_not_use"),
                 ("teammate", "approved", None, "do_not_use", "do_not_use"),
             )
             # Unlinked installations never read scope rows.

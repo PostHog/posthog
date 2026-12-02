@@ -648,6 +648,7 @@ def get_user_mcp_server_configs(
     credential_owner_id: int | None = None,
     allowed_gateway_server_ids: list[str] | None = None,
     profile: TaskProfile | None = None,
+    scopes: PosthogMcpScopes = "read_only",
 ) -> UserMcpServerConfigs:
     """Fetch MCP Store installations for sandbox use and return configs.
 
@@ -702,6 +703,7 @@ def get_user_mcp_server_configs(
         credential_owner_id=credential_owner_id,
         allowed_installation_ids=allowed_installation_ids,
         allowed_gateway_server_ids=allowed_gateway_server_ids,
+        may_run_write_tools=has_write_scopes(scopes),
     )
     api_base = get_sandbox_api_url().rstrip("/")
     consumer = _resolve_mcp_consumer(

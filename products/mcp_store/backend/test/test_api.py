@@ -1309,10 +1309,13 @@ class TestMCPServiceAccountAPI(APIBaseTest):
         )
         return client
 
-    def _agent_token(self, account: MCPServiceAccount, *, credential_owner_id: int | None = None) -> str:
+    def _agent_token(
+        self, account: MCPServiceAccount, *, credential_owner_id: int | None = None, may_run_write_tools: bool = True
+    ) -> str:
         return create_gateway_agent_token(
             account,
             credential_owner_id=credential_owner_id if credential_owner_id is not None else self.user.id,
+            may_run_write_tools=may_run_write_tools,
         )
 
     def _oauth_client(self, *, built_in_agent: bool) -> APIClient:
@@ -1944,7 +1947,9 @@ class TestMCPServiceAccountAPI(APIBaseTest):
         if run_has_owner:
             runner = User.objects.create_and_join(self.organization, "lane-runner@posthog.com", "password")
             runner_id = runner.id
-        client = self._agent_client(account, create_gateway_agent_token(account, credential_owner_id=runner_id))
+        client = self._agent_client(
+            account, create_gateway_agent_token(account, credential_owner_id=runner_id, may_run_write_tools=True)
+        )
 
         catalog_response = client.get("/api/mcp_store/gateway/servers/")
         proxy_response = client.post(
@@ -1973,7 +1978,9 @@ class TestMCPServiceAccountAPI(APIBaseTest):
             team_id=self.team.id, gateway_server=server, user=self.user, revoked_by=admin
         )
         owner_id = self.user.id if run_has_owner else None
-        client = self._agent_client(account, create_gateway_agent_token(account, credential_owner_id=owner_id))
+        client = self._agent_client(
+            account, create_gateway_agent_token(account, credential_owner_id=owner_id, may_run_write_tools=True)
+        )
 
         catalog_response = client.get("/api/mcp_store/gateway/servers/")
         proxy_response = client.post(
@@ -1986,6 +1993,24 @@ class TestMCPServiceAccountAPI(APIBaseTest):
         assert proxy_response.status_code == status.HTTP_404_NOT_FOUND
         assert not mock_proxy.called
 
+    @parameterized.expand([("read_only_run", False), ("write_run", True)])
+    @patch("products.mcp_store.backend.presentation.agent_views.proxy_mcp_request")
+    def test_agent_proxy_carries_the_runs_write_capability(self, _name: str, may_write: bool, mock_proxy) -> None:
+        mock_proxy.return_value = HttpResponse('{"jsonrpc": "2.0"}', content_type="application/json")
+        account = self._active_scout_account()
+        server, _installation = self._server_granted_by(
+            account, self.user, scope="team", url="https://mcp.read-only-run.example.com/mcp"
+        )
+        client = self._agent_client(account, self._agent_token(account, may_run_write_tools=may_write))
+
+        client.post(
+            f"/api/mcp_store/gateway/servers/{server.id}/proxy/",
+            data={"jsonrpc": "2.0", "method": "tools/list", "id": 1},
+            format="json",
+        )
+
+        assert mock_proxy.call_args.kwargs["may_run_write_tools"] is may_write
+
     @patch("products.mcp_store.backend.presentation.agent_views.proxy_mcp_request")
     def test_proxy_uses_the_credential_named_in_the_query_string(self, mock_proxy) -> None:
         mock_proxy.return_value = HttpResponse('{"jsonrpc": "2.0"}', content_type="application/json")
@@ -1994,7 +2019,9 @@ class TestMCPServiceAccountAPI(APIBaseTest):
         url = "https://mcp.two-shares.example.com/mcp"
         server, _mine = self._server_granted_by(account, self.user, scope="team", url=url)
         _server, theirs = self._server_granted_by(account, teammate, scope="team", url=url)
-        client = self._agent_client(account, create_gateway_agent_token(account, credential_owner_id=None))
+        client = self._agent_client(
+            account, create_gateway_agent_token(account, credential_owner_id=None, may_run_write_tools=True)
+        )
 
         response = client.post(
             f"/api/mcp_store/gateway/servers/{server.id}/proxy/?credential_owner={teammate.id}",

@@ -559,6 +559,7 @@ def _prepare_launch(ctx: TaskProcessingContext, scopes: PosthogMcpScopes, sandbo
         credential_owner_id=task.mcp_credential_owner_id,
         allowed_gateway_server_ids=task.mcp_gateway_server_allowlist,
         profile=task.stored_profile,
+        scopes=scopes,
     )
     if user_mcp.configs:
         mcp_configs = mcp_configs + user_mcp.configs

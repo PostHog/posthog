@@ -643,7 +643,7 @@ def proxy_mcp_request(
     actor_label: str = "",
     credential_owner_id: int | None = None,
     grant_scope: str = "",
-    may_run_write_tools: bool = True,
+    may_run_write_tools: bool,
 ) -> HttpResponseBase:
     """Forward one MCP request upstream, enforcing tool policy and auditing it.
 
@@ -667,6 +667,16 @@ def proxy_mcp_request(
             '{"error": "Request body must be valid JSON"}',
             content_type="application/json",
             status=400,
+        )
+
+    body = json.dumps(data).encode()
+
+    if len(body) > MAX_PROXY_BODY_SIZE:
+        logger.warning("Proxy request rejected: body too large", url=installation.url, body_size=len(body))
+        return HttpResponse(
+            '{"error": "Request body too large"}',
+            content_type="application/json",
+            status=413,
         )
 
     borrowed = is_borrowed_by(installation, caller)
@@ -709,10 +719,12 @@ def proxy_mcp_request(
             caller_user_id=caller.user_id if caller is not None and caller.kind == "member" else None,
             may_run_write_tools=may_run_write_tools,
         )
-    audit_entries += [
-        (_content_read_label(item), "blocked" if refused or enforcement_response else "auto")
-        for item, refused in read_verdicts
-    ]
+    audit_entries += sorted(
+        {
+            (_content_read_label(item), "blocked" if refused or enforcement_response else "auto")
+            for item, refused in read_verdicts
+        }
+    )
     if gateway_server is not None and caller is not None and audit_entries:
         _write_audit_events(
             installation,
@@ -727,16 +739,6 @@ def proxy_mcp_request(
         return HttpResponse(json.dumps({"error": refusal_detail}), content_type="application/json", status=403)
     if enforcement_response:
         return enforcement_response
-
-    body = json.dumps(data).encode()
-
-    if len(body) > MAX_PROXY_BODY_SIZE:
-        logger.warning("Proxy request rejected: body too large", url=installation.url, body_size=len(body))
-        return HttpResponse(
-            '{"error": "Request body too large"}',
-            content_type="application/json",
-            status=413,
-        )
 
     try:
         auth_headers = build_upstream_auth_headers(installation, borrowed=borrowed)
