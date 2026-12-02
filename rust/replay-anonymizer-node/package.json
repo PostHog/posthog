@@ -20,7 +20,7 @@
     "author": "",
     "license": "MIT",
     "devDependencies": {
-        "@types/node": "26.6.6",
+        "@types/node": "26.6.7",
         "typescript": "catalog:",
         "undici-types": "^7.3.0"
     },

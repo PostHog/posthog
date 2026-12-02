@@ -11,7 +11,7 @@
         "typecheck": "tsc --noEmit"
     },
     "dependencies": {
-        "@actions/expressions": "0.3.61",
+        "@actions/expressions": "0.3.62",
         "js-yaml": "^4.1.0"
     },
     "devDependencies": {

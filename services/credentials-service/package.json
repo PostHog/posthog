@@ -32,7 +32,7 @@
     },
     "devDependencies": {
         "@testcontainers/postgresql": "^12.2.1",
-        "@types/node": "^22.17.2",
+        "@types/node": "^22.20.5",
         "@types/pg": "^8.15.6",
         "esbuild": "^0.25.11",
         "oxfmt": "catalog:",

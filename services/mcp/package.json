@@ -81,13 +81,13 @@
         "zod": "^4.3.6"
     },
     "devDependencies": {
-        "@cloudflare/vitest-pool-workers": "^0.16.13",
-        "@cloudflare/workers-types": "^5.20261102.1",
+        "@cloudflare/vitest-pool-workers": "^0.23.0",
+        "@cloudflare/workers-types": "^5.20261103.1",
         "@modelcontextprotocol/client": "2.4.0",
         "@posthog/openapi-codegen": "workspace:*",
         "@tailwindcss/postcss": "^4.1.10",
         "@types/dotenv": "^6.1.1",
-        "@types/node": "^22.17.2",
+        "@types/node": "^22.20.5",
         "@types/react": "^17.0.39",
         "@types/react-dom": "^18.2.8",
         "@vitejs/plugin-react": "catalog:",

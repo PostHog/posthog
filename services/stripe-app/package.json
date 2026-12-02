@@ -9,12 +9,12 @@
         "test": "jest --passWithNoTests"
     },
     "dependencies": {
-        "@stripe/ui-extension-sdk": "9.2.0-alpha.6",
+        "@stripe/ui-extension-sdk": "9.4.0",
         "stripe": "^20.4.1"
     },
     "devDependencies": {
-        "@stripe/ui-extension-tools": "^0.0.1",
+        "@stripe/ui-extension-tools": "^0.1.0",
         "@types/jest": "^30.0.0",
-        "jest": "^30.0.5"
+        "jest": "^30.5.2"
     }
 }

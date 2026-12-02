@@ -20,7 +20,7 @@
         "react": "^19.2.0",
         "react-dom": "^19.2.0",
         "tailwindcss": "^4.1.17",
-        "tailwindcss-scroll-mask": "^0.0.3"
+        "tailwindcss-scroll-mask": "^0.0.5"
     },
     "devDependencies": {
         "@storybook/addon-docs": "^10.6.1",

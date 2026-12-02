@@ -10,21 +10,21 @@
         "lint": "next lint"
     },
     "dependencies": {
-        "next": "15.5.18",
+        "next": "15.5.29",
         "posthog-js": "^1.376.2",
         "react": "^18.3.1",
         "react-dom": "^18.3.1"
     },
     "devDependencies": {
-        "@types/node": "^20",
+        "@types/node": "^20.19.41",
         "@types/react": "^18.3.27",
         "@types/react-dom": "^18.3.7",
-        "autoprefixer": "^10.0.1",
+        "autoprefixer": "^10.5.0",
         "daisyui": "^4.4.0",
-        "eslint": "^9",
-        "eslint-config-next": "15.5.18",
-        "pg": "^8.16.3",
-        "playwright": "^1.40.0",
+        "eslint": "^9.39.4",
+        "eslint-config-next": "15.5.29",
+        "pg": "^8.21.0",
+        "playwright": "^1.60.0",
         "postcss": "^8.5.15",
         "tailwindcss": "^3.3.0",
         "typescript": "^5"

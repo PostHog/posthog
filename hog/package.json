@@ -17,10 +17,10 @@
         "build:mcp": "pnpm --filter @posthog/mcp build:cli:library"
     },
     "dependencies": {
-        "@clack/prompts": "1.8.1",
+        "@clack/prompts": "1.9.0",
         "@posthog/mcp": "workspace:*",
         "cli-table3": "0.6.5",
-        "commander": "15.0.0",
+        "commander": "15.1.0",
         "diff": "9.0.0",
         "jsonc-parser": "3.3.1",
         "yaml": "2.9.1",

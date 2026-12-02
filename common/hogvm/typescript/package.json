@@ -50,7 +50,7 @@
         "jest": "catalog:",
         "oxfmt": "catalog:",
         "parcel": "^2.16.4",
-        "re2": "^1.26.1",
+        "re2": "^1.27.0",
         "typescript": "catalog:compiler-api",
         "typescript-native": "catalog:"
     },
