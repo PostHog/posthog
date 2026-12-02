@@ -210,9 +210,9 @@
     <body>
         <main>
             <div class="notes" aria-hidden="true">
-                // one click away
+                // yes, this is a glorified link
                 <br>
-                // desktop or web, your call<span class="caret"></span>
+                // email can't open the claude app<span class="caret"></span>
             </div>
             <picture class="logo">
                 <source media="(prefers-color-scheme: dark)"
@@ -222,10 +222,12 @@
             <div class="card">
                 <img class="hero" src="/static/hedgehog/robot-hog.png" alt="">
                 <h1>Set up PostHog with Claude Code</h1>
-                <p>Claude Code adds PostHog to your app and checks events are coming in.</p>
+                <p>
+                    Both buttons open Claude Code with our setup prompt filled in. Claude installs PostHog in your app, then checks your events are coming through.
+                </p>
                 <div class="actions">
-                    <a id="open-app" class="button button-primary" href="{{ links.app }}">Open in the desktop app</a>
-                    <a id="use-web" class="button button-secondary" href="{{ links.web }}">Open on the web</a>
+                    <a id="open-app" class="button button-primary" href="{{ links.app }}">Open in the Claude desktop app</a>
+                    <a id="use-web" class="button button-secondary" href="{{ links.web }}">Open Claude Code on the web</a>
                 </div>
             </div>
         </main>
