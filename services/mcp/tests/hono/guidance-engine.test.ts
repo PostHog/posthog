@@ -413,6 +413,29 @@ describe('GuidanceEngine', () => {
             }
         })
 
+        it('starts the session suppression write even when the caller write stalls', async () => {
+            vi.useFakeTimers()
+            try {
+                const redis = makeGuidanceRedis()
+                const evaluateScript = redis.eval.bind(redis)
+                const suppressScopes: unknown[] = []
+                vi.spyOn(redis, 'eval').mockImplementation((script, keys, ...args) => {
+                    if (args[6] !== 'suppress') {
+                        return evaluateScript(script, keys, ...args)
+                    }
+                    suppressScopes.push(args[0])
+                    return suppressScopes.length === 1 ? new Promise(() => {}) : evaluateScript(script, keys, ...args)
+                })
+                const engine = new GuidanceEngine(redis, [conditionalRule(vi.fn().mockResolvedValue(true))])
+                const pending = engine.evaluate(makeState(), visionCall)
+                await vi.advanceTimersByTimeAsync(310)
+                await expect(pending).resolves.toBeUndefined()
+                expect(new Set(suppressScopes).size).toBe(2)
+            } finally {
+                vi.useRealTimers()
+            }
+        })
+
         it('applies the condition to a caller with the flag off', async () => {
             const condition = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true)
             const engine = new GuidanceEngine(makeGuidanceRedis(), [conditionalRule(condition)])

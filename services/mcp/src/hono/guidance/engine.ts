@@ -241,10 +241,12 @@ export class GuidanceEngine {
             return RuleResult.None
         }
         if (suppressing) {
-            await productState.withinBudget('rule_suppress', async () => {
-                await this.runRuleScript(rule, scopes.primary, scopes.ttl, 'suppress', canFire)
-                await this.mirrorRule(rule, scopes, 'suppress', false)
-            })
+            await productState.withinBudget('rule_suppress', () =>
+                Promise.all([
+                    this.runRuleScript(rule, scopes.primary, scopes.ttl, 'suppress', canFire),
+                    this.mirrorRule(rule, scopes, 'suppress', false),
+                ])
+            )
             return RuleResult.None
         }
         const { condition } = rule
