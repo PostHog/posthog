@@ -4,6 +4,7 @@ import { MCP_SCOPE_PRESET, type McpScopePreset } from '@/lib/scope-preset'
 
 import {
     areaFlag,
+    placementFor,
     PLACEMENTS,
     type MessagingCtaCopy,
     type MessagingPlacementKey,
@@ -73,15 +74,10 @@ const experimentRuleSchema = guidanceRuleBase
         }),
     })
     .strict()
-    .refine((rule) => rule.flag === placementAreaFlag(rule.experiment.placement), {
+    .refine((rule) => rule.flag === areaFlag(placementFor(rule.experiment.placement).area), {
         path: ['flag'],
         message: "An experiment rule uses its placement's area flag.",
     })
-
-function placementAreaFlag(key: MessagingPlacementKey): string | undefined {
-    const placement = PLACEMENTS.find((candidate) => candidate.key === key)
-    return placement && areaFlag(placement.area)
-}
 
 export const guidanceRuleSchema = z.union([textRuleSchema, experimentRuleSchema])
 

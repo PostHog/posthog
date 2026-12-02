@@ -453,7 +453,7 @@ describe('GuidanceEngine', () => {
             threshold: 1,
             maxPerSession: 1,
             suppressIfCalled: [],
-            requiresTool: [],
+            requiresTool: ['execute-sql'],
             experiment: {
                 placement: 'mcp.after_cohorts_create',
                 text: ({ copy, attemptId }) => `${copy.label} (${attemptId})`,
@@ -478,6 +478,7 @@ describe('GuidanceEngine', () => {
             ['the treated arm', 'after_cohorts_create', 'shown', true],
             ['control', 'control', 'flag_off', true],
             ['the holdout', 'holdout-42', 'holdout', true],
+            ["another placement's variant", 'other_placement', 'flag_off', false],
             ['a flag that is off', false, 'flag_off', false],
             ['an unevaluated flag', undefined, 'flag_off', false],
         ])('stamps %s and reports the exposure only for a served variant', async (_label, value, outcome, exposed) => {
@@ -507,6 +508,15 @@ describe('GuidanceEngine', () => {
             })
         })
 
+        it('stamps a treated notice with blank text as not shown and reports no exposure', async () => {
+            const notice = await new GuidanceEngine(makeGuidanceRedis(), [
+                { ...experimentRule, experiment: { ...experimentRule.experiment, text: () => '  ' } },
+            ]).evaluate(experimentState('after_cohorts_create'), otherQuery)
+
+            expect(notice).toEqual({ ruleId: 'placement-experiment', outcome: 'flag_off' })
+            expect(exposures).toEqual([])
+        })
+
         it('withholds a consent-gated experiment without org consent and reports no exposure', async () => {
             const notice = await new GuidanceEngine(makeGuidanceRedis(), [
                 { ...experimentRule, requiresAiConsent: true },
@@ -525,6 +535,10 @@ describe('GuidanceEngine', () => {
             await expect(
                 new GuidanceEngine(makeGuidanceRedis(), [experimentRule]).evaluate(state, otherQuery)
             ).resolves.toMatchObject({ outcome: 'shown', text: expect.stringContaining('Email the people') })
+        })
+
+        it('accepts the experiment rule the engine cases use', () => {
+            expect(guidanceRuleSchema.safeParse(experimentRule).success).toBe(true)
         })
 
         it.each([
