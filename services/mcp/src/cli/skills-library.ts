@@ -6,7 +6,7 @@ import { z } from 'zod'
 
 import { hashBytes } from '@/hono/cache/SharedBlobCache'
 import { CONTEXT_MILL_URL, contextMillEntries, omnibusSkillFiles, unzipOmnibusArchives } from '@/resources/internals'
-import { CONTEXT_MILL_AUDIENCES, isHeaderServedToCli, PRODUCT_AUDIENCES } from '@/skills/served-skills'
+import { isHeaderServedToCli } from '@/skills/served-skills'
 import {
     type LearnCommands,
     learnCommands,
@@ -188,11 +188,11 @@ function resourceSkill(id: string, files: Unzipped): SkillDefinition | undefined
     }
 }
 
-function servedNames(catalog: SkillCatalog, audiences: readonly string[]): Set<string> {
+function servedNames(catalog: SkillCatalog): Set<string> {
     return new Set(
         catalog
             .listHeaders()
-            .filter((header) => isHeaderServedToCli(header, audiences))
+            .filter(isHeaderServedToCli)
             .map(({ name }) => name)
     )
 }
@@ -205,7 +205,7 @@ function omnibusCatalog(release: Uint8Array): SkillCatalog | undefined {
             return undefined
         }
         const catalog = SkillCatalog.fromFiles(files)
-        const served = servedNames(catalog, CONTEXT_MILL_AUDIENCES)
+        const served = servedNames(catalog)
 
         return catalog.filter((name) => served.has(name))
     } catch {
@@ -474,7 +474,7 @@ function combineSkills(
     const definitions: SkillDefinition[] = []
     // Each product skill says in its own header who it is for. One the CLI does not serve still keeps its
     // name, as on the server, so a context-mill skill cannot take that name and be served in its place.
-    const served = product ? servedNames(product, PRODUCT_AUDIENCES) : new Set<string>()
+    const served = product ? servedNames(product) : new Set<string>()
     const add = (skill: SkillDefinition | undefined, kind: SkillKind): boolean => {
         if (!skill || kinds.has(skill.name) || (product?.has(skill.name) && !served.has(skill.name))) {
             return false
