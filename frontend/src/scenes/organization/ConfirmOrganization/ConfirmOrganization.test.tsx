@@ -42,12 +42,12 @@ describe('ConfirmOrganization', () => {
     })
 
     it.each(['Your name', 'Organization name'])(
-        'shows no example value in the empty %s field, which would pass for a filled-in one',
+        'starts the example in the empty %s field with "e.g.", so it cannot pass for a filled-in value',
         async (label) => {
             const input = screen.getByLabelText(label)
             await userEvent.clear(input)
 
-            expect(input.getAttribute('placeholder') ?? '').toEqual('')
+            expect(input).toHaveAttribute('placeholder', expect.stringMatching(/^e\.g\. \S/))
         }
     )
 
