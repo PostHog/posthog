@@ -2325,6 +2325,7 @@ level:isolated	product_analytics	1
 level:isolated	release	1
 level:isolated	review_hog	1
 level:isolated	security	1
+level:isolated	session_replay	1
 level:isolated	stamphog	1
 level:isolated	streamlit_apps	1
 level:isolated	subscriptions	1
