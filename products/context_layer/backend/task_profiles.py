@@ -25,9 +25,9 @@ DREAM = TaskProfile(
     warm=None,
     runtimes=("acp",),
     sandbox_templates=("default_base",),
-    # The dream reads activity anyone can write into, so it reaches only PostHog's own hosts. The wiki bundle is
-    # written into the sandbox, not downloaded.
-    network=NetworkPolicy(levels=(NetworkAccess.CUSTOM,)),
+    # The dream reads activity anyone can write into, so it reaches only its own API, MCP, gateway and event
+    # stream hosts, none of which take another tenant's credential. The wiki bundle is written into the sandbox.
+    network=NetworkPolicy(levels=(NetworkAccess.CUSTOM,), shared_infrastructure=False),
     inherit_user_defaults=False,
     personal_mcp=False,
     mcp_agent=None,
