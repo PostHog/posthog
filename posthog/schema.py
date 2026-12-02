@@ -11622,6 +11622,22 @@ class AssistantTrendsGroupNode(BaseModel):
     )
     math_property: str | None = None
     math_property_type: str | None = None
+    math_trim_lower_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values below it are dropped"
+            " before averaging."
+        ),
+    )
+    math_trim_upper_percentile: float | None = Field(
+        default=None,
+        description=(
+            "Highest percentile from 0 to 100 kept by the `trimmed_mean` and"
+            " `trimmed_mean_count_per_actor` math types. Values above it are dropped"
+            " before averaging."
+        ),
+    )
     name: str | None = Field(default=None, description="Display name for the combined series.")
     nodes: list[AssistantTrendsEventsNode | AssistantTrendsActionsNode] = Field(
         ...,

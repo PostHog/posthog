@@ -76,6 +76,13 @@ class TrimmedMeanTrims:
     upper: int
 
 
+def is_valid_trimmed_mean_range(lower: float, upper: float) -> bool:
+    """0 <= lower < upper <= 100, with at most three decimal places each so TrimmedMeanTrims holds them exactly."""
+    if not 0 <= lower < upper <= 100:
+        return False
+    return all(abs(bound * 1000 - round(bound * 1000)) < 1e-6 for bound in (lower, upper))
+
+
 class AggregationOperations(DataWarehouseInsightQueryMixin):
     team: Team
     series: Union[EventsNode, ActionsNode, DataWarehouseNode, GroupNode]
@@ -427,10 +434,10 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
         """The shares of values to drop from the bottom and from the top, from the series' kept percentile range."""
         lower = self.series.math_trim_lower_percentile
         upper = self.series.math_trim_upper_percentile
-        if lower is None or upper is None or not 0 <= lower < upper <= 100:
+        if lower is None or upper is None or not is_valid_trimmed_mean_range(lower, upper):
             raise ValueError(
                 f"The {self.series.math} math type needs math_trim_lower_percentile and math_trim_upper_percentile, "
-                "with 0 <= lower < upper <= 100."
+                "with 0 <= lower < upper <= 100 and at most three decimal places."
             )
         return TrimmedMeanTrims(lower=round(lower * 1000), upper=round((100 - upper) * 1000))
 

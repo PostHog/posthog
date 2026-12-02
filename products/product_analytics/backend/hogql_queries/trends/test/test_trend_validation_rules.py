@@ -461,6 +461,7 @@ class TestRequireBoundsForTrimmedMeanMath(BaseTest):
             ("property_math", PropertyMathType.TRIMMED_MEAN, "price", 5, 95),
             ("property_math_full_range", PropertyMathType.TRIMMED_MEAN, "price", 0, 100),
             ("property_math_uneven_range", PropertyMathType.TRIMMED_MEAN, "price", 10, 99.5),
+            ("property_math_three_decimals", PropertyMathType.TRIMMED_MEAN, "price", 0.29, 99.999),
             ("count_per_actor_math", CountPerActorMathType.TRIMMED_MEAN_COUNT_PER_ACTOR, None, 5, 95),
             ("other_math_ignores_range", PropertyMathType.AVG, "price", None, None),
         ]
@@ -495,6 +496,7 @@ class TestRequireBoundsForTrimmedMeanMath(BaseTest):
             ("lower_equals_upper", PropertyMathType.TRIMMED_MEAN, "price", 50, 50),
             ("below_range", PropertyMathType.TRIMMED_MEAN, "price", -1, 95),
             ("above_range", PropertyMathType.TRIMMED_MEAN, "price", 5, 101),
+            ("more_than_three_decimals", PropertyMathType.TRIMMED_MEAN, "price", 49.9999, 50.0001),
             ("count_per_actor_missing", CountPerActorMathType.TRIMMED_MEAN_COUNT_PER_ACTOR, None, None, None),
         ]
     )

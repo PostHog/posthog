@@ -9,6 +9,7 @@ from posthog.hogql_queries.validation.validation import QueryValidationContext
 
 from products.product_analytics.backend.hogql_queries.trends.aggregation_operations import (
     SUPPORTED_PROPERTY_MATH_FOR_HISTOGRAM_BREAKDOWN,
+    is_valid_trimmed_mean_range,
 )
 
 
@@ -123,7 +124,8 @@ class RequirePercentileForCustomPercentileMath:
 
 
 class RequireBoundsForTrimmedMeanMath:
-    """Trimmed mean math keeps the values between two percentiles, which must satisfy 0 <= lower < upper <= 100."""
+    """Trimmed mean math keeps the values between two percentiles, which must satisfy 0 <= lower < upper <= 100 and
+    have at most three decimal places."""
 
     code = "trimmed_mean_math_requires_bounds"
 
@@ -133,10 +135,10 @@ class RequireBoundsForTrimmedMeanMath:
                 continue
             lower = series.math_trim_lower_percentile
             upper = series.math_trim_upper_percentile
-            if lower is None or upper is None or not 0 <= lower < upper <= 100:
+            if lower is None or upper is None or not is_valid_trimmed_mean_range(lower, upper):
                 raise ValidationError(
                     "Trimmed mean needs a lower and an upper percentile between 0 and 100, "
-                    "with the lower one below the upper one.",
+                    "with the lower one below the upper one and at most three decimal places.",
                     code=self.code,
                 )
 

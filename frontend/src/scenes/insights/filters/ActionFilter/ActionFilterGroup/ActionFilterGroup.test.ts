@@ -80,6 +80,23 @@ describe('ActionFilterGroup - Combining and Splitting Events', () => {
             expect(group).toMatchObject({ math: 'custom_percentile', math_percentile: 80 })
         })
 
+        it('preserves the kept range of a trimmed mean series', () => {
+            const group = seriesNodeToGroupNode(
+                eventNode('$pageview', {
+                    math: 'trimmed_mean',
+                    math_property: 'load_time',
+                    math_trim_lower_percentile: 5,
+                    math_trim_upper_percentile: 95,
+                })
+            )
+
+            expect(group).toMatchObject({
+                math: 'trimmed_mean',
+                math_trim_lower_percentile: 5,
+                math_trim_upper_percentile: 95,
+            })
+        })
+
         it('handles action nodes', () => {
             const node = { kind: NodeKind.ActionsNode, id: 123, name: 'User Signup' } as AnyEntityNode
 

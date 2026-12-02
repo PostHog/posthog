@@ -644,6 +644,18 @@ const AssistantTrendsGroupNode = z.object({
         .optional(),
     math_property: z.string().optional(),
     math_property_type: z.string().optional(),
+    math_trim_lower_percentile: z.coerce
+        .number()
+        .describe(
+            'Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging.'
+        )
+        .optional(),
+    math_trim_upper_percentile: z.coerce
+        .number()
+        .describe(
+            'Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging.'
+        )
+        .optional(),
     name: z.string().describe('Display name for the combined series.').optional(),
     nodes: z
         .array(z.union([AssistantTrendsEventsNode, AssistantTrendsActionsNode]))

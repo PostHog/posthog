@@ -5,6 +5,9 @@ export interface TrimmedMeanRange {
     math_trim_upper_percentile: number
 }
 
+// The backend counts dropped values in thousandths of a percent, so finer bounds can't be represented.
+const hasAtMostThreeDecimals = (value: number): boolean => Math.abs(value * 1000 - Math.round(value * 1000)) < 1e-6
+
 interface TrimmedMeanRangeInputProps {
     lower: number | null | undefined
     upper: number | null | undefined
@@ -26,7 +29,7 @@ export function TrimmedMeanRangeInput({
         <div className="flex items-center gap-1 shrink-0">
             <PercentileNumberInput
                 value={lower}
-                isAllowed={(value) => upper == null || value < upper}
+                isAllowed={(value) => hasAtMostThreeDecimals(value) && (upper == null || value < upper)}
                 onCommit={(value) =>
                     upper != null &&
                     onChange(index, { math_trim_lower_percentile: value, math_trim_upper_percentile: upper })
@@ -38,7 +41,7 @@ export function TrimmedMeanRangeInput({
             <span className="text-secondary">to</span>
             <PercentileNumberInput
                 value={upper}
-                isAllowed={(value) => lower == null || value > lower}
+                isAllowed={(value) => hasAtMostThreeDecimals(value) && (lower == null || value > lower)}
                 onCommit={(value) =>
                     lower != null &&
                     onChange(index, { math_trim_lower_percentile: lower, math_trim_upper_percentile: value })

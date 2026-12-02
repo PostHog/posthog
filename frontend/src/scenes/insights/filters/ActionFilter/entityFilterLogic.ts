@@ -130,6 +130,8 @@ export function seriesNodeToGroupNode(node: SeriesNode): GroupNode {
         ...(node.math_hogql && { math_hogql: node.math_hogql }),
         ...(node.math_group_type_index !== undefined && { math_group_type_index: node.math_group_type_index }),
         ...(node.math_percentile != null && { math_percentile: node.math_percentile }),
+        ...(node.math_trim_lower_percentile != null && { math_trim_lower_percentile: node.math_trim_lower_percentile }),
+        ...(node.math_trim_upper_percentile != null && { math_trim_upper_percentile: node.math_trim_upper_percentile }),
     } as GroupNode)
 }
 

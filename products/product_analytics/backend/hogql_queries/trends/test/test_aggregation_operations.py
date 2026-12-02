@@ -218,6 +218,7 @@ def test_trimmed_mean_trims_from_percentile_range(
         [50, 50],
         [-1, 95],
         [5, 101],
+        [49.9999, 50.0001],
     ],
 )
 def test_trimmed_mean_rejects_invalid_percentile_range(lower: float | None, upper: float | None):
