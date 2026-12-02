@@ -57,7 +57,8 @@ const scrubLogValue = (value: unknown, depth: number): unknown => {
         if (Array.isArray(value)) {
             return Array.prototype.map.call(value, (item) => scrubLogValue(item, depth - 1))
         }
-        if (Object.getPrototypeOf(value) === Object.prototype) {
+        const prototype = Object.getPrototypeOf(value)
+        if (prototype === Object.prototype || prototype === null) {
             return scrubLogValues(value as Record<string, unknown>, depth - 1)
         }
     } catch {

@@ -96,6 +96,7 @@ describe('Logger', () => {
             request: { headers: ['Bearer fake.jwt-token-0123456789'], retries: 2 },
             target: new URL('https://user:pw@example.com/c?token=abc#setup'),
             list: Object.assign(['https://example.com/d?token=abc'], { map: 1 }),
+            headers: Object.assign(Object.create(null), { location: 'https://example.com/e?token=abc' }),
             origin: Object.assign(new URL('https://user:pw@example.com/private?token=abc'), {
                 toJSON: () => 'https://example.com',
             }),
@@ -113,6 +114,7 @@ describe('Logger', () => {
                 request: { headers: ['[REDACTED]'], retries: 2 },
                 target: 'https://example.com/c?token=[REDACTED]#setup',
                 list: ['https://example.com/d?token=[REDACTED]'],
+                headers: { location: 'https://example.com/e?token=[REDACTED]' },
                 origin: 'https://example.com',
                 nested: { status: { state: 'failed' }, report: { state: 'failed' } },
             }),
