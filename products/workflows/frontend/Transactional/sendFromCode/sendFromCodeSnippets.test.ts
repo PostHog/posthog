@@ -40,7 +40,10 @@ export class PostHog {
 class _Emails:
     def send(self, **params):
         with open("sent.json", "w") as sent:
-            sent_params = {"idempotencyKey": params.get("idempotency_key")}
+            sent_params = {
+                "templateKey": params.get("template_key"),
+                "idempotencyKey": params.get("idempotency_key"),
+            }
             if "from_" in params:
                 sent_params["from"] = params["from_"]
             json.dump(sent_params, sent)
@@ -70,7 +73,8 @@ function sentParams(sdk: SendFromCodeSdk, code: string): Record<string, unknown>
             const idempotencyKey = headers
                 .find((header) => header.startsWith('Idempotency-Key: '))
                 ?.slice('Idempotency-Key: '.length)
-            return { ...JSON.parse(args[args.indexOf('-d') + 1]), idempotencyKey }
+            const body = JSON.parse(args[args.indexOf('-d') + 1])
+            return { ...body, templateKey: body.template_key, idempotencyKey }
         }
         const { file, module } = FAKE_SDKS[sdk]
         for (const [path, source] of Object.entries(module)) {
@@ -94,6 +98,15 @@ describe('sendFromCodeSnippet', () => {
         expect(sentParams(sdk, sendFromCodeSnippet(sdk, input(SENDER)).code).idempotencyKey).toEqual(
             'welcome-jane-distinct-id'
         )
+    })
+
+    test.each<SendFromCodeSdk>(['node', 'python', 'curl'])('sends the given template key from %s', (sdk) => {
+        const code = sendFromCodeSnippet(sdk, { ...input(null), templateKey: 'password-reset' }).code
+
+        expect(sentParams(sdk, code)).toMatchObject({
+            templateKey: 'password-reset',
+            idempotencyKey: 'password-reset-jane-distinct-id',
+        })
     })
 
     test.each<SendFromCodeSdk>(['node', 'python', 'curl'])('sends no sender from %s without one', (sdk) => {
