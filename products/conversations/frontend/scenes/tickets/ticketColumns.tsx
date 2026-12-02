@@ -335,12 +335,15 @@ export function offerableTicketColumns({ aiEnabled, embedded }: TicketColumnCont
     })
 }
 
+/** The columns to render, in canonical order: the visible ones the context offers, plus the mandatory ones. */
+export function shownTicketColumns(visibleColumns: TicketColumnKey[], context: TicketColumnContext): TicketColumnKey[] {
+    const visible = new Set(visibleColumns)
+    return offerableTicketColumns(context).filter((key) => visible.has(key) || isTicketColumnMandatory(key))
+}
+
 export function buildTicketColumns(
     visibleColumns: TicketColumnKey[],
     context: TicketColumnContext
 ): LemonTableColumns<Ticket> {
-    const visible = new Set(visibleColumns)
-    return offerableTicketColumns(context)
-        .filter((key) => visible.has(key) || isTicketColumnMandatory(key))
-        .map((key) => TICKET_COLUMNS[key].column)
+    return shownTicketColumns(visibleColumns, context).map((key) => TICKET_COLUMNS[key].column)
 }

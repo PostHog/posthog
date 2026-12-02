@@ -1,0 +1,106 @@
+import { useMemo } from 'react'
+
+import { IconChat } from '@posthog/icons'
+import { Button, Empty, EmptyHeader, EmptyMedia, EmptyTitle, Skeleton, Spinner, ThreadItemGroup } from '@posthog/quill'
+
+import { IconArrowDown } from 'lib/lemon-ui/icons'
+
+import type { MessageListProps } from '../Chat/MessageList'
+import { isContinuation, messageItemContext, messageItemProps, orderTimeline } from '../Chat/messageTimeline'
+import { useMessageListScroll } from '../Chat/useMessageListScroll'
+import { QuillTicketMessage } from '../QuillTicketMessage/QuillTicketMessage'
+
+type QuillTicketMessageListProps = Omit<MessageListProps, 'className' | 'minHeight' | 'maxHeight' | 'isCustomerView'>
+
+/** A ticket's conversation as a Discussions-style feed. Fills its parent and scrolls on its own. */
+export function QuillTicketMessageList({
+    messages,
+    messagesLoading,
+    hasMoreMessages = false,
+    olderMessagesLoading = false,
+    onLoadOlderMessages,
+    emptyMessage = 'No messages yet',
+    extras,
+    ...itemOptions
+}: QuillTicketMessageListProps): JSX.Element {
+    const timeline = useMemo(() => orderTimeline(messages, extras ?? []), [messages, extras])
+    const { containerRef, handleScroll, newContentBelow, jumpToLatest } = useMessageListScroll({
+        lastMessageId: messages.length > 0 ? messages[messages.length - 1].id : null,
+        messageCount: messages.length,
+        extraCount: extras?.length ?? 0,
+        hasMoreMessages,
+        olderMessagesLoading,
+        onLoadOlderMessages,
+    })
+    const context = messageItemContext(itemOptions)
+
+    const renderBody = (): JSX.Element => {
+        if (messagesLoading && messages.length === 0) {
+            return (
+                <div aria-busy aria-label="Loading messages" className="flex flex-col gap-3 p-3">
+                    {Array.from({ length: 3 }, (_, index) => (
+                        <Skeleton key={index} className="h-16" />
+                    ))}
+                </div>
+            )
+        }
+        if (messages.length === 0) {
+            return (
+                <Empty className="h-full">
+                    <EmptyHeader>
+                        <EmptyMedia variant="icon">
+                            <IconChat />
+                        </EmptyMedia>
+                        <EmptyTitle>{emptyMessage}</EmptyTitle>
+                    </EmptyHeader>
+                </Empty>
+            )
+        }
+        return (
+            <ThreadItemGroup>
+                {timeline.map((entry, index) =>
+                    entry.kind === 'extra' ? (
+                        // Agent reports and discussions keep their own look; the padding lines them up with messages.
+                        <div key={entry.extra.element.key ?? `extra-${index}`} className="px-2 py-1.5">
+                            {entry.extra.element}
+                        </div>
+                    ) : (
+                        <QuillTicketMessage
+                            key={`${entry.message.id}-${entry.message.version ?? 0}`}
+                            isContinuation={isContinuation(timeline[index - 1], entry.message)}
+                            {...messageItemProps(entry.message, context)}
+                        />
+                    )
+                )}
+            </ThreadItemGroup>
+        )
+    }
+
+    return (
+        <div className="relative flex min-h-0 flex-1 flex-col">
+            <div
+                ref={containerRef}
+                onScroll={handleScroll}
+                data-attr="message-list-scroll"
+                className="min-h-0 flex-1 overflow-y-auto scroll-py-4 px-1 py-3"
+            >
+                {olderMessagesLoading && (
+                    <div className="flex justify-center py-2">
+                        <Spinner />
+                    </div>
+                )}
+                {renderBody()}
+            </div>
+            {/* Over the bottom of the thread, not in the scroll flow, so it stays put while the reader is up in
+                history. The strip ignores the pointer so only the button takes clicks. */}
+            {newContentBelow && (
+                <div className="pointer-events-none absolute inset-x-0 bottom-2 flex justify-center">
+                    <Button variant="primary" className="pointer-events-auto shadow-md" onClick={jumpToLatest}>
+                        <IconArrowDown />
+                        See new messages
+                    </Button>
+                </div>
+            )}
+        </div>
+    )
+}

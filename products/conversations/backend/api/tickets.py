@@ -124,9 +124,11 @@ from products.conversations.backend.models import (
     TicketView,
 )
 from products.conversations.backend.models.constants import (
+    WORKFLOW_AUTHOR_TYPE,
     AiFeedbackReason,
     Channel,
     ChannelDetail,
+    LastMessageFrom,
     Status,
     TicketMessageType,
 )
@@ -514,6 +516,15 @@ class TicketSerializer(UserAccessControlSerializerMixin, TaggedItemSerializerMix
     person = TicketPersonSerializer(read_only=True, allow_null=True)
     email_to = serializers.SerializerMethodField()
     session_context = TicketSessionContextField(read_only=True)
+    last_message_from = serializers.SerializerMethodField(
+        help_text=(
+            "Who wrote the latest customer-visible message: customer, teammate, ai, or workflow. "
+            "Private notes are skipped. Null when the ticket has no public messages."
+        )
+    )
+    last_message_author_id = serializers.SerializerMethodField(
+        help_text="User ID of the teammate who wrote the latest customer-visible message. Null otherwise."
+    )
 
     class Meta:
         model = Ticket
@@ -536,6 +547,8 @@ class TicketSerializer(UserAccessControlSerializerMixin, TaggedItemSerializerMix
             "message_count",
             "last_message_at",
             "last_message_text",
+            "last_message_from",
+            "last_message_author_id",
             "unread_team_count",
             "unread_customer_count",
             "session_id",
@@ -639,6 +652,14 @@ class TicketSerializer(UserAccessControlSerializerMixin, TaggedItemSerializerMix
             ]
             data["ai_triage"] = triage
         return data
+
+    @extend_schema_field(serializers.ChoiceField(choices=LastMessageFrom.choices, allow_null=True))
+    def get_last_message_from(self, obj: Ticket) -> str | None:
+        return getattr(obj, "last_message_from", None)
+
+    @extend_schema_field(serializers.IntegerField(allow_null=True))
+    def get_last_message_author_id(self, obj: Ticket) -> int | None:
+        return getattr(obj, "last_message_author_id", None)
 
     def get_email_to(self, obj: Ticket) -> str | None:
         config = getattr(obj, "email_config", None)
@@ -1159,6 +1180,40 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             "See https://posthog.com/docs/support/javascript-api for details.",
         )
 
+    def _attach_last_message_authors(self, tickets: Sequence[Ticket]) -> None:
+        """Batch-fetch who wrote each ticket's latest customer-visible message, so the list can show who replied."""
+        if not tickets:
+            return
+        latest_messages = (
+            Comment.objects.filter(
+                team_id=self.team_id,
+                scope="conversations_ticket",
+                item_id__in=[str(ticket.id) for ticket in tickets],
+                deleted=False,
+            )
+            .exclude(item_context__is_private=True)
+            .order_by("item_id", "-created_at")
+            .distinct("item_id")
+            .values("item_id", "created_by_id", "item_context")
+        )
+        by_ticket_id = {row["item_id"]: row for row in latest_messages}
+        for ticket in tickets:
+            row = by_ticket_id.get(str(ticket.id))
+            if row is None:
+                continue
+            context = row["item_context"] if isinstance(row["item_context"], dict) else {}
+            author_type = context.get("author_type")
+            # Messages without an author type are customer messages, as the widget reads them.
+            if author_type == "customer" or (author_type is None and row["created_by_id"] is None):
+                ticket.last_message_from = LastMessageFrom.CUSTOMER
+            elif author_type == "AI":
+                ticket.last_message_from = LastMessageFrom.AI
+            elif author_type == WORKFLOW_AUTHOR_TYPE:
+                ticket.last_message_from = LastMessageFrom.WORKFLOW
+            else:
+                ticket.last_message_from = LastMessageFrom.TEAMMATE
+                ticket.last_message_author_id = row["created_by_id"]
+
     def _attach_persons_to_tickets(self, tickets: Sequence[Ticket]) -> None:
         """Batch-fetch persons by distinct_id and attach to tickets."""
         distinct_ids = sorted([t.distinct_id for t in tickets if t.distinct_id])
@@ -1359,7 +1414,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             ),
         ],
     )
-    def list(self, request, *args, **kwargs):
+    def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """List tickets with person data attached."""
         # _search_path starts as the class default (None) on each request's fresh
         # viewset instance; filter_queryset sets it when a search filter is applied.
@@ -1370,11 +1425,13 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
 
             if page is not None:
                 self._attach_persons_to_tickets(page)
+                self._attach_last_message_authors(page)
                 serializer = self.get_serializer(page, many=True)
                 return self.get_paginated_response(serializer.data)
 
             tickets = list(queryset)
             self._attach_persons_to_tickets(tickets)
+            self._attach_last_message_authors(tickets)
             serializer = self.get_serializer(tickets, many=True)
             return Response(serializer.data)
         finally:

@@ -1,7 +1,9 @@
 import { JSONContent } from '@tiptap/core'
 
 import { LemonCard } from '@posthog/lemon-ui'
+import { Card } from '@posthog/quill'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { cn } from 'lib/utils/css-classes'
 
 import type { AiFeedbackReasonEnumApi, TicketMacroApi } from 'products/conversations/frontend/generated/api.schemas'
@@ -17,8 +19,10 @@ import type {
 } from '../../types'
 import type { SimplifiedRepliesProps } from '../ComposerHeader/ComposerHeader'
 import type { SupportEditorProps } from '../Editor'
+import { QuillTicketMessageList } from '../QuillTicketMessageList/QuillTicketMessageList'
 import { MessageInput } from './MessageInput'
-import { MessageList, type TimelineExtra } from './MessageList'
+import { MessageList, type MessageListProps } from './MessageList'
+import type { TimelineExtra } from './messageTimeline'
 
 export interface ChatViewProps {
     messages: ChatMessage[]
@@ -167,8 +171,81 @@ export function ChatView({
     aiDraftApplying,
     onApplyAiDraft,
 }: ChatViewProps): JSX.Element {
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const listMinHeight = minHeight ?? (fillParent ? '0' : '400px')
     const listMaxHeight = maxHeight ?? (fillParent ? 'none' : '600px')
+
+    const threadProps: MessageListProps = {
+        messages,
+        messagesLoading,
+        hasMoreMessages,
+        olderMessagesLoading,
+        onLoadOlderMessages,
+        deliveryStatusByMessageId,
+        latestAiMessageId,
+        latestAiDraftId,
+        feedbackByMessageId,
+        showAiReplyFeedback,
+        aiReplyFeedbackDisabledReason,
+        onSubmitAiReplyFeedback,
+        extras: threadExtras,
+        currentUserId,
+        canEditTicket,
+        onEditMessage,
+        onDeleteMessage,
+        fullEmailLoadingMessageId,
+        onViewFullEmail,
+        aiSources,
+        aiDraftApplying,
+        onApplyAiDraft,
+    }
+    const composer = (
+        <MessageInput
+            onSendMessage={onSendMessage}
+            messageSending={messageSending}
+            channel={channel}
+            showPrivateOption={showPrivateOption}
+            draftContent={draftContent}
+            onDraftChange={onDraftChange}
+            isPrivate={isPrivate}
+            onPrivateChange={onPrivateChange}
+            extraActions={extraActions}
+            replyDisabledReason={replyDisabledReason}
+            sendDisabledReason={sendDisabledReason}
+            draftMode={draftMode}
+            onDraftModeChange={onDraftModeChange}
+            sendConfirmationMessage={sendConfirmationMessage}
+            sendAndSetStatusOptions={sendAndSetStatusOptions}
+            simplifiedReplies={simplifiedReplies}
+            unsavedTicketChanges={unsavedTicketChanges}
+            editingMessageId={editingMessageId}
+            onCancelEdit={onCancelEdit}
+            collapseUntilActive={collapseUntilActive}
+            threadId={threadId}
+            composerPrefillAt={composerPrefillAt}
+            composerInsertAt={composerInsertAt}
+            composerInsertContent={composerInsertContent}
+            macroPicker={macroPicker}
+            enableMacros={enableMacros}
+            onAttachFile={onAttachFile}
+            onInsertMacro={onInsertMacro}
+        />
+    )
+
+    if (todayRailNav) {
+        return (
+            <Card
+                size="sm"
+                flush
+                className={cn('flex flex-col overflow-hidden', fillParent && 'h-full min-h-0 flex-1')}
+                style={fillParent ? undefined : { minHeight: listMinHeight, maxHeight: listMaxHeight }}
+            >
+                {header}
+                <QuillTicketMessageList {...threadProps} emptyMessage="No messages yet" />
+                <div className="shrink-0 border-t border-border p-3">{composer}</div>
+            </Card>
+        )
+    }
 
     return (
         <LemonCard
@@ -177,64 +254,12 @@ export function ChatView({
         >
             {header}
             <MessageList
-                messages={messages}
-                messagesLoading={messagesLoading}
-                hasMoreMessages={hasMoreMessages}
-                olderMessagesLoading={olderMessagesLoading}
-                onLoadOlderMessages={onLoadOlderMessages}
+                {...threadProps}
                 emptyMessage="No messages yet. Start the conversation!"
                 minHeight={listMinHeight}
                 maxHeight={listMaxHeight}
-                deliveryStatusByMessageId={deliveryStatusByMessageId}
-                latestAiMessageId={latestAiMessageId}
-                latestAiDraftId={latestAiDraftId}
-                feedbackByMessageId={feedbackByMessageId}
-                showAiReplyFeedback={showAiReplyFeedback}
-                aiReplyFeedbackDisabledReason={aiReplyFeedbackDisabledReason}
-                onSubmitAiReplyFeedback={onSubmitAiReplyFeedback}
-                extras={threadExtras}
-                currentUserId={currentUserId}
-                canEditTicket={canEditTicket}
-                onEditMessage={onEditMessage}
-                onDeleteMessage={onDeleteMessage}
-                fullEmailLoadingMessageId={fullEmailLoadingMessageId}
-                onViewFullEmail={onViewFullEmail}
-                aiSources={aiSources}
-                aiDraftApplying={aiDraftApplying}
-                onApplyAiDraft={onApplyAiDraft}
             />
-            <div className="border-t pt-3 shrink-0">
-                <MessageInput
-                    onSendMessage={onSendMessage}
-                    messageSending={messageSending}
-                    channel={channel}
-                    showPrivateOption={showPrivateOption}
-                    draftContent={draftContent}
-                    onDraftChange={onDraftChange}
-                    isPrivate={isPrivate}
-                    onPrivateChange={onPrivateChange}
-                    extraActions={extraActions}
-                    replyDisabledReason={replyDisabledReason}
-                    sendDisabledReason={sendDisabledReason}
-                    draftMode={draftMode}
-                    onDraftModeChange={onDraftModeChange}
-                    sendConfirmationMessage={sendConfirmationMessage}
-                    sendAndSetStatusOptions={sendAndSetStatusOptions}
-                    simplifiedReplies={simplifiedReplies}
-                    unsavedTicketChanges={unsavedTicketChanges}
-                    editingMessageId={editingMessageId}
-                    onCancelEdit={onCancelEdit}
-                    collapseUntilActive={collapseUntilActive}
-                    threadId={threadId}
-                    composerPrefillAt={composerPrefillAt}
-                    composerInsertAt={composerInsertAt}
-                    composerInsertContent={composerInsertContent}
-                    macroPicker={macroPicker}
-                    enableMacros={enableMacros}
-                    onAttachFile={onAttachFile}
-                    onInsertMacro={onInsertMacro}
-                />
-            </div>
+            <div className="border-t pt-3 shrink-0">{composer}</div>
         </LemonCard>
     )
 }

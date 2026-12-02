@@ -13,7 +13,6 @@ import { SavedViewsButton } from '../SavedViews/SavedViewsButton'
 import { useAppliedTicketFilters } from '../TicketAppliedFilters/appliedTicketFilters'
 import { TicketAppliedFilters } from '../TicketAppliedFilters/TicketAppliedFilters'
 import { TicketFiltersDropdown } from '../TicketFiltersDropdown/TicketFiltersDropdown'
-import { TicketListBulkActions } from '../TicketListBulkActions/TicketListBulkActions'
 
 interface TicketListFiltersProps {
     embedded?: boolean
@@ -88,7 +87,6 @@ export function TicketListFilters({ embedded = false }: TicketListFiltersProps):
                 </div>
             </div>
             <TicketAppliedFilters />
-            <TicketListBulkActions />
         </div>
     )
 }
