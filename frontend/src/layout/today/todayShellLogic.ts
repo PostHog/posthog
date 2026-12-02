@@ -303,9 +303,6 @@ export interface todayShellLogicValues {
     lastSceneUrl: string | null
     leftNavWidth: number
     mobileSidebarOpen: boolean
-    railDisplay: TodayRailDisplay
-    railIconOnly: boolean
-    railWidth: number
     onAiPage: boolean
     onHomePage: boolean
     paneHasSidebar: boolean
@@ -318,7 +315,10 @@ export interface todayShellLogicValues {
     phoneLayout: boolean
     phonePages: TodayPhonePage[]
     pickedPane: TodayRailPane | null
+    railDisplay: TodayRailDisplay
+    railIconOnly: boolean
     railPanes: TodayRailPane[]
+    railWidth: number
     routePane: TodayRailPane | null
     sidebarBreadcrumbShown: boolean
     sidebarOpen: boolean
@@ -373,17 +373,20 @@ export interface todayShellLogicActions {
     setMobileSidebarOpen: (open: boolean) => {
         open: boolean
     }
+    setPaneSidebarless: (sidebarless: boolean) => {
+        sidebarless: boolean
+    }
     setPhonePages: (pages: TodayPhonePage[]) => {
         pages: TodayPhonePage[]
     }
     setPickedPane: (pane: TodayRailPane | null) => {
         pane: TodayRailPane | null
     }
+    setRailDisplay: (display: TodayRailDisplay) => {
+        display: TodayRailDisplay
+    }
     setSidebarOpen: (open: boolean) => {
         open: boolean
-    }
-    setPaneSidebarless: (sidebarless: boolean) => {
-        sidebarless: boolean
     }
     setSidebarWidth: (width: number) => {
         width: number
@@ -396,9 +399,6 @@ export interface todayShellLogicActions {
     }
     toggleSidebarPinned: () => {
         value: true
-    }
-    setRailDisplay: (display: TodayRailDisplay) => {
-        display: TodayRailDisplay
     }
 }
 

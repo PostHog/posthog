@@ -7,6 +7,7 @@ import { ApiError } from 'lib/api-error'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { navigateToHref } from 'lib/utils/navigateToHref'
 import { teamLogic } from 'scenes/teamLogic'
 
 import type { PhaiViewMode } from '~/layout/ai/aiPanelIds'
@@ -417,7 +418,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             if (place.link) {
                 actions.setActivePlaceId(placeId)
                 posthog.capture('today place opened', { builtin: null, items: 0, link: true })
-                router.actions.push(place.link.href)
+                navigateToHref(place.link.href)
                 return
             }
             if (values.activePlace?.id === placeId && !values.legacyPane && values.sidebarVisible) {
