@@ -1,0 +1,9 @@
+.FilterPillContent__label {
+    padding-right: 0.375rem;
+    color: var(--color-text-secondary);
+    border-right: 1px solid var(--border);
+}
+
+.FilterPillContent__incomplete {
+    color: var(--color-text-tertiary);
+}

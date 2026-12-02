@@ -103,6 +103,10 @@ class TestForkThreadPayload(TestCase):
             patch("posthog.models.integration.SlackIntegration", return_value=slack),
             patch("products.slack_app.backend.feature_flags.is_slack_app_forking_enabled", return_value=flag),
             patch("products.mcp_store.backend.facade.api.has_slack_mcp_connected", return_value=mcp),
+            patch(
+                "products.slack_app.backend.logic.shared_channels.is_slack_app_web_settings_enforced",
+                return_value=False,
+            ),
             # Real capture spins up (and synchronously shuts down) a PostHog client,
             # which is slow and tears down connections other tests are still using.
             patch("products.slack_app.backend.analytics.capture_slack_event") as capture,
@@ -192,6 +196,17 @@ class TestForkThreadPayload(TestCase):
                 {"ts": "111.1", "text": "<!channel> deploy is broken, see <@U_BOB>"},
                 "&lt;!channel&gt; deploy is broken, see &lt;@U_BOB&gt;",
                 "<!channel> deploy is broken, see <@U_BOB>",
+            ),
+            (
+                "attachment_title_link_reduced_to_its_label",
+                {
+                    "ts": "111.1",
+                    "attachments": [
+                        {"title": "Build 3 failed", "title_link": "https://example.com/ci/" + "x" * 150 + "?run=3"}
+                    ],
+                },
+                "Build 3 failed",
+                "Build 3 failed",
             ),
             ("no_text", {"ts": "111.1"}, "Slack thread", "Slack thread"),
             ("unreadable", None, "Slack thread", "Slack thread"),

@@ -32,6 +32,7 @@ import { cn } from 'lib/utils/css-classes'
 import { inStorybookTestRunner } from 'lib/utils/dom'
 import { navigateToHref } from 'lib/utils/navigateToHref'
 import { newInternalTab } from 'lib/utils/newInternalTab'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
@@ -600,7 +601,7 @@ function SearchInput({ autoFocus, className }: SearchInputProps): JSX.Element {
             if (e.key === 'Tab' && showAskAiLink && searchValue.trim()) {
                 e.preventDefault()
                 onAskAiClick?.()
-                navigateToHref(urls.ai(undefined, searchValue.trim()))
+                void openAiPrompt(searchValue.trim(), { target: 'scene' })
                 return
             }
             // Cmd/Ctrl+Enter opens the highlighted result in a new tab. Base UI's combobox input
@@ -668,7 +669,7 @@ function SearchInput({ autoFocus, className }: SearchInputProps): JSX.Element {
                         variant="panel"
                         onClick={() => {
                             onAskAiClick?.()
-                            navigateToHref(urls.ai(undefined, searchValue.trim()))
+                            void openAiPrompt(searchValue.trim(), { target: 'scene' })
                         }}
                         tooltip="Click or press Tab to ask AI"
                     >

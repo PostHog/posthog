@@ -1,6 +1,8 @@
 import * as clack from '@clack/prompts'
 import { styleText } from 'node:util'
 
+import { type Background, canDrawColors, spinnerFrames, type SpinnerStyle } from '@/brand/draw'
+
 import { EXIT_CANCELLED, HogError } from './errors'
 
 export interface Choice<Value extends string> {
@@ -32,7 +34,8 @@ export interface Prompts {
     password(message: string, options?: { validate?: Validate }): Promise<string>
     confirm(message: string, options?: { initialValue?: boolean }): Promise<boolean>
     note(message: string, title: string): void
-    spinner(message: string): Spinner
+    // Async because the frames use the strip's colors, whose last one depends on the background.
+    spinner(message: string, style?: SpinnerStyle): Promise<Spinner>
 }
 
 const cancelled = (): HogError => new HogError('cancelled', 'Cancelled.', undefined, EXIT_CANCELLED)
@@ -44,7 +47,9 @@ function answer<Value>(value: Value): Exclude<Value, symbol> {
     return value as Exclude<Value, symbol>
 }
 
-export function clackPrompts(): Prompts {
+const SPINNER_DELAY_MS: Record<SpinnerStyle, number> = { strip: 160, chart: 90 }
+
+export function clackPrompts(colorDepth: number, terminalBackground: () => Promise<Background | undefined>): Prompts {
     return {
         async select<Value extends string>(
             message: string,
@@ -97,8 +102,15 @@ export function clackPrompts(): Prompts {
         note(message, title) {
             clack.note(message, title)
         },
-        spinner(message) {
-            const spin = clack.spinner()
+        async spinner(message, style = 'strip') {
+            const spin = canDrawColors(colorDepth)
+                ? clack.spinner({
+                      frames: spinnerFrames(style, colorDepth, await terminalBackground()),
+                      delay: SPINNER_DELAY_MS[style],
+                      // The frames carry their own colors.
+                      styleFrame: (frame) => frame,
+                  })
+                : clack.spinner()
             spin.start(message)
             return { stop: (text) => spin.stop(text), error: (text) => spin.error(text) }
         },

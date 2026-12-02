@@ -27,7 +27,6 @@ from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationRecord
 
 from products.messaging.backend.models.message_suppression import SuppressionSource
-from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.provider_import_run import ImportProviderKey, ProviderImportRun
 from products.messaging.backend.models.transactional_email_key import lock_team_keys
 from products.messaging.backend.provider_imports.base import (
@@ -57,7 +56,7 @@ from products.messaging.backend.provider_imports.contacts import (
 )
 from products.messaging.backend.provider_imports.emails import exact_email, normalized_email
 from products.messaging.backend.provider_imports.imported_senders import apply_sender
-from products.messaging.backend.provider_imports.mailchimp_templates import convert_email, property_name
+from products.messaging.backend.provider_imports.mailchimp_templates import convert_email, convert_text, property_name
 from products.messaging.backend.services import mailchimp_client
 from products.messaging.backend.services.imported_data import (
     ImportedCategory,
@@ -67,6 +66,7 @@ from products.messaging.backend.services.imported_data import (
     import_categories,
     import_opt_outs,
     import_suppressions,
+    taken_template_keys,
 )
 from products.messaging.backend.services.mailchimp_client import (
     MailchimpAPIError,
@@ -78,6 +78,7 @@ from products.messaging.backend.services.mailchimp_client import (
     quoted,
 )
 from products.messaging.backend.services.message_templates import create_template, with_editor_design
+from products.workflows.backend.facade.contracts import EmailImageSource
 from products.workflows.backend.facade.people_import import MAX_SOURCE_NAME_LENGTH, described_static_cohorts
 
 logger = logging.getLogger(__name__)
@@ -107,6 +108,19 @@ RECENT_DAYS = 90
 UNSENT_STATUSES = frozenset({"save", "paused", "schedule"})
 CATEGORY_KEY_MAX_LENGTH = 64
 EMAILS_PER_PAGE = 10
+# A draft, plain-text or A/B campaign can have no HTML of its own, so an older one is tried.
+MAX_CAMPAIGNS_PER_TEMPLATE = 5
+_PREVIEW_TAG = "*|MC_PREVIEW_TEXT|*"
+_MAILCHIMP_IMAGE = re.compile(
+    r"//(?:(?:[a-z0-9-]+\.)*mcusercontent|gallery\.mailchimp|cdn-images\.mailchimp)\.com/", re.IGNORECASE
+)
+HOSTED_IMAGES_NOTE = (
+    "Mailchimp still hosts images in this email. Upload them to PostHog and replace them before you close your "
+    "Mailchimp account."
+)
+HOSTED_IMAGES_NEXT_STEP = (
+    "Mailchimp keeps hosting the images in your emails. Upload them to PostHog before you close your Mailchimp account."
+)
 # Each audience becomes its own cohort, and the contacts step saves them all in one transaction.
 MAX_AUDIENCES = 500
 TOO_MANY_AUDIENCES_MESSAGE = (
@@ -193,6 +207,14 @@ class MailchimpImportProvider(ImportProvider):
     label = ImportProviderKey.MAILCHIMP.label
     retains_credentials = False
     feature_flag = "workflows-mailchimp-import"
+    hosted_images_next_step = HOSTED_IMAGES_NEXT_STEP
+    image_source = EmailImageSource(
+        key="mailchimp",
+        label="Mailchimp",
+        hosts=("mcusercontent.com", "gallery.mailchimp.com", "cdn-images.mailchimp.com"),
+        # Subdomains serve resized copies.
+        host_suffixes=("mcusercontent.com",),
+    )
     api_key_label = "Mailchimp API key"
     api_key_help = (
         "Mailchimp API keys can read and change everything in your account. PostHog only reads from it, deletes the "
@@ -209,6 +231,7 @@ class MailchimpImportProvider(ImportProvider):
         "Mailchimp fills merge tags such as *|COMPANY|* from the audience. PostHog reads *|FNAME|* and *|LNAME|* "
         "from the first_name and last_name person properties and every other tag from the property of the same "
         "name. The Contacts step fills these in from your merge fields. Send them to PostHog for people who join later.",
+        HOSTED_IMAGES_NEXT_STEP,
         "Recipients see the imported audience and group names on the email preferences page. Rename any you don't "
         "want them to see.",
         "Import once more right before you delete an audience or close your Mailchimp account. PostHog can't see who "
@@ -1336,6 +1359,9 @@ class _Email:
     from_name: str = ""
     from_email: str = ""
     description: str = ""
+    # What to review, besides what converting the email finds.
+    notes: tuple[str, ...] = ()
+    preview: str = ""
     # A saved template has no subject in Mailchimp, so it gets no note about one.
     has_subject: bool = True
     # Why there's nothing to import, when there isn't.
@@ -1375,6 +1401,9 @@ def _paged_emails(
     for start in range(0, len(remaining), EMAILS_PER_PAGE):
         chunk = remaining[start : start + EMAILS_PER_PAGE]
         emails = [read(key) for key in chunk]
+        if context.images.enabled:
+            taken = taken_template_keys(context.team_id, [email.key for email in emails])
+            context.images.copy(email.html for email in emails if email.key not in taken)
         is_last = start + EMAILS_PER_PAGE >= len(remaining)
         yield ImportPage(
             processed=len(chunk),
@@ -1404,10 +1433,53 @@ def _fetch_templates(
     audiences = _audiences(client) if by_key else []
     # A saved template belongs to no audience. With only one, its footer tags can only mean that audience.
     fixed = _audience_tags(audiences[0]) if len(audiences) == 1 else {}
-    yield from _paged_emails(list(by_key), lambda key: _read_template(client, by_key[key], fixed), context, checkpoint)
+    made_from: dict[int, list[dict[str, Any]]] | None = None
+
+    def campaigns_from(template_id: int) -> list[dict[str, Any]]:
+        nonlocal made_from
+        if made_from is None:
+            made_from = _campaigns_by_template(client, {int(template["id"]) for template in by_key.values()})
+        return made_from.get(template_id, [])
+
+    yield from _paged_emails(
+        list(by_key),
+        lambda key: _read_template(client, by_key[key], fixed, campaigns_from),
+        context,
+        checkpoint,
+    )
 
 
-def _read_template(client: MailchimpClient, template: Mapping[str, Any], fixed: Mapping[str, str]) -> _Email:
+def _campaigns_by_template(client: MailchimpClient, template_ids: set[int]) -> dict[int, list[dict[str, Any]]]:
+    """The newest campaigns made from each saved template, newest first."""
+    params = {
+        "fields": (
+            "campaigns.id,campaigns.settings.template_id,campaigns.settings.title,campaigns.settings.subject_line,"
+            "total_items"
+        ),
+        "sort_field": "create_time",
+        "sort_dir": "DESC",
+    }
+    by_template: dict[int, list[dict[str, Any]]] = {}
+    offset = 0
+    while True:
+        page = client.page("/campaigns", "campaigns", offset, params)
+        for campaign in page.items:
+            template_id = _as_dict(campaign.get("settings")).get("template_id")
+            if template_id in template_ids and campaign.get("id"):
+                kept = by_template.setdefault(template_id, [])
+                if len(kept) < MAX_CAMPAIGNS_PER_TEMPLATE:
+                    kept.append(campaign)
+        offset += len(page.items)
+        if not page.items or offset >= page.total:
+            return by_template
+
+
+def _read_template(
+    client: MailchimpClient,
+    template: Mapping[str, Any],
+    fixed: Mapping[str, str],
+    campaigns_from: Callable[[int], list[dict[str, Any]]],
+) -> _Email:
     template_id = int(template["id"])
     key = f"mailchimp-template-{template_id}"
     label = (_clean(template.get("name")) or f"Template {template_id}")[:400]
@@ -1415,14 +1487,28 @@ def _read_template(client: MailchimpClient, template: Mapping[str, Any], fixed: 
         content = client.get(f"/templates/{template_id}/default-content")
     except MailchimpNotFound:
         return _Email(key=key, label=label, missing=True)
-    body = content.get("html")
-    if not isinstance(body, str) or not body.strip():
+    body = _clean(content.get("html"))
+    notes: tuple[str, ...] = ()
+    if not body.strip():
+        for campaign in campaigns_from(template_id):
+            body = _campaign_html(client, str(campaign["id"]))
+            if not body.strip():
+                continue
+            settings = _as_dict(campaign.get("settings"))
+            title = _clean(settings.get("title")) or _clean(settings.get("subject_line")) or str(campaign["id"])
+            notes = (
+                f"Mailchimp's API doesn't share a saved template's own HTML, so this is the email of {title}, the "
+                "newest campaign made from it that has HTML. Check for text that belongs only to that campaign.",
+            )
+            break
+    if not body.strip():
         return _Email(
             key=key,
             label=label,
             skipped=(
-                "Mailchimp's API doesn't share this template's HTML. In Mailchimp, export the template as HTML, then "
-                "paste it into a new PostHog template."
+                "Mailchimp's API doesn't share this template's HTML, and no recent campaign made from it has any. In Mailchimp, "
+                "export the template as HTML, then paste it into a new PostHog template. Or create a campaign from it "
+                "and import again."
             ),
         )
     return _Email(
@@ -1432,8 +1518,19 @@ def _read_template(client: MailchimpClient, template: Mapping[str, Any], fixed: 
         # A saved template has no preview text, so a condition on it is false.
         fixed={**fixed, "MC_PREVIEW_TEXT": ""},
         description="Imported from Mailchimp.",
+        notes=notes,
         has_subject=False,
     )
+
+
+def _campaign_html(client: MailchimpClient, campaign_id: str) -> str:
+    try:
+        content = client.get(f"/campaigns/{quoted(campaign_id)}/content", {"fields": "html,variate_contents"})
+    except MailchimpNotFound:
+        return ""
+    variants = content.get("variate_contents") or [{}]
+    # An A/B test keeps its content per variation.
+    return _clean(content.get("html")) or _clean(_as_dict(variants[0]).get("html"))
 
 
 def _campaign_selected(campaign: Mapping[str, Any], choice: str, now: datetime) -> bool:
@@ -1527,8 +1624,12 @@ def _read_campaign(
     # Text with merge tags would land in the body unconverted, so its tag stays as written for a person to fix.
     if subject and "*|" not in subject:
         fixed["MC:SUBJECT"] = subject
+    shows_preview = _PREVIEW_TAG in body
+    if "*|" in preview and not convert_text(preview, is_html=False, fixed=fixed).unsupported:
+        # Put in as written, so its merge tags convert with the rest of the body.
+        body = body.replace(_PREVIEW_TAG, html.escape(preview))
     # An empty preview text is still known, so a condition on it is false. One with merge tags isn't empty, so a
-    # condition on it is true while the tag itself stays as written.
+    # condition on it is true.
     fixed["MC_PREVIEW_TEXT"] = None if "*|" in preview else preview
     status = _clean(campaign.get("status"))
     sent_at = _timestamp(campaign.get("send_time"))
@@ -1542,6 +1643,8 @@ def _read_campaign(
         fixed=fixed,
         from_name=_clean(settings.get("from_name")),
         from_email=_clean(settings.get("reply_to")),
+        # A body that shows the preview text itself would show it twice.
+        preview="" if shows_preview else preview,
         description=" ".join((f"Imported from the Mailchimp campaign {label}.{sent}", *extra_notes)),
     )
 
@@ -1558,10 +1661,7 @@ class _PendingTemplate:
 def _save_emails(context: ImportContext, emails: list[_Email]) -> SavedPage:
     senders = _senders(context.team_id)
     keys = [email.key for email in emails]
-    # A deleted template counts too: importing again must not bring back one someone deleted.
-    taken = set(
-        MessageTemplate.objects.filter(team_id=context.team_id, key__in=keys).values_list("key", flat=True)
-    ) | code_email_keys(context.team_id, keys)
+    taken = taken_template_keys(context.team_id, keys)
     items: list[ImportItem] = []
     pending: list[_PendingTemplate] = []
     counts: Counter[str] = Counter()
@@ -1591,13 +1691,27 @@ def _save_emails(context: ImportContext, emails: list[_Email]) -> SavedPage:
         converted = convert_email(
             source.subject, source.html, source.text, source.fixed, expects_subject=source.has_subject
         )
-        email: dict[str, Any] = with_editor_design({"subject": converted.subject, "html": converted.html})
+        placed = context.images.place(converted.html)
+        email: dict[str, Any] = with_editor_design({"subject": converted.subject, "html": placed.html})
         if converted.text:
             email["text"] = converted.text
+        preview_notes: tuple[str, ...] = ()
+        if source.preview:
+            # The send puts the preheader into the HTML as it is.
+            preview = convert_text(source.preview, is_html=False, fixed=source.fixed)
+            email["preheader"] = preview.text.replace("<", "&lt;")
+            if preview.merge_fields or preview.unsupported:
+                preview_notes = ("The preview text uses merge tags. Check it with a test send.",)
         sender_notes: tuple[str, ...] = ()
         if source.from_email:
             sender_notes = apply_sender(email, source.from_name, source.from_email, senders)
-        notes = (*converted.notes, *converted.send_notes, *sender_notes)
+        # With copying on, the placed notes name what still loads from Mailchimp.
+        image_notes = (
+            placed.notes
+            if context.images.enabled
+            else ((HOSTED_IMAGES_NOTE,) if _MAILCHIMP_IMAGE.search(email["html"]) else ())
+        )
+        notes = (*source.notes, *converted.notes, *preview_notes, *converted.send_notes, *image_notes, *sender_notes)
         fields = {
             "name": source.label,
             "key": source.key,

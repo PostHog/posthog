@@ -31,7 +31,7 @@ from products.experiments.backend.models.experiment import (
     ExperimentMetricsRecalculation,
     ExperimentToSavedMetric,
 )
-from products.experiments.backend.recalculation import active_recalculation_filter, get_active_recalculation
+from products.experiments.backend.recalculation.runs import active_recalculation_filter, get_active_recalculation
 from products.experiments.backend.temporal.timeseries.utils import recalculation_hour_filter
 from products.feature_flags.backend.facade.config import ConfigFormatError
 from products.feature_flags.backend.facade.filters import condition_rollout_percentage
@@ -69,6 +69,8 @@ SKIP_NO_METRICS: Final = "no_metrics"
 SKIP_EXPOSURE_BACKOFF: Final = "exposure_backoff"
 SKIP_DISPATCH_UNCERTAIN: Final = "dispatch_uncertain"
 SKIP_START_WINDOW_ELAPSED: Final = "start_window_elapsed"
+SKIP_RECALCULATION_PAUSED: Final = "recalculation_paused"
+SKIP_START_FAILED: Final = "start_failed"
 
 NEVER_SCHEDULED = datetime.min.replace(tzinfo=UTC)
 
@@ -150,9 +152,9 @@ def find_scheduled_recalculation_candidates() -> ScheduledRecalculationSelection
     time_filter = recalculation_hour_filter(hour)
 
     rows = (
-        Experiment.objects.filter(
+        Experiment.objects.not_deleted()
+        .filter(
             time_filter,
-            deleted=False,
             status=Experiment.Status.RUNNING,
             # A paused experiment keeps status RUNNING and only deactivates its flag, so the stored
             # status alone would select one that collects no new data.

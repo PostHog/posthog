@@ -106,6 +106,8 @@ export const OAUTH_SCOPES_SUPPORTED = [
     'external_data_source:write',
     'feature_flag:read',
     'feature_flag:write',
+    'feature_request:read',
+    'feature_request:write',
     'file_system:read',
     'file_system:write',
     'file_system_shortcut:read',
@@ -244,6 +246,7 @@ export const OAUTH_SCOPES_SUPPORTED = [
     'web_analytics:write',
     'webhook:read',
     'webhook:write',
+    'wizard_run:read',
     'workload_trust_policy:read',
     'workload_trust_policy:write',
     'workload_trust_policy_request:read',
@@ -256,7 +259,7 @@ export type OAuthScope = (typeof OAUTH_SCOPES_SUPPORTED)[number]
 // clients can never request them (mirrors OAUTH_SCOPES_HIDDEN in posthog/scopes/exposure.py).
 // The MCP server shows a tool that requires one of these only to a staff user
 // whose personal API key carries it (plus `user:read` for the staff lookup);
-// `*` does not match. The web app's scope pickers never show these objects.
+// `*` does not match. The web app's scope pickers never show these scopes.
 export const OAUTH_SCOPES_HIDDEN = [
     'batch_import_support:read',
     'batch_import_support:write',
@@ -264,7 +267,6 @@ export const OAUTH_SCOPES_HIDDEN = [
     'messaging_preference:write',
     'query_performance:read',
     'query_performance:write',
-    'wizard_run:read',
     'wizard_run:write',
     'wizard_session:read',
     'wizard_session:write',
@@ -275,6 +277,7 @@ export const OAUTH_SCOPES_HIDDEN = [
 // `<legacy>:<action>` satisfies a required `<new>:<action>`.
 export const LEGACY_SCOPE_FALLBACKS: ReadonlyMap<string, string> = new Map([
     ['account_note', 'account'],
+    ['feature_request', 'customer_analytics'],
     ['inbox', 'task'],
     ['messaging_preference', 'hog_flow'],
     ['transactional_email', 'hog_flow'],

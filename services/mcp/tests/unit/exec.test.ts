@@ -473,9 +473,8 @@ describe('exec tool', () => {
 
         it('counts a result it shortens, since the executor then sees one that fits', async () => {
             const shortened = async (): Promise<number> =>
-                (await toolResponsesShortenedTotal.get()).values.find(
-                    ({ labels }) => labels.tool === 'mock-tool' && labels.budget === 'client'
-                )?.value ?? 0
+                (await toolResponsesShortenedTotal.get()).values.find(({ labels }) => labels.tool === 'mock-tool')
+                    ?.value ?? 0
             const exec = createExec(
                 [
                     makeMockTool({
@@ -2343,7 +2342,6 @@ describe('exec tool', () => {
             ['query-run', 'execute-sql'],
             ['self-driving-inbox-get', 'inbox-reports-list'],
             ['experiment-get-all', 'experiment-list'],
-            ['llma-tagger-list', 'llma-evaluation-list'],
             ['vision-scanners-suggest-tags', 'vision-scanners-update'],
             ['warehouse-tables-create', 'data-warehouse-source-setup'],
             ['stamphog-review-runs-create', 'code-review-approvals-runs-create'],
@@ -2353,6 +2351,23 @@ describe('exec tool', () => {
                 new RegExp(`was removed[\\s\\S]*${replacement}`)
             )
         })
+
+        it('runs experiment-list when experiment-get-all is called and experiment-list is available', async () => {
+            const handler = vi.fn(async () => ({ results: [] }))
+            const exec = createExec([makeMockTool({ name: 'experiment-list', handler })])
+            await expect(exec.handler(mockContext, { command: 'call experiment-get-all' })).resolves.toBeDefined()
+            expect(handler).toHaveBeenCalledTimes(1)
+        })
+
+        it.each(['info experiment-get-all', 'schema experiment-get-all'])(
+            'answers %s with the experiment-list tool',
+            async (command) => {
+                const exec = createExec([
+                    makeMockTool({ name: 'experiment-list', schema: z.object({ limit: z.number().optional() }) }),
+                ])
+                await expect(exec.handler(mockContext, { command })).resolves.toMatch(/limit/)
+            }
+        )
 
         it('explains that a workflow test run does not replace a real loop run', async () => {
             const exec = createExec()
