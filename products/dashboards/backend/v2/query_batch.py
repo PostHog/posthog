@@ -446,6 +446,9 @@ def fill_named_variables(sql: str, named: dict[str, Any]) -> tuple[str, dict[str
     return _VARIABLE_PLACEHOLDER.sub(replace, sql), values
 
 
+MAX_VARIABLE_VALUES = 20
+
+
 def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Optional[str | list[str]]:
     """One value is a string and several, All over a fixed list, or any pick of a multiselect variable, are a list. All
     with no options can't be sent, because the options come from a query the backend doesn't run."""
@@ -458,6 +461,8 @@ def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Optional[str |
         )
     if not options:
         return None
+    if len(options) > MAX_VARIABLE_VALUES:
+        raise InvalidTarget(f"The SQL variable {name} has more than {MAX_VARIABLE_VALUES} values. Pick fewer.")
     return options[0] if len(options) == 1 and not picked.get("all") and not picked.get("multi") else options
 
 

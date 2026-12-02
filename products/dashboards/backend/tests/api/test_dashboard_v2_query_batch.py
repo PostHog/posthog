@@ -593,15 +593,21 @@ class TestQueryBatchRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
 
         self.assertEqual(line["result"]["result"]["results"], [["api'; drop table events --", 1, 1]])
 
-    def test_all_with_no_options_fails_the_sql_tile_with_a_reason(self) -> None:
+    @parameterized.expand(
+        [
+            ("all_with_no_options", {"values": [], "all": True}, "All isn't supported for the SQL variable service"),
+            ("too_many_values", {"values": [str(i) for i in range(21)]}, "has more than 20 values"),
+        ]
+    )
+    def test_an_unusable_sql_variable_fails_the_tile_with_a_reason(self, _name, picked, reason) -> None:
         query = {
             "target": {"refId": "sql", "language": "hogql", "query": "select {variables.service}"},
-            "variables": {"service": {"values": [], "all": True}},
+            "variables": {"service": picked},
         }
 
         [line] = self._lines([query])
 
-        self.assertIn("All isn't supported for the SQL variable service", line["error"])
+        self.assertIn(reason, line["error"])
 
     @parameterized.expand(
         [
