@@ -46089,6 +46089,10 @@
                     "key": "channel_ids"
                 },
                 {
+                    "param": "goal",
+                    "key": "goal"
+                },
+                {
                     "param": "steer",
                     "key": "steer"
                 },

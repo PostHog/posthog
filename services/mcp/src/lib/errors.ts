@@ -693,9 +693,17 @@ export function getApiLimitErrorType(error: PostHogApiError): 'rate_limited' | '
 export function isExpectedApiError(error: unknown): boolean {
     const apiError = findRecoverableApiError(error)
     if (apiError instanceof PostHogApiError) {
-        return (apiError.status >= 400 && apiError.status < 500) || getApiLimitErrorType(apiError) !== undefined
+        return (
+            (apiError.status >= 400 && apiError.status < 500) ||
+            getApiLimitErrorType(apiError) !== undefined ||
+            isClickHouseQueryTimeout(apiError)
+        )
     }
     return apiError instanceof PostHogValidationError || findPostHogPermissionError(error) !== undefined
+}
+
+function isClickHouseQueryTimeout(error: PostHogApiError): boolean {
+    return error.status === 504 && parseApiErrorIdentifiers(error.body).code === 'query_timeout'
 }
 
 function drfDetail(body: string): string | undefined {
@@ -786,9 +794,14 @@ export function handleToolError(
 
     const apiError = findRecoverableApiError(error)
     if (apiError && isExpectedApiError(apiError)) {
+        // A transient limit clears by rerunning the same request, so it skips the endpoint's narrow-the-query hint.
         const retryHint =
             apiError instanceof PostHogApiError
-                ? getToolRecoveryHint({ status: apiError.status, retryAfterSeconds: apiError.retryAfterSeconds })
+                ? getToolRecoveryHint(
+                      getApiLimitErrorType(apiError) === 'rate_limited'
+                          ? { status: apiError.status, retryAfterSeconds: apiError.retryAfterSeconds }
+                          : apiError
+                  )
                 : undefined
         const message = retryHint ? `${apiError.message}\n\n${retryHint}` : apiError.message
         return {

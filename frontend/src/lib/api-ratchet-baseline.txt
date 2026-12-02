@@ -194,7 +194,6 @@ notebooks projects/{}/notebooks
 organizationFeatureFlagKeys organizations/{}/feature_flags/keys
 organizationFeatureFlags organizations/{}/feature_flags/{}
 organizationMember organizations/{}/members/{}
-organizationMemberScopedApiKeys organizations/{}/members/{}/scoped_api_keys
 organizationMembers organizations/{}/members
 person projects/{}/persons/{}
 personActivity projects/{}/persons/activity
