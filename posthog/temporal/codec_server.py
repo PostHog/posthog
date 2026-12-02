@@ -10,8 +10,12 @@ import structlog
 from asgiref.sync import async_to_sync
 from google.protobuf import json_format
 from temporalio.api.common.v1 import Payloads
+from temporalio.common import RawValue
+from temporalio.converter import DataConverter
 
 from posthog.temporal.common.codec import EncryptionCodec
+
+from products.signals.backend.facade.temporal_payloads import signal_payload_storage
 
 logger = structlog.get_logger()
 
@@ -81,11 +85,11 @@ def decode_payloads(request):
 
     try:
         payloads = json_format.Parse(request.body, Payloads())
-        codec = EncryptionCodec.from_settings(settings)
-
-        decoded_list = async_to_sync(codec.decode)(payloads.payloads)
-
-        response_payloads = Payloads(payloads=decoded_list)
+        converter = DataConverter(
+            payload_codec=EncryptionCodec.from_settings(settings), external_storage=signal_payload_storage()
+        )
+        decoded = async_to_sync(converter.decode)(payloads.payloads, [RawValue] * len(payloads.payloads))
+        response_payloads = Payloads(payloads=[raw.payload for raw in decoded])
 
         response = HttpResponse(json_format.MessageToJson(response_payloads), content_type="application/json")
         response["Access-Control-Allow-Origin"] = request_origin

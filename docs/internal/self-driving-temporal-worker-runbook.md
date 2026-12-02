@@ -98,6 +98,14 @@ Do these checks in each region.
 
 ## Common operations
 
+### Large signal payloads
+
+The emitter, buffer and v2 grouping workflows can store encrypted Temporal payloads of 128 KiB or more in the regional object storage bucket. Temporal records a small reference and the worker retrieves the original bytes on read. Smaller payloads stay inline. The threshold applies to each encoded argument or result, including workflow signals and continue-as-new inputs.
+
+Deploy reference readers to the signal producers, workers and Temporal codec server before setting `SIGNALS_TEMPORAL_PAYLOAD_OFFLOAD_ENABLED=true` on producers and workers. Verify bucket access and the lifecycle for `signals/temporal_payloads/v1/` in each region first. Objects must survive the open workflow that references them and its subsequent namespace history retention period. The 48-hour disconnected backlog expiry is independent of that retention.
+
+To pause new writes, turn the setting off. Keep the reader, objects and decryption keys available for existing histories. A failed storage write fails the encoding operation before Temporal receives a reference.
+
 **Safety-filter billing and trial refusals.**
 
 The buffer drops a signal when safety-filter admission raises `QuotaLimitExceeded` or `TrialRefused`.

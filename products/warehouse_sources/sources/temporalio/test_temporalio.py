@@ -91,6 +91,7 @@ class TestTemporalIOClient:
 
         data_converter = mock_connect.call_args.kwargs["data_converter"]
         assert isinstance(data_converter.payload_codec, EncryptionCodec)
+        assert data_converter.external_storage is None
 
     @pytest.mark.parametrize("resolved_ip", ["169.254.169.254", "10.0.0.5"])
     async def test_a_host_resolving_to_an_internal_ip_is_refused_before_dialling(self, resolved_ip):

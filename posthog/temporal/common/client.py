@@ -13,6 +13,8 @@ from temporalio.runtime import Runtime
 
 from posthog.temporal.common.codec import EncryptionCodec
 
+from products.signals.backend.facade.temporal_payloads import signal_payload_storage
+
 
 async def connect(
     host: str,
@@ -48,6 +50,12 @@ async def connect(
         data_converter = dataclasses.replace(
             data_converter,
             payload_codec=EncryptionCodec.from_settings(settings=settings),
+            # Warehouse imports can connect to a customer's Temporal with its own encryption settings.
+            external_storage=signal_payload_storage(
+                write_enabled=django_settings.SIGNALS_TEMPORAL_PAYLOAD_OFFLOAD_ENABLED
+            )
+            if settings is django_settings
+            else None,
         )
 
     # The classic TracingInterceptor injects trace context into workflow start headers (so a

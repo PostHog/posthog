@@ -595,6 +595,10 @@ ERROR_TRACKING_AUTO_MERGE_ENABLED: bool = get_from_env(
     "ERROR_TRACKING_AUTO_MERGE_ENABLED", False, type_cast=str_to_bool
 )
 
+SIGNALS_TEMPORAL_PAYLOAD_OFFLOAD_ENABLED: bool = get_from_env(
+    "SIGNALS_TEMPORAL_PAYLOAD_OFFLOAD_ENABLED", False, type_cast=str_to_bool
+)
+
 # Signals inbox notification: how long to wait for an auto-started implementation PR before
 # notifying anyway, and how often to poll for it.
 SIGNALS_INBOX_PR_NOTIFICATION_TIMEOUT_SECONDS: int = get_from_env(
