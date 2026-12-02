@@ -160,6 +160,7 @@
             "{\"url\":\"https://example.com\",\"email\":\"person@example.org\"}",
             "{\"url\":\"https://example.com\",\"email\":\"person@example.org\"}"
         ],
+        ["{\"u\":\"https:\\/\\/user:pw@example.com\\/a\"}", "{\"u\":\"https:\\/\\/example.com\\/a\"}"],
         [
             "GET https://example.com/?authorization=Bearer%20OnlyLetters&page=2 failed",
             "GET https://example.com/?authorization=[REDACTED]&page=2 failed"

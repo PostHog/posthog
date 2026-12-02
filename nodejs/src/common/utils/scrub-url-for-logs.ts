@@ -12,7 +12,7 @@ const CREDENTIAL_SUFFIX = /[_.-](?:secret|token|password|passwd|signature|creden
 
 // Every repeat a scan can restart inside is bounded, so each pass stays linear on adversarial text.
 const VALUE = /[^\s&#"'<>\\,;]+/y
-const USER_INFO = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/)(?:\\[^\s/?#]|[^\s/?#"\\])*@/g
+const USER_INFO = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\\?\/\\?\/)(?:\\[^\s/?#]|[^\s/?#"\\])*@/g
 const ASSIGNMENT =
     /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?(?:(?:bearer|basic|token|digest)\s+)?/gi
 const AMBIGUOUS_ASSIGNMENT = /([?&#;]|%3F|%26|%23)(code|key|sig|auth|appid)(=|%3D)[^\s&#"'<>\\,;]+/gi
@@ -61,7 +61,7 @@ export const scrubLogText = (text: string): string => {
         .replace(KEY_PREFIXES, `$1${REDACTED}`)
 }
 
-const ERROR_FIELDS = ['message', 'stack', 'cause', 'errors'] as const
+const ERROR_FIELDS = ['name', 'message', 'stack', 'cause', 'errors'] as const
 
 const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<object>, serialized = false): unknown => {
     if (depth > MAX_DEPTH || isCredentialName(key)) {
@@ -96,9 +96,10 @@ const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<obj
                 ])
             )
             if (value instanceof Error && !serialized) {
-                Object.setPrototypeOf(walked, Object.getPrototypeOf(value))
+                Object.setPrototypeOf(walked, Error.prototype)
+                Object.defineProperty(walked, 'constructor', { value: value.constructor, configurable: true })
                 for (const name of ERROR_FIELDS) {
-                    if (Object.hasOwn(value, name) && !Object.hasOwn(walked, name)) {
+                    if (name in value && !Object.hasOwn(walked, name)) {
                         Object.defineProperty(walked, name, {
                             value: walk(name, value[name as keyof Error], depth + 1, ancestors),
                             writable: true,

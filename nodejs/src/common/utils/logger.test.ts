@@ -92,6 +92,11 @@ describe('Logger', () => {
     it('scrubs credentials from the message and the extra values', () => {
         const { logger, records } = captureLogger()
         const loop: Record<string, unknown> = { url: 'https://example.com/h?token=abc' }
+        class RequestError extends Error {}
+        Object.defineProperty(RequestError.prototype, 'endpoint', {
+            value: 'https://u:fake-pw@example.com',
+            enumerable: true,
+        })
         loop.self = loop
         loop.again = loop
         class Request {
@@ -99,7 +104,7 @@ describe('Logger', () => {
         }
         logger.error('fetch failed for https://user:pw@example.com/a?token=abc', {
             err: Object.assign(
-                new Error('boom https://u:fake-pw@example.com', {
+                new RequestError('boom https://u:fake-pw@example.com', {
                     cause: new Error('inner https://u:fake-pw@example.com'),
                 }),
                 { config: { headers: { authorization: 'Bearer fake0token0value0x1' } } }
@@ -132,7 +137,7 @@ describe('Logger', () => {
             expect.objectContaining({
                 msg: '[TEST] fetch failed for https://example.com/a?token=[REDACTED]',
                 err: expect.objectContaining({
-                    type: 'Error',
+                    type: 'RequestError',
                     message: expect.stringContaining('boom https://example.com'),
                     stack: expect.stringMatching(/^Error: boom https:\/\/example\.com\n/),
                     config: { headers: { authorization: '[REDACTED]' } },
