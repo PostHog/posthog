@@ -1086,18 +1086,6 @@ class FakePersonHogClient:
                 mapping.version = request.min_version
         return person_pb2.SetPersonDistinctIdVersionFloorResponse(person=person)
 
-    def set_person_version_floor(
-        self, request: person_pb2.SetPersonVersionFloorRequest, timeout: float | None = None
-    ) -> person_pb2.SetPersonVersionFloorResponse:
-        self.calls.append(_Call("set_person_version_floor", request))
-
-        person = self._persons_by_id.get((request.team_id, request.person_id))
-        if person is None or person.version >= request.min_version:
-            return person_pb2.SetPersonVersionFloorResponse(updated=False)
-
-        person.version = request.min_version
-        return person_pb2.SetPersonVersionFloorResponse(updated=True)
-
     # ── Version floors ─────
 
     @staticmethod

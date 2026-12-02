@@ -17,7 +17,9 @@ use super::constants::{
     DETAIL_PERSON_PROCESSING_DISABLED, FUTURE_EVENT_HOURS_CUTOFF_MS, ILLEGAL_DISTINCT_IDS,
 };
 use super::response::BatchResponse;
-use super::types::{Batch, Event, EventResult, OptionKeys, Options, ValidatedEvent, WrappedEvent};
+use super::types::{
+    Batch, Event, EventResult, GatewayProvenance, OptionKeys, Options, ValidatedEvent, WrappedEvent,
+};
 use crate::event_restrictions::{EventContext, EventRestrictionService};
 use crate::events::ai_byte_limit::charge_ai_bytes;
 use crate::global_rate_limiter::{GlobalRateLimitKey, GlobalRateLimiter};
@@ -69,7 +71,6 @@ pub async fn process_batch(
     context: &mut Context,
     batch: Batch,
 ) -> Result<BatchResponse, Error> {
-    context.legacy_property_splice = state.capture_v1_legacy_property_splice;
     let (batch, duplicates_dropped) = drop_duplicate_uuids(batch);
     if !duplicates_dropped.is_empty() {
         observe_duplicate_drops(state, context, &duplicates_dropped);
@@ -268,7 +269,8 @@ fn apply_gateway_provenance(state: &router::State, context: &Context, events: &m
     let now = context.server_received_at;
 
     for ev in events.iter_mut() {
-        if ev.result != EventResult::Ok || !ev.event.event.starts_with("$ai_") {
+        // Any published `$ai_*` event without a result keeps a forged marker.
+        if !ev.should_publish() || !ev.event.event.starts_with("$ai_") {
             continue;
         }
 
@@ -288,6 +290,23 @@ fn apply_gateway_provenance(state: &router::State, context: &Context, events: &m
         // Trust needs a non-empty request_id — billing dedups exemptions by it.
         let request_id = sig.map(|s| s.request_id.as_str()).unwrap_or_default();
         let trusted = outcome == gp::Provenance::Verified && !request_id.is_empty();
+
+        // Ingestion stamps or strips `$ai_gateway*` from this result. Unverified events
+        // need it too, or a forged `$ai_gateway_verified` survives.
+        if state.capture_v1_gateway_provenance_in_options {
+            ev.is_gateway_verified = trusted;
+            ev.gateway_provenance = Some(if trusted {
+                GatewayProvenance::Verified
+            } else {
+                GatewayProvenance::Unverified
+            });
+            if trusted {
+                metrics::counter!(gp::PROVENANCE_METRIC, "reason" => "verified").increment(1);
+            } else if outcome == gp::Provenance::Stale {
+                metrics::counter!(gp::PROVENANCE_METRIC, "reason" => "stale").increment(1);
+            }
+            continue;
+        }
 
         if trusted {
             match gp::stamp_verified_raw(&ev.event.properties, request_id) {
@@ -1990,6 +2009,7 @@ mod tests {
             request_id: Uuid::new_v4(),
             client_timestamp: server_received_at + skew,
             client_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            forwarded_for: String::new(),
             raw_query: None,
             method: axum::http::Method::POST,
             path: CAPTURE_V1_PATH,
@@ -1998,7 +2018,6 @@ mod tests {
             capture_internal: false,
             historical_migration: false,
             gateway_signature: None,
-            legacy_property_splice: true,
         }
     }
 
@@ -3731,6 +3750,130 @@ mod tests {
         wrapped_event("$ai_generation", distinct_id).with_properties(properties)
     }
 
+    #[rstest]
+    #[case::signed(
+        GW_SECRET,
+        Some("req-1"),
+        "user-1",
+        0,
+        Some(GatewayProvenance::Verified)
+    )]
+    #[case::signed_without_request_id(
+        GW_SECRET,
+        Some(""),
+        "user-1",
+        0,
+        Some(GatewayProvenance::Unverified)
+    )]
+    #[case::unsigned(GW_SECRET, None, "user-1", 0, Some(GatewayProvenance::Unverified))]
+    #[case::stale(
+        GW_SECRET,
+        Some("req-1"),
+        "user-1",
+        600,
+        Some(GatewayProvenance::Unverified)
+    )]
+    #[case::signed_for_another_user(
+        GW_SECRET,
+        Some("req-1"),
+        "user-2",
+        0,
+        Some(GatewayProvenance::Unverified)
+    )]
+    #[case::no_secret_configured(
+        "",
+        Some("req-1"),
+        "user-1",
+        0,
+        Some(GatewayProvenance::Unverified)
+    )]
+    #[tokio::test]
+    async fn gateway_provenance_in_options_leaves_the_properties_untouched(
+        #[case] secret: &str,
+        #[case] request_id: Option<&str>,
+        #[case] event_distinct_id: &str,
+        #[case] signed_secs_ago: i64,
+        #[case] expected: Option<GatewayProvenance>,
+    ) {
+        let token = "phc_test_token";
+        let now = Utc::now();
+        let state = TestStateBuilder::new()
+            .with_ai_gateway_signing_secret(secret)
+            .with_gateway_provenance_in_options()
+            .build()
+            .state;
+        let sig = request_id.map(|request_id| {
+            let signed_at = (now - chrono::Duration::seconds(signed_secs_ago)).to_rfc3339();
+            GatewaySignature {
+                signature: sign_for_test(
+                    GW_SECRET.as_bytes(),
+                    token,
+                    "user-1",
+                    request_id,
+                    &signed_at,
+                ),
+                signed_at,
+                request_id: request_id.to_string(),
+            }
+        });
+        let ctx = gateway_context(token, now, sig);
+        let properties = r#"{"$ai_gateway_verified": true, "$ai_gateway_request_id": "client", "$ai_model": "claude"}"#;
+
+        let mut events = vec![ai_event(event_distinct_id, properties)];
+        apply_gateway_provenance(&state, &ctx, &mut events);
+
+        assert_eq!(events[0].gateway_provenance, expected);
+        assert_eq!(
+            events[0].is_gateway_verified,
+            expected == Some(GatewayProvenance::Verified)
+        );
+        assert_eq!(events[0].event.properties.get(), properties);
+        assert_eq!(events[0].result, EventResult::Ok);
+    }
+
+    #[rstest]
+    #[case::ok(EventResult::Ok, Some(GatewayProvenance::Unverified))]
+    #[case::warning(EventResult::Warning, Some(GatewayProvenance::Unverified))]
+    #[case::dropped(EventResult::Drop, None)]
+    #[tokio::test]
+    async fn gateway_provenance_covers_every_published_event(
+        #[case] result: EventResult,
+        #[case] expected: Option<GatewayProvenance>,
+    ) {
+        let state = TestStateBuilder::new()
+            .with_ai_gateway_signing_secret(GW_SECRET)
+            .with_gateway_provenance_in_options()
+            .build()
+            .state;
+        let ctx = gateway_context("phc_test_token", Utc::now(), None);
+        let mut event = ai_event("user-1", r#"{"$ai_gateway_verified": true}"#);
+        event.result = result;
+
+        let mut events = vec![event];
+        apply_gateway_provenance(&state, &ctx, &mut events);
+
+        assert_eq!(events[0].gateway_provenance, expected);
+    }
+
+    #[tokio::test]
+    async fn gateway_provenance_in_options_skips_non_ai_events() {
+        let token = "phc_test_token";
+        let now = Utc::now();
+        let state = TestStateBuilder::new()
+            .with_ai_gateway_signing_secret(GW_SECRET)
+            .with_gateway_provenance_in_options()
+            .build()
+            .state;
+        let ctx = gateway_context(token, now, None);
+
+        let mut events =
+            vec![wrapped_event("$pageview", "user-1").with_properties(r#"{"$ai_gateway": true}"#)];
+        apply_gateway_provenance(&state, &ctx, &mut events);
+
+        assert_eq!(events[0].gateway_provenance, None);
+        assert_eq!(events[0].event.properties.get(), r#"{"$ai_gateway": true}"#);
+    }
+
     #[tokio::test]
     async fn gateway_provenance_leaves_non_ai_events_untouched() {
         let token = "phc_test_token";
@@ -4002,68 +4145,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn process_batch_applies_legacy_property_splice_switch() {
-        for splice in [true, false] {
-            let ts = TestStateBuilder::new()
-                .with_legacy_property_splice(splice)
-                .build();
-            let mut ctx = test_utils::test_analytics_context();
-            let mut events: Vec<Event> = (0..8)
-                .map(|_| Event {
-                    session_id: Some("sess-1".to_string()),
-                    properties: test_utils::raw_obj(r#"{"custom":1}"#),
-                    ..valid_event()
-                })
-                .collect();
-            let non_objects: Vec<Event> = ["null", "[1]", r#""s""#, "0", "true"]
-                .into_iter()
-                .map(|p| Event {
-                    properties: test_utils::raw_obj(p),
-                    ..valid_event()
-                })
-                .collect();
-            let non_object_uuids: HashSet<Uuid> = non_objects
-                .iter()
-                .map(|e| Uuid::parse_str(&e.uuid).unwrap())
-                .collect();
-            events.extend(non_objects);
+    async fn process_batch_publishes_client_properties_untouched() {
+        let ts = TestStateBuilder::new().build();
+        let mut ctx = test_utils::test_analytics_context();
+        let mut events: Vec<Event> = (0..8)
+            .map(|_| Event {
+                session_id: Some("sess-1".to_string()),
+                properties: test_utils::raw_obj(r#"{"custom":1}"#),
+                ..valid_event()
+            })
+            .collect();
+        let non_objects: Vec<Event> = ["null", "[1]", r#""s""#, "0", "true"]
+            .into_iter()
+            .map(|p| Event {
+                properties: test_utils::raw_obj(p),
+                ..valid_event()
+            })
+            .collect();
+        let non_object_uuids: HashSet<Uuid> = non_objects
+            .iter()
+            .map(|e| Uuid::parse_str(&e.uuid).unwrap())
+            .collect();
+        events.extend(non_objects);
 
-            let resp = process_batch(&ts.state, &mut ctx, valid_batch(events))
-                .await
-                .unwrap();
+        let resp = process_batch(&ts.state, &mut ctx, valid_batch(events))
+            .await
+            .unwrap();
 
-            let dropped: Vec<_> = resp
-                .entries()
-                .iter()
-                .filter(|(uuid, _)| non_object_uuids.contains(uuid))
-                .collect();
-            assert_eq!(dropped.len(), non_object_uuids.len(), "splice={splice}");
-            for (_, entry) in dropped {
-                assert_eq!(entry.result, EventResult::Drop, "splice={splice}");
-                assert_eq!(
-                    entry.details,
-                    Some("malformed_event_properties"),
-                    "splice={splice}"
-                );
-            }
-            let records = ts.mock_producer.get_records();
-            assert_eq!(records.len(), 8, "splice={splice}");
-            for record in records {
-                let captured: common_types::CapturedEvent =
-                    serde_json::from_slice(&record.payload).unwrap();
-                let data: serde_json::Value = serde_json::from_str(&captured.data).unwrap();
-                assert_eq!(
-                    data["properties"].get("$session_id").is_some(),
-                    splice,
-                    "splice={splice}"
-                );
-                assert_eq!(captured.options.unwrap()["session_id"], "sess-1");
-                assert_eq!(
-                    record.headers.legacy_property_splice,
-                    splice.then_some(true),
-                    "splice={splice}"
-                );
-            }
+        // Properties that are not a JSON object never reach the serializer.
+        let dropped: Vec<_> = resp
+            .entries()
+            .iter()
+            .filter(|(uuid, _)| non_object_uuids.contains(uuid))
+            .collect();
+        assert_eq!(dropped.len(), non_object_uuids.len());
+        for (_, entry) in dropped {
+            assert_eq!(entry.result, EventResult::Drop);
+            assert_eq!(entry.details, Some("malformed_event_properties"));
+        }
+        let records = ts.mock_producer.get_records();
+        assert_eq!(records.len(), 8);
+        for record in records {
+            let captured: common_types::CapturedEvent =
+                serde_json::from_slice(&record.payload).unwrap();
+            let data: serde_json::Value = serde_json::from_str(&captured.data).unwrap();
+            assert_eq!(data["properties"], serde_json::json!({"custom": 1}));
+            assert_eq!(captured.options.unwrap()["session_id"], "sess-1");
         }
     }
 

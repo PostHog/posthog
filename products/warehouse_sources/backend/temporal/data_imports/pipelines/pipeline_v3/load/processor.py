@@ -1,5 +1,6 @@
 import uuid
 import socket
+import asyncio
 import dataclasses
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -60,6 +61,7 @@ from products.warehouse_sources.backend.temporal.data_imports.incremental_histor
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import (
     PostLoadResult,
+    finalize_sync_bookkeeping,
     run_post_load_operations,
     supports_partial_data_loading,
 )
@@ -670,7 +672,9 @@ def _run_post_load_for_already_processed_batch(export_signal: ExportSignalMessag
         # column decides that. The rows are already in the table, so they are not read again.
         internal_schema = HogQLSchema()
         internal_schema.add_pyarrow_schema(pyarrow_schema_from_arrow_exportable(delta_table.schema()))
-        internal_schema.add_pyarrow_table(read_parquet_first_values(export_signal.s3_path))
+        # In a thread, because this coroutine runs on the consumer's event loop, and a truncated read
+        # sleeps and reads again.
+        internal_schema.add_pyarrow_table(await asyncio.to_thread(read_parquet_first_values, export_signal.s3_path))
         table_schema_dict = internal_schema.to_hogql_types()
 
         post_load_result = await run_post_load_operations(
@@ -782,7 +786,8 @@ def _refuse_unloaded_continued_jobs(export_signal: ExportSignalMessage) -> None:
     raise IncompleteRunError()
 
 
-def _mark_job_completed(export_signal: ExportSignalMessage) -> None:
+def _mark_job_completed(export_signal: ExportSignalMessage, after_completion: Callable[[], None] | None = None) -> None:
+    """Complete the run's job. ``after_completion`` runs only when the Completed write landed."""
     _refuse_incomplete_run(export_signal)
 
     # Reconnect stale connections before the transaction; close_old_connections must never
@@ -818,6 +823,9 @@ def _mark_job_completed(export_signal: ExportSignalMessage) -> None:
                 )
 
     if job_completed:
+        if after_completion is not None:
+            # Before the lock release below, so the next run starts with what this writes.
+            after_completion()
         async_to_sync(finish_row_tracking)(export_signal.team_id, export_signal.schema_id)
         if (model.schema_snapshot or {}).get("sync_type") == ExternalDataSchema.SyncType.WEBHOOK:
             _delete_consumed_webhook_files(export_signal)
@@ -941,6 +949,20 @@ def _resume_schedule_after_ad_hoc_run(export_signal: ExportSignalMessage) -> Non
         capture_exception(e)
 
 
+def _ducklake_registration_allowed(team_id: int) -> bool | None:
+    """Shadow of the registration gate's first condition, logged with the start. None when it cannot answer."""
+    try:
+        from posthog.models import Team
+
+        from products.managed_warehouse.backend.facade.access import data_imports_registration_allowed
+
+        organization_id = Team.objects.only("organization_id").get(id=team_id).organization_id
+        return data_imports_registration_allowed(str(organization_id))
+    except Exception:
+        logger.warning("ducklake_registration_precheck_failed", team_id=team_id, exc_info=True)
+        return None
+
+
 def _trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, prepared_queryable_folder: str) -> None:
     """Fire-and-forget start of `ducklake-register.data-imports` after a V3 final batch lands.
 
@@ -995,11 +1017,14 @@ def _trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, 
             )
 
         async_to_sync(_start)()
+        # After the start, so a deployment that cannot start workflows pays nothing for the shadow.
+        registration_allowed = _ducklake_registration_allowed(export_signal.team_id)
         logger.info(
             "ducklake_registration_workflow_started",
             team_id=export_signal.team_id,
             external_data_schema_id=export_signal.schema_id,
             external_data_job_id=export_signal.job_id,
+            registration_allowed=registration_allowed,
         )
     except WorkflowAlreadyStartedError:
         # The id is one per schema, so a collision means a register is already
@@ -1485,6 +1510,8 @@ def process_messages(
 
 def _process_external_destinations_only(
     export_signal: "ExportSignalMessage",
+    job: ExternalDataJob,
+    schema: ExternalDataSchema,
     verify_ownership: Callable[[], None] | None,
 ) -> None:
     """Deliver a batch for a run that writes to external destinations only.
@@ -1508,7 +1535,13 @@ def _process_external_destinations_only(
         verify_ownership()
 
     report_phase("finalize")
-    _mark_job_completed(export_signal)
+    # Sources read initial_sync_complete to switch from a full read to an incremental one, so
+    # without it every run extracts the whole table again. The flag also moves a CDC table to
+    # streaming, so only a run whose completion landed may set it.
+    _mark_job_completed(
+        export_signal,
+        after_completion=lambda: async_to_sync(finalize_sync_bookkeeping)(job, schema, None, None, logger),
+    )
 
 
 def _read_constituents(constituents: list[ExportSignalMessage]) -> pa.Table:
@@ -1595,7 +1628,7 @@ def _process_message_reported(
         if not warehouse_is_a_destination(export_signal):
             # The customer asked for their data elsewhere and not here, so there is no delta
             # write, no table to register and no post-import to run.
-            _process_external_destinations_only(export_signal, verify_ownership)
+            _process_external_destinations_only(export_signal, job, schema, verify_ownership)
             return
 
         append_runs = (

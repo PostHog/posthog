@@ -554,6 +554,22 @@ describe('scannerScoutLogic', () => {
         expect(logic.values.openedReport?.report_id).toBe('from-another-page')
     })
 
+    it('shows the report opened last when an earlier read finishes after it', async () => {
+        await mountWithReports([])
+        let finishFirst: (report: ScoutReportApi) => void = () => {}
+        mockReportRetrieve
+            .mockReturnValueOnce(new Promise((resolve) => (finishFirst = resolve)) as any)
+            .mockResolvedValueOnce(makeReport({ report_id: 'second' }))
+
+        logic.actions.openReport('first')
+        logic.actions.openReport('second')
+        await expectLogic(logic).toDispatchActions(['loadOpenedReportSuccess'])
+        finishFirst(makeReport({ report_id: 'first' }))
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.openedReport?.report_id).toBe('second')
+    })
+
     it('retires the scout webhook only once the delete is confirmed', async () => {
         // The fleet fires `deleteScoutFinished` from a `finally`, so a failed delete fires it too.
         // Retiring the destination there kills delivery for a scout that still exists.

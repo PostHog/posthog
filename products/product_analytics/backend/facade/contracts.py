@@ -18,6 +18,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
+from pydantic import JsonValue
 from pydantic.dataclasses import dataclass
 
 from products.product_analytics.backend.facade.enums import (
@@ -54,7 +55,8 @@ class InsightVariableDefinition:
     name: str
     code_name: str | None
     type: str
-    default_value: Any = None
+    # The variable type decides the shape, but the JSON column does not enforce it, so this takes any JSON.
+    default_value: JsonValue = None
     is_multi: bool = False
 
 
@@ -71,6 +73,10 @@ class SeriesValuesFeature(StrEnum):
 
     EVENT_NAME = "event_name"
     EVENT_PROPERTY_FILTERS = "event_property_filters"
+
+
+class SeriesValuesBuildError(RuntimeError):
+    """The executor failed to build the stored Trends values a caller requested."""
 
 
 class SeriesValuesBlocker(StrEnum):
@@ -92,6 +98,7 @@ class SeriesValuesBlocker(StrEnum):
     PARTIAL_HOUR = "partial_hour"
     DATE_RANGE_TOO_LONG = "date_range_too_long"
     NOT_READY = "not_ready"
+    CAPACITY = "capacity"
 
 
 @dataclass(frozen=True)
@@ -224,6 +231,12 @@ class ViewableInsight:
     short_id: str
     # The saved name, else the generated one. None when the insight has neither.
     name: str | None
+
+
+@dataclass(frozen=True)
+class ViewableInsightQuery:
+    short_id: str
+    query: dict[str, Any]
 
 
 @dataclass(frozen=True)

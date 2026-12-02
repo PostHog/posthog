@@ -11,6 +11,7 @@ import { lazyWithRetry } from 'lib/utils/retryImport'
 import { projectLogic } from 'scenes/projectLogic'
 
 import { TodayAccountMenu } from './TodayAccountMenu'
+import { writeTodayBootLayout } from './todayBootLayout'
 import { TodayMoreMenu } from './TodayMoreMenu'
 import { TodayPreviewCardProvider } from './TodayPreviewCardProvider'
 import type { TodayRailPreview } from './todayPreviewCards'
@@ -25,7 +26,8 @@ import {
     todayRailMetrics,
 } from './todayRailShort'
 import { TodayRailTile } from './TodayRailTile'
-import { TODAY_RAIL_WIDTH, TodayRailPane, railPaneHref, todayShellLogic } from './todayShellLogic'
+import { TodayRailPane, railPaneHref, todayShellLogic } from './todayShellLogic'
+import { TODAY_RAIL_WIDTH } from './todayShellSizes'
 import { TodaySpacesLogicMount } from './TodaySpacesLogicMount'
 import { todayTourLogic } from './todayTourLogic'
 import { useTodayRailFlip } from './useTodayRailFlip'
@@ -36,6 +38,8 @@ const WizardRailButton = lazyWithRetry(() =>
         default: WizardRailButton,
     }))
 )
+
+const BOOT_LAYOUT_WRITE_DELAY_MS = 500
 
 const RAIL_PREVIEWS = Object.fromEntries(
     Object.keys(TODAY_PANES)
@@ -55,7 +59,8 @@ export function railPanesThatFit(
 }
 
 export function TodayRail(): JSX.Element {
-    const { activePane, effectivePhaiView, featureFlags, sidebarVisible } = useValues(todayShellLogic)
+    const { activePane, dockedSidebarWidth, effectivePhaiView, featureFlags, sidebarVisible } =
+        useValues(todayShellLogic)
     const { clickRailPane } = useActions(todayShellLogic)
     const { tourActive } = useValues(todayTourLogic)
     const [chatsPreviewed, setChatsPreviewed] = useState(false)
@@ -77,6 +82,20 @@ export function TodayRail(): JSX.Element {
     const overflowPanes = listPanes.slice(fitCount)
     // Only while the person arranges the rail: a pane that moves into More on a short window just goes.
     useTodayRailFlip(paneListRef, visiblePanes, customizeOpen)
+
+    // A sidebar drag changes the width every frame, so the write waits until it settles.
+    useEffect(() => {
+        const timer = window.setTimeout(
+            () =>
+                writeTodayBootLayout({
+                    railTiles: visiblePanes.length,
+                    footTile: footPaneShown,
+                    sidebarWidth: dockedSidebarWidth,
+                }),
+            BOOT_LAYOUT_WRITE_DELAY_MS
+        )
+        return () => window.clearTimeout(timer)
+    }, [visiblePanes.length, footPaneShown, dockedSidebarWidth])
 
     const renderTile = (pane: TodayRailPane): JSX.Element => {
         const tile = (
@@ -118,10 +137,12 @@ export function TodayRail(): JSX.Element {
                 // eslint-disable-next-line react/forbid-dom-props
                 style={{ width: TODAY_RAIL_WIDTH }}
             >
+                {/* overflow-hidden clips the first tile's 2px focus ring at the top edge. The matched negative margin
+                    and padding make room for the ring and keep the content height that the fit count measures. */}
                 <div
                     ref={paneListRef}
                     className={cn(
-                        'flex min-h-0 w-full flex-1 flex-col items-center gap-3 overflow-hidden',
+                        'flex min-h-0 w-full flex-1 flex-col items-center gap-3 overflow-hidden -mt-0.5 pt-0.5',
                         TODAY_RAIL_SHORT_STACK_CLASS
                     )}
                 >

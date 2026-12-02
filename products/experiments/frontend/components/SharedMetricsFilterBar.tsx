@@ -4,7 +4,8 @@ import { LemonSelect } from '@posthog/lemon-ui'
 
 import { MemberMultiSelect } from 'lib/components/MemberMultiSelect'
 import { TagSelect } from 'lib/components/TagSelect'
-import { sharedMetricsLogic } from 'scenes/experiments/SharedMetrics/sharedMetricsLogic'
+
+import { sharedMetricsLogic } from 'products/experiments/frontend/scenes/sharedMetricsLogic'
 
 import { ExperimentSavedMetricsListMetricType } from '../generated/api.schemas'
 
