@@ -137,17 +137,17 @@ export function productIntent(id: ProductId): string {
     return id.replaceAll('-', '_')
 }
 
-// `skills` lists every `posthog:instrument-*` name the skills resolve, aliases included, or is
-// undefined when they didn't load. A product whose `instrument-<id>` name resolves points to it, and
-// every other product points to a search, which works whether or not its skill exists.
-function productList(skills: readonly string[] | undefined): Product[] {
+// `skills` lists every `posthog:instrument-*` name the skills resolve, aliases included. A product whose
+// `instrument-<id>` name resolves points to it, and every other product points to a search, which works
+// whether or not its skill exists.
+function productList(skills: readonly string[]): Product[] {
     const known = new Set(skills)
 
     return PRODUCT_IDS.map((id) => {
         const { label, description, search } = PRODUCTS[id]
-        const instrument = `${INSTRUMENT_PREFIX}${id}`
-        const command = known.has(instrument)
-            ? SKILL_COMMANDS.read(instrument.replace(/^posthog:/, ''))
+        const instrument = `instrument-${id}`
+        const command = known.has(`posthog:${instrument}`)
+            ? SKILL_COMMANDS.read(instrument)
             : SKILL_COMMANDS.search(search)
         return { id, label, description, command }
     })
@@ -155,12 +155,14 @@ function productList(skills: readonly string[] | undefined): Product[] {
 
 // The skill list downloads like any `hog skills read`. A failure leaves every product on a search.
 export async function loadProducts(ctx: Context): Promise<Product[]> {
+    let skills: readonly string[] = []
     try {
         const result = await (await ctx.skills()).instrumentSkills()
-        return productList(result.ok ? result.value.skills : undefined)
+        skills = result.ok ? result.value.skills : []
     } catch {
-        return productList(undefined)
+        // `skills` stays empty.
     }
+    return productList(skills)
 }
 
 // The products the person picked come first, in the order picked.
