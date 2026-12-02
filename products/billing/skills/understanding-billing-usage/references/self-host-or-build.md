@@ -27,6 +27,10 @@ A weekend build that ships events straight into ClickHouse is cheap to run, but 
    The bill lines differ by product: events, identified events, and group analytics for analytics; recordings and mobile recordings for session replay; feature flag requests for feature flags.
    A build that replaces one product leaves the others on the bill.
    If they are inside the free tier for that product, it costs them nothing; say so first.
+   If the user only asks what an event, recording, or flag request costs them, answer that first.
+   Give the average from their bill (spend ÷ volume for that line) and the rate of their current tier from the pricing page, and say which is which.
+   The average includes the free allowance and every tier they passed, and it mixes lines if their figure covers more than one, such as web and mobile recordings; the tier rate is what the next one costs.
+   Then offer the comparison.
 2. **Look for waste before comparing.**
    If one project, event, or usage type drives most of the spend, follow the reduction path in `SKILL.md`.
    Cutting autocapture noise, extra `identify()` calls, or stale flag traffic can close the gap on its own.
@@ -97,6 +101,8 @@ How to read the result:
   - Above the staffing default for their volume: the alternative can win on cost.
   - In between: the answer depends on their team.
     Ask who would own it and how much of their week it would take.
+- When an input is a range, lead with the middle, as "Engineer cost" says, and work out both ends too.
+  If the two ends give different verdicts, show both, and say the answer depends on where they land in the range.
 
 When the alternative can win on cost, say so, then check "Other things to weigh" before the verdict.
 
@@ -189,6 +195,9 @@ These are rough planning judgements for a senior infrastructure engineer, not sa
 
 - Use the middle of the range, and show the result at both ends if that changes the verdict.
 - If the location is not in the table, use the closest match and say so.
+- If they don't say where the engineers are based, show the result at the US default and at the lowest-cost row, and label both as defaults.
+  If the alternative can't win at the lowest-cost row, it can't win at any row.
+  Replace them when the user answers.
 - If they would hire, use the cost where they would hire, not where the current team is.
 - Label the figure as a default and ask them to replace it with their own.
 
