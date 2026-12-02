@@ -1086,10 +1086,12 @@ export interface sqlEditorLogicActions {
     runQuery: (
         queryOverride?: string,
         switchTab?: boolean,
-        reuseResults?: boolean
+        reuseResults?: boolean,
+        suppressAgentHint?: boolean
     ) => {
         queryOverride: string | undefined
         reuseResults: boolean
+        suppressAgentHint: boolean
         switchTab: boolean | undefined
     }
     runSubquery: () => {
@@ -1484,10 +1486,17 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
             activeQueryText,
             activeQueryOffset,
         }),
-        runQuery: (queryOverride?: string, switchTab?: boolean, reuseResults: boolean = false) => ({
+        runQuery: (
+            queryOverride?: string,
+            switchTab?: boolean,
+            reuseResults: boolean = false,
+            /** Set for runs the user did not start (e.g. loading a saved query), so no "ask your agent" hint shows. */
+            suppressAgentHint: boolean = false
+        ) => ({
             queryOverride,
             switchTab,
             reuseResults,
+            suppressAgentHint,
         }),
         createTab: (
             query?: string,
@@ -2545,7 +2554,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     draft: draft,
                 })
             },
-            runQuery: ({ queryOverride, switchTab, reuseResults }) => {
+            runQuery: ({ queryOverride, switchTab, reuseResults, suppressAgentHint }) => {
                 // Cmd+Enter reaches this listener even while the run button is disabled
                 if (values.singleStatementDisabledReason) {
                     return
@@ -2654,7 +2663,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 globalSetupLogic.findMounted()?.actions.markTaskAsCompleted(SetupTaskId.RunFirstQuery)
                 const compactQuery = query.replace(/\s+/g, ' ').trim()
                 const truncated = compactQuery.length > 80 ? compactQuery.slice(0, 77) + '…' : compactQuery
-                if (values.showAgentHints) {
+                if (values.showAgentHints && !suppressAgentHint) {
                     tryShowMCPHint(
                         'sql.execute',
                         truncated ? { derivedPrompt: `Run this SQL: ${truncated}` } : undefined

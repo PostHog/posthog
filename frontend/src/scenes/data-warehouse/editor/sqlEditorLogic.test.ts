@@ -7,6 +7,7 @@ import { LemonDialog, lemonToast } from '@posthog/lemon-ui'
 import * as dashboardsApi from '@posthog/products-dashboards/frontend/generated/api'
 
 import { ApiError } from 'lib/api'
+import { tryShowMCPHint } from 'lib/components/MCPHint/mcpHintLogic'
 import { OrganizationMembershipLevel } from 'lib/constants'
 import {
     MANAGED_TRINO_SCHEMA_SCOPE,
@@ -59,6 +60,11 @@ import { SQLEditorMode } from './sqlEditorModes'
 // tests without the full React component tree — disable auto-mounting
 jest.mock('lib/utils/kea-logic-builders', () => ({
     permanentlyMount: () => () => {},
+}))
+
+jest.mock('lib/components/MCPHint/mcpHintLogic', () => ({
+    ...jest.requireActual('lib/components/MCPHint/mcpHintLogic'),
+    tryShowMCPHint: jest.fn(),
 }))
 
 const MOCK_INSIGHT_SHORT_ID = 'abc123' as InsightShortId
@@ -372,6 +378,25 @@ describe('sqlEditorLogic', () => {
             ])
             expect(querySpy).toHaveBeenCalledTimes(1)
             expect(querySpy.mock.calls[0][2]).toBe('force_blocking')
+        } finally {
+            querySpy.mockRestore()
+        }
+    })
+
+    it('shows the agent hint for a user-initiated run but not when suppressed', async () => {
+        const response = { results: [[1]], columns: ['value'], types: [['value', 'UInt8']] }
+        const querySpy = jest.spyOn(queryRunner, 'performQuery').mockResolvedValue(response as never)
+        try {
+            logic = sqlEditorLogic({ tabId: 'agent-hint', mode: SQLEditorMode.Embedded })
+            logic.mount()
+            await expectLogic(databaseLogic).toFinishAllListeners()
+            jest.mocked(tryShowMCPHint).mockClear()
+
+            logic.actions.runQuery('SELECT 1', undefined, false, true)
+            expect(tryShowMCPHint).not.toHaveBeenCalled()
+
+            logic.actions.runQuery('SELECT 1')
+            expect(tryShowMCPHint).toHaveBeenCalledWith('sql.execute', { derivedPrompt: 'Run this SQL: SELECT 1' })
         } finally {
             querySpy.mockRestore()
         }
