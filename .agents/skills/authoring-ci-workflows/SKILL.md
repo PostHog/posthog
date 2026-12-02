@@ -506,6 +506,7 @@ The run that removes the label still runs the full matrix, because every job rea
 `ci-storybook.yml` runs for the same event and reads the same payload, so its run is full too.
 `ci-frontend.yml` and `ci-storybook.yml` each remove `run-ci-frontend` only in a run whose own suite runs: Jest for a `frontend_code` diff, Storybook for a diff its `frontend` output accepts, which excludes a Visual Review baseline commit.
 A push that runs neither suite keeps the label.
+A push that runs only one suite removes the label for both, so a later push that needs the other suite's full run needs the label again.
 A re-run never removes a label, because its payload can predate a label someone added again.
 The removal sits in `changes`, not in the gate, because a push that supersedes a run cancels its later jobs, and a label left in place forces the full matrix on every following push.
 A run that is superseded, or that cancels itself on a deterministic failure, has still used the label.
