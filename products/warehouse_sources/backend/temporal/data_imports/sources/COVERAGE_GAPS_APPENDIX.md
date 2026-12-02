@@ -1071,8 +1071,8 @@ Note: Read every documented insight type and compared it with overviewPlays and 
 
 Re-audited 2026-11-19 against: <https://docs.arcade.software/kb/leverage/advanced-features/rest-api/insights-api.md>
 
-- [ ] `Play time by custom link (POST /insights, type=playTimeByCustomLinkId)` — average play time per shared link, completes the custom link views and plays tables (low)
-- [ ] `Play time by team (POST /insights, type=playTimeByTeam)` — one row of average play time for the whole team and period; Pro plan (low)
+- [x] `Play time by custom link (POST /insights, type=playTimeByCustomLinkId)` — average play time per shared link, completes the custom link views and plays tables (low)
+- [x] `Play time by team (POST /insights, type=playTimeByTeam)` — one row of average play time for the whole team and period; Pro plan (low)
 
 Note (2026-11-19): Listed all 14 insight types in the Insights API page and the REST API page (/teams, /users, /arcades). The plays type overlaps overviewPlays that flow_engagement already syncs. teamPlayedFlowsForIps needs a list of IPs as input, so it is not a table. playTimeByCustomLinkId needs a flowId and date range per request like the other custom link reports. Insights need an Enterprise workspace.
 
@@ -8598,10 +8598,10 @@ Note: Parsed the official llms.txt operation index and OpenAPI blocks in linked 
 
 Re-audited 2026-11-19 against: <https://developers.kommo.com/llms.txt>
 
-- [ ] `Conversations (GET /api/v4/talks)` — chat conversations linked to leads and contacts, for response and volume analysis (medium)
-- [ ] `Salesbots (GET /api/v4/bots)` — automation bot definitions (low)
-- [ ] `Chat templates (GET /api/v4/chats/templates)` — message templates configured for chat channels (low)
-- [ ] `Event types (GET /api/v4/events/types)` — lookup for the type column on Events (low)
+- [x] `Conversations (GET /api/v4/talks)` — chat conversations linked to leads and contacts, for response and volume analysis (medium). Added as `Conversations` (full refresh).
+- [x] `Salesbots (GET /api/v4/bots)` — automation bot definitions (low). Added as `Salesbots` (full refresh).
+- [x] `Chat templates (GET /api/v4/chats/templates)` — message templates configured for chat channels (low). Added as `ChatTemplates` (full refresh).
+- [x] `Event types (GET /api/v4/events/types)` — lookup for the type column on Events (low). Added as `EventTypes` (full refresh).
 
 Note (2026-11-19): Parsed the llms.txt operation index and fetched the reference pages as .md to confirm each path. Entity lists, notes, tags, custom fields, field groups and catalogs are already synced. Excluded widgets, webhooks, Drive files (separate host), chat history (needs channel secret, recorded as skipped) and per-record routes. Loss reasons and sources may be embedded on lead payloads only when requested, so the lookup tables are the clean source of names. Loss reasons, roles and lead sources are left out: the leads and users tables already embed them through the with= parameter.
 
