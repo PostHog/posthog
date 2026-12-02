@@ -161,16 +161,24 @@ protect_gitcfg() { # $1 = path as git opens it, $2 = 1 if git in the sandbox can
 }
 
 # Sandboxed git can only open a repo it can read. Under $HOME, that is a repo below
-# $project, $mainrepo or a $HOME subpath the base profile names. Every named subpath
-# counts, denied ones too, so that a mistake can only allow too much. The list is
-# read when the first includeIf needs it, because most configs have none.
+# $project, $mainrepo or a $HOME subpath in the base profile's (allow file-read*)
+# rule. Subpaths in other rules are skipped: they are denied, so no repo there can be
+# opened. The list is read when the first includeIf needs it, because most configs
+# have none.
 gitcfg_roots=()
 load_gitcfg_roots() {
     local root
     gitcfg_roots=("$project" "$mainrepo")
     while IFS= read -r root; do
         gitcfg_roots+=("$HOME$root")
-    done < <(sed -n 's/.*(subpath (string-append (param "HOME") "\([^"]*\)")).*/\1/p' "$base_profile")
+    done < <(awk '
+        /^\(/ { in_read_allow = ($0 ~ /^\(allow file-read\*/) }
+        in_read_allow && match($0, /\(subpath \(string-append \(param "HOME"\) "[^"]*"\)\)/) {
+            root = substr($0, RSTART, RLENGTH)
+            sub(/^[^"]*"HOME"\) "/, "", root)
+            sub(/"\)\)$/, "", root)
+            print root
+        }' "$base_profile")
 }
 
 # Returns 1 when git inside the sandbox can never meet the includeIf condition $1,

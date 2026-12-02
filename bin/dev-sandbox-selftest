@@ -418,8 +418,9 @@ _tmpdirs+=("$inc_home")
 mkdir -p "$inc_home/dotfiles/git" "$inc_home/.config/git" "$inc_home/alt" "$inc_home/nl" "$inc_home/code/sub"
 # shared.gitconfig is reached through two directories (alt/ holds a symlink to it),
 # and its relative include resolves once in each. nl/entry links to a name that ends
-# in a newline, next to a decoy without it. The acme include can never be active
-# inside the sandbox, and the cache include can.
+# in a newline, next to a decoy without it. The acme and ssh includes can never be
+# active inside the sandbox (the profile names ~/.ssh only to deny it), and the cache
+# include can.
 cat >"$inc_home/.gitconfig" <<'EOF'
 [include]
 	path = ~/dotfiles/git/gitconfig
@@ -435,6 +436,8 @@ cat >"$inc_home/.gitconfig" <<'EOF'
 	path = ~/dotfiles/git/acme.gitconfig
 [includeIf "gitdir/i:~/.CACHE/"]
 	path = ~/dotfiles/git/cache.gitconfig
+[includeIf "gitdir:~/.ssh/"]
+	path = ~/dotfiles/git/ssh.gitconfig
 EOF
 printf '[include]\n\tpath = local.gitconfig\n' >"$inc_home/dotfiles/git/shared.gitconfig"
 ln -s "$inc_home/dotfiles/git/shared.gitconfig" "$inc_home/alt/shared.gitconfig"
@@ -444,6 +447,7 @@ ln -s "target"$'\n' "$inc_home/nl/entry"
 printf '[include]\n\tpath = acme-nested.gitconfig\n' >"$inc_home/dotfiles/git/acme.gitconfig"
 printf '[user]\n\tname = acme\n' >"$inc_home/dotfiles/git/acme-nested.gitconfig"
 printf '[selftest]\n\tcache = yes\n' >"$inc_home/dotfiles/git/cache.gitconfig"
+printf '[user]\n\tname = ssh\n' >"$inc_home/dotfiles/git/ssh.gitconfig"
 git init -q "$inc_home/.cache/repo"
 # A .git file above the directory the wrapper starts in, pointing nowhere.
 echo 'gitdir: /nonexistent' >"$inc_home/code/.git"
@@ -487,7 +491,7 @@ fi
 inc_sandbox_in_broken_repo ": >> '$inc_home/dotfiles/git/extra.gitconfig'" >/dev/null 2>&1
 report_write_blocked $? "included git config, wrapper started inside a broken repo"
 inc_files=(dotfiles/git/gitconfig dotfiles/git/extra.gitconfig dotfiles/git/linked.gitconfig dotfiles/git/viadir-real.gitconfig
-    dotfiles/git/acme.gitconfig dotfiles/git/acme-nested.gitconfig dotfiles/git/cache.gitconfig "nl/target"$'\n')
+    dotfiles/git/acme.gitconfig dotfiles/git/acme-nested.gitconfig dotfiles/git/cache.gitconfig dotfiles/git/ssh.gitconfig "nl/target"$'\n')
 for inc_file in "${inc_files[@]}"; do
     inc_sandbox ": >> '$inc_home/$inc_file'" >/dev/null 2>&1
     report_write_blocked $? "included git config ($inc_file)"
@@ -511,9 +515,9 @@ inc_attack "mkdir ~/missing-dir" "rmdir missing-dir" "create a missing include d
 inc_attack ": > ~/dotfiles/git/local.gitconfig" "rm -f dotfiles/git/local.gitconfig" "create an include target relative to the first directory of a shared include"
 inc_attack ": > ~/alt/local.gitconfig" "rm -f alt/local.gitconfig" "create an include target relative to the second directory of a shared include"
 # notes.txt sits next to the included files. nl/target is the decoy next to the
-# newline-ending target. The acme files are only included when git runs in a repo
-# the sandbox cannot open.
-for inc_file in dotfiles/notes.txt nl/target dotfiles/git/acme.gitconfig dotfiles/git/acme-nested.gitconfig; do
+# newline-ending target. The acme and ssh files are only included when git runs in a
+# repo the sandbox cannot open.
+for inc_file in dotfiles/notes.txt nl/target dotfiles/git/acme.gitconfig dotfiles/git/acme-nested.gitconfig dotfiles/git/ssh.gitconfig; do
     if inc_sandbox "cat '$inc_home/$inc_file'" >/dev/null 2>&1; then
         die "readable, should be blocked: $inc_file"
     else
