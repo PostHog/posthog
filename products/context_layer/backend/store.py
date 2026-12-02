@@ -651,7 +651,7 @@ def _lint_incoming_commits(workdir: Path, base: str, tip: str) -> None:
 
 
 # Agent harnesses load these as instructions from whatever directory they read, so only the server writes them.
-INSTRUCTION_FILE_NAMES = frozenset({"agents.md", "agents.override.md", "claude.md", "claude.local.md"})
+INSTRUCTION_FILE_NAMES = frozenset({"agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md"})
 
 
 def is_instruction_file_path(path: str) -> bool:

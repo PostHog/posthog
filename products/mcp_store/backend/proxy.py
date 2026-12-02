@@ -274,11 +274,12 @@ _CONTENT_READ_METHODS = frozenset(
         "resources/templates/list",
     }
 )
+_BORROWER_METHODS = frozenset({"initialize", "ping", "tools/list"})
 
 
-def _content_reads(data: dict[str, Any] | list[Any]) -> list[dict[str, Any]]:
+def _non_tool_calls(data: dict[str, Any] | list[Any]) -> list[dict[str, Any]]:
     items = data if isinstance(data, list) else [data]
-    return [item for item in items if isinstance(item, dict) and item.get("method") in _CONTENT_READ_METHODS]
+    return [item for item in items if isinstance(item, dict) and not _is_tools_call(item)]
 
 
 def _content_read_params(item: dict[str, Any]) -> dict[str, Any]:
@@ -288,14 +289,17 @@ def _content_read_params(item: dict[str, Any]) -> dict[str, Any]:
 
 def _content_read_label(item: dict[str, Any]) -> str:
     params = _content_read_params(item)
-    target = params.get("uri") if item["method"] == "resources/read" else params.get("name")
-    return (f"{item['method']} {target}" if target is not None else item["method"])[:200]
+    target = params.get("uri") if item.get("method") == "resources/read" else params.get("name")
+    return f"{item.get('method')} {target}" if target is not None else str(item.get("method"))
 
 
-def _borrower_may_read(item: dict[str, Any]) -> bool:
+def _borrower_may_send(item: dict[str, Any]) -> bool:
+    method = item.get("method")
+    if method in _BORROWER_METHODS or (isinstance(method, str) and method.startswith("notifications/")):
+        return True
     # MCP Apps render their views from ui:// resources, which hold no data of the owner's.
     uri = _content_read_params(item).get("uri")
-    return item["method"] == "resources/read" and isinstance(uri, str) and uri.startswith("ui://")
+    return method == "resources/read" and isinstance(uri, str) and uri.startswith("ui://")
 
 
 def _gateway_decision(policy_context: PolicyContext, tool: MCPServerInstallationTool) -> tuple[str, bool]:
@@ -599,7 +603,8 @@ def _write_audit_events(
                     credential_owner_id=credential_owner_id,
                     grant_scope=grant_scope,
                     server_name=gateway_server.name,
-                    tool_name=tool_name,
+                    # Request text reaches this column, and Postgres rejects NUL and lone surrogates, which would drop every row.
+                    tool_name=tool_name.replace("\x00", "\\x00").encode("utf-8", "backslashreplace").decode()[:200],
                     decision=decision,
                 )
                 for tool_name, decision in entries
@@ -663,10 +668,11 @@ def proxy_mcp_request(
             installation=installation,
         )
 
-    read_verdicts = [
-        (item, refusal_detail is not None or (borrowed and not _borrower_may_read(item)))
-        for item in _content_reads(data)
-    ]
+    read_verdicts: list[tuple[dict[str, Any], bool]] = []
+    for item in _non_tool_calls(data):
+        borrower_refused = borrowed and not _borrower_may_send(item)
+        if borrower_refused or item.get("method") in _CONTENT_READ_METHODS:
+            read_verdicts.append((item, refusal_detail is not None or borrower_refused))
     enforcement_response: HttpResponse | None = None
     if refusal_detail is not None:
         # The tool policy is skipped because resolving an unregistered tool lists tools upstream with the

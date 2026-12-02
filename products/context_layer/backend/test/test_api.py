@@ -275,6 +275,20 @@ class TestContextLayerAPI(APIBaseTest):
 
         assert self.client.get(f"{self.base_url}/tree/").status_code == 200
 
+    def test_a_space_named_like_an_instruction_file_imports_under_another_name(self, _flag) -> None:
+        with team_scope(self.team.id):
+            channel = tasks_facade.resolve_channel(self.team.id, self.user.id, name="claude", star=False)
+            assert channel is not None
+            tasks_facade.publish_channel_instructions(
+                channel.id, self.team.id, self.user.id, content="Space notes.", base_version=0
+            )
+        self._enable()
+
+        paths = self.client.get(f"{self.base_url}/tree/").json()["paths"]
+        assert [path for path in paths if path.startswith(f"projects/{self.team.id}/spaces/claude")] == [
+            f"projects/{self.team.id}/spaces/claude-{str(channel.id)[:8]}.md"
+        ]
+
     def test_same_named_spaces_are_scoped_to_their_projects(self, _flag) -> None:
         with team_scope(self.team.id):
             channel = tasks_facade.resolve_channel(self.team.id, self.user.id, name="growth", star=False)
@@ -429,6 +443,7 @@ class TestContextLayerAPI(APIBaseTest):
             ("page_write", "AGENTS.md"),
             ("page_write", "areas/CLAUDE.md"),
             ("page_write", "areas/AGENTS.override.md"),
+            ("page_write", "areas/GEMINI.md"),
             ("commit_bundle", "AGENTS.md"),
             ("commit_bundle", "areas/CLAUDE.local.md"),
             ("commit_bundle", "areas/café/agents.md"),

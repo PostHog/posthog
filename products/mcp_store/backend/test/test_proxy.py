@@ -1208,26 +1208,61 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
 
     @parameterized.expand(
         [
-            ("teammate_prompt", False, {"method": "prompts/get", "params": {"name": "summary"}}, "blocked"),
+            (
+                "teammate_prompt",
+                False,
+                {"method": "prompts/get", "params": {"name": "summary"}},
+                False,
+                [("prompts/get summary", "blocked")],
+            ),
             (
                 "teammate_resource",
                 False,
                 {"method": "resources/read", "params": {"uri": "file:///notes.md"}},
-                "blocked",
+                False,
+                [("resources/read file:///notes.md", "blocked")],
             ),
             (
                 "teammate_app_view",
                 False,
                 {"method": "resources/read", "params": {"uri": "ui://widget/main.html"}},
-                "auto",
+                True,
+                [("resources/read ui://widget/main.html", "auto")],
             ),
-            ("teammate_resource_list", False, {"method": "resources/list", "params": {}}, "blocked"),
-            ("owner_prompt", True, {"method": "prompts/get", "params": {"name": "summary"}}, "auto"),
+            (
+                "teammate_app_view_with_nul",
+                False,
+                {"method": "resources/read", "params": {"uri": "ui://widget/\x00"}},
+                True,
+                [("resources/read ui://widget/\\x00", "auto")],
+            ),
+            (
+                "teammate_resource_list",
+                False,
+                {"method": "resources/list", "params": {}},
+                False,
+                [("resources/list", "blocked")],
+            ),
+            (
+                "teammate_subscribe",
+                False,
+                {"method": "resources/subscribe", "params": {"uri": "file:///notes.md"}},
+                False,
+                [("resources/subscribe", "blocked")],
+            ),
+            ("teammate_tools_list", False, {"method": "tools/list", "params": {}}, True, []),
+            (
+                "owner_prompt",
+                True,
+                {"method": "prompts/get", "params": {"name": "summary"}},
+                True,
+                [("prompts/get summary", "auto")],
+            ),
         ]
     )
     @patch("products.mcp_store.backend.proxy.pinned_client")
-    def test_shared_connection_resources_and_prompts_are_owner_only_and_audited(
-        self, _name: str, caller_owns: bool, rpc: dict, decision: str, mock_client_cls
+    def test_shared_connection_is_owner_only_beyond_tools_and_audited(
+        self, _name: str, caller_owns: bool, rpc: dict, forwarded: bool, audit: list, mock_client_cls
     ):
         owner = self.user if caller_owns else User.objects.create_and_join(self.organization, "owner@example.com", "pw")
         url = f"https://mcp-{uuid.uuid4().hex[:8]}.example.com/mcp"
@@ -1241,10 +1276,8 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
 
         self.client.post(self._proxy_url(installation.id), data={"jsonrpc": "2.0", "id": 1, **rpc}, format="json")
 
-        target = rpc["params"].get("uri") or rpc["params"].get("name")
-        label = f"{rpc['method']} {target}" if target else rpc["method"]
         audited = list(MCPAuditEvent.objects.for_team(self.team.id).values_list("tool_name", "decision"))
-        assert (mock_client.send.called, audited) == (decision == "auto", [(label, decision)])
+        assert (mock_client.send.called, audited) == (forwarded, audit)
 
     def test_proxy_rejects_get_and_other_http_methods(self):
         installation = self._create_installation(self.team, self.user)
