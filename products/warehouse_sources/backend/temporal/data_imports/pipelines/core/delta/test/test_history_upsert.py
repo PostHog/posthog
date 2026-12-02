@@ -137,7 +137,7 @@ class TestHistoryUpsert:
                 "change", pa.array([change for _, change in rows], type=pa.int64())
             )
 
-        async def run(run_uuid: str, batch: pa.Table) -> None:
+        async def run(run_uuid: str, batch: pa.Table) -> HistoryFinalizeResult | None:
             await stage(
                 tables.staging,
                 batch,
@@ -148,11 +148,11 @@ class TestHistoryUpsert:
                 order_columns=["seq"],
                 dedupe_column="change",
             )
-            await tables.finalize(order_columns=["seq"], dedupe_column="change")
+            return await tables.finalize(order_columns=["seq"], dedupe_column="change")
 
         await run("run-1", changes([("pro", 101), ("team", 102)]))
         # The next run reads the commit's last change, which landed in a later file, and the change before it again.
-        await run("run-2", changes([("team", 102), ("admin", 103)]))
+        result = await run("run-2", changes([("team", 102), ("admin", 103)]))
 
         rows = deltalake.DeltaTable(str(tables.path)).to_pyarrow_table().to_pylist()
         assert sorted((r["change"], r["name"], r[_VALID_TO] is None) for r in rows) == [
@@ -160,6 +160,8 @@ class TestHistoryUpsert:
             (102, "team", False),
             (103, "admin", True),
         ]
+        assert result is not None
+        assert (result.rows_redelivered, result.rows_order_mismatch) == (1, 0)
 
     @pytest.mark.parametrize("same_run", [True, False])
     @pytest.mark.asyncio

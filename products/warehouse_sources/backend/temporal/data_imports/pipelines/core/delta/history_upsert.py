@@ -5,8 +5,8 @@ with the table on every batch. Here each batch only appends to a staging table. 
 staged rows to deltalite's `scd2_upsert`, which opens new versions, closes the versions they
 replace, and commits both in one Delta commit.
 
-`scd2_upsert` drops every row that is not newer than its key's open version, so a call with input
-it already applied changes nothing. A crash after a commit and before the staging cleanup is
+`scd2_upsert` drops every row that is not newer than its key's open version, or, with a dedupe column,
+whose change the key already holds, so a call with input it already applied changes nothing. A crash after a commit and before the staging cleanup is
 therefore harmless: the re-run applies nothing twice.
 """
 
@@ -80,6 +80,8 @@ _SUMMED_STATS = (
     "rows_deduped",
     "rows_reread",
     "rows_backwards",
+    "rows_redelivered",
+    "rows_order_mismatch",
     "versions_opened",
     "versions_closed",
     "chain_rows_closed",
@@ -109,6 +111,9 @@ class HistoryFinalizeResult:
     rows_deduped: int = 0
     rows_reread: int = 0
     rows_backwards: int = 0
+    rows_redelivered: int = 0
+    # Dropped in dedupe mode because `valid_from` fell between the versions the order put around it.
+    rows_order_mismatch: int = 0
     versions_opened: int = 0
     versions_closed: int = 0
     chain_rows_closed: int = 0
@@ -195,7 +200,8 @@ async def finalize(
 ) -> HistoryFinalizeResult | None:
     """Write every staged row into the history table, then delete the staged rows. None when nothing is staged.
 
-    A key's versions are ordered by `order_columns`, or by `valid_from` when none are given. With a
+    A key's versions are ordered by `order_columns`, or by `valid_from` when none are given, and `valid_from`
+    must not decrease as the order grows. With a
     `dedupe_column`, a row whose value the key already holds is a redelivery and is dropped, and rows that
     share an order value are distinct versions, so a change stream keeps every change of one commit.
 
