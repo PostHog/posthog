@@ -73,7 +73,7 @@ export function DashboardFilterBar({ backTo }: DashboardFilterBarProps): JSX.Ele
                                 : '@4xl/dashboard-filters:flex-row @4xl/dashboard-filters:items-center @max-4xl/dashboard-filters:basis-full @max-4xl/dashboard-filters:w-full @max-4xl/dashboard-filters:ml-0 @4xl/dashboard-filters:ml-auto',
                             {
                                 'mt-7': hasVariables && !todayRailNav,
-                                'mt-4': hasVariables && todayRailNav,
+                                'mt-5': hasVariables && todayRailNav,
                             }
                         )}
                     >
