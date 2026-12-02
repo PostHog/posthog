@@ -33,8 +33,9 @@ So the spec file loads its components with `React.lazy` and never imports one di
 - A panel type fills only its slots: `Component`, `Loading`, `HeaderExtra`, `Footer` and `menuActions`. Do not draw a title or add an error boundary in a panel.
 - Give the type a `Loading` shaped like its content when it has one. Off-screen tiles and suspended tiles show it, so a tile looks like itself before it mounts.
 - A type that shows data takes a `sampleData` option in its factory, as `createChartPanel` does. The host sets it while it has no real data, and the type then draws made-up data in `Component` and runs no queries. Mark it as sample data and keep its made-up numbers out of tooltips.
-- Components read only the small contexts they need, such as `FiltersContext` and `PanelHostContext`, and never the dashboard state. A component that changes the dashboard's filters or time range reads `FilterControlsContext`.
+- Components read only the small contexts they need, such as `FiltersContext` and `PanelHostContext`, and never the dashboard state. A component that changes the dashboard's filters reads `FilterControlsContext`, and one that changes the time range calls `useTimeFilter()`.
 - `showOnInteractiveOnly(panel)` returning true leaves the tile out of snapshots, such as images and printed pages.
+- `refreshable(panel)` returning true adds Refresh to the tile's menu, which reruns only that tile's queries.
 - `movable(panel)` returning false stops a person dragging, resizing, moving or removing the tile. Left out, every tile is movable.
 - `duplicable(panel)` returning false takes Duplicate off the tile's menu. Left out, every tile can be duplicated.
 - `keepMounted(panel)` returning true keeps the panel mounted after it scrolls out of view. Use it only for a panel that holds state a person would lose, because the panel then stays in memory.

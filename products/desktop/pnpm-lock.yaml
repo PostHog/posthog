@@ -287,8 +287,8 @@ importers:
         specifier: 1.1.0
         version: 1.1.0(patch_hash=4dfdf785f5ac51a03f5d6032371cebe89036381acd403621f250a896245647c5)
       posthog-node:
-        specifier: ^6.2.1
-        version: 6.2.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2)
+        specifier: ^6.2.3
+        version: 6.2.3(@opentelemetry/api@1.9.1)(rxjs@7.8.2)
       react:
         specifier: 19.2.6
         version: 19.2.6
@@ -4900,11 +4900,11 @@ packages:
     engines: {node: '>=14.14', npm: '>=6'}
     hasBin: true
 
-  '@posthog/core@1.69.3':
-    resolution: {integrity: sha512-NntOl0ILg6vylU2nqX9vqiXB6kBPROV4RVga5wD/N/jwjBKa4sO8m1S8VhBRCU7GHwcoykCvn1fLzuhRtoVeNw==}
-
   '@posthog/core@1.69.7':
     resolution: {integrity: sha512-ULFIjGVSFFVAuHXqR7rF342p3UPqbq0N2BUsvfkim/ClPrHEkgDgfVoAa5s0enKoJH5XJtWu31BMJpyO8kKvSA==}
+
+  '@posthog/core@1.69.8':
+    resolution: {integrity: sha512-hFzuSQVH9sRaY/+W9lZ8PPjIGPf3uyqoQE/i0LQz250xXR3sgZYkazJOJ3qPwdaLYEolU66i1qzby31jRHu6zw==}
 
   '@posthog/hedgehog-mode@0.0.63':
     resolution: {integrity: sha512-e323bc717Xk0IA8w2IFv5+q/xki7Z2rcNA0SAEAXp/uXBnYv8kq0s7f6JvTIvTDdoZRHzH5Z18Ao9WYT0ZE4Dg==}
@@ -11013,8 +11013,8 @@ packages:
       react:
         optional: true
 
-  posthog-node@6.2.1:
-    resolution: {integrity: sha512-0DjMZjO+yARJLjtCJHwVxxRBIH/v3DTU2ae98KfuJnsswZxsh2m5FNuBgrCnw/UiHHG5owSJMrkbBCw19s3zdw==}
+  posthog-node@6.2.3:
+    resolution: {integrity: sha512-a8CChTsR44AzYrJtwnfxJfAEyqkp67RQYyq31jUHH2HmR74i/Y0XLTUyMv/NUdfQKTk89n+SPBvgfN0p+cB1Fg==}
     engines: {node: ^20.20.0 || >=22.22.0}
     peerDependencies:
       '@opentelemetry/api': ^1.2.0
@@ -16470,11 +16470,11 @@ snapshots:
     dependencies:
       detect-libc: 2.1.2
 
-  '@posthog/core@1.69.3':
+  '@posthog/core@1.69.7':
     dependencies:
       '@posthog/types': 1.428.0
 
-  '@posthog/core@1.69.7':
+  '@posthog/core@1.69.8':
     dependencies:
       '@posthog/types': 1.428.0
 
@@ -23634,9 +23634,9 @@ snapshots:
     transitivePeerDependencies:
       - preact-render-to-string
 
-  posthog-node@6.2.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2):
+  posthog-node@6.2.3(@opentelemetry/api@1.9.1)(rxjs@7.8.2):
     dependencies:
-      '@posthog/core': 1.69.3
+      '@posthog/core': 1.69.8
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
       rxjs: 7.8.2
