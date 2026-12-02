@@ -63,7 +63,8 @@ const SLACK_LINK_ERROR_MESSAGES: Record<string, string> = {
     flag_off: "Slack identity linking isn't enabled for this organization.",
     exchange_failed: 'Slack rejected the authorization. Please try again.',
     team_mismatch: 'You signed in to a different Slack workspace than the one that started this flow.',
-    org_mismatch: "You aren't a member of the PostHog organization connected to this Slack workspace.",
+    org_mismatch:
+        "You aren't a member of the PostHog organization connected to this Slack workspace. Check your messages from PostHog in Slack to ask an admin to invite you.",
     session_mismatch:
         'This Slack link was started in a different PostHog session. Please start the link again from settings.',
     not_configured: 'Slack is not configured for this PostHog instance.',
