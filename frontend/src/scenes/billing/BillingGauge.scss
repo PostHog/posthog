@@ -40,6 +40,14 @@
         }
     }
 
+    &.BillingGaugeItem--included_usage {
+        background: var(--color-product-mcp-analytics-light);
+
+        [theme='dark'] & {
+            background: var(--color-product-mcp-analytics-dark);
+        }
+    }
+
     &.BillingGaugeItem--projected_usage {
         background: repeating-linear-gradient(
             -45deg,

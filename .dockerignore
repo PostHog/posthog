@@ -38,13 +38,11 @@
 !patches
 !playwright.config.ts
 !nodejs
-!nodejs/.eslintrc.js
 !nodejs/.prettierrc
 !nodejs/package.json
 !nodejs/pnpm-lock.yaml
 !nodejs/src
 !nodejs/assets
-!nodejs/tsconfig.eslint.json
 !nodejs/tsconfig.json
 !services/mcp
 !services/mcp/package.json

@@ -1,10 +1,12 @@
-from dataclasses import dataclass, field
+from dataclasses import field
+
+from products.warehouse_sources.sources.sdk import frozen
 
 # Nexus Repository's REST API is served per-instance under this base path.
 NEXUS_API_PATH = "/service/rest/v1"
 
 
-@dataclass
+@frozen
 class SonatypeNexusEndpointConfig:
     name: str
     path: str
@@ -15,6 +17,9 @@ class SonatypeNexusEndpointConfig:
     # Whether the endpoint returns the {items, continuationToken} envelope.
     # /repositories returns a plain JSON array with no pagination.
     paginated: bool = True
+    # Licensed-only endpoints are not registered on unlicensed or older instances, so a 404 there
+    # fails the sync with a clear message. An empty sync would keep rows from an earlier licensed sync.
+    requires_license: bool = False
 
 
 # The REST API exposes no server-side timestamp filter, so every table is full
@@ -70,6 +75,14 @@ SONATYPE_NEXUS_ENDPOINTS: dict[str, SonatypeNexusEndpointConfig] = {
         path="/blobstores",
         primary_keys=["name"],
         paginated=False,
+    ),
+    # Pro and Enterprise editions only, from 3.70.0. Policy names are unique per instance.
+    "cleanup_policies": SonatypeNexusEndpointConfig(
+        name="cleanup_policies",
+        path="/cleanup-policies",
+        primary_keys=["name"],
+        paginated=False,
+        requires_license=True,
     ),
 }
 

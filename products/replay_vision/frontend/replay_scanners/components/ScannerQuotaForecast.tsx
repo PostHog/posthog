@@ -17,6 +17,7 @@ import {
 } from '../../utils/quotaContributions'
 import { QUOTA_STATUS_STYLES, type QuotaStatus, daysUntilCapReached } from '../../utils/quotaProjection'
 import { replayScannerLogic } from '../replayScannerLogic'
+import { scannerEstimateLogic } from '../scannerEstimateLogic'
 import { QuotaMeter } from './QuotaMeterBar'
 import { QuotaStatusLine } from './QuotaStatusLine'
 
@@ -25,8 +26,9 @@ interface Props {
 }
 
 export function ScannerQuotaForecast({ scannerId }: Props): JSX.Element | null {
-    const { scanner, scannerEstimate, scannerEstimateLoading, scannerEstimateError } = useValues(
-        replayScannerLogic({ id: scannerId })
+    const { scanner } = useValues(replayScannerLogic({ id: scannerId }))
+    const { scannerEstimate, scannerEstimateLoading, scannerEstimateError } = useValues(
+        scannerEstimateLogic({ id: scannerId })
     )
     const {
         displayQuota: quota,

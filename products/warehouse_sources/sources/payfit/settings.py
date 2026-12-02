@@ -26,8 +26,9 @@ class PayFitEndpointConfig:
     name: str
     # Appended to /companies/{companyId} on the Partner API host.
     path: str
-    # Key wrapping the rows in the JSON response, e.g. {"collaborators": [...], "meta": {...}}.
-    # None means the body itself is the row (an object) or the rows (an array).
+    # Key wrapping the rows in the JSON response, e.g. {"collaborators": [...], "meta": {...}}, for
+    # paginated and unpaginated endpoints alike. None means the body itself is the row (an object)
+    # or the rows (an array).
     data_key: str | None
     # OAuth scope the API key must carry to read this endpoint, or None when it needs none.
     scope: str | None
@@ -45,9 +46,9 @@ class PayFitEndpointConfig:
 
 # PayFit Partner API endpoints. List endpoints expose no server-side `updated_after`/`since`
 # filter, so they are full refresh only. Month-scoped endpoints can sync incrementally by month,
-# because the requested pay period is the server-side filter. Accounting entries and worked time
-# are French-only endpoints. Meal vouchers, health insurance and provident funds, and the
-# accounting CSV export are not synced.
+# because the requested pay period is the server-side filter. Accounting entries, worked time, meal
+# vouchers, and health insurance and provident fund contracts are French-only endpoints. The
+# accounting CSV export and the payment file are binary downloads, so they are not synced.
 PAYFIT_ENDPOINTS: dict[str, PayFitEndpointConfig] = {
     "collaborators": PayFitEndpointConfig(
         name="collaborators",
@@ -118,6 +119,31 @@ PAYFIT_ENDPOINTS: dict[str, PayFitEndpointConfig] = {
         paginated=False,
         monthly=True,
         number_rows=True,
+    ),
+    "meal_vouchers": PayFitEndpointConfig(
+        name="meal_vouchers",
+        path="/collaborators/meal-vouchers",
+        data_key="mealVouchers",
+        scope="collaborators:meal-vouchers:read",
+        primary_keys=["month", "collaboratorId"],
+        monthly=True,
+        incremental_fields=MONTH_INCREMENTAL_FIELDS,
+    ),
+    "health_insurance_contracts": PayFitEndpointConfig(
+        name="health_insurance_contracts",
+        path="/health-insurance-contracts",
+        data_key="contracts",
+        scope="health-insurance:read",
+        primary_keys=["idContrat"],
+        paginated=False,
+    ),
+    "provident_fund_contracts": PayFitEndpointConfig(
+        name="provident_fund_contracts",
+        path="/provident-fund-contracts",
+        data_key="contracts",
+        scope="health-insurance:read",
+        primary_keys=["idContrat"],
+        paginated=False,
     ),
 }
 

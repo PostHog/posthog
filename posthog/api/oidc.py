@@ -3,9 +3,11 @@ from dataclasses import field as dataclass_field
 from functools import cached_property
 from hashlib import sha256
 from typing import Any, cast
+from unicodedata import category, normalize
 from urllib.parse import urlsplit
 
 from django.core.exceptions import ValidationError
+from django.http import QueryDict
 
 import jwt
 import idna
@@ -14,7 +16,7 @@ import redis.exceptions as redis_exceptions
 from prometheus_client import Counter, Histogram
 from requests import HTTPError, RequestException, Response, Timeout
 from social_core.backends.open_id_connect import OpenIdConnectAuth
-from social_core.exceptions import AuthConnectionError, AuthFailed, AuthMissingParameter, AuthTokenError
+from social_core.exceptions import AuthConnectionError, AuthException, AuthFailed, AuthMissingParameter, AuthTokenError
 from social_core.storage import PartialMixin, UserProtocol
 from social_core.strategy import HttpResponseProtocol
 from urllib3.util import Timeout as Urllib3Timeout
@@ -50,6 +52,7 @@ OIDC_AUTHENTICATION_TTL_SECONDS = 30 * 60
 
 
 OIDC_FETCH_TIMEOUT_SECONDS = 10
+AUTHORIZATION_RESPONSE_ISS_SUPPORTED = "authorization_response_iss_parameter_supported"
 
 
 @frozen
@@ -71,21 +74,60 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
         # Absent means the flow did not start here (for example a partial pipeline continuation), so
         # there is no leg to bound and the IdP's own code lifetime still applies.
         if isinstance(started_at, int) and time.time() - started_at >= OIDC_AUTHENTICATION_TTL_SECONDS:
+            self._log_validation_failure("authorization_expired")
             raise AuthFailed(self, "This sign-in took too long. Start it again.")
         self.authentication_started_at = int(time.time())
+        if self.data.get("error") or "denied" in self.data:
+            self.validate_state()
         return super().auth_complete(*args, **kwargs)
 
-    def _normalized_authorization_code(self) -> str | None:
-        """The callback's code, stripped in `self.data` so the claim and the exchange use the same value.
+    def validate_state(self) -> str | None:
+        state = super().validate_state()
+        self._validate_authorization_response_issuer()
+        return state
 
-        An IdP that matches codes leniently would otherwise redeem a padded replay of a claimed code.
-        """
+    def _validate_authorization_response_issuer(self) -> None:
+        discovery = self.discovery_document
+        expected_issuer = discovery["issuer"]
+        initiated_issuer = self.strategy.session_get("oidc_authorization_issuer")
+        required = discovery.get(AUTHORIZATION_RESPONSE_ISS_SUPPORTED, False) or self.strategy.session_get(
+            "oidc_authorization_iss_required", False
+        )
+        issuers = (
+            self.data.getlist("iss")
+            if isinstance(self.data, QueryDict)
+            else [self.data["iss"]]
+            if "iss" in self.data
+            else []
+        )
+        if initiated_issuer is not None and initiated_issuer != expected_issuer:
+            self._log_validation_failure("issuer_changed")
+            raise AuthFailed(self, "Your sign-in provider changed. Start the sign-in again.")
+        if not issuers and required:
+            self._log_validation_failure("issuer_missing")
+            raise AuthFailed(self, "Your sign-in provider did not identify itself. Start the sign-in again.")
+        if issuers and issuers != [expected_issuer]:
+            self._log_validation_failure("issuer_mismatch")
+            raise AuthFailed(self, "The sign-in response came from a different provider. Start the sign-in again.")
+
+    def _log_validation_failure(self, reason: str) -> None:
+        logger.warning(
+            "oidc_validation_failed",
+            reason=reason,
+            identity_provider_config_id=self.strategy.session_get("oidc_config_id"),
+            organization_id=self.strategy.session_get("oidc_organization_id"),
+        )
+
+    def _normalized_authorization_code(self) -> str | None:
+        """Canonicalize the replay key while preserving the provider code's existing whitespace trim."""
         code = self.data.get("code")
         if not isinstance(code, str):
             return None
-        normalized = code.strip()
-        self.data["code"] = normalized
-        return normalized or None
+        stripped = code.strip()
+        self.data["code"] = stripped
+        folded = normalize("NFKC", normalize("NFKC", stripped).casefold())
+        significant = "".join(char for char in folded if category(char)[0] in "LMN")
+        return significant or folded or None
 
     def _claim_authorization_code(self, code: str) -> None:
         """Refuse an authorization code that already reached the callback.
@@ -102,6 +144,7 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
             logger.warning("oidc_authorization_code_cache_unavailable", exc_info=error)
             raise AuthFailed(self, "OIDC login is temporarily unavailable. Try again in a moment.") from error
         if not claimed:
+            self._log_validation_failure("authorization_code_already_claimed")
             raise AuthFailed(self, "This sign-in link has already been used. Start the sign-in again.")
 
     def auth_complete_params(self, state: str | None = None) -> dict[str, Any]:
@@ -139,6 +182,7 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
         email = self.strategy.session_get("oidc_email")
         organization_id = self.strategy.session_get("oidc_organization_id")
         if not isinstance(email, str) or organization_id is None:
+            self._log_validation_failure("login_context_missing")
             raise AuthFailed(self, "OIDC email is not available.")
         try:
             config = (
@@ -148,16 +192,20 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
                 .get(id=config_id, organization_id=organization_id)
             )
         except (IdentityProviderConfig.DoesNotExist, ValidationError, ValueError):
+            self._log_validation_failure("configuration_unavailable")
             raise AuthFailed(self, "OIDC configuration is not available.")
         if not config.has_oidc or not config.organization.is_feature_available(AvailableFeature.OIDC):
+            self._log_validation_failure("configuration_disabled")
             raise AuthFailed(self, "OIDC is not available for this organization.")
         if not self._email_matches_config(email, config):
+            self._log_validation_failure("login_domain_mismatch")
             raise AuthFailed(self, "The OIDC email domain does not belong to this identity provider configuration.")
         return config
 
     def auth_url(self) -> str:
         email = self.data.get("email")
         if not email or not isinstance(email, str):
+            self._log_validation_failure("login_email_missing")
             raise AuthMissingParameter(self, "email")
         configs = [
             config
@@ -169,12 +217,23 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
             and self._email_matches_config(email, config)
         ]
         if len(configs) != 1:
+            self._log_validation_failure("configuration_not_unique")
             raise AuthFailed(self, "OIDC requires one configured identity provider for this email domain.")
         self.strategy.session_set("oidc_config_id", str(configs[0].id))
         self.strategy.session_set("oidc_email", email)
         self.strategy.session_set("oidc_organization_id", str(configs[0].organization_id))
         self.strategy.session_set("oidc_started_at", int(time.time()))
-        return super().auth_url()
+        url = super().auth_url()
+        self.strategy.session_set("oidc_authorization_issuer", self.discovery_document["issuer"])
+        self.strategy.session_set(
+            "oidc_authorization_iss_required", self.discovery_document.get(AUTHORIZATION_RESPONSE_ISS_SUPPORTED, False)
+        )
+        logger.info(
+            "oidc_sign_in_started",
+            identity_provider_config_id=str(configs[0].id),
+            organization_id=str(configs[0].organization_id),
+        )
+        return url
 
     def oidc_endpoint(self) -> str:
         return self.identity_provider_config.oidc_issuer_url.rstrip("/")
@@ -184,10 +243,13 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
 
     def get_json(self, url: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
         try:
-            document = super().get_json(url, *args, **kwargs)
+            document = cast(object, super().get_json(url, *args, **kwargs))
         except (TypeError, ValueError) as error:
+            if not isinstance(error, AuthException):
+                self._log_validation_failure("provider_json_invalid")
             raise AuthFailed(self, "The OIDC provider returned invalid JSON.") from error
         if not isinstance(document, dict):
+            self._log_validation_failure("provider_json_not_object")
             raise AuthFailed(self, "The OIDC provider returned an invalid JSON document.")
         return document
 
@@ -197,10 +259,18 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
         issuer = document.get("issuer")
         configured_issuer = self.identity_provider_config.oidc_issuer_url
         if not isinstance(issuer, str) or issuer.rstrip("/") != configured_issuer.rstrip("/"):
+            self._log_validation_failure("discovery_issuer_mismatch")
             raise AuthFailed(self, "The OIDC discovery issuer does not match the configured issuer.")
+        if "?" in issuer or "#" in issuer or not issuer.lower().startswith("https://"):
+            self._log_validation_failure("discovery_issuer_url_invalid")
+            raise AuthFailed(self, "The sign-in provider returned an invalid issuer URL.")
+        if not isinstance(document.get(AUTHORIZATION_RESPONSE_ISS_SUPPORTED, False), bool):
+            self._log_validation_failure("discovery_issuer_support_invalid")
+            raise AuthFailed(self, "The sign-in provider returned invalid issuer support metadata.")
         for field in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
             endpoint = document.get(field)
             if not isinstance(endpoint, str) or urlsplit(endpoint).scheme != "https":
+                self._log_validation_failure("discovery_endpoint_invalid")
                 raise AuthFailed(self, "OIDC discovery requires HTTPS endpoints.")
         return document
 
@@ -292,6 +362,7 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
                 response = session.request(method, url, *args, **kwargs)
                 try:
                     if response.is_redirect:
+                        self._log_validation_failure("provider_redirect")
                         raise AuthFailed(self, "OIDC endpoint redirects are not supported.")
                     response.raise_for_status()
 

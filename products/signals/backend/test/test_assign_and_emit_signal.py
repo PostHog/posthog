@@ -709,7 +709,7 @@ async def test_failed_match_spawns_one_fork_that_later_signals_join(
 
 
 # ---------------------------------------------------------------------------
-# Recurrence after a dismissal that claimed the issue was fixed
+# Recurrence after a dismissal that claimed the issue was fixed or left it open
 # ---------------------------------------------------------------------------
 
 
@@ -744,15 +744,23 @@ async def _suppressed_report(team, reason: str) -> SignalReport:
         ("fixed_outside_posthog", True),
         ("pr_merged", True),
         ("wrong_repo", True),
+        # These reject the report's wording, analysis or routing, or record no verdict, so the issue
+        # can still come back as a fresh report.
+        ("analysis_wrong", True),
+        ("report_unclear", True),
+        ("wrong_assignee", True),
+        ("no_action_needed", True),
+        ("verified_manually", True),
+        ("other", True),
+        # Only these say the issue is unwanted.
         ("wontfix_intentional", False),
         ("wontfix_irrelevant", False),
-        ("analysis_wrong", False),
-        ("report_unclear", False),
-        ("other", False),
+        # A server-written or unknown code keeps the report absorbing rather than guessing.
+        ("refunded", False),
     ],
 )
 @pytest.mark.parametrize("unsafe_parent", [False, True])
-async def test_suppressed_report_forks_for_fixed_or_wrong_repo_dismissals(ateam, reason, forks, unsafe_parent):
+async def test_suppressed_report_forks_unless_dismissed_as_unwanted(ateam, reason, forks, unsafe_parent):
     parent = await _suppressed_report(ateam, reason)
     if unsafe_parent:
         await database_sync_to_async(SignalReportArtefact.objects.create)(
@@ -872,7 +880,7 @@ async def test_latest_dismissal_decides_whether_a_suppressed_report_forks(ateam,
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
-@pytest.mark.parametrize("reason", ["already_fixed", "wrong_repo"])
+@pytest.mark.parametrize("reason", ["already_fixed", "wrong_repo", "other"])
 @pytest.mark.parametrize("repeat_feedback", [False, True])
 @pytest.mark.parametrize("restore_parent", [False, True])
 async def test_second_recurrence_signal_joins_the_open_fork(ateam, reason, repeat_feedback, restore_parent):

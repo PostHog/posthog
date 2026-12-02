@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
-from posthog.api.project_secret_api_key import MAX_PROJECT_SECRET_API_KEYS_PER_TEAM
+from posthog.api.project_secret_api_key import ID_JAG_CANNOT_ISSUE_KEYS, MAX_PROJECT_SECRET_API_KEYS_PER_TEAM
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, Team
 from posthog.models.personal_api_key import PersonalAPIKey
@@ -14,6 +14,7 @@ from posthog.models.utils import (
     generate_random_token_secret,
     hash_key_value,
 )
+from posthog.test.id_jag import id_jag_access_token
 
 from products.access_control.backend.models.access_control import AccessControl
 
@@ -146,6 +147,30 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         super().setUp()
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
+
+    def test_id_jag_token_can_list_keys_but_not_create_or_roll_one(self):
+        key = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="existing", secure_value="sha256$existing", scopes=["endpoint:read"]
+        )
+        token = id_jag_access_token(self.user, self.organization, "project:read project:write endpoint:read")
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        listed = self.client.get(f"/api/projects/{self.team.id}/project_secret_api_keys")
+        created = self.client.post(
+            f"/api/projects/{self.team.id}/project_secret_api_keys",
+            {"label": "from id-jag", "scopes": ["endpoint:read"]},
+        )
+        rolled = self.client.post(f"/api/projects/{self.team.id}/project_secret_api_keys/{key.id}/roll")
+
+        assert listed.status_code == 200, listed.content
+        assert [row["id"] for row in listed.json()["results"]] == [key.id]
+        for refused in (created, rolled):
+            assert refused.status_code == 403, refused.content
+            assert refused.json()["detail"] == ID_JAG_CANNOT_ISSUE_KEYS
+        assert list(ProjectSecretAPIKey.objects.filter(team=self.team).values_list("secure_value", flat=True)) == [
+            "sha256$existing"
+        ]
 
     @parameterized.expand([("endpoint:read",), ("person:write",)])
     def test_create_project_secret_api_key(self, scope: str):
@@ -295,38 +320,6 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         assert response.status_code == expected_status, response.json()
         key.refresh_from_db()
         assert (key.secure_value != "sha256$owner") == (expected_status == 200)
-
-    @parameterized.expand(
-        [
-            (scope, mirrors_legacy_token, expected_status)
-            for scope in [
-                "business_knowledge:read",
-                "person:write",
-                "dataset:read",
-                "evaluation:write",
-                "llm_analytics:write",
-            ]
-            for mirrors_legacy_token, expected_status in [(True, 400), (False, 200)]
-        ]
-    )
-    def test_update_adding_restricted_scope_is_refused_for_the_legacy_token_key(
-        self, scope, mirrors_legacy_token, expected_status
-    ):
-        self.team.secret_api_token = "phs_" + "l" * 40
-        self.team.save()
-        secure_value = hash_key_value(self.team.secret_api_token if mirrors_legacy_token else "phs_" + "o" * 40)
-        key = ProjectSecretAPIKey.objects.create(
-            team=self.team, label="existing key", secure_value=secure_value, scopes=["feature_flag:read"]
-        )
-
-        response = self.client.patch(
-            f"/api/projects/{self.team.id}/project_secret_api_keys/{key.id}",
-            {"scopes": ["feature_flag:read", scope]},
-        )
-
-        assert response.status_code == expected_status, response.json()
-        key.refresh_from_db()
-        assert (scope in key.scopes) == (expected_status == 200)
 
     @parameterized.expand([("other_scope", ["endpoint:read"]), ("null_scopes", None)])
     def test_staff_update_adding_llm_gateway_scope(self, _name, existing_scopes):

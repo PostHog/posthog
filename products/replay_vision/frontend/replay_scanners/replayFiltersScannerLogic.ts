@@ -10,9 +10,9 @@ import { ProductIntentContext, ProductKey } from '~/queries/schema/schema-genera
 
 import type { VisionQuotaApi } from '../generated/api.schemas'
 import { visionQuotaLogic } from '../logics/visionQuotaLogic'
-import { type GoalDraftSpend, type GoalSpendChoice, defaultGoalBudget, goalSpendChoice } from './replayScannerLogic'
 import type { ScannerHandoffFromFilters } from './scannerHandoffFromFilters'
 import { markScannerGoalDraftIntent } from './scannerHandoffIntent'
+import { type GoalDraftSpend, type GoalSpendChoice, defaultGoalBudget, goalSpendChoice } from './scannerWizardLogic'
 
 export type ReplayFiltersCreditCap = 'free' | 'cap'
 

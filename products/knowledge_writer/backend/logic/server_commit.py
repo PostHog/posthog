@@ -1,6 +1,5 @@
 import base64
 from collections.abc import Mapping
-from datetime import UTC, datetime
 from urllib.parse import quote
 
 from posthog.dataclasses import frozen
@@ -15,6 +14,7 @@ REGULAR_FILE_TREE_MODE = "100644"
 GRAPHQL_TIMEOUT_SECONDS = 60
 COMMIT_TIMEOUT_SECONDS = 60
 BASE_TREE_BATCH_PATHS = 100
+MAX_REFUSAL_CHARACTERS = 300
 
 DEFAULT_BRANCH_HEAD_QUERY = """query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) { defaultBranchRef { target { oid } } }
@@ -26,9 +26,10 @@ class DocsCommitFailed(Exception):
 
 
 @frozen
-class CommitIdentity:
-    name: str
-    email: str
+class DocsCommit:
+    sha: str
+    tree_sha: str
+    base_sha: str
 
 
 @frozen
@@ -162,10 +163,8 @@ def build_commit(
     change: WriterChange,
     base_sha: str,
     *,
-    author: CommitIdentity,
-    committed_at: datetime,
     message: str,
-) -> str:
+) -> DocsCommit:
     base_commit = github.api_request(
         "GET",
         f"/repos/{docs_repository}/git/commits/{base_sha}",
@@ -183,24 +182,18 @@ def build_commit(
     )
     if tree.status_code != 201:
         raise DocsCommitFailed(f"knowledge writer could not create its docs tree: {tree.status_code}")
-    signature = {"name": author.name, "email": author.email, "date": git_date(committed_at)}
+    tree_sha = str(tree.json()["sha"])
     commit = github.api_request(
         "POST",
         f"/repos/{docs_repository}/git/commits",
         endpoint="/repos/{owner}/{repo}/git/commits",
-        json_body={
-            "message": message,
-            "tree": tree.json()["sha"],
-            "parents": [base_sha],
-            "author": signature,
-            "committer": signature,
-        },
+        json_body={"message": message, "tree": tree_sha, "parents": [base_sha]},
         timeout=COMMIT_TIMEOUT_SECONDS,
         retry_transient=True,
     )
     if commit.status_code != 201:
         raise DocsCommitFailed(f"knowledge writer could not create its docs commit: {commit.status_code}")
-    return str(commit.json()["sha"])
+    return DocsCommit(sha=str(commit.json()["sha"]), tree_sha=tree_sha, base_sha=base_sha)
 
 
 def tree_entries(change: WriterChange) -> list[dict[str, str | None]]:
@@ -214,16 +207,12 @@ def tree_entries(change: WriterChange) -> list[dict[str, str | None]]:
     return sorted([*written, *deleted], key=lambda entry: str(entry["path"]))
 
 
-def git_date(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def publish_ref(github: GitHubIntegration, docs_repository: str, head_branch: str, commit_sha: str) -> bool:
+def publish_ref(github: GitHubIntegration, docs_repository: str, head_branch: str, commit: DocsCommit) -> bool:
     created = github.api_request(
         "POST",
         f"/repos/{docs_repository}/git/refs",
         endpoint="/repos/{owner}/{repo}/git/refs",
-        json_body={"ref": f"refs/heads/{head_branch}", "sha": commit_sha},
+        json_body={"ref": f"refs/heads/{head_branch}", "sha": commit.sha},
     )
     if created.status_code == 201:
         return True
@@ -234,6 +223,23 @@ def publish_ref(github: GitHubIntegration, docs_repository: str, head_branch: st
         f"/repos/{docs_repository}/git/ref/heads/{quote(head_branch, safe='/')}",
         endpoint="/repos/{owner}/{repo}/git/ref/heads/{branch}",
     )
+    if existing.status_code == 404:
+        raise DocsCommitFailed(
+            f"knowledge writer could not create its docs branch: 422 {created.text[:MAX_REFUSAL_CHARACTERS]}"
+        )
     if existing.status_code != 200:
         raise DocsCommitFailed(f"knowledge writer could not read its docs branch: {existing.status_code}")
-    return existing.json()["object"]["sha"] == commit_sha
+    return holds_commit_content(github, docs_repository, existing.json()["object"]["sha"], commit)
+
+
+def holds_commit_content(github: GitHubIntegration, docs_repository: str, branch_sha: str, commit: DocsCommit) -> bool:
+    head = github.api_request(
+        "GET",
+        f"/repos/{docs_repository}/git/commits/{branch_sha}",
+        endpoint="/repos/{owner}/{repo}/git/commits/{commit_sha}",
+    )
+    if head.status_code != 200:
+        raise DocsCommitFailed(f"knowledge writer could not read its docs branch head: {head.status_code}")
+    head_commit = head.json()
+    parent_shas = [parent["sha"] for parent in head_commit["parents"]]
+    return head_commit["tree"]["sha"] == commit.tree_sha and parent_shas == [commit.base_sha]

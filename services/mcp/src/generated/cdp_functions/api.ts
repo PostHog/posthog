@@ -158,6 +158,12 @@ export const HogFunctionsCreateBody = () => zod.object({
             data_warehouse: zod.array(zod.record(zod.string(), zod.unknown())).optional(),
             properties: zod.array(zod.record(zod.string(), zod.unknown())).optional(),
             filter_test_accounts: zod.boolean().optional(),
+            filter_group: zod
+                .unknown()
+                .optional()
+                .describe(
+                    'Log transformations only. An AND\/OR tree of log property filters; only matching records are transformed.'
+                ),
             bytecode_contract: zod.string().optional(),
         })
         .optional()
@@ -268,6 +274,12 @@ export const HogFunctionsCreateBody = () => zod.object({
                         data_warehouse: zod.array(zod.record(zod.string(), zod.unknown())).optional(),
                         properties: zod.array(zod.record(zod.string(), zod.unknown())).optional(),
                         filter_test_accounts: zod.boolean().optional(),
+                        filter_group: zod
+                            .unknown()
+                            .optional()
+                            .describe(
+                                'Log transformations only. An AND\/OR tree of log property filters; only matching records are transformed.'
+                            ),
                         bytecode_contract: zod.string().optional(),
                     })
                     .optional(),
@@ -430,6 +442,12 @@ export const HogFunctionsPartialUpdateBody = () => zod.object({
             data_warehouse: zod.array(zod.record(zod.string(), zod.unknown())).optional(),
             properties: zod.array(zod.record(zod.string(), zod.unknown())).optional(),
             filter_test_accounts: zod.boolean().optional(),
+            filter_group: zod
+                .unknown()
+                .optional()
+                .describe(
+                    'Log transformations only. An AND\/OR tree of log property filters; only matching records are transformed.'
+                ),
             bytecode_contract: zod.string().optional(),
         })
         .optional()
@@ -540,6 +558,12 @@ export const HogFunctionsPartialUpdateBody = () => zod.object({
                         data_warehouse: zod.array(zod.record(zod.string(), zod.unknown())).optional(),
                         properties: zod.array(zod.record(zod.string(), zod.unknown())).optional(),
                         filter_test_accounts: zod.boolean().optional(),
+                        filter_group: zod
+                            .unknown()
+                            .optional()
+                            .describe(
+                                'Log transformations only. An AND\/OR tree of log property filters; only matching records are transformed.'
+                            ),
                         bytecode_contract: zod.string().optional(),
                     })
                     .optional(),
@@ -676,6 +700,13 @@ export const HogFunctionsInvocationsCreateBody = () => zod.object({
                         .string()
                         .max(hogFunctionsInvocationsCreateBodyConfigurationOneCreatedByOneDistinctIdMax)
                         .nullish(),
+                    type: zod
+                        .enum(['human', 'service_account'])
+                        .describe('\* `human` - Human\n\* `service_account` - Service account')
+                        .optional()
+                        .describe(
+                            'Whether this user is a human or a service account.\n\n\* `human` - Human\n\* `service_account` - Service account'
+                        ),
                     first_name: zod
                         .string()
                         .max(hogFunctionsInvocationsCreateBodyConfigurationOneCreatedByOneFirstNameMax)
@@ -815,6 +846,12 @@ export const HogFunctionsInvocationsCreateBody = () => zod.object({
                     bytecode: zod.unknown().optional(),
                     transpiled: zod.unknown().optional(),
                     filter_test_accounts: zod.boolean().optional(),
+                    filter_group: zod
+                        .unknown()
+                        .optional()
+                        .describe(
+                            'Log transformations only. An AND\/OR tree of log property filters; only matching records are transformed.'
+                        ),
                     bytecode_error: zod.string().optional(),
                     bytecode_contract: zod.string().optional(),
                 })
@@ -945,6 +982,12 @@ export const HogFunctionsInvocationsCreateBody = () => zod.object({
                                 bytecode: zod.unknown().optional(),
                                 transpiled: zod.unknown().optional(),
                                 filter_test_accounts: zod.boolean().optional(),
+                                filter_group: zod
+                                    .unknown()
+                                    .optional()
+                                    .describe(
+                                        'Log transformations only. An AND\/OR tree of log property filters; only matching records are transformed.'
+                                    ),
                                 bytecode_error: zod.string().optional(),
                                 bytecode_contract: zod.string().optional(),
                             })
@@ -1070,7 +1113,9 @@ export const HogFunctionsInvocationsCreateBody = () => zod.object({
                 ),
         })
         .optional()
-        .describe('Full function configuration to test. Omit when use_draft is true.'),
+        .describe(
+            'Function configuration to test. Omit it to test the saved function, or set use_draft to test its staged draft.'
+        ),
     use_draft: zod
         .boolean()
         .default(hogFunctionsInvocationsCreateBodyUseDraftDefault)
@@ -1260,6 +1305,12 @@ export const HogFunctionsRevisionsRestoreCreateBody = () => zod.object({
         .default(hogFunctionsRevisionsRestoreCreateBodyOverwriteDefault)
         .describe(
             "Replace the open staged draft with this revision's config. Without it, restoring while a draft is open returns 409."
+        ),
+    expected_draft_updated_at: zod.iso
+        .datetime({ offset: true })
+        .nullish()
+        .describe(
+            'The draft_updated_at of the staged draft this overwrite was confirmed against. If a draft exists with a different stamp (it was staged or edited since the confirmation was shown), the restore returns 409 instead of overwriting it. Omit to overwrite unconditionally.'
         ),
 })
 

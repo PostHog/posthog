@@ -3,7 +3,7 @@
 [project]
 name = "posthog"
 version = "0.0.0"
-requires-python = "==3.14.7" # Pin full version to control Python upgrades explicitly
+requires-python = "==3.14.10" # Pin full version to control Python upgrades explicitly
 # Prefer ~= (compat) over >= (floor). Only pin exact versions (==) when necessary.
 #
 # ~= signals to others (security, devex, dependabot) that deps can be updated within
@@ -105,16 +105,16 @@ dependencies = [
     "paramiko~=3.5.1",
     "pillow==13.0.0",
     "protobuf~=6.33.6",
-    "posthoganalytics==8.2.2",
+    "posthoganalytics==8.7.1",
     "polars==1.44.2",
     "psycopg2-binary==2.9.13",
     "psycopg[binary]==3.2.13",
     "pyarrow==26.0.1",
     "pydantic~=2.14.2",
-    "pypdf==6.12.2",
+    "pypdf==7.2.0",
     "pyod==3.6.7",
     "pyjwt~=2.15.1",
-    "pymssql==2.3.11",
+    "pymssql==2.4.6",
     "pymysql==1.1.1",
     "pymongo==4.17.0",
     "pyroscope-io~=1.2.5",
@@ -220,7 +220,7 @@ dependencies = [
     "braintrust-core>=0.0.59,<1",
     "wrapt==1.17.3",
     "limits==5.8.0",
-    "deltalite==0.1.16",
+    "deltalite==0.1.18",
     "posthog-hogland==0.4.1",
     "requests-oauthlib~=2.0.0",
     "adlfs~=2026.8.0",
@@ -251,7 +251,7 @@ dev = [
     "faker==17.6.0",
     "fakeredis[lua]==2.34.1",
     "flameprof~=0.4",
-    "hoglint==0.2.4",
+    "hoglint==0.2.7",
     "hypothesis~=6.151.14",
     "pyinstrument~=5.1",
     # 16.6.1 and later write a retried failure to JUnit as an extra passing <testcase>, which reads as pass-on-retry.
@@ -328,10 +328,13 @@ proto-codegen = [
 ]
 
 [tool.uv]
-required-version = ">=0.13.4"
+required-version = ">=0.13.6"
 add-bounds = "major"
 exclude-newer = "7 days"
-exclude-newer-package = { brotli = false, certifi = false, hogql-parser = false, hogql-parser-rs = false, deltalite = false, posthoganalytics = false, pixelhog = false, hoglint = false, django = false, modal = false, pydantic = false, pydantic-core = false, posthog-hogland = false, google-ads = false, grpcio = false }
+# The pypdf cutoff admits 7.2.0 before the cooldown ends, because 7.2.0 fixes
+# GHSA-vxwm-8m4v-3m2w in PDF text extraction. Delete the pypdf entry after
+# 2026-12-03T15:38Z, or every later pypdf release fails to lock.
+exclude-newer-package = { brotli = false, certifi = false, hogql-parser = false, hogql-parser-rs = false, deltalite = false, posthoganalytics = false, pixelhog = false, hoglint = false, django = false, modal = false, pydantic = false, pydantic-core = false, posthog-hogland = false, google-ads = false, grpcio = false, pypdf = "2026-11-27T00:00:00Z" }
 # The SDK release bot rewrites the dependency spec on every release, so this constraint
 # is what stops a new major from landing by accident. Raise it in the migration PR that
 # moves the call sites to the next major.
@@ -452,7 +455,7 @@ select = [
 # Not portable to explicit re-exports without losing the settings-loading semantics.
 "posthog/settings/**" = ["F403", "F405"]
 
-# PLC0415 exemptions. products/ and services/llm-gateway/ have their own ruff configs.
+# PLC0415 exemptions. products/ has its own ruff config.
 # Run `ruff check <path> --select PLC0415 --statistics` before removing an entry.
 ".github/**" = ["PLC0415"]
 "bin/**" = ["PLC0415"]

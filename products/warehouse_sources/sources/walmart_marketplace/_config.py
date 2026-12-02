@@ -6,4 +6,5 @@ from products.warehouse_sources.sources.sdk import config
 
 @config.config
 class WalmartMarketplaceSourceConfig(config.Config):
-    pass
+    client_id: str
+    client_secret: str

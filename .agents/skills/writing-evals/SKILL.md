@@ -10,7 +10,7 @@ description: >
 # Writing and running evals
 
 The harness under `products/posthog_ai/eval_harness/` runs two kinds of suites: **sandboxed** suites execute the real coding agent inside a real sandbox against a seeded Hedgebox project and score what it did, and **one-shot** suites score a single in-process model invocation per case.
-Neither runs under pytest — the standalone harness boots the shared infrastructure the selected suites need (for sandboxed suites: test DB, Django live server, LLM gateway, MCP server, Temporal, personhog; for one-shot suites: just the test DB, personhog, and demo data) and runs every selected suite concurrently, with Braintrust as the eval engine.
+Neither runs under pytest — the standalone harness boots the shared infrastructure the selected suites need (for sandboxed suites: test DB, Django live server, AI gateway, MCP server, Temporal, personhog; for one-shot suites: just the test DB, personhog, and demo data) and runs every selected suite concurrently, with Braintrust as the eval engine.
 
 Read before writing anything:
 
@@ -150,6 +150,8 @@ Read [references/running-evals.md](references/running-evals.md) when setting up 
 It covers shared credentials, provider authentication, first-run commands, concurrency limits, and common setup failures.
 Prefer remote Modal for sandboxed suites when its prerequisites are available.
 It runs agent sandboxes in parallel without the local Docker memory ceiling, so multi-case evals finish faster; keep Docker for small smoke tests or when remote access is unavailable.
+Run one harness per machine, because runs share the eval databases and the three Funnel ports.
+To run several suites, models or prompt variants at once, give each run its own devbox through `hogli devbox:*`; the same reference covers preparing a box, lending credentials, and running over SSH.
 
 ```bash
 hogli evals --list                      # suite ids, no infra

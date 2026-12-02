@@ -32,7 +32,6 @@ from ..session_recordings.session_recording_playlist_api import SessionRecording
 from ..taxonomy import property_definition_api
 from . import (
     advanced_activity_logs,
-    async_migration,
     authentication,
     cimd_verification_token,
     cli_auth,
@@ -67,7 +66,9 @@ from . import (
     role_external_reference,
     schema_property_group,
     search,
+    service_account,
     sharing,
+    tag_definition,
     tagged_item,
     uploaded_media,
     user,
@@ -274,6 +275,9 @@ projects_router.register(
 )
 
 projects_router.register(r"tags", tagged_item.TaggedItemViewSet, "project_tags", ["project_id"])
+projects_router.register(
+    r"tag_definitions", tag_definition.TagDefinitionViewSet, "project_tag_definitions", ["project_id"]
+)
 projects_router.register(r"query", query.QueryViewSet, "project_query", ["team_id"])
 projects_router.register(
     r"data_deletion_requests",
@@ -305,6 +309,12 @@ organizations_router.register(
     r"oauth_applications",
     OrganizationOAuthApplicationViewSet,
     "organization_oauth_applications",
+    ["organization_id"],
+)
+organizations_router.register(
+    r"service_accounts",
+    service_account.ServiceAccountViewSet,
+    "organization_service_accounts",
     ["organization_id"],
 )
 organizations_router.register(
@@ -419,7 +429,6 @@ router.register(r"cli-auth", cli_auth.CLIAuthViewSet, "cli_auth")
 router.register(r"oauth_device", OAuthDeviceViewSet, "oauth_device")
 router.register(r"instance_status", instance_status.InstanceStatusViewSet, "instance_status")
 router.register(r"dead_letter_queue", dead_letter_queue.DeadLetterQueueViewSet, "dead_letter_queue")
-router.register(r"async_migrations", async_migration.AsyncMigrationsViewset, "async_migrations")
 router.register(r"instance_settings", instance_settings.InstanceSettingsViewset, "instance_settings")
 router.register(r"debug_ch_queries", debug_ch_queries.DebugCHQueries, "debug_ch_queries")
 router.register(r"query_performance_proxy", QueryPerformanceProxyViewSet, "query_performance_proxy")

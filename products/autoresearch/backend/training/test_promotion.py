@@ -1,6 +1,8 @@
 import json
 import hashlib
+from datetime import timedelta
 
+import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
@@ -30,6 +32,7 @@ from products.autoresearch.backend.training.promotion import (
     PromotionError,
     complete_training_run,
 )
+from products.autoresearch.backend.training.schedule import research_schedule, schedule_runs_for
 from products.autoresearch.backend.training.shadow_set import shadow_set
 from products.autoresearch.backend.training.stub import run_stub_training
 from products.notebooks.backend.facade import api as notebooks_facade
@@ -73,6 +76,7 @@ class TestCompleteTrainingRun(TeamScopedTestMixin, BaseTest):
         feature_transforms: list[dict[str, str]] | None = None,
         model_class: str = "sklearn.linear_model.LogisticRegression",
         model_params: object = _DEFAULT_PARAMS,
+        baseline_of: AutoresearchModel | None = None,
     ) -> AutoresearchIteration:
         recipe_snapshot: dict[str, object] = {"feature_sql": feature_sql} if feature_sql else {}
         if feature_transforms:
@@ -90,6 +94,7 @@ class TestCompleteTrainingRun(TeamScopedTestMixin, BaseTest):
             holdout_score=holdout,
             status=status,
             agent_description=f"iteration {number}",
+            baseline_of_model=baseline_of,
         )
 
     def _champion(self) -> AutoresearchModel:
@@ -307,6 +312,45 @@ class TestCompleteTrainingRun(TeamScopedTestMixin, BaseTest):
         assert result["promoted"] is True
         assert self._champion().holdout_score == 0.105
 
+    @parameterized.expand(
+        [
+            # The stored 0.9 is a stale bar no candidate reaches on fresh data.
+            ("candidate_beats_the_baseline", 0.9, 0.8, 0.806, "beat_champion", 0.806),
+            ("candidate_within_the_margin", 0.9, 0.8, 0.804, "refreshed", 0.8),
+            # The candidate clears the stored 0.7, but not the champion's own recipe on the same data.
+            ("candidate_below_the_baseline", 0.7, 0.8, 0.76, "refreshed", 0.8),
+        ]
+    )
+    def test_a_baseline_refit_of_the_champion_is_the_bar(
+        self, _name, stored, baseline_score, candidate_score, reason, champion_score
+    ):
+        first = self._run()
+        self._iteration(first, number=0, holdout=stored)
+        complete_training_run(first)
+        previous = self._champion()
+
+        second = self._run()
+        self._iteration(second, number=0, holdout=baseline_score, baseline_of=previous)
+        self._iteration(second, number=1, holdout=candidate_score)
+        result = complete_training_run(second)
+
+        assert result["promoted"] is True
+        champion = self._champion()
+        assert champion.pk != previous.pk
+        assert champion.holdout_score == champion_score
+        assert champion.metrics["promotion_reason"] == reason
+        assert champion.metrics["baseline_holdout_auc"] == baseline_score
+        second.refresh_from_db()
+        assert second.summary["champion_promoted"] is (reason == "beat_champion")
+        assert second.summary["champion_refreshed"] is (reason == "refreshed")
+        # A refresh found no better model, so explore ends as it does for a run that promotes nothing.
+        schedule = research_schedule(
+            research_interval_days=7,
+            pipeline_created_at=self.pipeline.created_at,
+            runs=schedule_runs_for([self.pipeline.pk], self.team.id)[self.pipeline.pk],
+        )
+        assert schedule.phase == ("explore" if reason == "beat_champion" else "maintain")
+
     def test_a_trained_candidate_below_the_stub_score_replaces_a_stub_champion(self):
         run_stub_training(pipeline=self.pipeline)
         run = self._run()
@@ -518,6 +562,40 @@ class TestCompleteTrainingRun(TeamScopedTestMixin, BaseTest):
         # A shadow set member is scored every cadence, so a candidate that cannot score must stay out.
         assert result["model_id"] not in {str(m.pk) for m in shadow_set(self.pipeline)}
 
+        third = self._run()
+        self._iteration(third, number=0, holdout=0.6)
+        complete_training_run(third)
+        third.refresh_from_db()
+        # A promotion that rolled back is no gain, so every completed run counts.
+        assert third.summary["research_evidence"]["research_runs_since_gain"] == 3
+
+    def test_a_refreshed_champion_that_cannot_score_rolls_back(self):
+        first = self._run()
+        self._iteration(first, number=0, holdout=0.9)
+        complete_training_run(first)
+        previous = self._champion()
+
+        second = self._run()
+        self._iteration(second, number=0, holdout=0.8, baseline_of=previous)
+        bundle = ArtifactBundle(train_py="pass", predict_py="pass", features_sql=ANCHORED_FEATURE_SQL)
+        with (
+            patch("products.autoresearch.backend.training.artifacts.read_bundle", return_value=bundle),
+            patch("products.autoresearch.backend.training.promotion.fit_champion_model"),
+            patch(
+                "products.autoresearch.backend.training.promotion.check_scorability",
+                side_effect=SandboxInferenceError("Feature query failed"),
+            ),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            result = complete_training_run(second)
+
+        assert self._champion().pk == previous.pk
+        candidate = AutoresearchModel.objects.for_team(self.team.id).get(pk=result["model_id"])
+        assert candidate.role == AutoresearchModel.Role.CHALLENGER
+        assert "failed against" in candidate.metrics["not_promoted_reason"]
+        second.refresh_from_db()
+        assert (second.summary["champion_promoted"], second.summary["champion_refreshed"]) == (False, False)
+
     def test_an_unscorable_first_champion_returns_the_pipeline_to_bootstrapping(self):
         self.pipeline.status = AutoresearchPipeline.Status.BOOTSTRAPPING
         self.pipeline.save(update_fields=["status"])
@@ -575,3 +653,112 @@ class TestCompleteTrainingRun(TeamScopedTestMixin, BaseTest):
         assert second["model_id"] is None
         assert second["promoted"] is False
         assert AutoresearchModel.objects.filter(pipeline=self.pipeline).count() == 1
+
+    def _evidence(self, run: AutoresearchTrainingRun) -> dict[str, object]:
+        run.refresh_from_db()
+        return run.summary["research_evidence"]
+
+    def test_research_evidence_counts_runs_since_the_last_gain_and_failures_before_the_run(self):
+        first = self._run()
+        self._iteration(first, number=0, holdout=0.8)
+        complete_training_run(first)
+        # A cold start replaces no champion, so it is not a gain.
+        assert self._evidence(first)["research_runs_since_gain"] == 1
+
+        gain = self._run()
+        self._iteration(gain, number=0, holdout=0.8, baseline_of=self._champion())
+        self._iteration(gain, number=1, holdout=0.9)
+        complete_training_run(gain)
+        assert self._evidence(gain)["research_runs_since_gain"] == 0
+
+        refresh = self._run()
+        self._iteration(refresh, number=0, holdout=0.85, baseline_of=self._champion())
+        self._iteration(refresh, number=1, holdout=0.852)
+        complete_training_run(refresh)
+        assert self._champion().metrics["promotion_reason"] == "refreshed"
+        assert self._evidence(refresh)["research_runs_since_gain"] == 1
+
+        for kickoff_reason in (None, AutoresearchTrainingRun.KickoffReason.RESCUE, None):
+            AutoresearchTrainingRun.objects.create(
+                pipeline=self.pipeline,
+                status=AutoresearchTrainingRun.Status.FAILED,
+                kickoff_reason=kickoff_reason,
+                iteration_budget=10,
+            )
+        kept_champion = self._run()
+        self._iteration(kept_champion, number=0, holdout=0.5)
+        result = complete_training_run(kept_champion)
+
+        assert result["promoted"] is False
+        evidence = self._evidence(kept_champion)
+        assert evidence["research_runs_since_gain"] == 2
+        # The failed rescue run neither counts nor breaks the streak.
+        assert evidence["consecutive_failed_runs"] == 2
+
+    @parameterized.expand(
+        [
+            # Day offsets from today. The pipeline's horizon is 7 days.
+            ("nothing_scored_yet", [], [], 0, 7),
+            ("scored_not_validated", [-2, -4], [], 0, 3),
+            ("validated", [-12, -11], [-12, -11], 2, None),
+        ]
+    )
+    def test_research_evidence_dates_the_champions_first_outcome(
+        self, _name, scored_offsets, validated_offsets, expected_validated, expected_due_offset
+    ):
+        with time_machine.travel(django_timezone.now(), tick=False):
+            first = self._run()
+            self._iteration(first, number=0, holdout=0.8)
+            complete_training_run(first)
+            champion = self._champion()
+            today = django_timezone.now().date()
+            for offset in scored_offsets:
+                AutoresearchRun.objects.create(
+                    pipeline=self.pipeline,
+                    model=champion,
+                    run_type=AutoresearchRun.RunType.INFERENCE,
+                    status=AutoresearchRun.Status.COMPLETED,
+                    rows_scored=100,
+                    metrics={"prediction_date": (today + timedelta(days=offset)).isoformat(), "horizon_days": 7},
+                )
+            for offset in validated_offsets:
+                AutoresearchRun.objects.create(
+                    pipeline=self.pipeline,
+                    run_type=AutoresearchRun.RunType.VALIDATION,
+                    status=AutoresearchRun.Status.COMPLETED,
+                    metrics={
+                        "prediction_date": (today + timedelta(days=offset)).isoformat(),
+                        "horizon_days": 7,
+                        "per_model": {str(champion.pk): {"n_scored": 100, "realized_auc": 0.7}},
+                    },
+                )
+
+            second = self._run()
+            self._iteration(second, number=0, holdout=0.5)
+            complete_training_run(second)
+
+            evidence = self._evidence(second)
+            assert evidence["champion_validated_dates"] == expected_validated
+            assert evidence["first_outcome_due"] == (
+                (today + timedelta(days=expected_due_offset)).isoformat() if expected_due_offset is not None else None
+            )
+
+    def test_a_failed_evidence_read_never_fails_completion(self):
+        def failing_read(*args, **kwargs):
+            # A real database error, which aborts the enclosing transaction unless a savepoint holds it.
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1 / 0")
+
+        run = self._run()
+        self._iteration(run, number=0, holdout=0.8)
+        with patch(
+            "products.autoresearch.backend.training.evidence.schedule_runs_for",
+            side_effect=failing_read,
+        ):
+            result = complete_training_run(run)
+
+        assert result["promoted"] is True
+        run.refresh_from_db()
+        assert run.status == AutoresearchTrainingRun.Status.COMPLETED
+        assert "research_evidence" not in run.summary
+        assert self._champion().holdout_score == 0.8

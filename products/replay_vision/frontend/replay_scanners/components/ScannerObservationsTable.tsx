@@ -1,5 +1,4 @@
 import { useActions, useValues } from 'kea'
-import { useEffect } from 'react'
 
 import { IconCopy, IconEye, IconPlay, IconRefresh, IconSearch, IconX } from '@posthog/icons'
 import {
@@ -17,10 +16,11 @@ import { DateFilter } from 'lib/components/DateFilter/DateFilter'
 import { TZLabel } from 'lib/components/TZLabel'
 import { LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 import { CUSTOM_OPTION_KEY } from 'lib/utils/dateFilters'
-import { getExperimentVariants } from 'scenes/experiments/utils'
 import { urls } from 'scenes/urls'
 
 import { DateMappingOption } from '~/types'
+
+import { getExperimentVariants } from 'products/experiments/frontend/utils'
 
 import { VisionDocsLink } from '../../components/DocsLink'
 import { FilterPill } from '../../components/FilterPill'
@@ -35,13 +35,11 @@ import { markSimilarSearchIntent, searchTabUrl, similarSearchUrl } from '../../s
 import { shortBackfillId } from '../../utils/backfills'
 import { citedTextToPlainText } from '../../utils/citations'
 import { readModelOutput, readReasoning } from '../../utils/observation'
-import {
-    OBSERVATIONS_PAGE_SIZE,
-    ObservationStatusValue,
-    ObservationTriggeredByValue,
-    ObservationVerdictValue,
-    replayScannerLogic,
-} from '../replayScannerLogic'
+import { scannerExperimentScope } from '../experimentTargeting'
+import { ObservationStatusValue, ObservationTriggeredByValue } from '../observationListParams'
+import { ObservationVerdictValue, replayScannerLogic } from '../replayScannerLogic'
+import { OBSERVATIONS_PAGE_SIZE, scannerObservationsLogic } from '../scannerObservationsLogic'
+import { scannerObservationStatsLogic } from '../scannerObservationStatsLogic'
 import { UNATTRIBUTED_VARIANT, variantFilterOptions } from '../scannerVariantsLogic'
 import { OBSERVATION_TRIGGER_TAG, unsuccessfulScanReason } from '../types'
 import { ObservationRowResult } from './ObservationRowResult'
@@ -98,61 +96,36 @@ export function versionTag(
 }
 
 export function ScannerObservationsTable({ scannerId }: { scannerId: string }): JSX.Element {
-    const logic = replayScannerLogic({ id: scannerId })
+    const logic = scannerObservationsLogic({ id: scannerId })
+    const { experimentContext, scanner } = useValues(replayScannerLogic({ id: scannerId }))
     const {
         observations,
-        observationsActive,
         observationsLoading,
-        hasObservationsInFlight,
         observationsPage,
         observationsTotal,
         observationsSort,
-        observationStatusFilter,
-        observationTriggeredByFilter,
-        observationVerdictFilter,
-        observationTagFilter,
-        observationMinScoreFilter,
-        observationMaxScoreFilter,
-        observationSubjectFilter,
-        observationDateFrom,
-        observationDateTo,
-        observationBackfillFilter,
-        observationVariantFilter,
-        observationWatchGroupFilter,
-        experimentContext,
+        observationFilters: filters,
         hasActiveObservationFilters,
         observationDetailLinkParams,
-        availableTags,
-        observationStats,
-        scanner,
-        triggeringOnDemandObservation,
         retryingObservationIds,
         copyingAllObservations,
     } = useValues(logic)
+    const { availableTags, observationStats, hasObservationsInFlight, triggeringOnDemandObservation } = useValues(
+        scannerObservationStatsLogic({ id: scannerId })
+    )
     const {
-        setObservationsActive,
         refreshObservations,
         retryObservation,
         setObservationsPage,
         setObservationsSort,
-        setObservationStatusFilter,
-        setObservationTriggeredByFilter,
-        setObservationVerdictFilter,
-        setObservationTagFilter,
-        setObservationScoreRange,
-        setObservationSubjectFilter,
-        setObservationDateRange,
-        setObservationBackfillFilter,
-        setObservationVariantFilter,
-        setObservationWatchGroupFilter,
+        setObservationFilters,
         clearObservationFilters,
         copyAllObservations,
     } = useActions(logic)
-    useEffect(() => {
-        setObservationsActive(true)
-        return () => setObservationsActive(false)
-    }, [setObservationsActive])
     const scannerType = scanner?.scanner_type
+    // The variant filter follows the experiment the scanner watches, not its answer format: a
+    // scanner carrying its experiment in `scope` has variants to filter by just the same.
+    const experimentScope = scannerExperimentScope(scanner)
     const tagFilterOptions = availableTags.map((tag) => ({ value: tag, label: tag }))
     const scoreScale = scanner?.scanner_type === 'scorer' ? scanner.scanner_config.scale : undefined
     const hasReasoningColumn = scannerType === 'scorer' || scannerType === 'monitor'
@@ -353,48 +326,48 @@ export function ScannerObservationsTable({ scannerId }: { scannerId: string }): 
                                 type="search"
                                 size="small"
                                 placeholder="Person email"
-                                value={observationSubjectFilter}
-                                onChange={setObservationSubjectFilter}
+                                value={filters.subject}
+                                onChange={(subject) => setObservationFilters({ subject })}
                                 className="w-full sm:w-56"
                             />
                             <DateFilter
                                 size="small"
-                                dateFrom={observationDateFrom}
-                                dateTo={observationDateTo}
+                                dateFrom={filters.dateFrom}
+                                dateTo={filters.dateTo}
                                 dateOptions={OBSERVATION_DATE_OPTIONS}
-                                onChange={(dateFrom, dateTo) => setObservationDateRange(dateFrom, dateTo)}
+                                onChange={(dateFrom, dateTo) => setObservationFilters({ dateFrom, dateTo })}
                             />
                             <FilterPill<ObservationStatusValue>
                                 label="Status"
                                 dataAttr="vision-observations-status-filter"
                                 options={STATUS_OPTIONS}
-                                value={observationStatusFilter}
-                                onChange={setObservationStatusFilter}
+                                value={filters.status}
+                                onChange={(status) => setObservationFilters({ status })}
                             />
                             <FilterPill<ObservationTriggeredByValue>
                                 label="Triggered by"
                                 dataAttr="vision-observations-triggered-by-filter"
                                 options={TRIGGERED_BY_OPTIONS}
-                                value={observationTriggeredByFilter}
-                                onChange={setObservationTriggeredByFilter}
+                                value={filters.triggeredBy}
+                                onChange={(triggeredBy) => setObservationFilters({ triggeredBy })}
                             />
                             {scannerType === 'monitor' && (
                                 <FilterPill<ObservationVerdictValue>
                                     label="Verdict"
                                     dataAttr="vision-observations-verdict-filter"
                                     options={VERDICT_OPTIONS}
-                                    value={observationVerdictFilter}
-                                    onChange={setObservationVerdictFilter}
+                                    value={filters.verdict}
+                                    onChange={(verdict) => setObservationFilters({ verdict })}
                                 />
                             )}
                             {scannerType === 'scorer' && (
                                 <NumericRangeFilterPill
                                     label="Score"
-                                    min={observationMinScoreFilter}
-                                    max={observationMaxScoreFilter}
+                                    min={filters.minScore}
+                                    max={filters.maxScore}
                                     scaleMin={scoreScale?.min}
                                     scaleMax={scoreScale?.max}
-                                    onChange={setObservationScoreRange}
+                                    onChange={(minScore, maxScore) => setObservationFilters({ minScore, maxScore })}
                                     dataAttr="vision-observations-score-filter"
                                 />
                             )}
@@ -404,12 +377,12 @@ export function ScannerObservationsTable({ scannerId }: { scannerId: string }): 
                                     dataAttr="vision-observations-category-filter"
                                     searchPlaceholder="Search categories"
                                     options={tagFilterOptions}
-                                    value={observationTagFilter}
-                                    onChange={setObservationTagFilter}
+                                    value={filters.tags}
+                                    onChange={(tags) => setObservationFilters({ tags })}
                                     searchable
                                 />
                             )}
-                            {observationBackfillFilter && (
+                            {filters.backfillId && (
                                 // Same secondary/small button the FilterPills next to it render, so
                                 // the row stays visually uniform. It carries a clear action rather
                                 // than a dropdown, because this filter arrives from a link and has
@@ -417,25 +390,25 @@ export function ScannerObservationsTable({ scannerId }: { scannerId: string }): 
                                 <LemonButton
                                     type="secondary"
                                     size="small"
-                                    tooltip={`Backfill ${observationBackfillFilter}`}
+                                    tooltip={`Backfill ${filters.backfillId}`}
                                     sideAction={{
                                         icon: <IconX />,
-                                        onClick: () => setObservationBackfillFilter(null),
+                                        onClick: () => setObservationFilters({ backfillId: null }),
                                         tooltip: 'Clear backfill filter',
                                     }}
                                     data-attr="vision-observations-backfill-filter"
                                 >
-                                    Backfill {shortBackfillId(observationBackfillFilter)}
+                                    Backfill {shortBackfillId(filters.backfillId)}
                                 </LemonButton>
                             )}
-                            {observationWatchGroupFilter && (
+                            {filters.watchGroup && (
                                 <LemonButton
                                     type="secondary"
                                     size="small"
                                     tooltip="Sessions the Highlights feed groups as near duplicates"
                                     sideAction={{
                                         icon: <IconX />,
-                                        onClick: () => setObservationWatchGroupFilter(null),
+                                        onClick: () => setObservationFilters({ watchGroup: null }),
                                         tooltip: 'Clear similar sessions filter',
                                     }}
                                     data-attr="vision-observations-watch-group-chip"
@@ -443,20 +416,19 @@ export function ScannerObservationsTable({ scannerId }: { scannerId: string }): 
                                     Similar sessions
                                 </LemonButton>
                             )}
-                            {scannerType === 'experiment' ? (
+                            {experimentScope ? (
                                 <LemonSelect
                                     size="small"
                                     dropdownMatchSelectWidth={false}
-                                    value={observationVariantFilter}
-                                    onChange={(value) => setObservationVariantFilter(value)}
+                                    value={filters.variant}
+                                    onChange={(variant) => setObservationFilters({ variant })}
                                     options={variantFilterOptions(
-                                        scanner?.scanner_type === 'experiment' &&
-                                            scanner.scanner_config.variants?.length
-                                            ? scanner.scanner_config.variants
+                                        experimentScope.variants?.length
+                                            ? experimentScope.variants
                                             : getExperimentVariants(experimentContext?.experiment).map(
                                                   (variant) => variant.key
                                               ),
-                                        observationVariantFilter
+                                        filters.variant
                                     )}
                                     renderButtonContent={(leaf) =>
                                         leaf?.value == null ? 'All variants' : `Variant: ${leaf.label}`
@@ -464,21 +436,21 @@ export function ScannerObservationsTable({ scannerId }: { scannerId: string }): 
                                     data-attr="vision-observations-variant-filter"
                                 />
                             ) : (
-                                observationVariantFilter && (
+                                filters.variant && (
                                     // Arrives from the Variants tab, so like the backfill filter it only clears.
                                     <LemonButton
                                         type="secondary"
                                         size="small"
                                         sideAction={{
                                             icon: <IconX />,
-                                            onClick: () => setObservationVariantFilter(null),
+                                            onClick: () => setObservationFilters({ variant: null }),
                                             tooltip: 'Clear variant filter',
                                         }}
                                         data-attr="vision-observations-variant-filter"
                                     >
-                                        {observationVariantFilter === UNATTRIBUTED_VARIANT
+                                        {filters.variant === UNATTRIBUTED_VARIANT
                                             ? 'No variant'
-                                            : `Variant: ${observationVariantFilter}`}
+                                            : `Variant: ${filters.variant}`}
                                     </LemonButton>
                                 )
                             )}
@@ -540,7 +512,7 @@ export function ScannerObservationsTable({ scannerId }: { scannerId: string }): 
                 rowRibbonColor={(obs) => (obs.viewed ? null : 'var(--color-accent)')}
                 columns={columns}
                 dataSource={observations}
-                loading={!observationsActive || triggeringOnDemandObservation || observationsLoading}
+                loading={triggeringOnDemandObservation || observationsLoading}
                 rowKey="id"
                 pagination={{
                     controlled: true,

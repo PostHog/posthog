@@ -1,5 +1,6 @@
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import assert_never
 
 from posthog.dataclasses import frozen
@@ -18,6 +19,7 @@ from products.experiments.backend.facade.contracts import (
     ExperimentHealthValueKey,
 )
 from products.experiments.backend.facade.daily_calculation import DAILY_CALCULATION_DAYS
+from products.experiments.backend.health.as_of import earliest_data_end, recorded_inputs, recording
 from products.experiments.backend.health.checks.bias_risk import (
     MULTIPLE_VARIANT_BIAS_MINIMUM_COUNT,
     MULTIPLE_VARIANT_BIAS_THRESHOLD,
@@ -50,6 +52,10 @@ from products.experiments.backend.health.checks.exposure_criteria import (
     exposure_criteria_values,
 )
 from products.experiments.backend.health.checks.exposure_filters import exposure_filters, exposure_filters_values
+from products.experiments.backend.health.checks.exposure_rows_left_out import (
+    exposure_rows_left_out,
+    exposure_rows_left_out_values,
+)
 from products.experiments.backend.health.checks.filtered_exposures import (
     KEPT_SHARE_THRESHOLD,
     MINIMUM_EXPOSED_WITHOUT_FILTER,
@@ -100,6 +106,7 @@ from products.experiments.backend.health.checks.new_flag_no_traffic import (
     new_flag_no_traffic_values,
 )
 from products.experiments.backend.health.checks.no_metric import no_metric, no_metric_values
+from products.experiments.backend.health.checks.result_ready import SIGNIFICANT_DAYS, result_ready, result_ready_values
 from products.experiments.backend.health.checks.shared_flag import flag_shared, flag_shared_values
 from products.experiments.backend.health.checks.split_changed import (
     split_changed_mid_run,
@@ -346,6 +353,19 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
         read=metrics_not_matured_values,
     ),
     HealthCheck(
+        key=ExperimentHealthCheckKey.RESULT_READY,
+        name="When to end the experiment",
+        description=(
+            f"Checks whether the primary metric has its answer: a variant that every result has shown as significant "
+            f"for {SIGNIFICANT_DAYS} days or more, or as many users as the running time estimate needs without a "
+            "significant variant. You can then end the experiment, or keep it running to measure more. It waits "
+            f"{SIGNIFICANT_DAYS} days after launch and until the primary metric's conversion or retention window has "
+            "passed, and doesn't run while a warning says that the results can be biased."
+        ),
+        run=result_ready,
+        read=result_ready_values,
+    ),
+    HealthCheck(
         key=ExperimentHealthCheckKey.STALE_EXPERIMENT,
         name=f"Experiment running past {DAILY_CALCULATION_DAYS} days",
         description=(
@@ -509,6 +529,27 @@ EXPOSURE_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             ),
         ),
     ),
+    HealthCheck(
+        key=ExperimentHealthCheckKey.EXPOSURE_ROWS_LEFT_OUT,
+        name="Exposure rows that don't count",
+        description=(
+            "Counts the rows of a warehouse-native exposure query that the exposures leave out: rows with a variant "
+            "that is none of the experiment's variants, and rows with an empty entity_id. Such rows usually mean that "
+            "the query returns the variant or the id in another form than the experiment expects, so users go "
+            "uncounted."
+        ),
+        run=exposure_rows_left_out,
+        read=exposure_rows_left_out_values,
+        rule=ExperimentHealthCheckRule(
+            value=ExperimentHealthValueKey.LEFT_OUT_ROW_COUNT, threshold=0, warns=ExperimentHealthRuleSide.ABOVE
+        ),
+    ),
+)
+
+# The checks that run on the exposures of a warehouse-native experiment. The other exposure checks read the flag's
+# calls and the exposure events, which a warehouse has neither of.
+WAREHOUSE_NATIVE_EXPOSURE_HEALTH_CHECKS: tuple[HealthCheck, ...] = tuple(
+    check for check in EXPOSURE_HEALTH_CHECKS if check.key == ExperimentHealthCheckKey.EXPOSURE_ROWS_LEFT_OUT
 )
 
 
@@ -523,30 +564,38 @@ def evaluate(
     because what it reads, such as the latest calculation or the flag history, loads only for a running experiment."""
     findings: list[ExperimentHealthFinding] = []
     results: list[ExperimentHealthCheckResult] = []
+    checked_at = datetime.now(UTC)
+    recorded = recording(ctx)
+    recorded_launched = recording(launched) if launched is not None else None
     for check in checks:
-        read_from = ctx
-        try:
-            outcome = check.run(ctx)
-            if launched is not None and _runs_after_launch(outcome):
-                launched_outcome = check.run(launched)
-                if not _not_checked(launched_outcome):
-                    outcome, read_from = launched_outcome, launched
-        except Exception as error:
-            # The findings ride on the health action, the exposure answer and `experiment launched`, so one
-            # failing check must not fail them or hide the findings of the other checks.
-            capture_exception(error)
-            results.append(_result(check, ExperimentHealthCheckStatus.NOT_CHECKED, _CHECK_FAILED, {}, ()))
-            continue
-        values = _read(check.read, read_from, {})
-        rows = _read(check.read_rows, read_from, ())
+        read_from = recorded
+        with recorded_inputs() as read:
+            try:
+                outcome = check.run(recorded)
+                if recorded_launched is not None and _runs_after_launch(outcome):
+                    launched_outcome = check.run(recorded_launched)
+                    if not _not_checked(launched_outcome):
+                        outcome, read_from = launched_outcome, recorded_launched
+            except Exception as error:
+                # The findings ride on the health action, the exposure answer and `experiment launched`, so one
+                # failing check must not fail them or hide the findings of the other checks.
+                capture_exception(error)
+                failed_as_of = earliest_data_end(read, checked_at)
+                results.append(
+                    _result(check, ExperimentHealthCheckStatus.NOT_CHECKED, _CHECK_FAILED, {}, (), failed_as_of)
+                )
+                continue
+            values = _read(check.read, read_from, {})
+            rows = _read(check.read_rows, read_from, ())
+        as_of = earliest_data_end(read, checked_at)
         match outcome:
             case CheckSkip(status=status, reason=reason):
-                results.append(_result(check, status, reason, values, rows))
+                results.append(_result(check, status, reason, values, rows, as_of))
             case ExperimentHealthFinding():
                 findings.append(replace(outcome, check=check.key))
-                results.append(_result(check, ExperimentHealthCheckStatus.FINDING, None, values, rows))
+                results.append(_result(check, ExperimentHealthCheckStatus.FINDING, None, values, rows, as_of))
             case None:
-                results.append(_result(check, ExperimentHealthCheckStatus.PASSED, None, values, rows))
+                results.append(_result(check, ExperimentHealthCheckStatus.PASSED, None, values, rows, as_of))
             case _:
                 assert_never(outcome)
     return ExperimentHealth(findings=tuple(findings), checks=tuple(results))
@@ -563,9 +612,12 @@ def _not_checked(outcome: CheckOutcome) -> bool:
 def not_checked_health(checks: Sequence[HealthCheck], reason: str) -> ExperimentHealth:
     """Every check as not checked with one reason, for an experiment whose inputs no check can read. An empty list
     would read as an experiment without checks, which hides that its problems go unreported."""
+    checked_at = datetime.now(UTC)
     return ExperimentHealth(
         findings=(),
-        checks=tuple(_result(check, ExperimentHealthCheckStatus.NOT_CHECKED, reason, {}, ()) for check in checks),
+        checks=tuple(
+            _result(check, ExperimentHealthCheckStatus.NOT_CHECKED, reason, {}, (), checked_at) for check in checks
+        ),
     )
 
 
@@ -586,6 +638,7 @@ def _result(
     reason: str | None,
     values: CheckValues,
     rows: CheckRows,
+    as_of: datetime,
 ) -> ExperimentHealthCheckResult:
     return ExperimentHealthCheckResult(
         key=check.key,
@@ -596,4 +649,5 @@ def _result(
         values=values,
         rule=check.rule,
         rows=rows,
+        as_of=as_of,
     )
