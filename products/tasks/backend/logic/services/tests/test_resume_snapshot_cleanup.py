@@ -14,10 +14,11 @@ from parameterized import parameterized
 
 from posthog.models import Organization, Team
 
+from products.tasks.backend.constants import SNAPSHOT_PENDING_DELETE_STATE_KEY
 from products.tasks.backend.logic.services.resume_snapshot_cleanup import (
     StaleSnapshots,
     TaskRunSnapshot,
-    forget_stale_snapshots,
+    mark_stale_snapshots_for_delete,
     select_stale_snapshots,
 )
 from products.tasks.backend.models import Task, TaskRun
@@ -97,6 +98,7 @@ class TestDeleteStaleResumeSnapshots(TestCase):
         fresh_run.refresh_from_db()
         assert deleted == expected_deleted
         assert ("snapshot_external_id" in stale_run.state) is (not expected_deleted)
+        assert SNAPSHOT_PENDING_DELETE_STATE_KEY not in stale_run.state
         assert stale_run.state["mode"] == "interactive"
         assert tracked_results == []
         assert stale_run.updated_at == self.stale_updated_at
@@ -107,14 +109,25 @@ class TestDeleteStaleResumeSnapshots(TestCase):
         stale_run = self._stale_run(task, {"snapshot_external_id": "im-stale"})
         TaskRun.objects.create(team=self.team, task=task, status=TaskRun.Status.QUEUED, state={})
 
-        assert forget_stale_snapshots(task.id, cutoff=timezone.now() - timedelta(days=30)) == ()
+        assert mark_stale_snapshots_for_delete(task.id, cutoff=timezone.now() - timedelta(days=30)) == ()
 
         stale_run.refresh_from_db()
         assert stale_run.state == {"snapshot_external_id": "im-stale"}
 
-    def test_command_names_a_snapshot_the_provider_did_not_delete(self) -> None:
-        self._stale_run(Task.objects.create(team=self.team, title="Stale"), {"snapshot_external_id": "im-stuck"})
+    def test_a_snapshot_the_provider_did_not_delete_is_retried_on_the_next_run(self) -> None:
+        run = self._stale_run(Task.objects.create(team=self.team, title="Stale"), {"snapshot_external_id": "im-stuck"})
+        deleted: list[str] = []
 
-        with patch(SANDBOX_CLASS) as get_sandbox_class, pytest.raises(CommandError, match="im-stuck"):
+        with patch(SANDBOX_CLASS) as get_sandbox_class:
             get_sandbox_class.return_value.delete_snapshot.side_effect = RuntimeError("provider unavailable")
+            with pytest.raises(CommandError, match="im-stuck"):
+                call_command("delete_stale_resume_snapshots", "--live-run", stdout=StringIO())
+            run.refresh_from_db()
+            assert run.state == {SNAPSHOT_PENDING_DELETE_STATE_KEY: "im-stuck"}
+
+            get_sandbox_class.return_value.delete_snapshot.side_effect = deleted.append
             call_command("delete_stale_resume_snapshots", "--live-run", stdout=StringIO())
+
+        run.refresh_from_db()
+        assert deleted == ["im-stuck"]
+        assert run.state == {}

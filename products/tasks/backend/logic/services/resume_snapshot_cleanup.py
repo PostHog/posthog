@@ -3,11 +3,13 @@ from datetime import datetime
 from uuid import UUID
 
 from django.db import transaction
+from django.db.models import QuerySet
 
 import structlog
 
 from posthog.dataclasses import frozen
 
+from products.tasks.backend.constants import SNAPSHOT_PENDING_DELETE_STATE_KEY
 from products.tasks.backend.facade.contracts import StaleResumeSnapshotCleanup
 from products.tasks.backend.logic.services.sandbox import get_sandbox_class
 from products.tasks.backend.models import Task, TaskRun
@@ -47,10 +49,12 @@ def select_stale_snapshots(task_runs: Sequence[TaskRunSnapshot], *, cutoff: date
     return StaleSnapshots(run_ids=tuple(run_ids), snapshot_external_ids=tuple(snapshot_external_ids))
 
 
+def _team_runs(team_id: int | None) -> QuerySet[TaskRun]:
+    return TaskRun.objects.all() if team_id is None else TaskRun.objects.filter(team_id=team_id)
+
+
 def _tasks_with_snapshots(team_id: int | None) -> list[UUID]:
-    runs = TaskRun.objects.filter(state__snapshot_external_id__isnull=False)
-    if team_id is not None:
-        runs = runs.filter(team_id=team_id)
+    runs = _team_runs(team_id).filter(state__snapshot_external_id__isnull=False)
     return list(runs.order_by().values_list("task_id", flat=True).distinct())
 
 
@@ -77,45 +81,79 @@ def _lock_task_against_new_runs(task_id: UUID) -> bool:
     return Task.objects.select_for_update().filter(id=task_id).values_list("id", flat=True).first() is not None
 
 
-def _clear_snapshot_state_without_save_signals(run_ids: Sequence[UUID]) -> None:
+def _write_state_without_save_signals(run_id: UUID, state: dict) -> None:
+    TaskRun.objects.filter(id=run_id).update(state=state)
+
+
+def _move_snapshots_to_pending_delete(run_ids: Sequence[UUID]) -> None:
     for run_id, state in TaskRun.objects.filter(id__in=run_ids).values_list("id", "state"):
-        TaskRun.objects.filter(id=run_id).update(
-            state={key: value for key, value in (state or {}).items() if key not in RESUME_SNAPSHOT_STATE_KEYS}
+        kept = {key: value for key, value in (state or {}).items() if key not in RESUME_SNAPSHOT_STATE_KEYS}
+        _write_state_without_save_signals(
+            run_id, {**kept, SNAPSHOT_PENDING_DELETE_STATE_KEY: (state or {}).get("snapshot_external_id")}
         )
 
 
-def forget_stale_snapshots(task_id: UUID, *, cutoff: datetime) -> tuple[str, ...]:
+def mark_stale_snapshots_for_delete(task_id: UUID, *, cutoff: datetime) -> tuple[str, ...]:
     with transaction.atomic():
         if not _lock_task_against_new_runs(task_id):
             return ()
         stale = select_stale_snapshots(_task_runs(task_id, lock=True), cutoff=cutoff)
         if stale is None:
             return ()
-        _clear_snapshot_state_without_save_signals(stale.run_ids)
+        _move_snapshots_to_pending_delete(stale.run_ids)
         return stale.snapshot_external_ids
+
+
+def _pending_delete_runs(team_id: int | None) -> QuerySet[TaskRun]:
+    return _team_runs(team_id).filter(**{f"state__{SNAPSHOT_PENDING_DELETE_STATE_KEY}__isnull": False})
+
+
+def _forget_deleted_snapshot(snapshot_external_id: str) -> None:
+    with transaction.atomic():
+        runs = TaskRun.objects.select_for_update().filter(
+            **{f"state__{SNAPSHOT_PENDING_DELETE_STATE_KEY}": snapshot_external_id}
+        )
+        for run_id, state in runs.values_list("id", "state"):
+            _write_state_without_save_signals(
+                run_id, {key: value for key, value in state.items() if key != SNAPSHOT_PENDING_DELETE_STATE_KEY}
+            )
+
+
+def _delete_pending_snapshots(team_id: int | None) -> tuple[str, ...]:
+    pending = _pending_delete_runs(team_id).values_list(f"state__{SNAPSHOT_PENDING_DELETE_STATE_KEY}", flat=True)
+    failed: list[str] = []
+    for snapshot_external_id in dict.fromkeys(pending):
+        try:
+            get_sandbox_class().delete_snapshot(snapshot_external_id)
+        except Exception:
+            logger.exception("resume_snapshot_delete_failed", snapshot_external_id=snapshot_external_id)
+            failed.append(snapshot_external_id)
+            continue
+        _forget_deleted_snapshot(snapshot_external_id)
+    return tuple(failed)
 
 
 def delete_stale_resume_snapshots(
     *, cutoff: datetime, team_id: int | None, dry_run: bool
 ) -> StaleResumeSnapshotCleanup:
-    task_count = 0
-    snapshot_count = 0
-    failed: list[str] = []
+    stale_tasks: set[UUID] = set()
+    snapshot_external_ids: set[str] = set()
     for task_id in _tasks_with_snapshots(team_id):
         if dry_run:
             stale = select_stale_snapshots(_task_runs(task_id, lock=False), cutoff=cutoff)
-            snapshot_external_ids = stale.snapshot_external_ids if stale is not None else ()
+            found = stale.snapshot_external_ids if stale is not None else ()
         else:
-            snapshot_external_ids = forget_stale_snapshots(task_id, cutoff=cutoff)
-            for snapshot_external_id in snapshot_external_ids:
-                try:
-                    get_sandbox_class().delete_snapshot(snapshot_external_id)
-                except Exception:
-                    logger.exception("resume_snapshot_delete_failed", snapshot_external_id=snapshot_external_id)
-                    failed.append(snapshot_external_id)
-        if snapshot_external_ids:
-            task_count += 1
-            snapshot_count += len(snapshot_external_ids)
+            found = mark_stale_snapshots_for_delete(task_id, cutoff=cutoff)
+        if found:
+            stale_tasks.add(task_id)
+            snapshot_external_ids.update(found)
+    pending = _pending_delete_runs(team_id).values_list("task_id", f"state__{SNAPSHOT_PENDING_DELETE_STATE_KEY}")
+    for task_id, snapshot_external_id in pending:
+        stale_tasks.add(task_id)
+        snapshot_external_ids.add(snapshot_external_id)
+    failed = () if dry_run else _delete_pending_snapshots(team_id)
     return StaleResumeSnapshotCleanup(
-        task_count=task_count, snapshot_count=snapshot_count, failed_snapshot_external_ids=tuple(failed)
+        task_count=len(stale_tasks),
+        snapshot_count=len(snapshot_external_ids),
+        failed_snapshot_external_ids=failed,
     )

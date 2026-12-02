@@ -9,8 +9,8 @@ class Command(BaseCommand):
     help = (
         "Delete the resume snapshots of tasks that no run has touched for a number of days, and remove them "
         "from the run state. A task keeps all of its snapshots while any of its runs is live or newer than "
-        "the cutoff. Lists the snapshots without deleting unless --live-run is passed. Safe to rerun, except that "
-        "a snapshot the provider refused to delete is only named in the error."
+        "the cutoff. Lists the snapshots without deleting unless --live-run is passed. Safe to rerun: a snapshot "
+        "the provider did not delete stays marked, and the next run tries it again."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
@@ -31,6 +31,6 @@ class Command(BaseCommand):
         self.stdout.write(f"{verb} {cleanup.snapshot_count} snapshots from {cleanup.task_count} tasks")
         if cleanup.failed_snapshot_external_ids:
             raise CommandError(
-                "Removed from the run state but not deleted from the provider: "
+                "The provider did not delete these snapshots. They stay marked, so run the command again: "
                 + ", ".join(cleanup.failed_snapshot_external_ids)
             )
