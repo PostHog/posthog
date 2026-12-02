@@ -227,8 +227,6 @@ class TestTransactionalEmail(APIBaseTest):
                 "user-1",
             ),
             ("email_only_on_send_email_nested", "send_email_nested", {}, "user@example.com"),
-            ("category_on_send_email", "send_email", {"category": "newsletter"}, "user@example.com"),
-            ("category_on_send_email_nested", "send_email_nested", {"category": "newsletter"}, "user@example.com"),
         ]
     )
     def test_runs_the_templates_workflow_for_the_recipient(
@@ -260,6 +258,22 @@ class TestTransactionalEmail(APIBaseTest):
             "distinct_id": expected_distinct_id,
             "variables": {"link": "https://example.com/reset", "nickname": None},
         }
+
+    @parameterized.expand([("send_email",), ("send_email_nested",)])
+    def test_template_send_ignores_category(self, mock_post, _flag, _capture, route):
+        body = {**{k: v for k, v in self.body.items() if k != "identifiers"}, "category": "newsletter"}
+
+        with FakeCdpApi().serving(mock_post) as cdp:
+            response = self._send(self._psak_client(["hog_flow:write"]), route, body)
+
+        assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
+        assert cdp.received == [
+            {
+                "to": "user@example.com",
+                "distinct_id": "user@example.com",
+                "variables": {"link": "https://example.com/reset", "nickname": None},
+            }
+        ]
 
     @parameterized.expand([("template",), ("send_email",)])
     def test_a_project_secret_api_key_send_reads_the_key_template_and_workflow_once(
@@ -1170,14 +1184,28 @@ class TestTransactionalEmail(APIBaseTest):
             ("tracking_beside_capture_engagement", {"tracking": True, "capture_engagement": True}, "tracking"),
             ("sensitive_that_is_not_a_boolean", {"sensitive": "sometimes"}, "sensitive"),
             ("header_posthog_sets", {"headers": {"X-PostHog-Tracking-Code": "forged"}}, "headers"),
-            ("field_this_server_lacks", {"labels": ["welcome"]}, "labels"),
-            ("category", {"category": "newsletter"}, "category"),
+            (
+                "field_this_server_lacks",
+                {"labels": ["welcome"]},
+                "labels",
+                "invalid_input",
+                "PostHog doesn't take this field, so it doesn't send the email without it.",
+            ),
+            (
+                "category",
+                {"category": "newsletter"},
+                "category",
+                "invalid_input",
+                "PostHog doesn't take this field, so it doesn't send the email without it.",
+            ),
             ("empty_key_beside_a_field_this_server_lacks", {"": "", "labels": ["welcome"]}, None),
             ("html_over_5_mib_in_utf8", {"html": "é" * (5 * 1024 * 1024 // 2 + 1)}, "html"),
             ("text_over_5_mib_in_utf8", {"text": "é" * (5 * 1024 * 1024 // 2 + 1)}, "text"),
         ]
     )
-    def test_refuses_a_code_send_with_an_invalid_field(self, mock_post, _flag, _capture, _name, fields, attr):
+    def test_refuses_a_code_send_with_an_invalid_field(
+        self, mock_post, _flag, _capture, _name, fields, attr, expected_code=None, expected_detail=None
+    ):
         body = {key: value for key, value in self._code_send(**fields).items() if value is not None}
 
         with FakeCdpApi().serving(mock_post) as cdp:
@@ -1185,6 +1213,10 @@ class TestTransactionalEmail(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == attr
+        if expected_code is not None:
+            assert response.json()["code"] == expected_code
+        if expected_detail is not None:
+            assert response.json()["detail"] == expected_detail
         assert cdp.received == []
 
     @parameterized.expand(
