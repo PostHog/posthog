@@ -2,12 +2,16 @@ import type { Meta, StoryObj } from '@storybook/react'
 
 import { LemonBanner } from '@posthog/lemon-ui'
 
-import { METRICS, METRICS_NOT_SET_UP, RANGE_TOO_LONG_DETAIL, TILE_LINKS } from '../homeFixtures'
+import { makeLoadedTraceCells } from '../../traces/testFixtures'
+import { METRICS, METRICS_NOT_SET_UP, RANGE_TOO_LONG_DETAIL, TILE_LINKS, TO_REVIEW_PAGE } from '../homeFixtures'
 import { HomeLayout } from './HomeLayout'
 import { HomeRangeTooLong } from './HomeRangeTooLong'
 import { HomeSectionPlaceholder } from './HomeSectionPlaceholder'
 import { KpiTileRow } from './KpiTileRow'
 import { OpenDashboardLink } from './OpenDashboardLink'
+import { ToReviewSection } from './ToReviewSection'
+
+const TO_REVIEW_CELLS = makeLoadedTraceCells(TO_REVIEW_PAGE.items.map((item) => item.id))
 
 const meta: Meta<typeof HomeLayout> = {
     title: 'Scenes-App/AI observability/Home/Home layout',
@@ -28,6 +32,18 @@ const meta: Meta<typeof HomeLayout> = {
         showComparison: true,
         instrumentation: <LemonBanner type="info">Instrumentation slot</LemonBanner>,
         expensivePeople: <HomeSectionPlaceholder section="expensive-users" title="Most expensive users" />,
+        toReview: (
+            <ToReviewSection
+                items={TO_REVIEW_PAGE.items}
+                loading={false}
+                failure={null}
+                previews={TO_REVIEW_CELLS.previews}
+                people={TO_REVIEW_CELLS.people}
+                onRetry={() => {}}
+                traceHref={(item) => `/ai-observability/traces?view=needs_review&trace=${item.id}`}
+                viewAllHref="/ai-observability/traces?view=needs_review"
+            />
+        ),
     },
 }
 export default meta

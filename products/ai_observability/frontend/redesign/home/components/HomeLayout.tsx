@@ -9,6 +9,7 @@ export interface HomeLayoutProps {
     showComparison: boolean
     instrumentation: ReactNode
     expensivePeople: ReactNode
+    toReview: ReactNode
 }
 
 export function HomeLayout({
@@ -18,6 +19,7 @@ export function HomeLayout({
     showComparison,
     instrumentation,
     expensivePeople,
+    toReview,
 }: HomeLayoutProps): JSX.Element {
     return (
         <div className="@container flex min-w-0 flex-col gap-4">
@@ -32,7 +34,7 @@ export function HomeLayout({
             </div>
             {tiles}
             {instrumentation}
-            <HomeSectionPlaceholder section="to-review" title="To review" switchLabels={['Sessions', 'Traces']} />
+            {toReview}
             <HomeSectionPlaceholder section="evals" title="Evals to inspect" />
             <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-2">
                 <HomeSectionPlaceholder section="topics" title="Top topics" />

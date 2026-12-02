@@ -14,12 +14,7 @@ type Story = StoryObj<typeof HomeSectionPlaceholder>
 
 export const Titled: Story = {}
 
-export const WithSwitch: Story = {
-    args: { section: 'to-review', title: 'To review', switchLabels: ['Sessions', 'Traces'] },
-}
-
 export const NarrowContainer: Story = {
-    ...WithSwitch,
     decorators: [
         (StoryComponent) => (
             <div className="w-60">

@@ -1,15 +1,13 @@
 import { IconWrench } from '@posthog/icons'
-import { LemonSegmentedButton } from '@posthog/lemon-ui'
 
-export type HomeSectionKey = 'to-review' | 'expensive-users' | 'evals' | 'topics'
+export type HomeSectionKey = 'expensive-users' | 'evals' | 'topics'
 
 export interface HomeSectionPlaceholderProps {
     section: HomeSectionKey
     title: string
-    switchLabels?: [string, string]
 }
 
-export function HomeSectionPlaceholder({ section, title, switchLabels }: HomeSectionPlaceholderProps): JSX.Element {
+export function HomeSectionPlaceholder({ section, title }: HomeSectionPlaceholderProps): JSX.Element {
     return (
         // pinned: data-attrs feed autocapture; dashboards and tests find the section by this value
         <section
@@ -18,14 +16,6 @@ export function HomeSectionPlaceholder({ section, title, switchLabels }: HomeSec
         >
             <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
                 <h3 className="m-0 text-sm font-semibold">{title}</h3>
-                {switchLabels ? (
-                    <LemonSegmentedButton
-                        size="xsmall"
-                        disabledReason="Not available here yet"
-                        value={switchLabels[0]}
-                        options={switchLabels.map((label) => ({ value: label, label }))}
-                    />
-                ) : null}
             </div>
             <div
                 className="flex h-40 w-full flex-col items-center justify-center gap-1 rounded border border-dashed text-secondary"

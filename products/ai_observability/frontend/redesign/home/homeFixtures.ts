@@ -9,8 +9,10 @@ import {
     type InstrumentationCheckApi,
     type InstrumentationChecklistApi,
     type TraceMetricsApi,
+    type TraceListApi,
     type TraceMetricTileApi,
 } from '../../generated/api.schemas'
+import { makeTraceListItem } from '../traces/testFixtures'
 
 const DAYS = 7
 const DOCS_URL = 'https://posthog.com/docs/ai-observability'
@@ -219,4 +221,26 @@ export const CHECKLIST_PENDING: InstrumentationChecklistApi = {
         check(UserIdentity, 'User identity', Dismissed, 'Marked as not applicable.'),
         check(TraceStructure, 'Trace structure', Ok, 'Spans nest under their traces.'),
     ],
+}
+
+export const TO_REVIEW_PAGE: TraceListApi = {
+    items: [
+        makeTraceListItem({
+            id: 'review-1',
+            name: 'answer-billing-question',
+            createdAt: '2026-11-18T22:40:00Z',
+            hasError: true,
+            errorCount: 1,
+        }),
+        makeTraceListItem({
+            id: 'review-2',
+            name: 'plan-weekend-trip',
+            createdAt: '2026-11-18T21:05:00Z',
+            isSlow: true,
+            totals: { ...makeTraceListItem().totals, latencyMs: 24800, costUsd: 0.21 },
+        }),
+    ],
+    counts: null,
+    nextCursor: null,
+    slowAfterMs: 10000,
 }

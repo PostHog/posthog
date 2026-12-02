@@ -15,6 +15,7 @@ import type { TraceListApi } from '../../generated/api.schemas'
 import { PERSON_URL, makePersonListItem } from '../people/testFixtures'
 import { traceDrawerLogic } from '../trace/traceDrawerLogic'
 import type { TraceListRow } from '../trace/traceListRows'
+import { traceReviewChangesLogic } from '../trace/traceReviewChangesLogic'
 import {
     TRACE_CELL_URLS,
     makeTraceListItem,
@@ -156,6 +157,24 @@ describe('TracesListHost', () => {
             back_url: LIST_PATH,
         })
         expect(link.getAttribute('href')).toBe(href)
+    })
+
+    it('keeps the drawer on its place and its previous and next when a review is saved under it', async () => {
+        renderHost({ url: `${LIST_PATH}?view=needs_review&trace=trace-a&ts=2026-09-01T10:15:00Z` })
+        await waitFor(() => expect(drawerRows().map((row) => row.traceId)).toEqual(['trace-a', 'trace-b']))
+        answer = [
+            200,
+            makeTraceListPage(['trace-b'], { counts: { total: 2, errors: 1, feedback: 3, slow: 4, needsReview: 8 } }),
+        ]
+
+        traceReviewChangesLogic.actions.reviewChanged('trace-a')
+        await settled()
+
+        const drawer = traceDrawerLogic({ listId: 'traces' })
+        expect(drawer.values.position).toEqual({ index: 0, total: 2 })
+        expect(tracesListLogic().values.counts?.needsReview).toBe(8)
+        drawer.actions.stepTo('next')
+        expect(router.values.searchParams.trace).toBe('trace-b')
     })
 
     it("hands the drawer the server's default step, and none when the server sends null", async () => {
