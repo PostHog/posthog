@@ -3,6 +3,7 @@ import { MakeLogicType, connect, kea, path, selectors } from 'kea'
 import { groupsAccessLogic } from 'lib/introductions/groupsAccessLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
+import { MathSettingsValues, isCustomPercentileMath, isTrimmedMeanMath } from 'lib/utils/mathSettings'
 
 import { groupsModel } from '~/models/groupsModel'
 import type { Noun } from '~/models/groupsModel'
@@ -456,6 +457,23 @@ export const DEFAULT_CUSTOM_PERCENTILE = 80
 /** The percentile range a trimmed mean series starts with, before the user enters their own. */
 export const DEFAULT_TRIM_LOWER_PERCENTILE = 5
 export const DEFAULT_TRIM_UPPER_PERCENTILE = 95
+
+/** The settings a series needs once `math` is picked: its current values, or the defaults when it has none.
+ * Math types that don't use a setting get undefined for it, so switching away clears it. */
+export function mathSettingsForSelection(math: string | undefined, current: MathSettingsValues): MathSettingsValues {
+    const isTrimmedMean = isTrimmedMeanMath(math)
+    return {
+        math_percentile: isCustomPercentileMath(math)
+            ? (current.math_percentile ?? DEFAULT_CUSTOM_PERCENTILE)
+            : undefined,
+        math_trim_lower_percentile: isTrimmedMean
+            ? (current.math_trim_lower_percentile ?? DEFAULT_TRIM_LOWER_PERCENTILE)
+            : undefined,
+        math_trim_upper_percentile: isTrimmedMean
+            ? (current.math_trim_upper_percentile ?? DEFAULT_TRIM_UPPER_PERCENTILE)
+            : undefined,
+    }
+}
 
 /** Deserialize a math selector value.
  *

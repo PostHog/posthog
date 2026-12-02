@@ -55,3 +55,13 @@ export function mathNameFromSettings({
     }
     return null
 }
+
+export interface MathSettingsValues {
+    math_percentile?: number
+    math_trim_lower_percentile?: number
+    math_trim_upper_percentile?: number
+}
+
+export function hasMathSettings(math: string | null | undefined): boolean {
+    return isCustomPercentileMath(math) || isTrimmedMeanMath(math)
+}

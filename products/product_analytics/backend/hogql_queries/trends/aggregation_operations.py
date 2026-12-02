@@ -561,6 +561,7 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
 
     def _actors_inner_select_query(self) -> ast.SelectQuery | ast.SelectSetQuery:
         if self.is_count_per_actor_variant():
+            math_func: ast.Expr
             if self.series.math == "avg_count_per_actor":
                 math_func = self._math_func("avg", ["total"])
             elif self.series.math == "min_count_per_actor":
