@@ -101,8 +101,7 @@ class Command(BaseCommand):
         if not result.scenarios:
             raise CommandError(f"no scenarios kept: {format_skipped(result.skipped)}")
 
-        out.touch(mode=0o600)
-        # A file from an earlier run keeps its mode through touch.
+        out.touch()
         out.chmod(0o600)
         out.write_text(scenarios_yaml(result.scenarios), encoding="utf-8")
         self.stdout.write(f"wrote {len(result.scenarios)} scenarios to {out}\n{format_skipped(result.skipped)}")

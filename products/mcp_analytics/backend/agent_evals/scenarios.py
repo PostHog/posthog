@@ -35,7 +35,6 @@ class ScenarioFile(BaseModel):
 def load_scenarios(path: Path) -> ScenarioFile:
     scenario_file = ScenarioFile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
     if not scenario_file.reviewed:
-        # A generated intent is text some MCP client recorded, and an agent would act on it with the operator's token.
         raise ValueError(
             f"{path} was generated and nobody has reviewed it: read each scenario, then set `reviewed: true`"
         )
