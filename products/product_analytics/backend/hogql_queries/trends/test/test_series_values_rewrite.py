@@ -245,19 +245,32 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
                 set(),
             ),
             ("hour_los_angeles", _HOURS, "America/Los_Angeles", "2024-01-14 15:00:00", {Feature.EVENT_NAME}),
+            (
+                "hour_utc_before_yesterday_settles",
+                _HOURS,
+                "UTC",
+                "2024-01-14 22:00:00",
+                {Feature.EVENT_NAME},
+                "2024-01-15T00:30:00Z",
+            ),
         ]
     )
-    @time_machine.travel(_NOW, tick=False)
     def test_stored_values_cover_the_finished_buckets_without_reading_events(
-        self, _name: str, overrides: dict[str, Any], timezone: str, last_finished: str, features: set[Feature]
+        self,
+        _name: str,
+        overrides: dict[str, Any],
+        timezone: str,
+        last_finished: str,
+        features: set[Feature],
+        now: str = _NOW,
     ) -> None:
-        self._set_up_team(timezone)
-        self._seed()
-        query = _query(**overrides)
-        live = self._live(query)[0]
-
-        with self.capture_select_queries() as selects:
-            precomputed = precomputed_series_values(TrendsQueryRunner(team=self.team, query=query))
+        with time_machine.travel(now, tick=False):
+            self._set_up_team(timezone)
+            self._seed()
+            query = _query(**overrides)
+            live = self._live(query)[0]
+            with self.capture_select_queries() as selects:
+                precomputed = precomputed_series_values(TrendsQueryRunner(team=self.team, query=query))
 
         assert precomputed == PrecomputedSeriesValues(
             values={
@@ -354,6 +367,14 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
         assert not PreaggregationJob.objects.filter(team_id=self.team.pk).exists()
 
     @time_machine.travel(_NOW, tick=False)
+    def test_a_wait_that_expires_inside_the_executor_is_unavailable(self) -> None:
+        result = LazyComputationResult(ready=False, job_ids=[], errors=["wait expired"], wait_timed_out=True)
+        with patch(f"{_MODULE}.ensure_precomputed", return_value=result):
+            precomputed = precomputed_series_values(TrendsQueryRunner(team=self.team, query=_query()))
+
+        assert precomputed == SeriesValuesUnavailable(reason=Blocker.NOT_READY)
+
+    @time_machine.travel(_NOW, tick=False)
     def test_a_team_with_property_access_rules_is_declined(self) -> None:
         with patch(f"{_MODULE}.team_has_property_access_rules", return_value=True):
             precomputed = precomputed_series_values(TrendsQueryRunner(team=self.team, query=_query()))
@@ -447,7 +468,7 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
         assert json.dumps(served, default=str) == json.dumps(live, default=str)
         assert (sum(served[0]["data"]), request.built) == (0, [False])
 
-    def test_a_day_built_before_late_events_settle_is_rebuilt(self) -> None:
+    def test_a_day_built_before_late_events_settle_is_read_live_until_rebuilt(self) -> None:
         self._seed()
         query = _query()
         with time_machine.travel("2024-01-15T00:02:00Z", tick=False):
@@ -455,8 +476,12 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
         _create_event(team=self.team, event="signed_up", distinct_id="p1", timestamp="2024-01-14T23:59:30Z")
         flush_persons_and_events()
 
+        with time_machine.travel("2024-01-15T00:30:00Z", tick=False):
+            live_before_settling = self._live(query)
+            served_before_settling, _ = self._served(query)
         with time_machine.travel("2024-01-15T01:30:00Z", tick=False):
             live = self._live(query)
             served, _ = self._served(query)
 
+        assert json.dumps(served_before_settling, default=str) == json.dumps(live_before_settling, default=str)
         assert json.dumps(served, default=str) == json.dumps(live, default=str)

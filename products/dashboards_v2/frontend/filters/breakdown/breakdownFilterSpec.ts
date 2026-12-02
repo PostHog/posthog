@@ -28,6 +28,7 @@ export function breakdownFilterSpec(options: BreakdownOption[]): FilterSpec<Brea
                 .array(z.strictObject({ type: z.string().min(1), key: z.string().min(1), label: z.string().min(1) }))
                 .min(1),
         }),
+        valueSchema: z.strictObject({ type: z.string().min(1), key: z.string().min(1) }),
         // A chart splits by one property at a time, so a dashboard holds one breakdown.
         fieldOf: () => BREAKDOWN_FILTER_TYPE,
     }

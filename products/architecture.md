@@ -163,7 +163,7 @@ That is the same soundness contract wiring locations have; what it does not buy 
 The ledger records each hand-out of these classes (`export-shape`, `facade-signature`), and `hoglint compare` blocks a change that adds one.
 The debt only shrinks.
 Only a person can accept a new hand-out, with a reviewed exception in `hoglint.exceptions.toml`, and the change must amend this section to name the class and why it cannot yet be a contract.
-Each use of these classes outside the product is a `model-crossings` row, which only reports (see the next paragraphs).
+`model-crossings` judges each use of these classes outside the product (see the next paragraphs).
 
 **The consumer side is default-deny.**
 A product model may appear in code outside its product only in a shape that Hoglint's `model-crossings` rule identifies as instance-free.
@@ -181,8 +181,8 @@ These shapes are allowed:
 Every other use is disallowed.
 The check does not ask what the consumer intended.
 If the check does not identify a use as instance-free, change the caller.
-`model-crossings` reports a disallowed use and does not block it, because the fix often needs facade work from the team that owns the model.
-CI lists each new use for that team.
+`model-crossings` blocks a new disallowed use, and `hoglint.ledger` keeps the uses that exist.
+If no facade function fits, the team that owns the model decides what its facade offers.
 
 **Move the code, do not permit it.**
 Code that queries, serializes, or writes a model belongs in that model's product.
@@ -199,11 +199,12 @@ Test modules stay out of scope, which is a blind spot, not permission.
 A core test fixture that reaches a model this way is not counted here and, with no import edge, not selected by snob when the model changes.
 Seed product rows through a facade write function, or through a `facade/testing.py` helper for fixture-only needs, instead; a test that reaches any other module past the facade is a `public-surface` finding.
 Migrations stay out of scope too: a migration reaches a model through the historical registry, and that is the only way a migration can.
-Production code must not add one; the rule reports each one, like `model-crossings`.
+Production code must not add one; the rule blocks a new one, like `model-crossings`.
 
 **The ratchet.**
 `hoglint.ledger` records the existing debt of the rules that block.
-The crossing rules (`public-surface`, `model-crossings`, `get-model`) keep no ledger lines: they only report.
+`public-surface` keeps no ledger lines: it only reports.
+`model-crossings` and `get-model` lines record the existing uses of a model outside its product.
 `drives` lines record the tests outside a product that execute its wiring, read from test modules only.
 A new `drives` line is a new outside test that drives product code, and that test belongs in the product.
 `facade-signature` and `export-shape` lines record what a facade hands out, read from the facade itself rather than from a caller.
@@ -656,12 +657,12 @@ The main boundary rules:
 - `public-surface`: code outside a product reaches only what the product exports, which is its facade and the registration modules core loads. Core production code may also reach a declared permanent interface (the preset's `permanent` assign).
 - `export-shape` and `facade-signature`: a facade hands out only contract types, never a model, manager, queryset or command.
 - `presentation-uses-facade`: `routes.py` and `presentation/` reach product code only through a facade, their own product's presentation, or an adapter that another product exports. Any new internal module (cache, helpers, etc.) is blocked automatically.
-- `facade-no-drf` and `contracts-no-django`: a facade imports no DRF, `django.http` or presentation, and importing a contracts module runs no Django.
+- `facade-no-drf` and `contracts-no-django`: a facade, its `testing.py` included, imports no DRF, `django.http` or presentation, and importing a contracts module (`contracts.py`, `enums.py`, `types.py`) runs no Django.
 - `model-crossings`, `get-model` and `reverse-accessor`: see [Wiring couplings](#wiring-couplings) and [Cross-product foreign keys](#cross-product-foreign-keys).
 - `no-new-package-cycles` and `foundation-direction`: no new dependency closes a cycle between products, and a foundation product never depends on a feature product.
 
 `hoglint explain <rule>` prints the page of a rule.
-`public-surface`, `model-crossings` and `get-model` only report: a new crossing into another product's internals needs that team's facade work, so CI lists it for the team and does not block it, and the ledger keeps no line for it.
+`public-surface` only reports: a new import past another product's export often needs that team's facade work, so CI lists it for the team and does not block it, and the ledger keeps no line for it.
 The other rules block. Their existing violations are debt in `hoglint.ledger`.
 The pre-commit hook runs `hoglint check --index` on the lines a commit changes, and CI runs `hoglint compare` against the parent commit, so a change cannot add new debt.
 Run `hoglint check` locally.

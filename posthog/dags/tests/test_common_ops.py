@@ -1,9 +1,11 @@
 import os
+import sys
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import pytest
 
+from django.conf import settings
 from django.test import override_settings
 
 from dagster import build_op_context
@@ -90,6 +92,17 @@ class TestRunInProcesses:
 
         assert [result["square"] for result in results] == [1, 4, 9]
         assert os.getpid() not in {result["pid"] for result in results}
+
+    def test_spawned_processes_import_the_code_when_it_is_not_on_sys_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        code_dir = Path(settings.BASE_DIR).resolve()
+        monkeypatch.setattr(sys, "path", [path for path in sys.path if Path(path or ".").resolve() != code_dir])
+
+        with override_settings(TEST=False):
+            results = run_in_processes(_square_with_pid, [1, 2])
+
+        assert [result["square"] for result in results] == [1, 4]
 
     def test_an_abrupt_exit_does_not_stop_the_other_items(self, tmp_path: Path) -> None:
         paths = [str(tmp_path / "first"), str(tmp_path / "exit"), str(tmp_path / "last")]
