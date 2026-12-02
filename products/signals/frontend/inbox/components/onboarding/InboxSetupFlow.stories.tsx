@@ -430,9 +430,6 @@ export const QuickEntry = {
 export const QuickEntryWithGithubAccessExplanation: Story = {
     ...QuickEntry,
     name: 'Welcome with GitHub access explanation',
-    parameters: {
-        featureFlags: { [FEATURE_FLAGS.SELF_DRIVING_GITHUB_ACCESS_EXPLANATION]: 'test' },
-    },
     play: async ({ canvas }) => {
         const explanation = await canvas.findByText('Why GitHub access?')
         const controls = [
