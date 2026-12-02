@@ -83,7 +83,7 @@ jobs:
             pull-requests: read
         outputs:
             nodejs: ${{ steps.nodejs-changes.outputs.nodejs || 'true' }}
-            # `nodejs`, minus a PR whose Node changes all sit in the CDP code the e2e never loads.
+            # `nodejs`, minus a PR whose Node changes all sit in the CDP code the e2e never runs.
             nodejs_e2e: ${{ steps.nodejs-changes.outputs.nodejs_e2e || 'true' }}
             # The e2e job alone, for a personhog crate change that touches no Node source.
             personhog_e2e: ${{ steps.nodejs-changes.outputs.personhog_e2e || 'false' }}
@@ -195,11 +195,14 @@ jobs:
                         # The compose stack mounts this ClickHouse config; the Kafka engine settings
                         # in it set how long every ClickHouse-backed Jest test waits for a row.
                         - 'docker/clickhouse/**'
-                      # CDP code outside the import graph of the Rust ingestion consumer e2e:
-                      # its test files and the ingestion-api worker it spawns. A PR whose
-                      # `nodejs` files all match here skips that e2e. The trees left out
+                      # CDP code the Rust ingestion consumer e2e loads but never runs. Its worker
+                      # starts from src/index.ts, which imports all of CDP through ~/server, then
+                      # runs only IngestionApiServer. tests/server.serial.test.ts loads that same
+                      # graph, and --findRelatedTests selects it for any file here. A PR whose
+                      # `nodejs` files all match here skips the e2e. The trees left out
                       # (hog-transformations, legacy-plugins, utils, managers, messaging,
-                      # hogflows, the push template) are imported by the worker.
+                      # hogflows, the push template) are code IngestionApiServer runs. Every
+                      # glob must stay inside `nodejs` above: the decision compares the counts.
                       cdp_outside_e2e:
                         - 'nodejs/src/cdp/**/*.test.ts'
                         - 'nodejs/src/cdp/**/__snapshots__/**'
@@ -231,6 +234,10 @@ jobs:
                         - 'nodejs/src/cdp/templates/_transformations/**'
                         - 'nodejs/src/cdp/templates/_transformations_log/**'
                         - 'nodejs/src/cdp/templates/test/**'
+                      # Every changed file. The files API stops at 3000 rows without saying so,
+                      # and a count at that cap means the other filters saw a partial list.
+                      all_files:
+                        - '**'
                       rust:
                         - 'rust/**'
                         - 'proto/**'
@@ -331,9 +338,11 @@ jobs:
                   RUST_CHANGED: ${{ steps.filter.outputs.rust }}
                   RUST_REBUILD_ALL: ${{ steps.rust-affected.outputs.rebuild-all }}
                   RUST_AFFECTED_CRATES: ${{ steps.rust-affected.outputs.crates }}
-                  NODEJS_FILES: ${{ steps.filter.outputs.nodejs_files }}
-                  CDP_OUTSIDE_E2E_FILES: ${{ steps.filter.outputs.cdp_outside_e2e_files }}
-                  CHANGED_FILE_COUNT: ${{ github.event.pull_request.changed_files }}
+                  # Counts, not file lists: Linux refuses an environment variable over 128 KiB
+                  # before bash starts, and a bulk change's file list passes that.
+                  NODEJS_COUNT: ${{ steps.filter.outputs.nodejs_count }}
+                  CDP_OUTSIDE_E2E_COUNT: ${{ steps.filter.outputs.cdp_outside_e2e_count }}
+                  ALL_FILES_COUNT: ${{ steps.filter.outputs.all_files_count }}
                   # Through env, not inline: a branch name is author-controlled.
                   HEAD_REF: ${{ github.head_ref }}
                   RUST_NODE_E2E_CRATES: '["ingestion-consumer"]'
@@ -351,22 +360,20 @@ jobs:
 
                   if [ "$NODEJS_CHANGED" = "true" ]; then
                     echo "nodejs=true" >> "$GITHUB_OUTPUT"
-                    # The e2e skips only when every Node change is CDP code it never loads.
-                    # Everything else keeps it: the merge queue's run, which gates master;
-                    # a Rust change, since affected-crate detection is skipped once Node
-                    # changes; and a file list the API may have truncated.
+                    # The e2e skips only when every Node change is CDP code it never runs.
+                    # cdp_outside_e2e sits inside nodejs, so equal counts mean every Node file
+                    # is in it. Everything else keeps the e2e: the merge queue's run, which
+                    # gates master; a Rust change, since affected-crate detection is skipped
+                    # once Node changes; and a file list the API may have truncated.
                     e2e=true
                     case "$HEAD_REF" in
                       trunk-merge/*) ;;
                       *)
-                        if [ "$RUST_CHANGED" != "true" ] && [ -n "$CHANGED_FILE_COUNT" ] && [ "$CHANGED_FILE_COUNT" -lt 3000 ] && [ -n "${NODEJS_FILES// /}" ]; then
-                          # `list-files: escape` gives one space-separated list per filter.
-                          # shellcheck disable=SC2086
-                          outside=$(comm -23 <(printf '%s\n' $NODEJS_FILES | sort -u) <(printf '%s\n' $CDP_OUTSIDE_E2E_FILES | sort -u) | grep -c . || true)
-                          if [ "$outside" = "0" ]; then
-                            echo "::notice::Every Node.js change is CDP code the Rust ingestion consumer e2e does not load; skipping it"
-                            e2e=false
-                          fi
+                        if [ "$RUST_CHANGED" != "true" ] \
+                          && [[ "$ALL_FILES_COUNT" =~ ^[0-9]+$ ]] && [ "$ALL_FILES_COUNT" -lt 3000 ] \
+                          && [[ "$NODEJS_COUNT" =~ ^[1-9][0-9]*$ ]] && [ "$CDP_OUTSIDE_E2E_COUNT" = "$NODEJS_COUNT" ]; then
+                          echo "::notice::Every Node.js change is CDP code the Rust ingestion consumer e2e never runs; skipping it"
+                          e2e=false
                         fi
                         ;;
                     esac

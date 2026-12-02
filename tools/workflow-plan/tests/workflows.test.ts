@@ -1927,7 +1927,20 @@ describe('CI workflow run plans', () => {
         const plan = planWorkflow(wf, { name, github, steps: allFiltersChanged(wf) })
         expect(plan.errors).toEqual([])
         expect(plan.jobs.lint?.result).toBe(runs ? 'success' : 'skipped')
-        expect(plan.jobs.node_tests?.result).toBe('success')
+        // The required gate must pass a draft whose jobs were all skipped.
+        const needs = Object.fromEntries(
+            ['changes', 'tests', 'rust_ingestion_e2e', 'build', 'lint'].map((job) => [
+                job,
+                { result: plan.jobs[job]?.result },
+            ])
+        )
+        const script = evaluateValue(
+            wf.jobs.node_tests?.steps?.find((step) => step.name === 'Check outcomes')?.run,
+            { needs },
+            planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
+        )
+        const gate = spawnSync('bash', ['-eu', '-c', String(script)], { encoding: 'utf8' })
+        expect(gate.status, gate.stdout).toBe(0)
         if (github.event_name === 'schedule') {
             expect(plan.jobs.build?.result).toBe('success')
             expect(plan.jobs.tests?.result).toBe('success')
@@ -1968,18 +1981,12 @@ describe('CI workflow run plans', () => {
 
     const ALL = 'nodejs=true\nnodejs_e2e=true'
     const NONE = 'nodejs=false\nnodejs_e2e=false'
-    const CDP_ONLY =
-        '::notice::Every Node.js change is CDP code the Rust ingestion consumer e2e does not load; skipping it\nnodejs=true\nnodejs_e2e=false'
-    const CDP_FILES =
-        'nodejs/src/cdp/consumers/cdp-events.consumer.ts nodejs/src/cdp/templates/_destinations/slack/slack.template.ts'
-    const cdpFiles = { nodejs_files: CDP_FILES, cdp_outside_e2e_files: CDP_FILES }
-    const withChangedFiles = (
-        github: ReturnType<typeof pullRequest>,
-        count: number
-    ): ReturnType<typeof pullRequest> => {
-        const event = github.event as { pull_request: Record<string, JsonValue> }
-        return { ...github, event: { ...event, pull_request: { ...event.pull_request, changed_files: count } } }
-    }
+    const CDP_ONLY = 'nodejs=true\nnodejs_e2e=false'
+    const counts = (nodejs: string, cdp: string, all: string): Record<string, string> => ({
+        nodejs_count: nodejs,
+        cdp_outside_e2e_count: cdp,
+        all_files_count: all,
+    })
     it.each([
         ['Node-only', pullRequest(), 'true', 'false', '[]', 'false', ALL],
         ['native addon', pullRequest(), 'true', 'true', '["replay-anonymizer"]', 'false', ALL],
@@ -2001,43 +2008,26 @@ describe('CI workflow run plans', () => {
         ['unrelated', pullRequest(), 'false', 'false', '[]', 'false', NONE],
         ['push', push(), '', '', '[]', 'false', ALL],
         ['schedule', schedule(), '', '', '[]', 'false', ALL],
-        [
-            'CDP code the e2e never loads',
-            withChangedFiles(pullRequest(), 2),
-            'true',
-            'false',
-            '[]',
-            'false',
-            CDP_ONLY,
-            cdpFiles,
-        ],
-        [
-            'CDP and ingestion code',
-            withChangedFiles(pullRequest(), 3),
-            'true',
-            'false',
-            '[]',
-            'false',
-            ALL,
-            { ...cdpFiles, nodejs_files: `${CDP_FILES} nodejs/src/ingestion/config.ts` },
-        ],
-        ['CDP in the merge queue', withChangedFiles(mergeQueue(), 2), 'true', 'false', '[]', 'false', ALL, cdpFiles],
+        ['CDP code the e2e never runs', pullRequest(), 'true', 'false', '[]', 'false', CDP_ONLY, counts('2', '2', '5')],
+        ['CDP and ingestion code', pullRequest(), 'true', 'false', '[]', 'false', ALL, counts('3', '2', '3')],
+        ['CDP in the merge queue', mergeQueue(), 'true', 'false', '[]', 'false', ALL, counts('2', '2', '2')],
         // Affected-crate detection is skipped once Node changes, so a Rust change keeps the e2e.
-        ['CDP and Rust', withChangedFiles(pullRequest(), 3), 'true', 'true', '[]', 'false', ALL, cdpFiles],
+        ['CDP and Rust', pullRequest(), 'true', 'true', '[]', 'false', ALL, counts('2', '2', '3')],
         [
             'CDP with a truncated file list',
-            withChangedFiles(pullRequest(), 3000),
+            pullRequest(),
             'true',
             'false',
             '[]',
             'false',
             ALL,
-            cdpFiles,
+            counts('2', '2', '3000'),
         ],
-        ['CDP without a changed-file count', pullRequest(), 'true', 'false', '[]', 'false', ALL, cdpFiles],
+        ['CDP without a total count', pullRequest(), 'true', 'false', '[]', 'false', ALL, counts('2', '2', '')],
+        ['CDP without filter counts', pullRequest(), 'true', 'false', '[]', 'false', ALL, counts('', '', '2')],
     ] as const)(
         'Node decision preserves coverage for %s',
-        (_name, github, nodejs, rust, crates, rebuildAll, expected, files: Record<string, string> = {}) => {
+        (name, github, nodejs, rust, crates, rebuildAll, expected, filterCounts: Record<string, string> = {}) => {
             const wf = workflow('ci-nodejs.yml')
             const functions = planFunctions({
                 dependenciesSucceeded: true,
@@ -2048,7 +2038,7 @@ describe('CI workflow run plans', () => {
             const context = {
                 github,
                 steps: {
-                    filter: { outputs: { nodejs, rust, ...files } },
+                    filter: { outputs: { nodejs, rust, ...filterCounts } },
                     'rust-affected': { outputs: { crates: String(crates), 'rebuild-all': String(rebuildAll) } },
                 },
             }
@@ -2072,7 +2062,7 @@ describe('CI workflow run plans', () => {
                 trap 'rm -f "$GITHUB_OUTPUT"' EXIT
                 (
 ${script}
-)
+) > /dev/null
                 cat "$GITHUB_OUTPUT"
             `,
                     ],
@@ -2085,18 +2075,34 @@ ${script}
                 expect(result.status, result.stderr).toBe(0)
                 return result.stdout.trim()
             }
-            expect(runDecision()).toBe(expected)
+            const decided = runDecision()
+            expect(decided).toBe(expected)
+            const outputs = Object.fromEntries(decided.split('\n').map((line) => line.split('=', 2)))
             const plan = planWorkflow(wf, {
-                name: _name,
+                name,
                 github,
-                steps: { changes: { filter: { outputs: { nodejs, rust } } } },
+                steps: { changes: { filter: { outputs: { nodejs, rust } }, 'nodejs-changes': { outputs } } },
             })
+            expect(plan.errors).toEqual([])
+            const e2eRuns =
+                github.event_name !== 'push' && (outputs.nodejs_e2e === 'true' || outputs.personhog_e2e === 'true')
+            expect(plan.jobs.rust_ingestion_e2e?.result).toBe(e2eRuns ? 'success' : 'skipped')
             if (!plan.jobs.changes?.steps.find((step) => step.id === 'rust-affected')?.runs) {
                 context.steps['rust-affected'].outputs = { crates: '', 'rebuild-all': '' }
                 expect(runDecision()).toBe(expected)
             }
         }
     )
+
+    it('keeps every CDP glob the e2e skips inside the nodejs filter', () => {
+        // The decision skips the e2e when the two filters match the same number of files,
+        // which proves every Node file is CDP-only only while one filter contains the other.
+        const filters = load(
+            String(workflow('ci-nodejs.yml').jobs.changes?.steps?.find((step) => step.id === 'filter')?.with?.filters)
+        ) as Record<string, string[]>
+        expect(filters.nodejs).toContain('nodejs/**')
+        expect(filters.cdp_outside_e2e.filter((glob) => !glob.startsWith('nodejs/'))).toEqual([])
+    })
 
     it.each([
         ['success', 'true', 'false'],
