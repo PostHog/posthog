@@ -182,13 +182,12 @@ def live_workflows_with_unusable_senders(team_id: int) -> list[WorkflowWithUnusa
 
 
 def _live_email_workflows(team_id: int) -> Iterator[Mapping[str, Any]]:
-    live = _live_with_email_steps().filter(team_id=team_id).order_by("id")
-    page = list(live.values("id", "name", "actions", "created_by_id")[:_WORKFLOW_PAGE_SIZE])
-    while page:
-        yield from page
-        page = list(
-            live.filter(id__gt=page[-1]["id"]).values("id", "name", "actions", "created_by_id")[:_WORKFLOW_PAGE_SIZE]
-        )
+    # Page by id first, so that the database checks the actions JSON of one page only, not of every live workflow.
+    live = _live_workflows().filter(team_id=team_id).order_by("id")
+    ids = list(live.values_list("id", flat=True)[:_WORKFLOW_PAGE_SIZE])
+    while ids:
+        yield from live.filter(_HAS_EMAIL_STEP, id__in=ids).values("id", "name", "actions", "created_by_id")
+        ids = list(live.filter(id__gt=ids[-1]).values_list("id", flat=True)[:_WORKFLOW_PAGE_SIZE])
 
 
 def notify_unusable_email_senders(queue_notice: Callable[[int, str], None]) -> None:
@@ -298,8 +297,12 @@ def _teams_with_live_email_workflows() -> Iterator[int]:
 
 
 def _live_with_email_steps() -> QuerySet[HogFlow]:
+    return _live_workflows().filter(_HAS_EMAIL_STEP)
+
+
+def _live_workflows() -> QuerySet[HogFlow]:
     # A code email key stores no sender, because each send names its own.
-    return HogFlow.objects.filter(_HAS_EMAIL_STEP, status=HogFlow.State.ACTIVE).exclude(
+    return HogFlow.objects.filter(status=HogFlow.State.ACTIVE).exclude(
         origin_product=HogFlowOriginProduct.TRANSACTIONAL_EMAIL_KEYS
     )
 
@@ -310,8 +313,9 @@ def _rolled_out(team_id: int) -> bool | None:
     return posthoganalytics.feature_enabled(
         SENDER_UNUSABLE_NOTICE_FLAG,
         str(team.uuid),
-        groups={"organization": organization_id, "project": str(team_id)},
-        group_properties={"organization": {"id": organization_id}, "project": {"id": str(team_id)}},
+        # The app registers a project group under its uuid, as posthog.utils.flag_identity does.
+        groups={"organization": organization_id, "project": str(team.uuid)},
+        group_properties={"organization": {"id": organization_id}, "project": {"id": team_id, "uuid": str(team.uuid)}},
         send_feature_flag_events=False,
     )
 

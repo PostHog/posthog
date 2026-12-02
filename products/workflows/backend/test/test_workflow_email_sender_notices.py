@@ -52,13 +52,16 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.rolled_out: bool | None = True
+        self.targeted_project: str | None = None
         self.enterContext(override_settings(EMAIL_HOST="localhost"))
         evaluate = posthoganalytics.feature_enabled
         self.enterContext(
             patch(
                 "posthoganalytics.feature_enabled",
                 side_effect=lambda key, *args, **kwargs: (
-                    self.rolled_out if key == SENDER_UNUSABLE_NOTICE_FLAG else evaluate(key, *args, **kwargs)
+                    self.flag_decision(kwargs["groups"])
+                    if key == SENDER_UNUSABLE_NOTICE_FLAG
+                    else evaluate(key, *args, **kwargs)
                 ),
             )
         )
@@ -67,6 +70,11 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         self.deleted = self.create_sender(f"old@{DOMAIN}")
         assert self.client.delete(f"/api/projects/{self.team.id}/integrations/{self.deleted}").status_code == 204
         mail.outbox.clear()
+
+    def flag_decision(self, groups: dict[str, str]) -> bool | None:
+        if self.targeted_project is not None:
+            return groups["project"] == self.targeted_project
+        return self.rolled_out
 
     def workflow(
         self, name: str, *steps: dict[str, Any], state: str = HogFlow.State.ACTIVE, creator: User | None = None
@@ -258,6 +266,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
     @parameterized.expand(
         [
             ("still_broken", 1),
+            ("rollout_targets_this_project_by_its_key", 1),
             ("rollout_switched_off", 0),
             ("sender_fixed", 0),
             ("workflow_archived", 0),
@@ -266,7 +275,10 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
     )
     def test_a_queued_notice_sends_only_while_the_workflow_still_cannot_send(self, change: str, sent: int) -> None:
         flow = self.workflow("Onboarding", email_step("welcome", "Welcome email", self.deleted))
-        if change == "rollout_switched_off":
+        if change == "rollout_targets_this_project_by_its_key":
+            self.rolled_out = False
+            self.targeted_project = str(self.team.uuid)
+        elif change == "rollout_switched_off":
             self.rolled_out = False
         elif change == "sender_fixed":
             flow.actions = [flow.actions[0], email_step("welcome", "Welcome email", self.verified)]
