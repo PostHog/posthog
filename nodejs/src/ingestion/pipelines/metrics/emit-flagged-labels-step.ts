@@ -19,7 +19,6 @@ export type FlaggedLabel = {
     distinctValues: number
 }
 
-/** The header is sender-adjacent input, so anything that is not a well-formed flag is skipped. */
 export function parseFlaggedLabels(header: string | undefined): FlaggedLabel[] {
     if (!header) {
         return []

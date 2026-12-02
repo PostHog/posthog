@@ -113,8 +113,7 @@ export const INGESTION_WARNING_TYPES = {
     // Error tracking — exception event processing
     error_tracking_exception_processing_errors: { category: 'event', severity: 'warning' },
 
-    // Metrics — capture flagged a metric label with a new value on most points.
-    // 'info' because the metric is ingested unchanged.
+    // Metrics — 'info' because the metric is ingested unchanged.
     metric_label_high_cardinality: { category: 'event', severity: 'info' },
 
     // Quota and rate limiting — platform-imposed limits, not team-configured ones.
