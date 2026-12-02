@@ -95,7 +95,7 @@ interface World {
     events: number[]
     intentStatus: number
     token: string
-    login: 'approved' | 'pending' | 'rejected'
+    login: 'approved' | 'pending' | 'slow_down' | 'rejected'
     catalog: CatalogSkill[]
 }
 
@@ -130,8 +130,12 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                     }
                 }
                 if (url.endsWith('/oauth/token/') && state.login !== 'approved') {
-                    const error = state.login === 'pending' ? 'authorization_pending' : 'access_denied'
-                    return { status: 400, body: { error } }
+                    const errors = {
+                        pending: 'authorization_pending',
+                        slow_down: 'slow_down',
+                        rejected: 'access_denied',
+                    }
+                    return { status: 400, body: { error: errors[state.login] } }
                 }
                 if (url.endsWith('/oauth/token/')) {
                     return {
@@ -428,7 +432,7 @@ describe('hog setup', () => {
 
         const waited = await machine.run(['setup'])
 
-        const contract = { waitSeconds: 90, pollAfterSeconds: 0, maxRuns: 7 }
+        const contract = { waitSeconds: 90, maxRunSeconds: 120, pollAfterSeconds: 0, maxRuns: 7 }
         expect(started.elapsedMs).toBe(0)
         expect(started.json()).toMatchObject({ next: contract })
         expect(waited.exitCode).toBe(EXIT_NEEDS_PERSON)
@@ -440,11 +444,23 @@ describe('hog setup', () => {
                 url: (started.json() as any).next.url,
                 ...contract,
                 instructions: expect.stringContaining(
-                    "If a run returns this same link, the user hasn't approved yet. Run `hog setup` again right away. Don't sleep between runs. Run `hog setup` at most 7 times for this link"
+                    "give each run 120 seconds before you stop it. If a run returns this same link, the user hasn't approved yet. Run `hog setup` again right away. Don't sleep between runs. After 7 runs in a row"
                 ),
             },
         })
         expect(waited.elapsedMs).toBe((waited.json() as any).next.waitSeconds * 1000)
+    })
+
+    test('a run that PostHog asks to poll more slowly still returns within waitSeconds', async () => {
+        const machine = world()
+        machine.login = 'pending'
+        await machine.run(['setup', ...ANSWERS])
+        machine.login = 'slow_down'
+
+        const waited = await machine.run(['setup'])
+
+        expect(waited.json()).toMatchObject({ code: 'setup_login_pending' })
+        expect(waited.elapsedMs).toBeLessThanOrEqual((waited.json() as any).next.waitSeconds * 1000)
     })
 
     test('a person sees how to answer at the terminal, not the instructions for an agent', async () => {

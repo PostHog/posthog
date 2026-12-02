@@ -1,5 +1,6 @@
 import {
     pendingResult,
+    POLL_TIMEOUT_MS,
     refuseInCi,
     resumeApproval,
     reusablePending,
@@ -56,6 +57,8 @@ const KEEP_WAITING_MINUTES = 10
 
 const AGENT_WAIT_SECONDS = AGENT_WAIT_MS / 1000
 const AGENT_MAX_RUNS = Math.ceil((KEEP_WAITING_MINUTES * 60) / AGENT_WAIT_SECONDS)
+// Stopping a run while its last poll is in flight can lose a token PostHog already issued.
+const AGENT_RUN_SECONDS = AGENT_WAIT_SECONDS + POLL_TIMEOUT_MS / 1000
 
 function waitingStop(pending: PendingResult, projectId: ProjectId | undefined, region: string): Stop {
     const { url, code, expiresAt, next } = pending
@@ -73,10 +76,11 @@ function waitingStop(pending: PendingResult, projectId: ProjectId | undefined, r
             code,
             expiresAt,
             waitSeconds: AGENT_WAIT_SECONDS,
+            maxRunSeconds: AGENT_RUN_SECONDS,
             pollAfterSeconds: 0,
             maxRuns: AGENT_MAX_RUNS,
             message: userMessage(url, code, project, region),
-            instructions: `Send the user \`next.message\` as it is, with the full link, in a message they see now. Then run \`${SETUP_COMMAND}\` at once, without waiting for the user to reply. Each run waits up to ${AGENT_WAIT_SECONDS} seconds for the approval, and goes on with setup as soon as the user approves. If a run returns this same link, the user hasn't approved yet. Run \`${SETUP_COMMAND}\` again right away. Don't sleep between runs. Run \`${SETUP_COMMAND}\` at most ${AGENT_MAX_RUNS} times for this link, about ${KEEP_WAITING_MINUTES} minutes in all. If the user still hasn't approved after that, end your turn with a message that asks them to tell you once they have approved.${switchTo}`,
+            instructions: `Send the user \`next.message\` as it is, with the full link, in a message they see now. Send it once. Don't send it again when a later run returns the same link. Then run \`${SETUP_COMMAND}\` at once, without waiting for the user to reply. Each run waits up to ${AGENT_WAIT_SECONDS} seconds for the approval, and goes on with setup as soon as the user approves. Its last request to PostHog can take longer, so give each run ${AGENT_RUN_SECONDS} seconds before you stop it. If a run returns this same link, the user hasn't approved yet. Run \`${SETUP_COMMAND}\` again right away. Don't sleep between runs. After ${AGENT_MAX_RUNS} runs in a row that return this link, about ${KEEP_WAITING_MINUTES} minutes, end your turn with a message that asks the user to tell you once they have approved. When they tell you, run \`${SETUP_COMMAND}\` again.${switchTo}`,
         },
     }
 }
