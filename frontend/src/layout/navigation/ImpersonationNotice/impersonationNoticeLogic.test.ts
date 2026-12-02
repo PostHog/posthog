@@ -379,78 +379,108 @@ describe('impersonationNoticeLogic', () => {
             openSpy.mockRestore()
         })
 
-        it('opens OAuth2 popup when auth check fails and proceeds once the popup confirms success', async () => {
-            logic.actions.setSessionExpired({ email: 'test@example.com', userId: 123, isImpersonatedUntil: null })
+        it.each(['opener', 'channel'] as const)(
+            'opens OAuth2 popup when auth check fails and proceeds once the popup confirms success via the %s',
+            async (delivery) => {
+                logic.actions.setSessionExpired({ email: 'test@example.com', userId: 123, isImpersonatedUntil: null })
 
-            useMocks({
-                get: {
-                    '/admin/auth_check': () => [401, {}],
-                    '/api/users/@me/': () => [200, MOCK_IMPERSONATED_USER],
-                },
-                post: {
-                    '/admin/login/user/:id/': () => [200, { success: true }],
-                },
-            })
-
-            const mockWindow = { closed: false } as Window
-            const openSpy = jest.spyOn(window, 'open').mockReturnValue(mockWindow)
-
-            const reImpersonatePromise = expectLogic(logic, () => {
-                logic.actions.reImpersonate('reason', true)
-            })
-
-            // The popup signals a successful admin OAuth2 grant — only then may the flow proceed
-            await new Promise((resolve) => setTimeout(resolve, 100))
-            window.dispatchEvent(
-                new MessageEvent('message', {
-                    origin: window.location.origin,
-                    data: { type: 'oauth2_complete' },
+                useMocks({
+                    get: {
+                        '/admin/auth_check': () => [401, {}],
+                        '/api/users/@me/': () => [200, MOCK_IMPERSONATED_USER],
+                    },
+                    post: {
+                        '/admin/login/user/:id/': () => [200, { success: true }],
+                    },
                 })
-            )
 
-            await reImpersonatePromise.toDispatchActions(['reImpersonate', 'loadUser']).toFinishAllListeners()
+                const mockWindow = { closed: false } as Window
+                const openSpy = jest.spyOn(window, 'open').mockReturnValue(mockWindow)
 
-            expect(openSpy).toHaveBeenCalledWith(
-                '/admin/oauth2/success',
-                'admin_oauth2',
-                expect.stringContaining('width=600')
-            )
-            openSpy.mockRestore()
-        })
+                const reImpersonatePromise = expectLogic(logic, () => {
+                    logic.actions.reImpersonate('reason', true)
+                })
 
-        it('fails without impersonating when the OAuth2 popup closes before confirming', async () => {
-            logic.actions.setSessionExpired({ email: 'test@example.com', userId: 123, isImpersonatedUntil: null })
+                // The popup signals a successful admin OAuth2 grant — only then may the flow proceed
+                await new Promise((resolve) => setTimeout(resolve, 100))
+                if (delivery === 'opener') {
+                    window.dispatchEvent(
+                        new MessageEvent('message', {
+                            origin: window.location.origin,
+                            data: { type: 'oauth2_complete' },
+                        })
+                    )
+                } else {
+                    // Without an opener reference, the popup reads as closed and only the channel reaches this tab.
+                    ;(mockWindow as any).closed = true
+                    const channel = new BroadcastChannel('posthog_admin_oauth2')
+                    channel.postMessage({ type: 'oauth2_complete' })
+                    channel.close()
+                }
 
-            useMocks({
-                get: {
-                    '/admin/auth_check': () => [401, {}],
-                    '/api/users/@me/': () => [200, MOCK_IMPERSONATED_USER],
-                },
-                post: {
-                    '/admin/login/user/:id/': () => [200, { success: true }],
-                },
-            })
+                await reImpersonatePromise.toDispatchActions(['reImpersonate', 'loadUser']).toFinishAllListeners()
 
-            const mockWindow = { closed: false } as Window
-            const openSpy = jest.spyOn(window, 'open').mockReturnValue(mockWindow)
+                expect(openSpy).toHaveBeenCalledWith(
+                    '/admin/oauth2/success',
+                    'admin_oauth2',
+                    expect.stringContaining('width=600')
+                )
+                openSpy.mockRestore()
+            }
+        )
 
-            const reImpersonatePromise = expectLogic(logic, () => {
-                logic.actions.reImpersonate('reason', true)
-            })
+        it.each([
+            { verifiedOnFocus: true, outcome: 'loadUser' },
+            { verifiedOnFocus: false, outcome: 'reImpersonateFailure' },
+        ])(
+            'waits for focus when the OAuth2 popup reads as closed without confirming (verified: $verifiedOnFocus)',
+            async ({ verifiedOnFocus, outcome }) => {
+                logic.actions.setSessionExpired({ email: 'test@example.com', userId: 123, isImpersonatedUntil: null })
 
-            // Popup closes without ever posting `oauth2_complete` — the admin session was never
-            // established, so the flow must surface a failure rather than fire the login-as POST.
-            await new Promise((resolve) => setTimeout(resolve, 100))
-            ;(mockWindow as any).closed = true
+                let adminVerified = false
+                useMocks({
+                    get: {
+                        '/admin/auth_check': () => (adminVerified ? [200, {}] : [401, {}]),
+                        '/api/users/@me/': () => [200, MOCK_IMPERSONATED_USER],
+                    },
+                    post: {
+                        '/admin/login/user/:id/': () => [200, { success: true }],
+                    },
+                })
 
-            await reImpersonatePromise
-                .toDispatchActions(['reImpersonate', 'reImpersonateFailure'])
-                .toNotHaveDispatchedActions(['loadUser'])
-                .toFinishAllListeners()
+                const mockWindow = { closed: false } as Window
+                const openSpy = jest.spyOn(window, 'open').mockReturnValue(mockWindow)
+                const hasFocusSpy = jest.spyOn(document, 'hasFocus').mockReturnValue(false)
 
-            expect(lemonToast.error).toHaveBeenCalled()
-            openSpy.mockRestore()
-        })
+                try {
+                    const reImpersonatePromise = expectLogic(logic, () => {
+                        logic.actions.reImpersonate('reason', true)
+                    })
+
+                    // The popup reads as closed while it is still on the Google sign-in page, because
+                    // Cross-Origin-Opener-Policy cuts the link to it. That alone must not fail the flow.
+                    await new Promise((resolve) => setTimeout(resolve, 100))
+                    ;(mockWindow as any).closed = true
+                    await new Promise((resolve) => setTimeout(resolve, 600))
+                    expect(logic.values.isReImpersonating).toBe(true)
+
+                    adminVerified = verifiedOnFocus
+                    window.dispatchEvent(new Event('focus'))
+
+                    await reImpersonatePromise.toDispatchActions(['reImpersonate', outcome]).toFinishAllListeners()
+                    if (verifiedOnFocus) {
+                        expect(lemonToast.error).not.toHaveBeenCalled()
+                    } else {
+                        expect(lemonToast.error).toHaveBeenCalledWith(
+                            'Admin authentication was cancelled. Please try impersonating again.'
+                        )
+                    }
+                } finally {
+                    openSpy.mockRestore()
+                    hasFocusSpy.mockRestore()
+                }
+            }
+        )
     })
 
     describe('returnToPostHog listener', () => {

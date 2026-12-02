@@ -25,6 +25,13 @@ def admin_oauth_success(request: HttpRequest) -> HttpResponse:
             if (window.opener && !window.opener.closed) {{
                 window.opener.postMessage({{ type: 'oauth2_complete' }}, '*');
             }}
+            // Cross-Origin-Opener-Policy removes window.opener after the redirect through Google,
+            // so also post on a same-origin channel. adminLoginAs.ts listens on this channel name.
+            if ('BroadcastChannel' in window) {{
+                const channel = new BroadcastChannel('posthog_admin_oauth2');
+                channel.postMessage({{ type: 'oauth2_complete' }});
+                channel.close();
+            }}
 
             window.close();
         </script>
