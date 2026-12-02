@@ -1,14 +1,16 @@
 import { readdirSync } from 'node:fs'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient } from '@/api/client'
 import type { RedisLike } from '@/hono/cache/RedisCache'
-import { GuidanceEngine, triggerMatches, type GuidanceCall } from '@/hono/guidance/engine'
-import type { GuidanceRule } from '@/hono/guidance/rule-schema'
+import { GuidanceEngine, guidanceAnalyticsProperties, triggerMatches, type GuidanceCall } from '@/hono/guidance/engine'
+import { guidanceRuleSchema, type GuidanceRule } from '@/hono/guidance/rule-schema'
 import { GUIDANCE_RULES, MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
 import { withSelfDrivingStatusNotes } from '@/hono/guidance/self-driving-status-note'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { MCPClientProfile } from '@/lib/client-detection'
+
+import { areaFlag } from 'products/workflows/mcp/messagingPlacements'
 
 import { makeToolExecutorState } from '../shared/test-utils'
 import { makeGuidanceRedis } from './helpers/guidance-redis-stubs'
@@ -441,6 +443,97 @@ describe('GuidanceEngine', () => {
             replayQuery
         )
         expect(shown?.text).toBe('Used execute-sql.')
+    })
+
+    describe('an experiment rule', () => {
+        const experimentRule: GuidanceRule = {
+            id: 'placement-experiment',
+            flag: areaFlag('mcp'),
+            trigger: { tool: 'execute-sql', outcome: 'success', presets: ['user'] },
+            threshold: 1,
+            maxPerSession: 1,
+            suppressIfCalled: [],
+            requiresTool: [],
+            experiment: {
+                placement: 'mcp.after_cohorts_create',
+                text: ({ copy, attemptId }) => `${copy.label} (${attemptId})`,
+            },
+        }
+        let exposures: string[] = []
+        const experimentState = (
+            flagValue: boolean | string | undefined,
+            overrides: Partial<ResolvedState> = {}
+        ): ResolvedState =>
+            makeState({
+                toolFeatureFlags: { [areaFlag('mcp')]: flagValue },
+                reportFlagExposure: (flag) => exposures.push(flag),
+                ...overrides,
+            })
+
+        beforeEach(() => {
+            exposures = []
+        })
+
+        it.each([
+            ['the treated arm', 'after_cohorts_create', 'shown', true],
+            ['control', 'control', 'flag_off', true],
+            ['the holdout', 'holdout-42', 'holdout', true],
+            ['a flag that is off', false, 'flag_off', false],
+            ['an unevaluated flag', undefined, 'flag_off', false],
+        ])('stamps %s and reports the exposure only for a served variant', async (_label, value, outcome, exposed) => {
+            const notice = await new GuidanceEngine(makeGuidanceRedis(), [experimentRule]).evaluate(
+                experimentState(value),
+                otherQuery
+            )
+
+            expect(notice).toMatchObject({ ruleId: 'placement-experiment', outcome })
+            expect(notice?.text === undefined).toBe(outcome !== 'shown')
+            expect(notice?.attemptId === undefined).toBe(outcome !== 'shown')
+            expect(exposures).toEqual(exposed ? [areaFlag('mcp')] : [])
+        })
+
+        it('writes the placement copy and a fresh attempt id into the treated notice and its analytics', async () => {
+            const notice = await new GuidanceEngine(makeGuidanceRedis(), [experimentRule]).evaluate(
+                experimentState('after_cohorts_create'),
+                otherQuery
+            )
+
+            expect(notice?.attemptId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+            expect(notice?.text).toBe(`Email the people in this cohort (${notice?.attemptId})`)
+            expect(guidanceAnalyticsProperties(notice)).toEqual({
+                mcp_guidance_rule: 'placement-experiment',
+                mcp_guidance_outcome: 'shown',
+                mcp_guidance_attempt_id: notice?.attemptId,
+            })
+        })
+
+        it('withholds a consent-gated experiment without org consent and reports no exposure', async () => {
+            const notice = await new GuidanceEngine(makeGuidanceRedis(), [
+                { ...experimentRule, requiresAiConsent: true },
+            ]).evaluate(experimentState('after_cohorts_create', { aiConsentGiven: false }), otherQuery)
+
+            expect(notice).toEqual({ ruleId: 'placement-experiment', outcome: 'no_consent' })
+            expect(exposures).toEqual([])
+        })
+
+        it('still shows the notice when reporting the exposure throws', async () => {
+            const state = experimentState('after_cohorts_create', {
+                reportFlagExposure: () => {
+                    throw new Error('capture down')
+                },
+            })
+            await expect(
+                new GuidanceEngine(makeGuidanceRedis(), [experimentRule]).evaluate(state, otherQuery)
+            ).resolves.toMatchObject({ outcome: 'shown', text: expect.stringContaining('Email the people') })
+        })
+
+        it.each([
+            ['without text or an experiment', { experiment: undefined }],
+            ['with both text and an experiment', { text: 'Both.' }],
+            ['with a flag that is not the placement area flag', { flag: 'mcp-guidance-test' }],
+        ])('rejects a rule %s', (_label, overrides) => {
+            expect(guidanceRuleSchema.safeParse({ ...experimentRule, ...overrides }).success).toBe(false)
+        })
     })
 
     it('shows nothing and logs when Redis fails', async () => {
