@@ -234,4 +234,26 @@ describe('HogFlowActionSchema', () => {
         })
         expect(result.error?.issues.map((issue) => issue.message)).toEqual(['Choose at least one day'])
     })
+
+    it('places an a/b test weight error on the arm that causes it', () => {
+        const result = HogFlowActionSchema.safeParse({
+            id: 'ab_node',
+            name: 'A/B test',
+            type: 'ab_test',
+            description: '',
+            config: {
+                arms: [
+                    { key: 'control', weight: 100 },
+                    { key: 'challenger', weight: 0 },
+                ],
+                metric: 'clicks',
+            },
+        })
+        expect(result.error?.issues.map(({ path, message }) => [path.join('.'), message])).toEqual(
+            expect.arrayContaining([
+                ['config.arms.0.weight', 'Each arm needs at least 1%'],
+                ['config.arms.1.weight', 'Each arm needs at least 1%'],
+            ])
+        )
+    })
 })

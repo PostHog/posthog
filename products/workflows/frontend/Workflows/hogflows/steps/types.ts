@@ -47,6 +47,8 @@ const OFFSET_DURATION_STRING = z.string().superRefine((v, ctx) => {
     }
 })
 
+const AB_TEST_ARM_WEIGHT = z.number().int().min(1, 'Each arm needs at least 1%').max(99, 'Each arm needs at least 1%')
+
 const _commonActionFields = {
     id: z.string(),
     name: z.string(),
@@ -261,10 +263,10 @@ export const HogFlowActionSchema = z.discriminatedUnion('type', [
         config: z.object({
             arms: z
                 .tuple([
-                    z.object({ key: z.literal('control'), weight: z.number().int().min(1).max(99) }),
+                    z.object({ key: z.literal('control'), weight: AB_TEST_ARM_WEIGHT }),
                     z.object({
                         key: z.string().regex(/^[a-z0-9_-]{1,64}$/),
-                        weight: z.number().int().min(1).max(99),
+                        weight: AB_TEST_ARM_WEIGHT,
                         holdout: z.boolean().optional(),
                     }),
                 ])
