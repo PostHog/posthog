@@ -5569,6 +5569,29 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             f"Cohort with id {hidden.pk} has an event-based condition and cannot be used in feature flags.",
         )
 
+    @parameterized.expand([("inherited_to_person", 400), ("unchanged_resend", 200)])
+    def test_group_aggregation_change_requires_view_access(self, save: str, expected_status: int) -> None:
+        cohort = self._cohort_of_another_member()
+        group = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}], "rollout_percentage": 100}
+        stored_group = group if save == "inherited_to_person" else {**group, "aggregation_group_type_index": None}
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="cohort-flag",
+            filters={"aggregation_group_type_index": 0, "groups": [stored_group]},
+        )
+        flag_url = f"/api/projects/{self.team.id}/feature_flags/{flag.id}/"
+        if save == "inherited_to_person":
+            filters = {"aggregation_group_type_index": 0, "groups": [{**group, "aggregation_group_type_index": None}]}
+        else:
+            filters = self.client.get(flag_url).json()["filters"]
+
+        response = self.client.patch(flag_url, {"name": "Renamed", "filters": filters}, format="json")
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        if expected_status == 400:
+            self.assertEqual(response.json()["code"], "cohort_access_denied")
+
     def test_system_write_targets_a_cohort_without_a_view_check(self) -> None:
         cohort = self._cohort_of_another_member()
 

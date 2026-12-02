@@ -1351,8 +1351,14 @@ def _without_labels(value: Any, label_keys: frozenset[str]) -> Any:
     return {key: item for key, item in value.items() if key not in label_keys and item is not None}
 
 
-def _condition_group_key(group: Any) -> str:
-    """Return a key that is equal for two condition groups that differ only in label keys and null values."""
+def _condition_group_key(group: Any, flag_aggregation: Any) -> str:
+    """Return a key that is equal for two condition groups that differ only in label keys and null values.
+
+    A group without `aggregation_group_type_index` aggregates by `flag_aggregation`, and an explicit
+    null aggregates by person, so the key carries the aggregation that the evaluator resolves.
+    """
+    if isinstance(group, dict):
+        group = {**group, "aggregation_group_type_index": group.get("aggregation_group_type_index", flag_aggregation)}
     group = _without_labels(group, _LABEL_GROUP_KEYS)
     if isinstance(group, dict) and isinstance(group.get("properties"), list):
         properties = [_without_labels(prop, _LABEL_PROPERTY_KEYS) for prop in group["properties"]]
@@ -2751,12 +2757,13 @@ class FeatureFlagSerializer(
             FLAG_ID_CONTEXT_KEY: getattr(self.instance, "id", None),
             PRESERVE_UNKNOWN_KEYS_CONTEXT_KEY: not _all_filters_rules_are_enforced(),
         }
+        flag_aggregation = stored_filters.get("aggregation_group_type_index")
         keys: set[str] = set()
         for group in stored_filters.get("groups") or []:
-            keys.add(_condition_group_key(group))
+            keys.add(_condition_group_key(group, flag_aggregation))
             structural = FlagConditionGroupSerializer(data=copy.deepcopy(group), context=context)
             if structural.is_valid():
-                keys.add(_condition_group_key(structural.validated_data))
+                keys.add(_condition_group_key(structural.validated_data, flag_aggregation))
         return keys
 
     def _validate_condition_cohorts(
@@ -2782,7 +2789,8 @@ class FeatureFlagSerializer(
             unchanged_group_indexes = {
                 index
                 for index in hidden_group_indexes
-                if _condition_group_key(merged_groups[index]) in stored_group_keys
+                if _condition_group_key(merged_groups[index], merged.get("aggregation_group_type_index"))
+                in stored_group_keys
             }
         return [
             _validate_cohort_reference(
