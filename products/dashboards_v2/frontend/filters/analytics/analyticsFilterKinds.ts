@@ -41,7 +41,7 @@ const eventPropertyValues: PropertyValues = async ({ key, source }, search, sign
 
 const LIMIT = 30
 
-/** The project's event and person properties whose name matches, with an event property first when both share a name. */
+/** The project's event and person properties whose name matches, preserving distinct event and person keys. */
 async function searchProjectProperties(search: string, signal: AbortSignal): Promise<FeaturedProperty[]> {
     const projectId = String(ApiConfig.getCurrentProjectId())
     const [events, persons] = await Promise.all(
@@ -56,10 +56,11 @@ async function searchProjectProperties(search: string, signal: AbortSignal): Pro
         group: TaxonomicFilterGroupType
     ): FeaturedProperty[] =>
         names.flatMap((key) => {
-            if (seen.has(key)) {
+            const id = `${source}:${key}`
+            if (seen.has(id)) {
                 return []
             }
-            seen.add(key)
+            seen.add(id)
             return [{ key, source, label: getCoreFilterDefinition(key, group)?.label ?? key }]
         })
     return [

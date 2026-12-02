@@ -1,6 +1,6 @@
 import './FieldSearch.css'
 
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 
 import {
     Autocomplete,
@@ -16,12 +16,16 @@ import { type OptionsLoader, useSearchedOptions } from './useSearchedOptions'
 export type FieldOption = {
     key: string
     label: string
+    id?: string
+    detail?: string
 }
 
 export type FieldSearchProps<Option extends FieldOption> = {
     load: OptionsLoader<Option>
     onPick: (option: Option) => void
     placeholder?: string
+    controls?: ReactNode
+    filterOption?: (option: Option) => boolean
 }
 
 function statusText(loading: boolean, count: number): string | null {
@@ -35,9 +39,12 @@ export function FieldSearch<Option extends FieldOption>({
     load,
     onPick,
     placeholder = 'Search fields',
+    controls,
+    filterOption,
 }: FieldSearchProps<Option>): JSX.Element {
     const [search, setSearch] = useState('')
     const { options, loading, failed, retry } = useSearchedOptions(load, search)
+    const visibleOptions = filterOption ? options.filter(filterOption) : options
     const [highlighted, setHighlighted] = useState<Option | undefined>()
 
     return (
@@ -45,7 +52,7 @@ export function FieldSearch<Option extends FieldOption>({
             <Autocomplete
                 inline
                 mode="none"
-                items={options}
+                items={visibleOptions}
                 value={search}
                 onValueChange={setSearch}
                 itemToStringValue={(option: Option) => option.label}
@@ -56,13 +63,15 @@ export function FieldSearch<Option extends FieldOption>({
                     autoFocus
                     onKeyDown={(event) => {
                         // Enter with nothing highlighted takes the top match, as typing a name then Enter expects.
-                        const option = highlighted ?? options[0]
+                        const option =
+                            highlighted && visibleOptions.includes(highlighted) ? highlighted : visibleOptions[0]
                         if (event.key === 'Enter' && option) {
                             event.preventDefault()
                             onPick(option)
                         }
                     }}
                 />
+                {controls}
                 {failed ? (
                     <div className="FieldSearch__failed">
                         Couldn't load fields.
@@ -76,13 +85,16 @@ export function FieldSearch<Option extends FieldOption>({
                 <AutocompleteList className="FieldSearch__list">
                     {(option: Option) => (
                         <AutocompleteItem
-                            key={option.key}
+                            key={option.id ?? option.key}
                             value={option}
                             onClick={() => onPick(option)}
                             data-attr="dashboard-v2-field-option"
                         >
-                            <span className="FieldSearch__label">{option.label}</span>
-                            {option.label !== option.key && <span className="FieldSearch__key">{option.key}</span>}
+                            <span className="FieldSearch__name">
+                                <span className="FieldSearch__label">{option.label}</span>
+                                {option.label !== option.key && <span className="FieldSearch__key">{option.key}</span>}
+                            </span>
+                            {option.detail && <span className="FieldSearch__detail">{option.detail}</span>}
                         </AutocompleteItem>
                     )}
                 </AutocompleteList>
