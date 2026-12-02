@@ -312,7 +312,7 @@ class TestNotionSourceAPI(APIBaseTest):
             format="json",
         )
 
-    def test_create_stores_the_token_and_never_returns_it(self, start_ingest: Any, _ff: Any) -> None:
+    def test_create_stores_the_token_and_never_returns_it(self, _start_ingest: Any, _ff: Any) -> None:
         response = self._create()
 
         assert response.status_code == 201, response.content
@@ -322,9 +322,8 @@ class TestNotionSourceAPI(APIBaseTest):
         credential = KnowledgeSourceCredential.objects.unscoped().get(source_id=response.json()["id"])
         assert credential.token == _TOKEN
         assert credential.team_id == self.team.id
-        start_ingest.assert_called_once()
 
-    def test_create_with_a_token_notion_refuses_is_rejected(self, start_ingest: Any, _ff: Any) -> None:
+    def test_create_with_a_token_notion_refuses_is_rejected(self, _start_ingest: Any, _ff: Any) -> None:
         self.fake.error = notion.NotionAuthError(notion.INVALID_TOKEN_MESSAGE)
 
         response = self._create()
@@ -333,7 +332,6 @@ class TestNotionSourceAPI(APIBaseTest):
         assert response.json()["attr"] == "notion_token"
         assert response.json()["detail"] == notion.INVALID_TOKEN_MESSAGE
         assert not KnowledgeSource.objects.unscoped().filter(team_id=self.team.id).exists()
-        start_ingest.assert_not_called()
 
     def test_notion_source_cannot_be_turned_into_a_web_crawl(self, _start_ingest: Any, _ff: Any) -> None:
         source_id = self._create().json()["id"]

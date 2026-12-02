@@ -2535,6 +2535,85 @@ def _finish_notion_sync(
     return get_for_team(source.id, team_id) or fresh
 
 
+@frozen
+class _FetchedNotionPage:
+    page: notion.NotionPage
+    text: str
+    etag: str
+
+
+def _tombstone_notion_documents(*, source: KnowledgeSource, team_id: int, document_ids: list[UUID]) -> None:
+    with transaction.atomic():
+        _lock_claimed_source(source, team_id)
+        now = timezone.now()
+        KnowledgeChunk.objects.filter(team_id=team_id, document_id__in=document_ids).delete()
+        KnowledgeDocument.objects.filter(team_id=team_id, id__in=document_ids).update(tombstoned_at=now, updated_at=now)
+
+
+def _fetch_notion_pages(
+    client: notion.NotionClient, pages: tuple[notion.NotionPage, ...], *, deadline: float
+) -> tuple[list[_FetchedNotionPage], str]:
+    """Fetch the text of each page. The error is empty unless the sync must stop after these pages."""
+    fetched: list[_FetchedNotionPage] = []
+    for page in pages:
+        if time.monotonic() > deadline:
+            return fetched, NOTION_OUT_OF_TIME_MESSAGE
+        fetched_at = timezone.now()
+        try:
+            body = client.page_markdown(page.id)
+        except notion.NotionNotFoundError:
+            # The page left the integration after the listing. The next sync tombstones it.
+            continue
+        except notion.NotionError as exc:
+            # The token or Notion itself failed, so every later page would fail the same way.
+            return fetched, str(exc)
+        text = "\n\n".join(part for part in (page.properties_text, body) if part).strip()
+        if text:
+            fetched.append(_FetchedNotionPage(page=page, text=text, etag=_notion_etag(page, fetched_at)))
+    return fetched, ""
+
+
+def _write_notion_pages(
+    *,
+    source: KnowledgeSource,
+    team_id: int,
+    fetched: list[_FetchedNotionPage],
+    existing_by_page_id: dict[str, KnowledgeDocument],
+) -> bool:
+    """Upsert the fetched pages in one transaction. Return whether any document changed."""
+    if not fetched:
+        return False
+    any_changes = False
+    with transaction.atomic():
+        fresh = _lock_claimed_source(source, team_id)
+        for item in fetched:
+            content_hash = sha256_of(item.text)
+            document = existing_by_page_id.get(item.page.id)
+            is_unchanged = (
+                document is not None and document.tombstoned_at is None and document.content_hash == content_hash
+            )
+            if document is not None and is_unchanged:
+                if document.etag != item.etag:
+                    document.etag = item.etag
+                    document.save(update_fields=["etag", "updated_at"])
+                continue
+            _insert_document_and_chunks(
+                source=fresh,
+                team_id=team_id,
+                title=item.page.title,
+                text=item.text,
+                url=item.page.url,
+                etag=item.etag,
+                content_hash=content_hash,
+                existing_doc=document,
+                stable_id=item.page.id,
+            )
+            any_changes = True
+        if _count_chunks(team_id) > MAX_CHUNKS_PER_TEAM:
+            raise QuotaExceededError(f"Notion sync exceeded the {MAX_CHUNKS_PER_TEAM} chunk cap.")
+    return any_changes
+
+
 def _sync_notion_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSource | None:
     """
     Read every Notion page shared with the source's integration and upsert one document for each.
@@ -2575,20 +2654,12 @@ def _sync_notion_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSo
     vanished_ids = [
         d.id for page_id, d in existing_by_page_id.items() if page_id not in listed_page_ids and d.tombstoned_at is None
     ]
-    any_changes = False
+    any_changes = bool(vanished_ids)
     if vanished_ids:
-        with transaction.atomic():
-            _lock_claimed_source(source, team_id)
-            now = timezone.now()
-            KnowledgeChunk.objects.filter(team_id=team_id, document_id__in=vanished_ids).delete()
-            KnowledgeDocument.objects.filter(team_id=team_id, id__in=vanished_ids).update(
-                tombstoned_at=now, updated_at=now
-            )
-        any_changes = True
+        _tombstone_notion_documents(source=source, team_id=team_id, document_ids=vanished_ids)
 
     deadline = time.monotonic() + NOTION_SYNC_TIME_BUDGET.total_seconds()
     error = ""
-    is_stopped = False
     changed_pages = [page for page in pages if not _is_notion_page_current(existing_by_page_id.get(page.id), page)]
     for batch in batched(changed_pages, CRAWL_WRITE_BATCH_SIZE, strict=False):
         # The stale-claim sweep ends a claim whose row is not written for several minutes,
@@ -2599,58 +2670,15 @@ def _sync_notion_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSo
             status=SourceStatus.PROCESSING,
             processing_claim_id=source.processing_claim_id,
         ).update(updated_at=timezone.now())
-        fetched: list[tuple[notion.NotionPage, str, str]] = []
-        for page in batch:
-            if time.monotonic() > deadline:
-                error, is_stopped = NOTION_OUT_OF_TIME_MESSAGE, True
-                break
-            fetched_at = timezone.now()
-            try:
-                body = client.page_markdown(page.id)
-            except notion.NotionNotFoundError:
-                # The page left the integration after the listing. The next sync tombstones it.
-                continue
-            except notion.NotionError as exc:
-                # The token or Notion itself failed, so every later page would fail the same way.
-                error, is_stopped = str(exc), True
-                break
-            text = "\n\n".join(part for part in (page.properties_text, body) if part).strip()
-            if text:
-                fetched.append((page, text, _notion_etag(page, fetched_at)))
-
-        if fetched:
-            try:
-                with transaction.atomic():
-                    fresh = _lock_claimed_source(source, team_id)
-                    for page, text, etag in fetched:
-                        content_hash = sha256_of(text)
-                        document = existing_by_page_id.get(page.id)
-                        if (
-                            document is not None
-                            and document.tombstoned_at is None
-                            and document.content_hash == content_hash
-                        ):
-                            if document.etag != etag:
-                                document.etag = etag
-                                document.save(update_fields=["etag", "updated_at"])
-                            continue
-                        _insert_document_and_chunks(
-                            source=fresh,
-                            team_id=team_id,
-                            title=page.title,
-                            text=text,
-                            url=page.url,
-                            etag=etag,
-                            content_hash=content_hash,
-                            existing_doc=document,
-                            stable_id=page.id,
-                        )
-                        any_changes = True
-                    if _count_chunks(team_id) > MAX_CHUNKS_PER_TEAM:
-                        raise QuotaExceededError(f"Notion sync exceeded the {MAX_CHUNKS_PER_TEAM} chunk cap.")
-            except QuotaExceededError as exc:
-                error, is_stopped = str(exc), True
-        if is_stopped:
+        fetched, error = _fetch_notion_pages(client, batch, deadline=deadline)
+        try:
+            if _write_notion_pages(
+                source=source, team_id=team_id, fetched=fetched, existing_by_page_id=existing_by_page_id
+            ):
+                any_changes = True
+        except QuotaExceededError as exc:
+            error = str(exc)
+        if error:
             break
 
     if error:
