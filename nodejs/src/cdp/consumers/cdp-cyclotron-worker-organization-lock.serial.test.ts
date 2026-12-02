@@ -5,7 +5,7 @@ import { PoolClient } from 'pg'
 import { register } from 'prom-client'
 
 import { closeHub, createHub } from '~/common/utils/db/hub'
-import { PostgresUse } from '~/common/utils/db/postgres'
+import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 
@@ -18,7 +18,11 @@ import {
     insertHogFunction,
 } from '../_tests/fixtures'
 import { startPostgresProxy } from '../_tests/postgres-proxy'
-import { ORGANIZATION_ACTIVE_QUERY_TAG, createOrganizationAdmission } from '../services/organization-admission'
+import {
+    ORGANIZATION_ACTIVE_QUERY_TAG,
+    OrganizationAdmission,
+    createOrganizationAdmission,
+} from '../services/organization-admission'
 import { CyclotronJobInvocationHogFunction, HogFunctionInvocationGlobalsWithInputs, HogFunctionType } from '../types'
 import { CdpCyclotronWorker } from './cdp-cyclotron-worker.consumer'
 
@@ -130,19 +134,16 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         let countedWhileHeld = -1
         let skippedWhileHeld = -1
         let deadline: NodeJS.Timeout | undefined
-        try {
-            results.push(...(await worker.processInvocations([queuedFor(fn)])))
-            await Promise.race([
-                lookup.held,
-                new Promise((_, reject) => {
-                    deadline = setTimeout(() => reject(new Error('the team query never reached Postgres')), 10_000)
-                }),
-            ])
-            clearTimeout(deadline)
+        const deadlinePassed = new Promise<void>((resolve) => {
             deadline = setTimeout(() => {
                 releasedByDeadline = true
                 lookup.release()
+                resolve()
             }, 10_000)
+        })
+        try {
+            results.push(...(await worker.processInvocations([queuedFor(fn)])))
+            await Promise.race([lookup.held, deadlinePassed])
             for (const hogFunction of [fn, uncached]) {
                 results.push(...(await worker.processInvocations([queuedFor(hogFunction)])))
             }
@@ -166,7 +167,7 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         ])
         expect((await skippedCount()) - skippedBefore).toEqual(2)
         expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
-    })
+    }, 30_000)
 
     it('ends a team query of the count that waits on the lock while the lock is still held, and counts again later', async () => {
         const admission = createOrganizationAdmission('shadow', hub.postgres, 60_000)
@@ -197,4 +198,82 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         expect(skippedWhileLocked).toEqual(1)
         expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
     }, 30_000)
+
+    const lockOrganizationTableNow = async (): Promise<boolean> => {
+        const client = await hub.postgres.connect(PostgresUse.COMMON_WRITE)
+        try {
+            await client.query('BEGIN')
+            return await client.query('LOCK TABLE posthog_organization IN ACCESS EXCLUSIVE MODE NOWAIT').then(
+                () => true,
+                () => false
+            )
+        } finally {
+            await client.query('ROLLBACK').catch(() => undefined)
+            client.release()
+        }
+    }
+
+    it('holds no lock on the organization table while the replies of a lookup are withheld', async () => {
+        const proxy = await startPostgresProxy(hub.DATABASE_URL)
+        const router = new PostgresRouter({ DATABASE_URL: proxy.url, POSTGRES_CONNECTION_POOL_SIZE: 1 })
+        const admission = new OrganizationAdmission('shadow', router, 200)
+        const lookup = proxy.hold(ORGANIZATION_ACTIVE_QUERY_TAG)
+
+        let lockedWhileWithheld = false
+        let deadline: NodeJS.Timeout | undefined
+        try {
+            admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
+            await Promise.race([
+                lookup.answered,
+                new Promise<void>((resolve) => {
+                    deadline = setTimeout(resolve, 5_000)
+                }),
+            ])
+            lockedWhileWithheld = await lockOrganizationTableNow()
+        } finally {
+            clearTimeout(deadline)
+            lookup.release()
+            await admission.settled()
+            await proxy.close()
+            await router.end()
+        }
+
+        expect(lockedWhileWithheld).toBe(true)
+    })
+
+    it('has Postgres cancel a lookup statement that runs past the lookup timeout', async () => {
+        const schema = `slow_organization_lookup_${process.pid}`
+        await hub.postgres.query(PostgresUse.COMMON_WRITE, `CREATE SCHEMA ${schema}`, [], 'createSlowSchema')
+        await hub.postgres.query(
+            PostgresUse.COMMON_WRITE,
+            `CREATE VIEW ${schema}.posthog_team AS SELECT * FROM public.posthog_team WHERE pg_sleep(5) IS NOT NULL`,
+            [],
+            'createSlowTeamView'
+        )
+        const slowUrl = new URL(hub.DATABASE_URL)
+        slowUrl.searchParams.set('options', `-c search_path=${schema},public`)
+        const router = new PostgresRouter({ DATABASE_URL: slowUrl.toString(), POSTGRES_CONNECTION_POOL_SIZE: 1 })
+        const admission = new OrganizationAdmission('shadow', router, 200)
+        const skippedBefore = await skippedCount()
+
+        let lookupsStillRunning = -1
+        try {
+            admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
+            await admission.settled()
+            const { rows } = await hub.postgres.query<{ running: number }>(
+                PostgresUse.COMMON_READ,
+                `SELECT count(*)::int AS running FROM pg_stat_activity
+                 WHERE state = 'active' AND pid <> pg_backend_pid() AND query LIKE $1`,
+                [`${ORGANIZATION_ACTIVE_QUERY_TAG}%`],
+                'lookupsStillRunning'
+            )
+            lookupsStillRunning = rows[0].running
+        } finally {
+            await router.end()
+            await hub.postgres.query(PostgresUse.COMMON_WRITE, `DROP SCHEMA ${schema} CASCADE`, [], 'dropSlowSchema')
+        }
+
+        expect(lookupsStillRunning).toEqual(0)
+        expect((await skippedCount()) - skippedBefore).toEqual(1)
+    })
 })

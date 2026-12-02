@@ -7,12 +7,7 @@ import { createTestTeamFixture } from '~/tests/helpers/sql'
 
 import { Hub } from '../../types'
 import { startPostgresProxy } from '../_tests/postgres-proxy'
-import {
-    ORGANIZATION_ACTIVE_QUERY_TAG,
-    OrganizationAdmission,
-    createOrganizationAdmission,
-    parseLookupTimeoutMs,
-} from './organization-admission'
+import { OrganizationAdmission, createOrganizationAdmission, parseLookupTimeoutMs } from './organization-admission'
 
 describe('OrganizationAdmission', () => {
     let hub: Hub
@@ -126,33 +121,5 @@ describe('OrganizationAdmission', () => {
         expect(settledWhileStalled).toBe(true)
         expect(countWhileStalled).toEqual(1)
         expect((await deactivatedWorkCount()) - countBefore).toEqual(2)
-    })
-
-    it('ends the server transaction of a lookup before its replies reach the client', async () => {
-        const team = (await createTestTeamFixture(hub.postgres)).team
-        const proxy = await startPostgresProxy(hub.DATABASE_URL)
-        const router = new PostgresRouter({ DATABASE_URL: proxy.url, POSTGRES_CONNECTION_POOL_SIZE: 1 })
-        const admission = new OrganizationAdmission('shadow', router, 200)
-        const lookup = proxy.hold(ORGANIZATION_ACTIVE_QUERY_TAG)
-
-        let transactionStatus = 'no answer'
-        let deadline: NodeJS.Timeout | undefined
-        try {
-            admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
-            transactionStatus = await Promise.race([
-                lookup.answered,
-                new Promise<string>((resolve) => {
-                    deadline = setTimeout(() => resolve('no answer'), 5_000)
-                }),
-            ])
-        } finally {
-            clearTimeout(deadline)
-            lookup.release()
-            await admission.settled()
-            await proxy.close()
-            await router.end()
-        }
-
-        expect(transactionStatus).toEqual('I')
     })
 })

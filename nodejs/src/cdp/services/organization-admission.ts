@@ -1,4 +1,4 @@
-import { QueryResult } from 'pg'
+import { QueryResult, escapeLiteral } from 'pg'
 import { Counter } from 'prom-client'
 
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
@@ -136,7 +136,7 @@ export class OrganizationAdmission {
                 text: `${ORGANIZATION_ACTIVE_QUERY_TAG} SET LOCAL lock_timeout = ${LOOKUP_LOCK_TIMEOUT_MS}; SET LOCAL statement_timeout = ${this.lookupTimeoutMs};
                  SELECT t.id, o.is_active FROM posthog_team t
                  JOIN posthog_organization o ON o.id = t.organization_id
-                 WHERE t.id = ANY('{${ids.join(',')}}'::int[])`,
+                 WHERE t.id = ANY(${escapeLiteral(`{${ids.join(',')}}`)}::int[])`,
                 query_timeout: this.lookupTimeoutMs + CLIENT_DEADLINE_MARGIN_MS,
             }
             const results = (await client.query(lookup)) as unknown as QueryResult<{
