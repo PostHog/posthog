@@ -32,7 +32,7 @@ Cloud runs only work locally if **all** of these are set in `.env.local` (values
 
 Two non-env requirements, or the keys above are inert:
 
-- **The Go AI gateway must actually be running on `:8080`.** Enable the `ai_gateway` capability so the `ai-gateway` proc runs `bin/start-ai-gateway`. It needs a sibling clone of `PostHog/ai-gateway` (default `~/Development/ai-gateway`) and its own provider keys. `SANDBOX_AI_GATEWAY_URL` pointing at a dead port yields `ConnectionRefused` from the agent.
+- **The Go AI gateway must actually be running on `:8080`.** The `tasks` intent does not start it, so enable the `ai_gateway` capability yourself to run `bin/start-ai-gateway`, or skip it and use the remote gateway with `SANDBOX_AI_GATEWAY_DEV_TOKEN`. It needs a sibling clone of `PostHog/ai-gateway` (default `~/Development/ai-gateway`) and its own provider keys. `SANDBOX_AI_GATEWAY_URL` pointing at a dead port yields `ConnectionRefused` from the agent.
 - **The wizard OAuth app must exist** — `bin/ensure-local-setup` provisions it and sets `WIZARD_CLOUD_RUN_OAUTH_CLIENT_ID`; without it the `cloud_run` endpoint returns 404 "not available".
 
 After editing `.env.local`, **restart the stack** — env is read at process start, not hot-reloaded.
