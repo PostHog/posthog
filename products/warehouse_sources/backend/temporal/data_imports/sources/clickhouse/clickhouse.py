@@ -266,9 +266,9 @@ class _NoRedirectPoolManager(PoolManager):
     over a pool-level default.
     """
 
-    # urllib3 types `urlopen` on its `RequestMethods` base with generic parameters that omit
-    # `redirect`, even though it is the real third parameter of `PoolManager.urlopen`. Declaring
-    # the base's parameters instead would forward `encode_multipart` down to
+    # urllib3 types `urlopen` with the generic `RequestMethods` parameters and
+    # omits `redirect`, even though it is the real third parameter of `PoolManager.urlopen`.
+    # Declaring the stub's parameters instead would forward `encode_multipart` down to
     # `HTTPConnectionPool.urlopen`, which rejects it, so match the runtime signature.
     def urlopen(self, method: str, url: str, redirect: bool = True, **kw: Any) -> BaseHTTPResponse:  # type: ignore[override]
         return super().urlopen(method, url, redirect=False, **kw)

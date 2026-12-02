@@ -28,9 +28,8 @@ from products.warehouse_sources.sources.skio.skio import (
 )
 from products.warehouse_sources.sources.skio.source import SkioSource
 
-# Errors are injected as what the socket raises, so urllib3 and `requests` build the real exception
-# and its message. Do not inject a `requests` exception directly, because it is an `OSError` and
-# urllib3 wraps an `OSError` raised mid-request as a `ProtocolError`.
+# Injected as what the socket raises: urllib3 wraps a `requests` exception raised mid-request
+# as a `ProtocolError`, because it is an `OSError`.
 READ_TIMEOUT = TimeoutError("timed out")
 CONNECTION_ERROR = ConnectionResetError(104, "Connection reset by peer")
 
