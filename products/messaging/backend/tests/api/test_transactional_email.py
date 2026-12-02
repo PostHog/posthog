@@ -227,6 +227,8 @@ class TestTransactionalEmail(APIBaseTest):
                 "user-1",
             ),
             ("email_only_on_send_email_nested", "send_email_nested", {}, "user@example.com"),
+            ("category_on_send_email", "send_email", {"category": "newsletter"}, "user@example.com"),
+            ("category_on_send_email_nested", "send_email_nested", {"category": "newsletter"}, "user@example.com"),
         ]
     )
     def test_runs_the_templates_workflow_for_the_recipient(
@@ -1169,6 +1171,7 @@ class TestTransactionalEmail(APIBaseTest):
             ("sensitive_that_is_not_a_boolean", {"sensitive": "sometimes"}, "sensitive"),
             ("header_posthog_sets", {"headers": {"X-PostHog-Tracking-Code": "forged"}}, "headers"),
             ("field_this_server_lacks", {"labels": ["welcome"]}, "labels"),
+            ("category", {"category": "newsletter"}, "category"),
             ("empty_key_beside_a_field_this_server_lacks", {"": "", "labels": ["welcome"]}, None),
             ("html_over_5_mib_in_utf8", {"html": "é" * (5 * 1024 * 1024 // 2 + 1)}, "html"),
             ("text_over_5_mib_in_utf8", {"text": "é" * (5 * 1024 * 1024 // 2 + 1)}, "text"),
