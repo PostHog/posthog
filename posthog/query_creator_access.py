@@ -1,4 +1,4 @@
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any, Optional
 
 from django.db.models import Model
@@ -15,7 +15,7 @@ from products.access_control.backend.facade.user_access_control import (
     model_to_resource,
 )
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Subject
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 
@@ -74,7 +74,7 @@ def assert_creator_can_run(user: Optional[User], team: Team, *objects: Model | O
             raise UserAccessControlError(resource, "viewer", str(obj.pk))
 
 
-def object_ids_creator_cannot_view(user: Optional[User], objects: Iterable[Model]) -> set[Any]:
+def object_ids_creator_cannot_view(user: Optional[User], team: Team, objects: Iterable[Model]) -> set[Any]:
     """The primary keys of `objects` that `user` cannot view. Empty for an ownerless job, which has no user to check.
 
     A background render loads a dashboard's tiles directly, so nothing else applies each tile's own access rules.
@@ -82,12 +82,31 @@ def object_ids_creator_cannot_view(user: Optional[User], objects: Iterable[Model
     objects = list(objects)
     if user is None or not objects:
         return set()
+    if not user.is_active:
+        return {obj.pk for obj in objects}
     subject = Subject(user_id=user.pk)
     with authorization.authorization_session():
-        viewable = authorization.check(
-            [CheckRequest(resource=resource_for_object(obj), action=Action.VIEW, subject=subject) for obj in objects]
+        in_project, *viewable = authorization.check(
+            [
+                CheckRequest(resource=resource, action=Action.VIEW, subject=subject)
+                for resource in (Resource.project(team.project_id), *(resource_for_object(obj) for obj in objects))
+            ]
         )
-    return {obj.pk for obj, can_view in zip(objects, viewable) if not can_view}
+    return {obj.pk for obj, can_view in zip(objects, viewable) if not (in_project and can_view)}
+
+
+def hidden_from_creator(user: Optional[User], team: Team, objects: Iterable[Model]) -> Callable[[Model], bool]:
+    """A test for whether `user` cannot view an object. `objects` are checked now, in one batch; any other on demand."""
+    objects = list(objects)
+    known = {obj.pk for obj in objects}
+    hidden = object_ids_creator_cannot_view(user, team, objects)
+
+    def is_hidden(obj: Model) -> bool:
+        if obj.pk in known:
+            return obj.pk in hidden
+        return bool(object_ids_creator_cannot_view(user, team, [obj]))
+
+    return is_hidden
 
 
 def owner_unavailable_code(error: Exception) -> str:
