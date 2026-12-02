@@ -447,7 +447,7 @@ export interface BillingAlertDestinationChangesApi {
      * @maxItems 100
      */
     delete?: string[]
-    /** Destinations to add. */
+    /** Destinations to add, at most 5 per alert. */
     create?: BillingAlertDestinationCreateDataApi[]
 }
 

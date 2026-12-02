@@ -200,7 +200,7 @@ export const BillingAlertsCreateBody = /* @__PURE__ */ zod
                         })
                     )
                     .optional()
-                    .describe('Destinations to add.'),
+                    .describe('Destinations to add, at most 5 per alert.'),
             })
             .optional()
             .describe('Destinations to add or remove in the same transaction as this write.'),
@@ -270,7 +270,7 @@ export const BillingAlertsPartialUpdateBody = /* @__PURE__ */ zod
                         })
                     )
                     .optional()
-                    .describe('Destinations to add.'),
+                    .describe('Destinations to add, at most 5 per alert.'),
             })
             .optional()
             .describe('Destinations to add or remove in the same transaction as this write.'),
