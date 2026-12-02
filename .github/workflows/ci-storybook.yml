@@ -88,13 +88,13 @@ jobs:
     changes:
         permissions:
             contents: read
-            pull-requests: write
+            pull-requests: read
         # Depot: every later job waits on this one, and a GitHub-hosted runner queued a
         # median 78-104s (p90 up to 190s) for it. Forks get GitHub-hosted because this job
         # runs the paths-filter action out of the checkout. See "Runners" in
         # /authoring-ci-workflows.
         runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-        timeout-minutes: 7
+        timeout-minutes: 5
         # A draft PR labeled `no-ci` skips this workflow entirely (prototypes):
         # every other job needs this one, and the gates treat skipped as success.
         # ready_for_review re-runs everything, so the merge gate is unaffected.
@@ -151,7 +151,6 @@ jobs:
               with:
                   sparse-checkout: |
                       .github/actions/paths-filter
-                      .github/scripts/remove-full-run-label.mjs
                       bin/frontend-exclude-filter
                       pnpm-workspace.yaml
                   sparse-checkout-cone-mode: false
@@ -280,26 +279,6 @@ jobs:
                     SHARDS=$(shards chromium "$CHROMIUM_SHARDS")
                   fi
                   echo "matrix=$(jq -cn --argjson s "$SHARDS" '{include: $s}')" >> "$GITHUB_OUTPUT"
-            - name: Remove the run-ci-frontend label once this run has read it from the event
-              id: full-run-label
-              if: >-
-                  ${{ github.event_name == 'pull_request'
-                  && github.event.pull_request.head.repo.full_name == github.repository
-                  && !startsWith(github.head_ref, 'trunk-merge/')
-                  && github.run_attempt == 1
-                  && contains(github.event.pull_request.labels.*.name, 'run-ci-frontend')
-                  && steps.filter.outputs.frontend == 'true'
-                  && steps.exclude.outputs.outside_node_product_workspaces == 'true'
-                  && fromJSON(steps.filter.outputs.frontend_count || '0') > fromJSON(steps.filter.outputs.frontend_generated_count || '0')
-                  && steps.baseline_push.outputs.result != 'true' }}
-              continue-on-error: true
-              timeout-minutes: 1
-              env:
-                  GH_TOKEN: ${{ github.token }}
-                  PR_NUMBER: ${{ github.event.pull_request.number }}
-                  LABEL: run-ci-frontend
-                  EVENT_UPDATED_AT: ${{ github.event.pull_request.updated_at }}
-              run: node .github/scripts/remove-full-run-label.mjs
 
     build-storybook:
         name: Build Storybook (depot-ubuntu-24.04)

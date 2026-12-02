@@ -150,7 +150,6 @@ jobs:
               with:
                   sparse-checkout: |
                       .github/actions/paths-filter
-                      .github/scripts/remove-full-run-label.mjs
                       bin/frontend-exclude-filter
                       pnpm-workspace.yaml
                   sparse-checkout-cone-mode: false
@@ -382,9 +381,15 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
                   PR_NUMBER: ${{ github.event.pull_request.number }}
-                  LABEL: run-ci-frontend
-                  EVENT_UPDATED_AT: ${{ github.event.pull_request.updated_at }}
-              run: node .github/scripts/remove-full-run-label.mjs
+              run: |
+                  if err=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels/run-ci-frontend" --method DELETE --silent 2>&1); then
+                      echo "Removed run-ci-frontend. This run still runs the full matrices. Add the label again to force another full run."
+                  elif [[ "$err" == *"HTTP 404"* ]]; then
+                      echo "run-ci-frontend is already gone. An earlier run of this pull request removed it."
+                  else
+                      echo "$err"
+                      echo "::warning::Could not remove the run-ci-frontend label. Later pushes keep running the full matrices until it is removed."
+                  fi
 
     # Pick which jest tests to run on a PR by passing changed files to
     # `jest --findRelatedTests` (jest's resolver walks the import graph for us).
