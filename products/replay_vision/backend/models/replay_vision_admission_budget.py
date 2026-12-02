@@ -82,14 +82,11 @@ def write_scanner_admission_budget(
     scanner_id: UUID, organization_id: UUID, credit_limit: int, scanner_values: dict[str, Any]
 ) -> None:
     """Write a refreshed snapshot onto the scanner's budget row, creating the row on the first refresh."""
-    columns = {column: scanner_values[source] for column, source in SCANNER_ADMISSION_COLUMNS.items()}
-    ReplayVisionAdmissionBudget.objects.bulk_create(
-        [
-            ReplayVisionAdmissionBudget(
-                scanner_id=scanner_id, organization_id=organization_id, credit_limit=credit_limit, **columns
-            )
-        ],
-        update_conflicts=True,
-        unique_fields=["scanner"],
-        update_fields=["credit_limit", *columns],
-    )
+    values = {
+        "organization_id": organization_id,
+        "credit_limit": credit_limit,
+        **{column: scanner_values[source] for column, source in SCANNER_ADMISSION_COLUMNS.items()},
+    }
+    # Updated before inserted, because an upsert would take a sequence value on every refresh; the caller's scanner row lock means no other refresh can create the row in between.
+    if not ReplayVisionAdmissionBudget.objects.filter(scanner_id=scanner_id).update(**values):
+        ReplayVisionAdmissionBudget.objects.create(scanner_id=scanner_id, **values)
