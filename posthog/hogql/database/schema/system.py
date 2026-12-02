@@ -40,7 +40,11 @@ from posthog.hogql.database.models import (
     UUIDDatabaseField,
 )
 from posthog.hogql.database.postgres_table import PostgresTable, build_function_call
-from posthog.hogql.database.schema.activity_log_visibility import CANVASES_TABLE, activity_visibility_predicates
+from posthog.hogql.database.schema.activity_log_visibility import (
+    BOARDS_TABLE,
+    CANVASES_TABLE,
+    activity_visibility_predicates,
+)
 from posthog.hogql.database.schema.information_schema import information_schema_node
 from posthog.hogql.database.schema.integrations import integrations
 from posthog.hogql.database.schema.tagged_items import TaggedItemsTable
@@ -84,7 +88,7 @@ from products.customer_analytics.backend.facade.hogql import (
     feature_request_product_areas,
     feature_requests,
 )
-from products.dashboards.backend.facade.hogql import dashboard_tiles, dashboards
+from products.dashboards.backend.facade.hogql import dashboard_tiles, dashboard_v2_boards, dashboards
 from products.signals.backend.facade.constants import SIGNAL_USAGE_START
 from products.slack_app.backend.facade.constants import PUBLIC_CHANNEL_CONVERSATION_TYPES
 from products.warehouse_sources.backend.facade.types import (
@@ -2771,7 +2775,11 @@ class _ActivityLogsTable(PostgresTable):
         canvases_readable = (
             context is not None and context.database is not None and context.database.has_table(CANVASES_TABLE)
         )
-        return list(activity_visibility_predicates(canvases_readable))
+        # The board rule reads `system._dashboard_v2_boards`, removed the same way for a caller denied dashboards.
+        boards_readable = (
+            context is not None and context.database is not None and context.database.has_table(BOARDS_TABLE)
+        )
+        return list(activity_visibility_predicates(canvases_readable, boards_readable))
 
     def retention_start(self, team: Optional["Team"], team_id: Optional[int]) -> Optional[datetime]:
         from posthog.models.activity_logging.retention import activity_log_retention_start_for_team  # noqa: PLC0415
@@ -5891,6 +5899,7 @@ class SystemTables(TableNode):
         "surveys": TableNode(name="surveys", table=surveys),
         "survey_response_archives": TableNode(name="survey_response_archives", table=survey_response_archives),
         "_task_public_channels": TableNode(name="_task_public_channels", table=task_public_channels, hidden=True),
+        "_dashboard_v2_boards": TableNode(name="_dashboard_v2_boards", table=dashboard_v2_boards, hidden=True),
         "_task_public_slack_tasks": TableNode(
             name="_task_public_slack_tasks", table=task_public_slack_tasks, hidden=True
         ),

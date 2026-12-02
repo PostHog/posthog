@@ -5,7 +5,7 @@ from typing import Any, cast
 
 from django.db.models import QuerySet
 
-from posthog.api.advanced_activity_logs.viewset import apply_organization_scoped_filter
+from posthog.api.advanced_activity_logs.viewset import apply_organization_scoped_filter, restrict_dashboard_v2_activity
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import (
     ActivityLog,
@@ -15,6 +15,8 @@ from posthog.models.activity_logging.activity_log import (
 )
 from posthog.models.activity_logging.retention import get_activity_log_lookback_restriction
 from posthog.sync import database_sync_to_async
+
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 from ee.hogai.context.activity_log.prompts import (
     ACTIVITY_LOG_CONTEXT_TEMPLATE,
@@ -131,6 +133,9 @@ class ActivityLogContext:
             queryset = queryset.filter(created_at__gte=lookback_date)
 
         queryset = apply_activity_visibility_restrictions(queryset, self._user)
+        queryset = restrict_dashboard_v2_activity(
+            queryset, self._team.id, self._user, UserAccessControl(user=self._user, team=self._team)
+        )
 
         if scope:
             queryset = queryset.filter(scope=scope)

@@ -161,6 +161,32 @@ class TestActivityLogsSqlRestrictions(BaseTest):
         self.assertIn("NOT(equals(scope, 'Canvas'))", hogql)
         self.assertNotIn("canvases", hogql)
 
+    def test_board_rows_are_limited_to_readable_boards(self):
+        # Boards share the Dashboard scope, so only rows marked as boards defer to the boards table.
+        self._set_audit_logs_feature(limit=30, unit="days")
+
+        hogql, _ = self._print(dialect="hogql")
+
+        self.assertIn("equals(JSONExtractString(detail, 'type'), 'dashboard_v2')", hogql)
+        self.assertIn("notIn(item_id, (SELECT toString(id) FROM _dashboard_v2_boards", hogql)
+
+    def test_board_rows_are_dropped_when_dashboards_are_denied(self):
+        self.organization.available_product_features = [
+            {"key": "audit_logs", "name": "Audit logs", "limit": 30, "unit": "days"},
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": "Access control"},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        AccessControl.objects.create(team=self.team, resource="dashboard", access_level="none")
+
+        hogql, _ = self._print(dialect="hogql")
+
+        self.assertIn(
+            "NOT(and(equals(scope, 'Dashboard'), equals(JSONExtractString(detail, 'type'), 'dashboard_v2')))", hogql
+        )
+        self.assertNotIn("_dashboard_v2_boards", hogql)
+
     def test_printing_a_query_without_activity_logs_costs_no_extra_query(self):
         # The organization load is lazy: an ordinary HogQL query must not pay a Postgres round trip.
         # Print once first, so the process-global primary-key cache is warm either way and this does
