@@ -48,6 +48,7 @@ from products.endpoints.backend.materialization_transforms import (
     MaterializableVariable,
     analyze_variables_for_materialization,
     prepare_insight_query_for_endpoint,
+    read_predicate,
     transform_select_for_materialized_table,
 )
 from products.endpoints.backend.models import Endpoint, EndpointVersion, iter_breakdowns
@@ -137,6 +138,27 @@ def apply_where_filter(
         right=right_expr,
     )
     add_where_condition(select_query, condition)
+
+
+def apply_materialized_variable_filter(
+    select_query: ast.SelectQuery,
+    var: MaterializableVariable,
+    value: object,
+    column_type: str | None = None,
+) -> None:
+    """Filter a materialized read to one variable value."""
+    if var.predicate_template is not None:
+        add_where_condition(select_query, read_predicate(var, value))
+        return
+    apply_where_filter(
+        select_query,
+        var.code_name,
+        value,
+        op=var.operator,
+        value_wrapper_fns=var.value_wrapper_fns,
+        bucket_fn=var.bucket_fn,
+        column_type=column_type,
+    )
 
 
 class PlaceholderPreservingPrinter(HogQLPrinter):
@@ -553,7 +575,14 @@ class HogQLEndpointStrategy(EndpointQueryStrategy):
         if mat_vars and original_select:
             has_range_vars = any(v.bucket_fn is not None for v in mat_vars)
             all_aggregates = all(col.is_aggregate and col.reaggregate_fn for col in original_select)
-            needs_reaggregation = has_range_vars or (not has_group_by and all_aggregates)
+            # A template filter keeps every stored row it matches, so rows of one original group come back
+            # split by the stored variable column. Rows of a query that neither groups nor aggregates
+            # stay one per row and need no re-aggregation.
+            has_template_vars = any(v.predicate_template is not None for v in mat_vars)
+            groups_rows = has_group_by or any(col.is_aggregate for col in original_select)
+            needs_reaggregation = (
+                has_range_vars or (has_template_vars and groups_rows) or (not has_group_by and all_aggregates)
+            )
 
             if needs_reaggregation:
                 reagg_select: list[ast.Expr] = []
@@ -609,15 +638,7 @@ class HogQLEndpointStrategy(EndpointQueryStrategy):
                     if self.version.saved_query
                     else None
                 )
-                apply_where_filter(
-                    select_query,
-                    mat_var.code_name,
-                    var_value,
-                    op=mat_var.operator,
-                    value_wrapper_fns=mat_var.value_wrapper_fns,
-                    bucket_fn=mat_var.bucket_fn,
-                    column_type=column_type,
-                )
+                apply_materialized_variable_filter(select_query, mat_var, var_value, column_type=column_type)
         return None
 
     def build_inline_plan(self, query: dict, data: EndpointRunRequest) -> InlineExecutionPlan:

@@ -8,7 +8,7 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from posthog.schema import DataWarehouseNode, TrendsQuery
+from posthog.schema import DataWarehouseNode, EndpointRunRequest, TrendsQuery
 
 from posthog.hogql import ast
 from posthog.hogql.errors import QueryError
@@ -24,6 +24,7 @@ from products.endpoints.backend.materialization_transforms import (
     MaterializationNotSupportedError,
     analyze_variables_for_materialization,
     build_endpoint_hogql,
+    read_predicate,
     transform_query_for_materialization,
 )
 from products.endpoints.backend.models import EndpointVersion
@@ -246,44 +247,49 @@ class TestVariableAnalysis(APIBaseTest):
         [
             ("select_only", "SELECT count(), {variables.x} as x FROM events", "not used in WHERE"),
             (
-                "lambda_argument",
-                "SELECT count() FROM events WHERE arrayExists(d -> properties.$current_url LIKE d, splitByChar(',', {variables.x}))",
-                "must be compared directly to a column",
-            ),
-            (
-                "arithmetic_operand",
-                "SELECT count() FROM events WHERE toFloat(properties.price) = {variables.x} + 1",
-                "must be compared directly to a column",
-            ),
-            (
-                "multi_arg_value_function",
-                "SELECT count() FROM events WHERE toFloat(properties.price) = greatest({variables.x}, 1)",
-                "must be compared directly to a column",
-            ),
-            (
-                "comparison_inside_not",
-                "SELECT count() FROM events WHERE NOT (properties.p = {variables.x})",
-                "must be compared directly to a column",
-            ),
-            (
-                "comparison_inside_function",
-                "SELECT count() FROM events WHERE if(properties.p = {variables.x}, 1, 0)",
-                "must be compared directly to a column",
-            ),
-            (
                 "constant_operand",
                 "SELECT count() FROM events WHERE 'fixed' = {variables.x}",
-                "must be compared directly to a column",
+                "used with no columns",
             ),
             (
-                "valid_and_buried_usage",
-                "SELECT count() FROM events WHERE event = {variables.x} AND arrayExists(d -> d = 'a', splitByChar(',', {variables.x}))",
-                "must be compared directly to a column",
+                "expression_reads_two_columns",
+                "SELECT count() FROM events WHERE if({variables.x} = 'all', 1, event = {variables.x} AND distinct_id = 'a')",
+                "used with 2 columns",
+            ),
+            (
+                "direct_and_expression_read_different_columns",
+                "SELECT count() FROM events WHERE event = {variables.x} AND NOT (distinct_id = {variables.x})",
+                "used with 2 columns",
             ),
             (
                 "subquery_comparison",
                 "SELECT count() FROM events WHERE person_id IN (SELECT id FROM persons WHERE properties.email = {variables.x})",
                 "must be compared directly to a column",
+            ),
+            (
+                "or_inside_expression",
+                "SELECT count() FROM events WHERE NOT (event = 'a' OR has(splitByChar(',', {variables.x}), event))",
+                "must be compared directly to a column",
+            ),
+            (
+                "expression_in_cte",
+                "WITH c AS (SELECT count() AS n FROM events WHERE NOT (event = {variables.x})) SELECT n FROM c",
+                "in a CTE is not supported",
+            ),
+            (
+                "expression_with_distinct",
+                "SELECT DISTINCT distinct_id FROM events WHERE NOT (event = {variables.x})",
+                "SELECT DISTINCT",
+            ),
+            (
+                "expression_with_having",
+                "SELECT distinct_id, count() AS c FROM events WHERE NOT (event = {variables.x}) GROUP BY distinct_id HAVING c > 1",
+                "HAVING",
+            ),
+            (
+                "expression_with_non_reaggregatable_aggregate",
+                "SELECT avg(toFloat(properties.price)) FROM events WHERE NOT (event = {variables.x})",
+                "cannot be re-aggregated",
             ),
         ]
     )
@@ -654,6 +660,61 @@ class TestVariableAnalysis(APIBaseTest):
         by_name = {v.code_name: v for v in var_infos}
         assert by_name["name"].operator == ast.CompareOperationOp.Eq
         assert by_name["start"].operator == ast.CompareOperationOp.GtEq
+
+
+class TestPredicateTemplates(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "lambda",
+                "SELECT count() FROM events WHERE arrayExists(b -> properties.$browser = b, splitByChar(',', {variables.x}))",
+                ["properties", "$browser"],
+                "arrayExists(b -> equals(x, b), splitByChar(',', 'Chrome,Firefox'))",
+            ),
+            (
+                "lambda_argument_named_like_the_column",
+                "SELECT count() FROM events WHERE arrayExists(event -> event = 'a', [{variables.x}]) AND NOT (event = {variables.x})",
+                ["event"],
+                "and(arrayExists(event -> equals(event, 'a'), ['Chrome,Firefox']), NOT(equals(x, 'Chrome,Firefox')))",
+            ),
+            (
+                "not",
+                "SELECT count() FROM events WHERE distinct_id = 'u' AND NOT (properties.$os = {variables.x})",
+                ["properties", "$os"],
+                "NOT(equals(x, 'Chrome,Firefox'))",
+            ),
+            (
+                "if_all",
+                "SELECT count() FROM events WHERE if({variables.x} = 'all', 1, event = {variables.x})",
+                ["event"],
+                "if(equals('Chrome,Firefox', 'all'), 1, equals(x, 'Chrome,Firefox'))",
+            ),
+            (
+                "direct_comparison_joins_the_template",
+                "SELECT count() FROM events WHERE event = {variables.x} AND has(splitByChar(',', {variables.x}), event)",
+                ["event"],
+                "and(equals(x, 'Chrome,Firefox'), has(splitByChar(',', 'Chrome,Firefox'), x))",
+            ),
+            (
+                "multi_arg_value_function",
+                "SELECT count() FROM events WHERE toFloat(properties.price) = greatest({variables.x}, 1)",
+                ["properties", "price"],
+                "equals(toFloat(x), greatest('Chrome,Firefox', 1))",
+            ),
+        ]
+    )
+    def test_expression_usage_materializes_with_read_predicate(
+        self, _name: str, hogql: str, expected_column: list[str], expected_read_predicate: str
+    ):
+        query = {"kind": "HogQLQuery", "query": hogql, "variables": {"var-1": {"code_name": "x", "value": "a"}}}
+
+        can_materialize, reason, var_infos = analyze_variables_for_materialization(query)
+
+        assert can_materialize, reason
+        [var] = var_infos
+        assert var.column_chain == expected_column
+        assert var.bucket_fn is None
+        assert read_predicate(var, "Chrome,Firefox").to_hogql() == expected_read_predicate
 
 
 class TestRangePairDetection(APIBaseTest):
@@ -2234,6 +2295,60 @@ class TestMaterializationEquivalence(ClickhouseTestMixin, APIBaseTest):
             {"var-1": {"code_name": "event_name", "value": "$pageview"}},
             {"event_name": "$pageview"},
         )
+
+    @parameterized.expand(
+        [
+            (
+                "lambda",
+                "SELECT count() FROM events WHERE arrayExists(b -> properties.$browser = b, splitByChar(',', {variables.x}))",
+                "Chrome,Firefox",
+            ),
+            (
+                "not_with_group_by",
+                "SELECT event, count() AS c FROM events WHERE NOT (distinct_id = {variables.x}) GROUP BY event",
+                "user_0",
+            ),
+            (
+                "if_all_matches_everything",
+                "SELECT count() FROM events WHERE if({variables.x} = 'all', 1, event = {variables.x})",
+                "all",
+            ),
+            (
+                "if_all_with_one_value",
+                "SELECT count() FROM events WHERE if({variables.x} = 'all', 1, event = {variables.x})",
+                "$click",
+            ),
+            (
+                "raw_rows_keep_duplicates",
+                "SELECT event FROM events WHERE NOT (properties.$browser = {variables.x})",
+                "Safari",
+            ),
+        ]
+    )
+    def test_expression_variable_read_matches_inline(self, name: str, original_query: str, value: str):
+        query = {
+            "kind": "HogQLQuery",
+            "query": original_query,
+            "variables": {"var-1": {"code_name": "x", "value": value}},
+        }
+        inline_results = self._run_hogql(original_query.replace("{variables.x}", f"'{value}'"))
+
+        can_materialize, reason, var_infos = analyze_variables_for_materialization(query)
+        assert can_materialize, reason
+        materialized_query = transform_query_for_materialization(query, var_infos, self.team)["query"]
+
+        endpoint = create_endpoint_with_version(name=name, team=self.team, query=query, created_by=self.user)
+        version = endpoint.versions.get()
+        version.columns = EndpointVersion.extract_columns(query, self.team.pk)
+        version.save()
+        strategy = strategy_for(endpoint, version, self.team)
+        read_query, _ = strategy.build_materialized_select(table_name="mat")
+        strategy.apply_materialized_filters(read_query, EndpointRunRequest(variables={"x": value}))
+
+        read_results = self._run_hogql(f"WITH mat AS ({materialized_query}) {read_query.to_hogql()}")
+
+        assert inline_results, "inline query matched no rows, so the case proves nothing"
+        assert read_results == inline_results
 
     def test_cte_variable_with_aggregation_in_downstream_chain(self):
         self._assert_equivalent(

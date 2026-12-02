@@ -43,7 +43,7 @@ from products.data_modeling.backend.facade.api import (
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.endpoints.backend.logic.activity import EndpointContext
 from products.endpoints.backend.logic.materialization_dependencies import EndpointMaterializationDependencyService
-from products.endpoints.backend.logic.strategies import apply_where_filter, strategy_for
+from products.endpoints.backend.logic.strategies import apply_materialized_variable_filter, strategy_for
 from products.endpoints.backend.materialization_transforms import (
     MaterializationNotSupportedError,
     _extract_aggregate_name,
@@ -567,14 +567,7 @@ class EndpointMaterializationService:
                     variable_infos=variable_infos or None,
                 )
                 for v in variable_infos:
-                    apply_where_filter(
-                        q,
-                        v.code_name,
-                        f"{{variables.{v.code_name}}}",
-                        op=v.operator,
-                        value_wrapper_fns=v.value_wrapper_fns,
-                        bucket_fn=v.bucket_fn,
-                    )
+                    apply_materialized_variable_filter(q, v, f"{{variables.{v.code_name}}}")
                 return q
 
             # Each call builds a fresh SelectQuery, so WHERE mutations don't leak between calls.
