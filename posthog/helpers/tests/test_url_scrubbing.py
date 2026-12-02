@@ -6,6 +6,7 @@ from typing import NamedTuple, NoReturn
 from urllib.parse import quote, urlsplit
 
 from django.test import SimpleTestCase
+from django.utils.datastructures import MultiValueDict
 
 import structlog
 from hypothesis import (
@@ -834,6 +835,14 @@ class TestScrubUrlForLogs(SimpleTestCase):
         rendered = structlog.dev.ConsoleRenderer(colors=False)(None, "info", dict(scrubbed_event))
 
         assert rendered.endswith(f"result={expected}")
+
+    def test_log_event_renders_a_scrubbed_multi_value_dict_as_json(self) -> None:
+        params = MultiValueDict({"next": ["https://user:pw@example.com/a"], "page": ["2"]})
+
+        scrubbed_event = scrub_log_event(None, "info", {"params": params})
+
+        rendered = json.loads(structlog.processors.JSONRenderer()(None, "info", dict(scrubbed_event)))
+        assert rendered == {"params": {"next": "https://example.com/a", "page": "2"}}
 
     def test_log_event_leaves_values_past_the_depth_cap_as_they_are(self) -> None:
         past_cap = {"callback": "https://user:pw@example.com/a", "pages": [1, 2]}

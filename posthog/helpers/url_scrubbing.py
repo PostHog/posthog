@@ -231,9 +231,11 @@ def _scrub_readable_value(value: object, depth: int) -> object:
 
 def _rebuilt(kind: type, items: dict[object, object]) -> object:
     try:
-        return kind(items)
+        rebuilt = kind(items)
+        same_values = len(rebuilt) == len(items) and all(rebuilt[key] is item for key, item in items.items())
     except Exception:
         return items
+    return rebuilt if same_values else items
 
 
 def _same(scrubbed: object, original: object) -> bool:
