@@ -1,7 +1,8 @@
 import { MakeLogicType, actions, isBreakpoint, kea, key, listeners, path, props, reducers } from 'kea'
 
-import api from 'lib/api'
+import { ApiConfig } from 'lib/api'
 
+import { integrationsGithubReposRetrieve } from 'products/integrations/frontend/generated/api'
 import type { GitHubRepoApi } from 'products/integrations/frontend/generated/api.schemas'
 
 const PAGE_SIZE = 500
@@ -114,10 +115,10 @@ export const githubIntegrationLogic = kea<githubIntegrationLogicType>([
         },
         loadRepositoriesPage: async ({ offset }, breakpoint) => {
             try {
-                const response = await api.integrations.githubRepositories(
+                const response = await integrationsGithubReposRetrieve(
+                    String(props.projectId ?? ApiConfig.getCurrentTeamId()),
                     props.id,
-                    { limit: PAGE_SIZE, offset },
-                    props.projectId
+                    { limit: PAGE_SIZE, offset }
                 )
                 await breakpoint()
                 actions.loadRepositoriesPageSuccess(response.repositories, response.has_more)

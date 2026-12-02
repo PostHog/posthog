@@ -28,8 +28,13 @@ async function clickWhenEnabled(container: HTMLElement, dataAttr: string): Promi
     await userEvent.click(button)
 }
 
+const GRANTED_PROJECT_ID = 4242
+
 describe('OAuthConnectSetupStep', () => {
+    let repositoryProjectIds: string[]
+
     beforeEach(() => {
+        repositoryProjectIds = []
         useMocks({
             get: {
                 '/_preflight': { ...preflightJson, wizard_cloud_run_available: true },
@@ -45,9 +50,15 @@ describe('OAuthConnectSetupStep', () => {
                     ],
                     next: null,
                 },
-                '/api/projects/:team_id/integrations/:id/github_repos/': {
-                    repositories: [{ id: 1, name: 'sample-project', full_name: 'example/sample-project' }],
-                    has_more: false,
+                '/api/projects/:team_id/integrations/:id/github_repos/': ({ params }) => {
+                    repositoryProjectIds.push(String(params.team_id))
+                    return [
+                        200,
+                        {
+                            repositories: [{ id: 1, name: 'sample-project', full_name: 'example/sample-project' }],
+                            has_more: false,
+                        },
+                    ]
                 },
             },
             post: {
@@ -89,5 +100,26 @@ describe('OAuthConnectSetupStep', () => {
         await clickWhenEnabled(container, 'oauth-setup-step-option-github')
 
         expect(await screen.findByText(/The setup agent started on example\/sample-project/)).toBeInTheDocument()
+    })
+
+    it('lists repositories from the granted project, not the current one', async () => {
+        await waitFor(() => expect(preflightLogic.values.preflight?.wizard_cloud_run_available).toBe(true))
+        oauthAuthorizeLogic.actions.loadAllTeamsSuccess([
+            { id: MOCK_TEAM_ID, name: 'Current project', organization: MOCK_ORGANIZATION_ID },
+            { id: GRANTED_PROJECT_ID, name: 'Granted project', organization: MOCK_ORGANIZATION_ID },
+        ] as TeamBasicType[])
+        oauthAuthorizeLogic.actions.setOauthAuthorizationValues({
+            access_type: 'teams',
+            scoped_teams: [GRANTED_PROJECT_ID],
+        })
+        const { container } = render(
+            <Provider>
+                <OAuthConnectSetupStep />
+            </Provider>
+        )
+
+        await clickWhenEnabled(container, 'oauth-setup-step-option-github')
+
+        await waitFor(() => expect(repositoryProjectIds).toEqual([String(GRANTED_PROJECT_ID)]))
     })
 })
