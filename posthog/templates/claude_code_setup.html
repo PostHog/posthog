@@ -4,48 +4,23 @@
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <meta name="robots" content="noindex">
-        <meta name="color-scheme" content="light dark">
+        <meta name="color-scheme" content="light">
         <title>Set up PostHog with Claude Code</title>
         <link rel="icon"
               type="image/png"
               sizes="32x32"
               href="/static/icons/favicon-32x32.png">
-        {# The colors and sizes copy the app's tokens and the sign-in card and buttons (base.scss, AuthScene.scss and LemonButton.scss), because this page doesn't load the app's stylesheet. #}
+        {# The colors and sizes copy the sign-in screens (AuthScene.scss, Typewriter.tsx and LemonButton.scss), because this page doesn't load the app's stylesheet. Like them, it stays light in dark mode. #}
         <style>
-            :root {
-                --backdrop: #eeefe9;
-                --card-bg: #fff;
-                --card-border: hsl(78deg 13% 85%);
-                --card-shadow: rgb(40 38 30 / 35%);
-                --ink: hsl(0deg 0% 5%);
-                --ink-muted: hsl(0deg 0% 25%);
-                --secondary-border: #ccc;
-                --secondary-border-hover: #aaa;
-                --secondary-frame: #e1dddd;
-            }
-
-            @media (prefers-color-scheme: dark) {
-                :root {
-                    --backdrop: hsl(240deg 8% 8%);
-                    --card-bg: hsl(235deg 8% 15%);
-                    --card-border: hsl(230deg 8% 20%);
-                    --card-shadow: rgb(0 0 0 / 45%);
-                    --ink: hsl(0deg 0% 90%);
-                    --ink-muted: hsl(0deg 0% 65%);
-                    --secondary-border: #4a4c52;
-                    --secondary-border-hover: #5e6064;
-                    --secondary-frame: #323232;
-                }
-            }
-
             body {
                 margin: 0;
                 font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', 'Roboto', 'Helvetica Neue', helvetica, arial, sans-serif;
-                color: var(--ink);
+                color: #111;
                 -webkit-font-smoothing: antialiased;
             }
 
             main {
+                position: relative;
                 display: flex;
                 flex-direction: column;
                 align-items: center;
@@ -53,17 +28,53 @@
                 box-sizing: border-box;
                 min-height: 100vh;
                 padding: 4.5rem 1rem;
-                background: var(--backdrop);
+                background-color: #dbe8f4;
+                background-image:
+                    radial-gradient(80% 70% at 50% 30%, rgb(255 255 255 / 55%), transparent 70%),
+                    linear-gradient(180deg, #eef4fa 0%, #dbe8f4 55%, #c4d8ea 100%);
+            }
+
+            .notes {
+                position: absolute;
+                top: clamp(20px, 4vh, 40px);
+                left: clamp(20px, 4vw, 44px);
+                display: none;
+                font: 12px/1.625 ui-monospace, 'SFMono-Regular', 'SF Mono', menlo, consolas, monospace;
+                color: rgb(17 17 17 / 50%);
+                white-space: nowrap;
+            }
+
+            .notes div:first-child {
+                font-weight: 600;
+            }
+
+            .caret {
+                display: inline-block;
+                width: 0.5rem;
+                height: 1.05em;
+                margin-left: 0.125rem;
+                vertical-align: -2px;
+                background: #f7a501;
+                border-radius: 1px;
+            }
+
+            @keyframes blink {
+                50% {
+                    opacity: 0;
+                }
+            }
+
+            @media (prefers-reduced-motion: no-preference) {
+                .caret {
+                    animation: blink 1.05s steps(1) infinite;
+                }
             }
 
             .logo {
-                margin-bottom: 1rem;
-            }
-
-            .logo img {
                 display: block;
                 width: auto;
                 height: 28px;
+                margin-bottom: 1rem;
             }
 
             .card {
@@ -72,12 +83,16 @@
                 max-width: 100%;
                 padding: 2rem 1.25rem;
                 text-align: center;
-                background: var(--card-bg);
-                border: 1px solid var(--card-border);
+                background: #f6f5f0;
+                border: 1px solid #e3e0d4;
                 border-radius: 1rem;
-                box-shadow:
-                    0 20px 44px -26px var(--card-shadow),
-                    0 3px 0 var(--card-border);
+                box-shadow: 0 16px 40px rgb(20 44 72 / 18%);
+            }
+
+            .hero {
+                display: block;
+                width: 112px;
+                margin: -0.25rem auto 1rem;
             }
 
             h1 {
@@ -92,7 +107,7 @@
                 margin: 0.5rem 0 1.5rem;
                 font-size: 0.875rem;
                 line-height: 1.25rem;
-                color: var(--ink-muted);
+                color: hsl(0deg 0% 25%);
                 text-wrap: pretty;
             }
 
@@ -113,6 +128,7 @@
                 font-size: 1rem;
                 font-weight: 500;
                 line-height: 1.5rem;
+                color: #111;
                 text-decoration: none;
                 background: var(--button-bg);
                 border: 1px solid var(--button-border);
@@ -137,57 +153,21 @@
                 --button-border: #b17816;
                 --button-border-hover: #8e5b03;
                 --button-frame: #b17816;
-
-                color: #111;
             }
 
             .button-secondary {
                 --button-bg: transparent;
-                --button-border: var(--secondary-border);
-                --button-border-hover: var(--secondary-border-hover);
-                --button-frame: var(--secondary-frame);
-
-                color: var(--ink);
-            }
-
-            .hero {
-                display: block;
-                width: 112px;
-                margin: -0.25rem auto 1rem;
-            }
-
-            .notes {
-                position: absolute;
-                top: 2.5rem;
-                left: 2.75rem;
-                display: none;
-                font: 600 13px/1.6 ui-monospace, 'SFMono-Regular', 'SF Mono', menlo, consolas, monospace;
-                color: var(--ink-muted);
-            }
-
-            .caret {
-                display: inline-block;
-                width: 0.55em;
-                height: 1.05em;
-                margin-left: 2px;
-                vertical-align: -0.15em;
-                background: #f7a501;
-            }
-
-            @keyframes blink {
-                50% {
-                    opacity: 0;
-                }
-            }
-
-            @media (prefers-reduced-motion: no-preference) {
-                .caret {
-                    animation: blink 1.05s steps(1) infinite;
-                }
+                --button-border: #ccc;
+                --button-border-hover: #aaa;
+                --button-frame: #e1dddd;
             }
 
             @media (min-width: 576px) {
-                .logo img {
+                .notes {
+                    display: block;
+                }
+
+                .logo {
                     height: 40px;
                 }
             }
@@ -200,31 +180,22 @@
                 .card {
                     padding-inline: 2.25rem;
                 }
-
-                .notes {
-                    display: block;
-                }
             }
         </style>
     </head>
     <body>
         <main>
-            <div class="notes" aria-hidden="true">
-                // yes, this is a glorified link
-                <br>
-                // email can't open the claude app<span class="caret"></span>
+            <div class="notes" aria-hidden="true" translate="no">
+                <div>// claude code setup</div>
+                <div>
+                    // pick where to run it<span class="caret"></span>
+                </div>
             </div>
-            <picture class="logo">
-                <source media="(prefers-color-scheme: dark)"
-                        srcset="/static/posthog-logo-white.svg">
-                <img src="/static/posthog-logo.svg" alt="PostHog">
-            </picture>
+            <img class="logo" src="/static/posthog-logo.svg" alt="PostHog">
             <div class="card">
                 <img class="hero" src="/static/hedgehog/robot-hog.png" alt="">
                 <h1>Set up PostHog with Claude Code</h1>
-                <p>
-                    Both buttons open Claude Code with our setup prompt filled in. Claude installs PostHog in your app, then checks your events are coming through.
-                </p>
+                <p>Claude Code installs PostHog in your app, then checks that events arrive.</p>
                 <div class="actions">
                     <a id="open-app" class="button button-primary" href="{{ links.app }}">Open in the Claude desktop app</a>
                     <a id="use-web" class="button button-secondary" href="{{ links.web }}">Open Claude Code on the web</a>
