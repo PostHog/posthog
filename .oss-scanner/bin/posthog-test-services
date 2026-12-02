@@ -61,7 +61,8 @@ status() {
     if "${name}_up"; then echo "$name: up"; else echo "$name: down"; fi
   done
 }
-case "${1:-start}" in
-  start|stop|status) "$1" ;;
+command=${1:-start}
+case "$command" in
+  start|stop|status) "$command" ;;
   *) echo "usage: posthog-test-services [start|stop|status]" >&2; exit 2 ;;
 esac

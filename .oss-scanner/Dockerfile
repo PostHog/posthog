@@ -66,6 +66,12 @@ WORKDIR /src
 RUN uv sync --frozen --no-binary-package lxml --no-binary-package xmlsec \
     && rm -rf /root/.cache/uv
 
+# tiktoken fetches its encoding files on first use, which fails with no network. The root Dockerfile caches
+# the same two encodings.
+ENV TIKTOKEN_CACHE_DIR=/opt/tiktoken-cache
+RUN mkdir -p "$TIKTOKEN_CACHE_DIR" \
+    && python -c "import tiktoken; [tiktoken.get_encoding(e) for e in ('o200k_base', 'cl100k_base')]"
+
 # pnpm at the version that package.json pins, then every package of the Node workspace.
 RUN npm install -g corepack@0.36.0 && corepack enable && corepack install && pnpm --version
 RUN CI=1 HUSKY=0 pnpm install --frozen-lockfile
@@ -80,11 +86,10 @@ RUN for package in hogvm-node replay-anonymizer ai-research-v4-native nodejs; do
 RUN cd rust && cargo fetch --locked \
     && cargo build --locked --bin capture --bin feature-flags --bin personhog-replica --bin personhog-router
 
-# The GeoLite2 database that Django loads for IP geolocation, fetched as in the root Dockerfile.
+# The GeoLite2 database that Django, the Node services and the flags service load for IP geolocation, fetched as in the root Dockerfile.
 RUN mkdir -p share \
-    && ((curl -fsSL --http1.1 https://mmdbcdn.posthog.net/ | brotli --decompress --output=share/GeoLite2-City.mmdb) \
-        && chmod 644 share/GeoLite2-City.mmdb \
-        || echo "WARNING: could not fetch the GeoLite2 database")
+    && curl -fsSL --http1.1 https://mmdbcdn.posthog.net/ | brotli --decompress --output=share/GeoLite2-City.mmdb \
+    && chmod 644 share/GeoLite2-City.mmdb
 
 # Django renders these templates in many API tests. The real files come from a frontend build, which this
 # image does not run.

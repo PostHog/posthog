@@ -15,6 +15,7 @@ load_env() {
   source /etc/posthog-app.env
   set +a
   export DEPLOYMENT=hobby SITE_URL=http://localhost:8000 OTEL_SDK_DISABLED=true OPT_OUT_CAPTURE=true
+  export MMDB_FILE_LOCATION=/src/share/GeoLite2-City.mmdb
   export TEMPORAL_SECRET_KEY="$SECRET_KEY"
   export PERSONS_DB_WRITER_URL="$DATABASE_URL" PERSONS_DB_READER_URL="$DATABASE_URL"
   export PERSONS_DATABASE_URL="$DATABASE_URL" BEHAVIORAL_COHORTS_DATABASE_URL="$DATABASE_URL"
@@ -101,7 +102,18 @@ start_ingestion() {
   launch ingestion env PLUGIN_SERVER_MODE=ingestion-v2-combined HTTP_SERVER_PORT=6739 node nodejs/dist/index.js
   wait_for ingestion http://localhost:6739/_health
 }
-start_worker() { launch worker ./bin/docker-worker-celery --with-embedded-scheduler; }
+start_worker() {
+  launch worker ./bin/docker-worker-celery --with-embedded-scheduler
+  # Celery has no health port. A worker that fails on an import exits in its first seconds.
+  for _ in $(seq 1 15); do
+    if ! running worker; then
+      echo "worker did not start. See /var/log/posthog/worker.log" >&2
+      tail -n 20 /var/log/posthog/worker.log >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
 start_web() {
   launch web ./bin/docker-server
   wait_for web http://localhost:8000/_health 180 && echo "PostHog is ready at http://localhost:8000"
@@ -128,8 +140,16 @@ start() {
   return "$failed"
 }
 stop() {
-  for name in web worker ingestion plugins capture flags personhog personhog-replica kafka; do
+  local names="web worker ingestion plugins capture flags personhog personhog-replica kafka" name pid
+  for name in $names; do
     running "$name" && kill -TERM -- "-$(cat "/var/run/posthog/$name.pid")" 2>/dev/null
+  done
+  # A PID file that goes away before its process group exits lets the next start launch a second copy.
+  for name in $names; do
+    [ -s "/var/run/posthog/$name.pid" ] || continue
+    pid=$(cat "/var/run/posthog/$name.pid")
+    for _ in $(seq 1 30); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 1; done
+    kill -KILL -- "-$pid" 2>/dev/null
     rm -f "/var/run/posthog/$name.pid"
   done
   return 0
