@@ -589,11 +589,20 @@ class AlertsPlatformEvaluateWorkflow(PostHogWorkflow):
         )
 
 
+CHUNKED_EVALUATION_IDS_PATCH = "alerts-platform-chunked-evaluation-ids"
+
+
 def evaluation_workflow_id_of(source: SourceKind, key: AlertBatchKey) -> str:
     """Chunk 0 keeps the id an unchunked key always had, so an evaluation dispatched before chunking
-    still blocks its own re-dispatch."""
+    still blocks its own re-dispatch.
+
+    A worker without chunking can receive a chunked key during a deploy and start the child under
+    the unsuffixed id. The patch keeps that id when such a dispatcher replays here.
+    """
     base = f"alerts-eval-{source.value}-{key.team_id}-{key.slot}"
-    return base if key.chunk == 0 else f"{base}-c{key.chunk}"
+    if key.chunk > 0 and workflow.patched(CHUNKED_EVALUATION_IDS_PATCH):
+        return f"{base}-c{key.chunk}"
+    return base
 
 
 @workflow.defn(name="alerts-platform-source-dispatch")

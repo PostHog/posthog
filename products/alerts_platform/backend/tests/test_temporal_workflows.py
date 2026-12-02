@@ -3,6 +3,7 @@ import asyncio
 import logging
 import datetime as dt
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -687,7 +688,7 @@ class TestDemandDiscovery(APIBaseTest):
 
         assert discovered.batch_keys_by_source[SourceKind.LOGS] == [self._key(1)]
         metrics_keys = discovered.batch_keys_by_source[SourceKind.METRICS]
-        assert {(key.team_id, key.slot, key.chunks) for key in metrics_keys} == {(self.team.id, self._key(1).slot, 4)}
+        assert metrics_keys == [replace(self._key(1), chunk=chunk, chunks=4) for chunk in range(4)]
         read_by_key = [
             {
                 str(check.id)
@@ -697,7 +698,6 @@ class TestDemandDiscovery(APIBaseTest):
             }
             for key in metrics_keys
         ]
-        assert all(read_by_key)
         assert sorted(id_ for ids in read_by_key for id_ in ids) == sorted(metrics_ids)
 
     @parameterized.expand(

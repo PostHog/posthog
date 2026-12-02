@@ -290,11 +290,19 @@ def due_checks(
     due = _due(team_id, source_kind, cutoff)
     if configuration_ids is not None:
         due = due.filter(id__in=list(configuration_ids))
+    if chunks > 1:
+        # Membership from two columns first, so each chunk of a split key loads full rows for its
+        # own configurations only, instead of every chunk loading the team's whole due set.
+        due = due.filter(
+            id__in=[
+                id_
+                for id_, next_check_at in due.values_list("id", "next_check_at")
+                if slot_of(next_check_at, cutoff) == slot and chunk_of(id_, chunks) == chunk
+            ]
+        )
     # Ordered so a retried attempt keeps the same alerts under any downstream cap.
     configurations = list(due.order_by("id"))
-    configurations = [
-        c for c in configurations if slot_of(c.next_check_at, cutoff) == slot and chunk_of(c.id, chunks) == chunk
-    ]
+    configurations = [c for c in configurations if slot_of(c.next_check_at, cutoff) == slot]
     if not configurations:
         return ()
 
