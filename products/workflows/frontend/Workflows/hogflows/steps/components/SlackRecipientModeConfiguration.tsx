@@ -40,7 +40,7 @@ export function SlackRecipientModeConfiguration({
         ? undefined
         : hogFunctionTemplateLoading(otherTemplateId)
           ? 'Loading…'
-          : `${otherMode === 'channel' ? 'Channel' : 'Team member'} messages aren't available right now. Try again later.`
+          : `${otherMode === 'channel' ? 'Channel' : 'Team member'} messages aren't available right now. Close and reopen this step to try again.`
 
     return (
         <LemonField.Pure
@@ -61,7 +61,7 @@ export function SlackRecipientModeConfiguration({
                     {
                         value: 'team_member',
                         label: 'Team member',
-                        'data-attr': 'workflow-slack-recipient-mode-team-member',
+                        'data-attr': disabledReason ? undefined : 'workflow-slack-recipient-mode-team-member',
                     },
                 ]}
                 data-attr="workflow-slack-recipient-mode"

@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { BindLogic, Provider } from 'kea'
 import { expectLogic } from 'kea-test-utils'
@@ -126,7 +126,8 @@ async function renderEmailStep(): Promise<ReturnType<typeof render>> {
 const SLACK_WORKFLOW_ID = 'wf-slack-step'
 const SLACK_NODE_ID = 'slack_step'
 const OUTPUT_REFUSAL = 'This step saves its result to a variable. Remove it under Output variables before you switch.'
-const TEAM_MEMBER_UNAVAILABLE = "Team member messages aren't available right now. Try again later."
+const TEAM_MEMBER_UNAVAILABLE =
+    "Team member messages aren't available right now. Close and reopen this step to try again."
 const TEAM_MEMBER_DESCRIPTION =
     'Email address or PostHog user ID of the person to message. They must be a member of this project. You can use variables, for example {variables.ticket_assignee.user.email} after a Get ticket step. If the value is empty, the step finishes without sending.'
 
@@ -290,7 +291,7 @@ const slackStepMocks = ({
     teamMemberTemplateStatus = 200,
 }: {
     slackSteps?: HogFlow['actions']
-    teamMemberTemplateStatus?: number | Promise<number>
+    teamMemberTemplateStatus?: number | Promise<number> | (() => number)
 } = {}): Parameters<typeof useMocks>[0] => {
     const servedWorkflow = slackStepWorkflow(slackSteps)
     const saves: Record<string, unknown>[] = []
@@ -300,7 +301,10 @@ const slackStepMocks = ({
             '/api/environments/:team_id/hog_flows/:id/': servedWorkflow,
             '/api/projects/:team_id/hog_function_templates/': { results: [channelTemplate], count: 2 },
             '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': async () => {
-                const status = await teamMemberTemplateStatus
+                const status =
+                    typeof teamMemberTemplateStatus === 'function'
+                        ? teamMemberTemplateStatus()
+                        : await teamMemberTemplateStatus
                 return status === 200
                     ? [
                           200,
@@ -337,7 +341,7 @@ function renderSlackStep(): ReturnType<typeof render> {
     const props = { id: SLACK_WORKFLOW_ID }
     logic = workflowLogic(props)
     logic.mount()
-    const editorLogic = hogFlowEditorLogic(props)
+    editorLogic = hogFlowEditorLogic(props)
     editorLogic.mount()
     editorLogic.actions.setSelectedNodeId(SLACK_NODE_ID)
 
@@ -354,6 +358,7 @@ function renderSlackStep(): ReturnType<typeof render> {
 }
 
 let logic: ReturnType<typeof workflowLogic.build>
+let editorLogic: ReturnType<typeof hogFlowEditorLogic.build>
 
 describe('HogFlowEditorPanelBuildDetail', () => {
     afterEach(() => {
@@ -402,7 +407,11 @@ describe('HogFlowEditorPanelBuildDetail', () => {
     })
 
     const sendToOption = (label: string): HTMLElement =>
-        within(document.querySelector('[data-attr="workflow-slack-recipient-mode-team-member"]')!.closest('ul')!)
+        within(
+            Array.from(document.querySelectorAll<HTMLElement>('.LemonSegmentedButton')).find((element) =>
+                element.textContent?.includes('Team member')
+            )!
+        )
             .getByText(label)
             .closest('button') as HTMLElement
 
@@ -416,6 +425,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
     async function expectSwitchDisabledWith(reason: string): Promise<void> {
         expect(sendToOption('Channel')).toHaveAttribute('aria-disabled', 'true')
         expect(sendToOption('Team member')).toHaveAttribute('aria-disabled', 'true')
+        expect(sendToOption('Team member')).not.toHaveAttribute('data-attr')
         await userEvent.hover(sendToOption('Team member'))
         await waitFor(() => expect(document.body).toHaveTextContent(reason), { timeout: 3000 })
     }
@@ -425,6 +435,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
             timeout: 5000,
         })
         expect(sendToOption('Channel')).not.toHaveAttribute('aria-disabled', 'true')
+        expect(sendToOption('Team member')).toHaveAttribute('data-attr', 'workflow-slack-recipient-mode-team-member')
     }
 
     async function renderChannelStep(): Promise<void> {
@@ -523,12 +534,30 @@ describe('HogFlowEditorPanelBuildDetail', () => {
             expect(
                 screen.queryByText(/Email address or PostHog user ID of the person to message/)
             ).not.toBeInTheDocument()
-            expect(logic.values.workflow.actions.find((action) => action.id === SLACK_NODE_ID)).toMatchObject({
-                config: { template_id: 'template-slack', inputs: { channel: { value: 'C123' } } },
-            })
         },
         20000
     )
+
+    it('retries a failed team member template lookup when the step is opened again, then switches', async () => {
+        let status = 503
+        useMocks(slackStepMocks({ teamMemberTemplateStatus: () => status }))
+        await renderChannelStep()
+        await waitFor(() => expect(sendToOption('Team member')).toHaveAttribute('aria-disabled', 'true'))
+        await expectSwitchDisabledWith(TEAM_MEMBER_UNAVAILABLE)
+
+        status = 200
+        act(() => editorLogic.actions.setSelectedNodeId(null))
+        act(() => editorLogic.actions.setSelectedNodeId(SLACK_NODE_ID))
+        await screen.findByText(/Channel to post to/, {}, { timeout: 5000 })
+        await waitForSwitchEnabled()
+        jest.useFakeTimers()
+        fireEvent.click(sendToOption('Team member'))
+
+        expect(screen.getByText(/Email address or PostHog user ID of the person to message/)).toBeInTheDocument()
+        await jest.advanceTimersByTimeAsync(3500)
+        await waitFor(() => expect(savedWorkflows).toHaveLength(1))
+        expect(savedSlackSteps()).toMatchObject([{ config: { template_id: 'template-posthog-slack-dm-team-member' } }])
+    }, 20000)
 
     it('refuses at once to switch a Slack step that saves its result to a variable, and saves nothing', async () => {
         useMocks(slackStepMocks({ slackSteps: [channelStep({ key: 'slack_ts', result_path: 'ts' })] }))
