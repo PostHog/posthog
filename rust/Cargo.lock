@@ -4063,6 +4063,7 @@ dependencies = [
  "object_store",
  "parquet",
  "percent-encoding",
+ "proptest",
  "serde_json",
  "sqlparser",
  "tempfile",
@@ -4076,7 +4077,7 @@ dependencies = [
 
 [[package]]
 name = "deltalite-python"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "arrow",
  "arrow-array",
