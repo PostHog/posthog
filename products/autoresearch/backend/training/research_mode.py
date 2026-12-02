@@ -165,17 +165,18 @@ def return_to_search_reason(
     return None
 
 
-def return_to_search_if_due(
+def pending_return_to_search(
     pipeline: AutoresearchPipeline,
     *,
     champion: AutoresearchModel | None,
     champion_refittable: bool,
     now: datetime,
-) -> bool:
-    """Move the pipeline, which the caller holds under its row lock, back to search when a condition holds."""
+) -> str | None:
+    """Why the next kickoff moves the pipeline back to search, or None. Reads only, so the kickoff
+    can rank the team's other pipelines by the mode their own kickoff would follow."""
     mode = pipeline.research_mode
     if mode == Mode.SEARCH or pipeline.research_mode_source == Source.PERSON:
-        return False
+        return None
     runs = AutoresearchTrainingRun.objects.filter(pipeline=pipeline)
     reason = return_to_search_reason(
         mode=mode,
@@ -204,12 +205,24 @@ def return_to_search_if_due(
         ),
         now=now,
     )
+    return reason
+
+
+def return_to_search_if_due(
+    pipeline: AutoresearchPipeline,
+    *,
+    champion: AutoresearchModel | None,
+    champion_refittable: bool,
+    now: datetime,
+) -> bool:
+    """Move the pipeline, which the caller holds under its row lock, back to search when a condition holds."""
+    reason = pending_return_to_search(pipeline, champion=champion, champion_refittable=champion_refittable, now=now)
     if reason is None:
         return False
     logger.info(
         "autoresearch_research_mode_returned_to_search",
         pipeline_id=str(pipeline.pk),
-        previous_mode=mode,
+        previous_mode=pipeline.research_mode,
         reason=reason,
     )
     _set_mode(pipeline, mode=Mode.SEARCH, source=Source.BACKEND, reason=reason, now=now)
@@ -218,7 +231,7 @@ def return_to_search_if_due(
 
 def set_mode_by_person(pipeline: AutoresearchPipeline, *, mode: str, now: datetime) -> None:
     """Record a person's choice on the pipeline, which the caller saves. Search hands the mode back to verdicts."""
-    pipeline.research_mode = mode
+    pipeline.research_mode = Mode(mode)
     pipeline.research_mode_source = Source.PERSON
     pipeline.research_mode_reason = None
     pipeline.research_mode_changed_at = now
@@ -226,7 +239,7 @@ def set_mode_by_person(pipeline: AutoresearchPipeline, *, mode: str, now: dateti
 
 def _set_mode(pipeline: AutoresearchPipeline, *, mode: str, source: str, reason: str | None, now: datetime) -> None:
     previous = pipeline.research_mode
-    pipeline.research_mode = mode
+    pipeline.research_mode = Mode(mode)
     pipeline.research_mode_source = source
     pipeline.research_mode_reason = reason
     pipeline.research_mode_changed_at = now

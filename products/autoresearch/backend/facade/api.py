@@ -2249,8 +2249,16 @@ def get_suggestion(
 
 
 def create_suggestion(
-    team_id: int, pipeline_id: str | UUID, *, prompt: str, priority: str, created_by: Any
+    team_id: int,
+    pipeline_id: str | UUID,
+    *,
+    prompt: str,
+    priority: str,
+    created_by: Any,
+    from_training_agent: bool = False,
 ) -> Suggestion:
+    """Queue a suggestion for the next run. One the training agent writes is an agent suggestion, so
+    it never counts as a person's request, which ends a pipeline's refresh mode."""
     pipeline = _pipeline_row(team_id, pipeline_id)
     if pipeline.status == AutoresearchPipeline.Status.ARCHIVED:
         raise AutoresearchConflict("Cannot submit suggestions to an archived pipeline.")
@@ -2259,7 +2267,7 @@ def create_suggestion(
         created_by=created_by,
         prompt=prompt,
         priority=priority,
-        source=AutoresearchSuggestion.Source.USER,
+        source=AutoresearchSuggestion.Source.AGENT if from_training_agent else AutoresearchSuggestion.Source.USER,
     )
     return _suggestion_to_contract(row)
 

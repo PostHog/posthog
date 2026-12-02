@@ -769,6 +769,14 @@ class TestCoordinatorActivities(TeamScopedTestMixin, BaseTest):
             ("gated_creator_holds_no_slot", 1, "no_champion", "outside_the_rollout", ["scheduled", "access_refused"]),
             ("departed_creator_holds_no_slot", 1, "no_champion", "left_the_team", ["scheduled", "team_daily_cap"]),
             ("free_slot_for_every_due_pipeline", 2, "no_champion", None, ["scheduled", "scheduled"]),
+            # Its own kickoff moves it back to search, because it has no champion to wait for outcomes on.
+            (
+                "no_champion_waiting_for_outcomes_comes_first",
+                1,
+                "no_champion_waiting",
+                None,
+                ["team_daily_cap", "scheduled"],
+            ),
         ]
     )
     @patch("products.autoresearch.backend.limits.posthoganalytics.get_feature_flag_payload")
@@ -815,8 +823,12 @@ class TestCoordinatorActivities(TeamScopedTestMixin, BaseTest):
             return pipeline
 
         behind = maintain_pipeline(AutoresearchPipeline.Status.RUNNING, 3, self.user)
-        if ahead_kind == "no_champion":
+        if ahead_kind in ("no_champion", "no_champion_waiting"):
             ahead = maintain_pipeline(AutoresearchPipeline.Status.BOOTSTRAPPING, 3, ahead_creator)
+            if ahead_kind == "no_champion_waiting":
+                ahead.research_mode = AutoresearchPipeline.ResearchMode.WAITING_FOR_OUTCOMES
+                ahead.research_mode_source = AutoresearchPipeline.ResearchModeSource.AGENT
+                ahead.save()
         else:
             ahead = maintain_pipeline(AutoresearchPipeline.Status.RUNNING, 2, ahead_creator)
 

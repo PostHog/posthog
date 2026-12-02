@@ -67,7 +67,7 @@ with workflow.unsafe.imports_passed_through():
     )
     from products.autoresearch.backend.query import BATCH_QUERY, SCORING_QUERY
     from products.autoresearch.backend.training.promotion import needs_baseline
-    from products.autoresearch.backend.training.research_mode import return_to_search_if_due
+    from products.autoresearch.backend.training.research_mode import pending_return_to_search, return_to_search_if_due
     from products.autoresearch.backend.training.runner import check_launchable, run_training
     from products.autoresearch.backend.training.schedule import (
         NO_CHAMPION_PRIORITY,
@@ -1117,7 +1117,7 @@ def _pipelines_ranked_ahead(
             research_interval_days=other.research_interval_days,
             pipeline_created_at=other.created_at,
             runs=runs,
-            research_mode=other.research_mode,
+            research_mode=_effective_research_mode(other, now=now),
         )
         if scheduled_kickoff_reason(schedule, now) is not None:
             if other.status == AutoresearchPipeline.Status.BOOTSTRAPPING:
@@ -1141,6 +1141,17 @@ def _pipelines_ranked_ahead(
             continue
         ahead += 1
     return ahead
+
+
+def _effective_research_mode(pipeline: AutoresearchPipeline, *, now: datetime) -> str:
+    """The mode the pipeline's own kickoff follows after ``return_to_search_if_due()``, read without writing it."""
+    if pipeline.research_mode == AutoresearchPipeline.ResearchMode.SEARCH:
+        return pipeline.research_mode
+    champion = AutoresearchModel.objects.filter(pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION).first()
+    reason = pending_return_to_search(
+        pipeline, champion=champion, champion_refittable=needs_baseline(champion), now=now
+    )
+    return AutoresearchPipeline.ResearchMode.SEARCH if reason is not None else pipeline.research_mode
 
 
 @frozen
