@@ -119,13 +119,11 @@ class CatalogSearchFilter(SearchFilter):
 
 class MetricSearchFilter(CatalogSearchFilter):
     search_description = (
-        "Find metrics for a measure instead of reading the whole catalog. "
-        f"Send up to {api.MAX_SEARCH_PHRASINGS} key terms that name the "
-        "measure, separated by commas: its distinctive words, a common synonym, the likely metric name, and any "
-        "acronym with its spelled-out form, such as 'mrr, monthly recurring revenue, subscription revenue'. "
+        f"Up to {api.MAX_SEARCH_PHRASINGS} key terms for the number you need, separated by commas: its likely metric "
+        "name, a synonym, and any acronym with its spelled-out form, such as "
+        "'mrr, monthly recurring revenue, subscription revenue'. "
         f"Results come best match first, {api.SEARCH_DEFAULT_LIMIT} by default, and match_reason says why each one "
-        "matched. Words match by stem in the name, display name, description, and definition. Stop words such as "
-        "'the' or 'our' are ignored."
+        "matched."
     )
 
 
