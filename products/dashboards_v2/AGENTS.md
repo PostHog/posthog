@@ -21,3 +21,4 @@ Each row is the only place that says when to read a guide, so a new guide gets a
 
 - `/adding-dashboard-v2-panel-types`: before you add or change a panel type under `frontend/panels/`.
 - `/adding-dashboard-v2-custom-content`: before you put a product's own component in a tile, or change a content package.
+- `/verifying-dashboards-v2`: before you report a change a person would see on a board as done, including imports.
