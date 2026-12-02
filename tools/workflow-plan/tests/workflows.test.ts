@@ -2,7 +2,7 @@
 // job condition in a workflow file changed what runs; the planner itself is covered by plan.test.ts.
 import { load } from 'js-yaml'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -913,7 +913,11 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
     ),
     ...[
         { name: 'backend-only push labeled run-ci-frontend', frontendCode: 'false', outsideNodeWorkspaces: 'true' },
-        { name: 'Node-workspace-only push labeled run-ci-frontend', frontendCode: 'true', outsideNodeWorkspaces: 'false' },
+        {
+            name: 'Node-workspace-only push labeled run-ci-frontend',
+            frontendCode: 'true',
+            outsideNodeWorkspaces: 'false',
+        },
     ].map(({ name, frontendCode, outsideNodeWorkspaces }) => {
         const github = pullRequest({ labels: ['run-ci-frontend'] })
         const filters = allFiltersChanged(workflow('ci-frontend.yml'))
@@ -2184,4 +2188,86 @@ ${script}
             expect({ id: planned?.id, runs: planned?.runs }).toEqual({ id: step, runs })
         }
     )
+})
+
+describe('run-ci label removal', () => {
+    const removals = [
+        { file: DEPOT_BACKEND, label: 'run-ci-backend' },
+        { file: 'ci-frontend.yml', label: 'run-ci-frontend' },
+    ]
+    const removalSteps = (file: string, label: string): NonNullable<Workflow['jobs'][string]['steps']> =>
+        Object.values(workflow(file).jobs).flatMap((job) =>
+            (job.steps ?? []).filter((step) => String(step.run ?? '').includes(`labels/${label}`))
+        )
+
+    it.each(removals)('$file deletes $label from one step of its changes job', ({ file, label }) => {
+        expect(removalSteps(file, label)).toEqual(
+            workflow(file).jobs.changes?.steps?.filter((step) => String(step.run ?? '').includes(`labels/${label}`))
+        )
+        expect(removalSteps(file, label)).toHaveLength(1)
+    })
+
+    it.each(
+        removals.flatMap(({ file, label }) =>
+            [
+                { response: 'removed', stderr: '', status: 0, output: `Removed ${label}.` },
+                {
+                    response: 'already removed',
+                    stderr: 'gh: Label does not exist (HTTP 404)',
+                    status: 1,
+                    output: `${label} is already gone.`,
+                },
+                {
+                    response: 'not found',
+                    stderr: 'gh: Not Found (HTTP 404)',
+                    status: 1,
+                    output: `::warning::Could not remove the ${label} label.`,
+                },
+                {
+                    response: 'forbidden',
+                    stderr: 'gh: Resource not accessible by integration (HTTP 403)',
+                    status: 1,
+                    output: `::warning::Could not remove the ${label} label.`,
+                },
+            ].map((answer) => ({ file, label, ...answer }))
+        )
+    )('$file sends one DELETE for $label and reports a $response answer', ({ file, label, stderr, status, output }) => {
+        const github = pullRequest({ labels: [label] })
+        const context = { github, steps: { 'full-run-label-token': { outputs: { token: 'app-token' } } } }
+        const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
+        const [step] = removalSteps(file, label)
+        const env = Object.fromEntries(
+            Object.entries(step!.env ?? {}).map(([key, value]) => [
+                key,
+                String(evaluateValue(value, context, functions)),
+            ])
+        )
+        const dir = mkdtempSync(path.join(tmpdir(), 'label-removal-'))
+        try {
+            const calls = path.join(dir, 'calls')
+            writeFileSync(
+                path.join(dir, 'gh'),
+                `#!/bin/sh\nprintf '%s\\n' "$@" > '${calls}'\n[ -n '${stderr}' ] && echo '${stderr}' >&2\nexit ${status}\n`,
+                { mode: 0o755 }
+            )
+            const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', String(step!.run)], {
+                env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: String(github.repository), ...env },
+                encoding: 'utf8',
+            })
+            expect(result.status, result.stderr).toBe(0)
+            expect(result.stdout).toContain(output)
+            const args = readFileSync(calls, 'utf8').split('\n').filter(Boolean)
+            expect({
+                token: env.GH_TOKEN,
+                method: args[args.indexOf('--method') + 1],
+                target: args.find((arg) => arg.startsWith('repos/')),
+            }).toEqual({
+                token: file === DEPOT_BACKEND ? 'app-token' : expect.any(String),
+                method: 'DELETE',
+                target: `repos/${github.repository}/issues/${github.event.pull_request.number}/labels/${label}`,
+            })
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
+    })
 })

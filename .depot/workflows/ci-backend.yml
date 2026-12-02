@@ -750,7 +750,7 @@ jobs:
               run: |
                   if err=$(gh api "repos/$REPO/issues/$PR_NUMBER/labels/run-ci-backend" --method DELETE --silent 2>&1); then
                       echo "Removed run-ci-backend. This run still runs the full matrices. Add the label again to force another full run."
-                  elif [[ "$err" == *"HTTP 404"* ]]; then
+                  elif [[ "$err" == *"Label does not exist"* ]]; then
                       echo "run-ci-backend is already gone. An earlier run of this pull request removed it."
                   else
                       echo "$err"
