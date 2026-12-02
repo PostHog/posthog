@@ -766,6 +766,17 @@ class CopyFlagsSustainedRateThrottle(PersonalApiKeyOrUserRateThrottle):
     rate = "300/hour"
 
 
+# One delete_in_projects call deletes a flag in up to 50 projects, so it gets its own budget.
+class DeleteFlagInProjectsBurstRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "delete_flag_in_projects_burst"
+    rate = "60/minute"
+
+
+class DeleteFlagInProjectsSustainedRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "delete_flag_in_projects_sustained"
+    rate = "300/hour"
+
+
 class _TeamBucketRateThrottle(PersonalApiKeyOrUserRateThrottle):
     """One bucket per project regardless of auth method, for endpoints whose cost has to be capped
     project-wide rather than per credential.
@@ -1015,6 +1026,32 @@ class AEOLastRunBurstRateThrottle(_TeamBucketRateThrottle):
 
 class AEOLastRunSustainedRateThrottle(_TeamBucketRateThrottle):
     scope = "aeo_last_run_sustained"
+    rate = "600/hour"
+
+
+# AEO rankings aggregate the window's checks and brand rows, its topic matrix included, and each distinct set of
+# filters is a new cache entry. A filter change on the Rankings tab is one request, so it gets the search detail's
+# rates in a bucket of its own.
+class AEORankingsBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_rankings_burst"
+    rate = "60/minute"
+
+
+class AEORankingsSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_rankings_sustained"
+    rate = "600/hour"
+
+
+# An AEO topic brand drill-down aggregates the window's checks and brand rows of one topic, and each distinct
+# topic and brand is a new cache entry. Opening a matrix cell is a click per request, so it gets the search
+# detail's rates in a bucket of its own.
+class AEOTopicBrandPromptsBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_topic_brand_prompts_burst"
+    rate = "60/minute"
+
+
+class AEOTopicBrandPromptsSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_topic_brand_prompts_sustained"
     rate = "600/hour"
 
 

@@ -35,6 +35,16 @@ workflows:
         - 'depot/setup-action@v1.7.1'
         - 'docker/login-action@v4.1.0'
         - 'docker/setup-buildx-action@v4.0.0'
+    '.github/workflows/cd-aeo-image.yml':
+        - 'actions/checkout@v6.0.2'
+        - 'actions/create-github-app-token@v3.1.1'
+        - 'aws-actions/amazon-ecr-login@v2.1.2'
+        - 'aws-actions/configure-aws-credentials@v6.1.0'
+        - 'depot/build-push-action@v1.17.0'
+        - 'depot/setup-action@v1.7.1'
+        - 'docker/metadata-action@v6.0.0'
+        - 'peter-evans/repository-dispatch@v4.0.1'
+        - 'posthog/.github@main'
     '.github/workflows/cd-llm-analytics-image.yml':
         - 'actions/checkout@v6.0.2'
         - 'actions/create-github-app-token@v3.1.1'

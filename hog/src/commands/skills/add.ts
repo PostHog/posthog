@@ -10,16 +10,9 @@ import { escapeControls, type Output } from '@/core/output'
 import { findGitRoot, isInside, realWritePath } from '@/core/paths'
 import type { Env, Runtime } from '@/core/runtime'
 import { parseOrThrow } from '@/core/schema'
+import { withoutPosthogPrefix } from '@/core/text'
 
-import {
-    downloadWarnings,
-    LIST_HINT,
-    offlineError,
-    SHARED_SKILL_FOLDER,
-    SKILL_FOLDERS,
-    skillName,
-    skillsError,
-} from './shared'
+import { downloadWarnings, LIST_HINT, offlineError, SHARED_SKILL_FOLDER, SKILL_FOLDERS, skillsError } from './shared'
 
 const AgentName = z.enum(KNOWN_AGENTS, { error: (issue) => `Unknown agent "${String(issue.input)}".` })
 
@@ -193,7 +186,7 @@ export default defineCommand({
             throw skillsError(listed.error)
         }
 
-        const names = [...new Set(args.skills.map(skillName))]
+        const names = [...new Set(args.skills.map(withoutPosthogPrefix))]
         const unknown = names.filter((name) => !listed.value.skills.some((skill) => skill.name === name))
         if (unknown.length > 0) {
             const quoted = unknown.map((name) => `"${name}"`).join(', ')

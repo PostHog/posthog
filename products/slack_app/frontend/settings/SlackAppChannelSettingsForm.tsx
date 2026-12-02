@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 
 import { IconGithub } from '@posthog/icons'
-import { LemonSearchableSelect, LemonSelect, Link } from '@posthog/lemon-ui'
+import { LemonSearchableSelect, LemonSelect, LemonTextArea, Link } from '@posthog/lemon-ui'
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { urls } from 'scenes/urls'
@@ -9,6 +9,7 @@ import { urls } from 'scenes/urls'
 import type { IntegrationType } from '~/types'
 
 import type { SlackChannelQuestionModeEnumApi } from '../generated/api.schemas'
+import { slackAppSettingsChannelsUpdateBodyTaskInstructionsMax as MAX_TASK_INSTRUCTIONS_LENGTH } from '../generated/api.zod'
 import { ChannelDraft, slackAppSettingsLogic } from './slackAppSettingsLogic'
 import { SlackChannelSelect } from './SlackChannelSelect'
 
@@ -124,6 +125,19 @@ export function SlackAppChannelSettingsForm({
                     onChange={(value) => setChannelDraft({ untagged_question_mode: value === INHERIT ? null : value })}
                     options={QUESTION_MODE_OPTIONS}
                     data-attr="slack-app-channel-settings-questions"
+                />
+            </LemonField.Pure>
+            <LemonField.Pure
+                label="Task instructions"
+                help="The agent follows these in every task started in this channel. The request and each person's own instructions take priority."
+            >
+                <LemonTextArea
+                    value={draft.task_instructions ?? ''}
+                    onChange={(value) => setChannelDraft({ task_instructions: value || null })}
+                    placeholder="For example: Most work here is in the billing service. Keep replies short and link the pull request."
+                    maxLength={MAX_TASK_INSTRUCTIONS_LENGTH}
+                    minRows={3}
+                    data-attr="slack-app-channel-settings-task-instructions"
                 />
             </LemonField.Pure>
         </div>

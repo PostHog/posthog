@@ -51,6 +51,7 @@ const thread = {
     },
     message_count: 2,
     participants: [],
+    senders: [],
 } as AccountEmailThreadApi
 
 const detail = {
