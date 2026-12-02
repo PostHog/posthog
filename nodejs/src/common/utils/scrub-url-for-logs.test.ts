@@ -469,6 +469,26 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com/reports?エラーcode=404&x=1 done',
         ],
         [
+            'percent_encoded_key_prefix_in_path',
+            'GET https://example.com/keys/%70hx_fakeSecret123/x done',
+            'GET https://example.com/keys/[REDACTED]/x done',
+        ],
+        [
+            'tab_inside_a_credential_name',
+            'GET https://example.com/?to\tken=fixture-secret&x=1 done',
+            'GET https://example.com/?to\tken=[REDACTED]&x=1 done',
+        ],
+        [
+            'quote_inside_a_password',
+            'GET https://user:pa"ss@example.com/path done',
+            'GET https://example.com/path done',
+        ],
+        [
+            'letters_only_bearer_token_in_a_header',
+            'Authorization: Bearer aBcDeFgHiJkLmNoPqRsTuVwXyZ',
+            'Authorization: [REDACTED]',
+        ],
+        [
             'bearer_in_url_without_digit',
             'GET https://example.com/?h=Bearer%20onlyletterstoken done',
             'GET https://example.com/?h=[REDACTED] done',
@@ -628,6 +648,11 @@ describe('scrubUrlForLogs', () => {
         ['empty', ''],
     ])('scrubLogText keeps %s byte for byte', (_name, text) => {
         expect(scrubLogText(text)).toBe(text)
+    })
+
+    test('scrubLogText scrubs a url of ten million characters', () => {
+        const text = `https://example.com/${'a'.repeat(10_000_000)}?token=fixture`
+        expect(scrubLogText(text)).toBe(`https://example.com/${'a'.repeat(10_000_000)}?token=[REDACTED]`)
     })
 
     test.each([undefined, null, 42])('scrubLogText passes a non-string message %s through', (message) => {

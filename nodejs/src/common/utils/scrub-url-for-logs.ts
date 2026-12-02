@@ -38,21 +38,29 @@ const SCHEME = /^[\x00-\x20]*([A-Za-z][A-Za-z0-9+.-]*):/
 const SCHEME_RELATIVE = /^[\x00-\x20]*(?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\//
 const SPECIAL_SCHEMES = new Set(['http', 'https', 'ws', 'wss', 'ftp'])
 
-const START = String.raw`(?:(?<=%[0-9A-Fa-f]{2})|\b)`
+const START = String.raw`(?:(?<=%[0-9A-Fa-f]{2})|(?<![A-Za-z0-9_]))`
 const UNDERSCORE = String.raw`(?:_|%5[Ff])`
 const HYPHEN = String.raw`(?:-|%2[Dd])`
 const ESCAPE = String.raw`%(?!20|09|0[AaDd])[0-9A-Fa-f]{2}`
 const KEY_ESCAPE = String.raw`%(?:3[0-9]|[46][1-9A-Fa-f]|[57][0-9Aa]|5[Ff]|2[Dd])`
 const body = (chars: string, escape = KEY_ESCAPE): string => String.raw`(?:[${chars}]|${escape})`
+const escapeOf = (char: string): string =>
+    `%${char
+        .charCodeAt(0)
+        .toString(16)
+        .toUpperCase()
+        .replace(/[A-F]/g, (digit) => `[${digit}${digit.toLowerCase()}]`)}`
+const literal = (chars: string): string => [...chars].map((char) => `(?:${char}|${escapeOf(char)})`).join('')
+const oneOf = (chars: string): string => `(?:[${chars}]|${[...chars].map(escapeOf).join('|')})`
 
 const SECRET_SHAPES = new RegExp(
     [
-        String.raw`${START}ph[sxarhe]${UNDERSCORE}${body('A-Za-z0-9')}+`,
-        String.raw`${START}gh[pousr]${UNDERSCORE}${body('A-Za-z0-9')}+`,
-        String.raw`${START}github${UNDERSCORE}pat${UNDERSCORE}${body('A-Za-z0-9_')}+`,
-        String.raw`${START}sk${HYPHEN}ant${HYPHEN}${body('A-Za-z0-9_-')}+`,
-        String.raw`${START}sk${HYPHEN}${body('A-Za-z0-9_-')}{16,}`,
-        String.raw`${START}xox[bpa]${HYPHEN}${body('A-Za-z0-9-')}+`,
+        String.raw`${START}${literal('ph')}${oneOf('sxarhe')}${UNDERSCORE}${body('A-Za-z0-9')}+`,
+        String.raw`${START}${literal('gh')}${oneOf('pousr')}${UNDERSCORE}${body('A-Za-z0-9')}+`,
+        String.raw`${START}${literal('github')}${UNDERSCORE}${literal('pat')}${UNDERSCORE}${body('A-Za-z0-9_')}+`,
+        String.raw`${START}${literal('sk')}${HYPHEN}${literal('ant')}${HYPHEN}${body('A-Za-z0-9_-')}+`,
+        String.raw`${START}${literal('sk')}${HYPHEN}${body('A-Za-z0-9_-')}{16,}`,
+        String.raw`${START}${literal('xox')}${oneOf('bpa')}${HYPHEN}${body('A-Za-z0-9-')}+`,
     ].join('|'),
     'g'
 )
@@ -69,7 +77,11 @@ const BEARER_TOKEN_IN_URL = new RegExp(
 const decodeEscapes = (token: string): string =>
     token.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
 const hasDigit = (token: string): boolean => /[0-9]/.test(decodeEscapes(token))
-const looksLikeToken = (token: string): boolean => token.length >= 16 && hasDigit(token)
+const hasMixedCase = (token: string): boolean => {
+    const decoded = decodeEscapes(token)
+    return /[a-z]/.test(decoded) && /[A-Z]/.test(decoded.slice(1))
+}
+const looksLikeToken = (token: string): boolean => token.length >= 16 && (hasDigit(token) || hasMixedCase(token))
 const looksLikeTokenPart = (part: string): boolean => {
     const decoded = decodeEscapes(part)
     return part.length >= 16 || /[._~+/=-]/.test(decoded) || (/[0-9]/.test(decoded) && /[A-Za-z]/.test(decoded))
@@ -190,8 +202,8 @@ const SAFE_VALUE_END = /[&?]/g
 const PLAIN_VALUE_END = /&/g
 const CREDENTIAL_VALUE_END = /&/g
 const REDIRECT_VALUE = /[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|[/\\]/y
-const TOKEN_VALUE = /(?:[A-Za-z0-9._~+/=:@*$?-]|%[0-9A-Fa-f]{2})*/y
-const NAME_BREAK = /[\s()'"`,;[\]{}<>|\\]/
+const TOKEN_VALUE = /[A-Za-z0-9._~+/=:@*$?-]*(?:%[0-9A-Fa-f]{2}[A-Za-z0-9._~+/=:@*$?-]*)*/y
+const NAME_BREAK = /[^\S\t\n\r]|[()'"`,;[\]{}<>|\\]/
 
 const safeValueEnd = (params: string, valueStart: number): number => {
     REDIRECT_VALUE.lastIndex = valueStart
@@ -266,21 +278,73 @@ const scrubUrl = (value: unknown, inText: boolean): string => {
 
 export const scrubUrlForLogs = (value: unknown): string => scrubUrl(value, false)
 
-const URL_REST = String.raw`(?:[^\s"<>${'`'},]|,(?![A-Za-z_][\w.-]*=|[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}))*`
+const URL_REST = String.raw`[^\s"<>${'`'},]*(?:,(?![A-Za-z_][\w.-]*=|[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^\s"<>${'`'},]*)*`
 const URL_IN_TEXT = new RegExp(String.raw`\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}${URL_REST}`, 'g')
 const CREDENTIAL_FIELD_AHEAD = /,([A-Za-z_][\w.-]*)=/y
 const URL_CONTINUES = new RegExp(URL_REST, 'y')
 
-const endOfUrl = (text: string, end: number): number => {
+const URL_IGNORED = /[\t\n\r]/
+const NAME_STOP = /[\s"<>`,=&?#]/
+const AUTHORITY_END = /[/\\?#@]/
+const SCHEME_AND_SLASHES = /[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}/y
+
+const credentialNameAcrossBreak = (text: string, start: number, end: number): number => {
+    if (!URL_IGNORED.test(text[end] ?? '')) {
+        return -1
+    }
+    let mark = end - 1
+    while (mark >= start && text[mark] !== '?' && text[mark] !== '&' && text[mark] !== '=') {
+        mark--
+    }
+    if (mark < start || text[mark] === '=') {
+        return -1
+    }
+    let equals = end
+    while (equals < text.length && (URL_IGNORED.test(text[equals]) || !NAME_STOP.test(text[equals]))) {
+        equals++
+    }
+    return text[equals] === '=' && isCredentialName(nameInText(text.slice(mark + 1, equals))) ? equals : -1
+}
+
+const userInfoAcrossQuote = (text: string, start: number, end: number): number => {
+    if (text[end] !== '"') {
+        return -1
+    }
+    SCHEME_AND_SLASHES.lastIndex = start
+    if (!SCHEME_AND_SLASHES.test(text)) {
+        return -1
+    }
+    for (let index = SCHEME_AND_SLASHES.lastIndex; index < end; index++) {
+        if (AUTHORITY_END.test(text[index])) {
+            return -1
+        }
+    }
+    let at = end
+    while (at < text.length && !/\s/.test(text[at]) && !AUTHORITY_END.test(text[at])) {
+        at++
+    }
+    return text[at] === '@' ? at : -1
+}
+
+const continueUrl = (text: string, from: number): number => {
+    URL_CONTINUES.lastIndex = from
+    URL_CONTINUES.exec(text)
+    return URL_CONTINUES.lastIndex
+}
+
+const endOfUrl = (text: string, start: number, end: number): number => {
     for (;;) {
         CREDENTIAL_FIELD_AHEAD.lastIndex = end
         const field = CREDENTIAL_FIELD_AHEAD.exec(text)
-        if (!field || !isCredentialName(field[1])) {
+        if (field && isCredentialName(field[1])) {
+            end = continueUrl(text, CREDENTIAL_FIELD_AHEAD.lastIndex)
+            continue
+        }
+        const resume = Math.max(credentialNameAcrossBreak(text, start, end), userInfoAcrossQuote(text, start, end))
+        if (resume < 0) {
             return end
         }
-        URL_CONTINUES.lastIndex = CREDENTIAL_FIELD_AHEAD.lastIndex
-        URL_CONTINUES.exec(text)
-        end = URL_CONTINUES.lastIndex
+        end = continueUrl(text, resume)
     }
 }
 
@@ -291,7 +355,7 @@ const scrubUrlsInText = (text: string): string => {
     let last = 0
     URL_IN_TEXT.lastIndex = 0
     for (let match = URL_IN_TEXT.exec(text); match; match = URL_IN_TEXT.exec(text)) {
-        const end = endOfUrl(text, match.index + match[0].length)
+        const end = endOfUrl(text, match.index, match.index + match[0].length)
         output += redactOutsideUrls(text.slice(last, match.index)) + scrubUrl(text.slice(match.index, end), true)
         last = end
         URL_IN_TEXT.lastIndex = end
@@ -299,4 +363,13 @@ const scrubUrlsInText = (text: string): string => {
     return output + redactOutsideUrls(text.slice(last))
 }
 
-export const scrubLogText = (text: string): string => (typeof text === 'string' ? scrubUrlsInText(text) : text)
+export const scrubLogText = (text: string): string => {
+    if (typeof text !== 'string') {
+        return text
+    }
+    try {
+        return scrubUrlsInText(text)
+    } catch {
+        return REDACTED
+    }
+}
