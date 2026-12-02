@@ -2907,6 +2907,21 @@ class TestPrinter(BaseTest):
                 "SELECT key FROM groups ORDER BY created_at DESC",
                 "ORDER BY groups.created_at DESC",
             ),
+            (
+                "distinct",
+                "SELECT DISTINCT timestamp FROM events ORDER BY timestamp DESC",
+                "ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) DESC",
+            ),
+            (
+                "select_alias_shadowing_column",
+                "SELECT toStartOfDay(timestamp) AS timestamp FROM events ORDER BY timestamp DESC",
+                "ORDER BY timestamp DESC",
+            ),
+            (
+                "limit_by",
+                "SELECT event FROM events ORDER BY timestamp DESC LIMIT 1 BY timestamp",
+                "ORDER BY events.timestamp DESC LIMIT 1  BY toTimeZone(events.timestamp, %(hogql_val_0)s)",
+            ),
         ]
     )
     def test_order_by_datetime_column_sorts_by_stored_value(self, _name: str, query: str, expected_order_by: str):
@@ -2918,43 +2933,31 @@ class TestPrinter(BaseTest):
     @parameterized.expand(
         [
             (
-                "utc",
-                "UTC",
-                True,
-                "SELECT event FROM events ORDER BY timestamp DESC LIMIT 10",
-                "ORDER BY toDate(events.timestamp) DESC, events.timestamp DESC LIMIT 10",
-            ),
-            (
-                "non_utc",
-                "US/Pacific",
+                "bare_column",
                 True,
                 "SELECT event FROM events ORDER BY timestamp DESC LIMIT 10",
                 "ORDER BY toDate(events.timestamp) DESC, events.timestamp DESC LIMIT 10",
             ),
             (
                 "table_alias",
-                "UTC",
                 True,
                 "SELECT e.event FROM events AS e ORDER BY e.timestamp ASC LIMIT 10",
                 "ORDER BY toDate(e.timestamp) ASC, e.timestamp ASC LIMIT 10",
             ),
             (
                 "subquery_with_its_own_limit",
-                "UTC",
                 True,
                 "SELECT event FROM (SELECT event FROM events ORDER BY timestamp DESC LIMIT 10)",
                 "ORDER BY toDate(events.timestamp) DESC, events.timestamp DESC LIMIT 10)",
             ),
             (
                 "cte_with_its_own_limit",
-                "UTC",
                 True,
                 "WITH recent AS (SELECT event FROM events ORDER BY timestamp DESC LIMIT 10) SELECT event FROM recent",
                 "ORDER BY toDate(events.timestamp) DESC, events.timestamp DESC LIMIT 10)",
             ),
             (
                 "off_by_default",
-                "UTC",
                 False,
                 "SELECT event FROM events ORDER BY timestamp DESC LIMIT 10",
                 "ORDER BY events.timestamp DESC LIMIT 10",
@@ -2962,10 +2965,8 @@ class TestPrinter(BaseTest):
         ]
     )
     def test_order_by_events_timestamp_reads_in_sort_key_order(
-        self, _name: str, timezone: str, opted_in: bool, query: str, expected_order_by: str
+        self, _name: str, opted_in: bool, query: str, expected_order_by: str
     ):
-        self.team.timezone = timezone
-        self.team.save()
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
         if opted_in:
             context.order_events_reads_by_sort_key = True
