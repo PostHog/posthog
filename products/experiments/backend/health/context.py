@@ -311,6 +311,26 @@ class ExperimentOnFlag:
 
 
 @frozen
+class PreExposureVariant:
+    """One variant's primary metric in the CUPED lookback before each user's first exposure, from the stored result."""
+
+    key: str
+    number_of_samples: int
+    sum: float
+    sum_squares: float
+    # Percentage points that CUPED's adjustment adds to the variant's difference from the control, as the results page
+    # shows it. None for the control, and when the adjustment can't be computed.
+    cuped_shift: float | None = None
+
+
+@frozen
+class PreExposure:
+    lookback_days: int
+    baseline: PreExposureVariant
+    variants: tuple[PreExposureVariant, ...]
+
+
+@frozen
 class PrimaryMetric:
     """The experiment's first primary metric, which its running-time estimate sizes, with its stored result."""
 
@@ -328,6 +348,8 @@ class PrimaryMetric:
     exposures: int | None = None
     # Since when the stored results show each variant that `result` shows as significant. None without a stored result.
     significance: SignificanceHistory | None = None
+    # None when the stored result has no CUPED covariate.
+    pre_exposure: PreExposure | None = None
 
     @property
     def data_until(self) -> datetime | None:
