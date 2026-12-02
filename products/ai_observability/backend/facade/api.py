@@ -1608,7 +1608,7 @@ def create_parser_recipe(team: Team, user: User, name: str, source: str) -> str:
 
 
 def eligible_clustering_team_ids(team_ids: list[int] | None = None) -> set[int]:
-    from ..logic.clustering.eligibility import eligible_clustering_team_ids as eligible
+    from ..logic.clustering.eligibility_queries import eligible_clustering_team_ids as eligible
 
     return eligible(team_ids)
 
