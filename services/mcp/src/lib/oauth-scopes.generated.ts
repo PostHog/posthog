@@ -160,6 +160,8 @@ export const OAUTH_SCOPES_SUPPORTED = [
     'mcp_analytics:write',
     'mcp_registry:read',
     'mcp_registry:write',
+    'messaging:read',
+    'messaging:write',
     'metrics:read',
     'metrics:write',
     'notebook:read',
@@ -220,8 +222,6 @@ export const OAUTH_SCOPES_SUPPORTED = [
     'tracing:write',
     'transactional_email:read',
     'transactional_email:write',
-    'transactional_push:read',
-    'transactional_push:write',
     'field_note:read',
     'field_note:write',
     'uploaded_media:read',
@@ -278,9 +278,9 @@ export const OAUTH_SCOPES_HIDDEN = [
 export const LEGACY_SCOPE_FALLBACKS: ReadonlyMap<string, string> = new Map([
     ['account_note', 'account'],
     ['inbox', 'task'],
+    ['messaging', 'hog_flow'],
     ['messaging_preference', 'hog_flow'],
     ['transactional_email', 'hog_flow'],
-    ['transactional_push', 'hog_flow'],
 ])
 
 // What each risky scope lets a token do (mirrors RISKY_SCOPE_WARNINGS in posthog/scopes/exposure.py).
