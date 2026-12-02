@@ -1,3 +1,4 @@
+import { QueryResult, QueryResultRow } from 'pg'
 import { Counter } from 'prom-client'
 
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
@@ -31,6 +32,7 @@ export function parseDeactivatedOrganizationsMode(value: string): DeactivatedOrg
 }
 
 const SHADOW_LOOKUP_TIMEOUT_MS = 5_000
+const CLIENT_DEADLINE_MARGIN_MS = 1_000
 
 export function createOrganizationAdmission(
     modeValue: string,
@@ -98,30 +100,43 @@ export class OrganizationAdmission {
     }
 
     private async fetchOrganizationActive(teamIds: string[]): Promise<Record<string, boolean | null>> {
-        const { rows } = await this.postgres.transaction(
-            PostgresUse.COMMON_READ,
-            'fetch-organization-active',
-            async (tx) => {
-                await this.postgres.query(
-                    tx,
-                    `SET LOCAL statement_timeout = ${this.lookupTimeoutMs}`,
-                    undefined,
-                    'fetch-organization-active'
-                )
-                return await this.postgres.query<{ id: number; is_active: boolean | null }>(
-                    tx,
-                    `SELECT t.id, o.is_active FROM posthog_team t
+        const client = await this.postgres.connect(PostgresUse.COMMON_READ)
+        const run = <R extends QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<R>> => {
+            const query = {
+                text: `/* nodejs:fetch-organization-active */ ${text}`,
+                values,
+                query_timeout: this.lookupTimeoutMs + CLIENT_DEADLINE_MARGIN_MS,
+            }
+            return client.query<R>(query)
+        }
+        let failure: Error | undefined
+        const onClientError = (error: Error): void => {
+            failure = error
+        }
+        client.on('error', onClientError)
+        try {
+            await run('BEGIN')
+            await run(`SET LOCAL statement_timeout = ${this.lookupTimeoutMs}`)
+            const { rows } = await run<{ id: number; is_active: boolean | null }>(
+                `SELECT t.id, o.is_active FROM posthog_team t
                  JOIN posthog_organization o ON o.id = t.organization_id
                  WHERE t.id = ANY($1)`,
-                    [teamIds.map(Number)],
-                    'fetch-organization-active'
-                )
-            }
-        )
-        const activeByTeam: Record<string, boolean | null> = Object.fromEntries(teamIds.map((teamId) => [teamId, null]))
-        rows.forEach((row) => {
-            activeByTeam[String(row.id)] = row.is_active
-        })
-        return activeByTeam
+                [teamIds.map(Number)]
+            )
+            await run('COMMIT')
+            const activeByTeam: Record<string, boolean | null> = Object.fromEntries(
+                teamIds.map((teamId) => [teamId, null])
+            )
+            rows.forEach((row) => {
+                activeByTeam[String(row.id)] = row.is_active
+            })
+            return activeByTeam
+        } catch (error) {
+            failure ??= error as Error
+            throw error
+        } finally {
+            client.removeListener('error', onClientError)
+            client.release(failure ?? false)
+        }
     }
 }

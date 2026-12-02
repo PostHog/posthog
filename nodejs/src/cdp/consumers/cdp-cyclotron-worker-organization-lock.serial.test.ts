@@ -49,15 +49,19 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
     }
 
+    const teamQueriesWaitingOnLock = async (): Promise<number> => {
+        const { rows } = await hub.postgres.query<{ waiting: number }>(
+            PostgresUse.COMMON_READ,
+            `SELECT count(*)::int AS waiting FROM pg_locks WHERE relation = 'posthog_organization'::regclass AND NOT granted`,
+            [],
+            'teamQueriesWaitingOnLock'
+        )
+        return rows[0].waiting
+    }
+
     const waitForTeamQueryOnLock = async (): Promise<void> => {
         for (let attempt = 0; attempt < 100; attempt++) {
-            const { rows } = await hub.postgres.query<{ waiting: number }>(
-                PostgresUse.COMMON_READ,
-                `SELECT count(*)::int AS waiting FROM pg_locks WHERE relation = 'posthog_organization'::regclass AND NOT granted`,
-                [],
-                'teamQueryWaitingOnLock'
-            )
-            if (rows[0].waiting > 0) {
+            if ((await teamQueriesWaitingOnLock()) > 0) {
                 return
             }
             await new Promise((resolve) => setTimeout(resolve, 20))
@@ -151,11 +155,13 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         const lockHolder = await lockOrganizationTable('15s')
 
         let lockHeldWhenSettled = false
+        let waitingWhenSettled = -1
         try {
             admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
             await waitForTeamQueryOnLock()
             await admission.settled()
             lockHeldWhenSettled = await isAlive(lockHolder)
+            waitingWhenSettled = await teamQueriesWaitingOnLock()
         } finally {
             await releaseLock(lockHolder)
         }
@@ -165,6 +171,7 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         await admission.settled()
 
         expect(lockHeldWhenSettled).toBe(true)
+        expect(waitingWhenSettled).toEqual(0)
         expect(countWhileLocked).toEqual(0)
         expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
     })
