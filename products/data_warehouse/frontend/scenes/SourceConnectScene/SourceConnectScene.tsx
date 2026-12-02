@@ -1,6 +1,5 @@
 import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
-import { combineUrl } from 'kea-router'
 import type { ReactNode } from 'react'
 
 import { IconArrowLeft, IconQuestion } from '@posthog/icons'
@@ -17,7 +16,7 @@ import { SourceFormComponent } from '../../shared/components/forms/SourceForm'
 import { MigrationPrefillConfirm } from '../../shared/components/MigrationPrefillConfirm'
 import { SourceIcon } from '../../shared/components/SourceIcon'
 import { SourceConnectIndex } from './SourceConnectIndex'
-import { RETURN_TO_INDEX, RETURN_TO_PARAM, sourceConnectSceneLogic } from './sourceConnectSceneLogic'
+import { sourceConnectSceneLogic } from './sourceConnectSceneLogic'
 
 export const scene: SceneExport = {
     component: SourceConnectScene,
@@ -52,10 +51,10 @@ function SourceConnectForm(): JSX.Element {
         storedCredential,
         availableSourcesLoading,
         isCredentialsFormSubmitting,
-        migrationParams,
         migrationPrefillLoading,
         migrationPrefill,
-        prefillConfirmed,
+        oauthRedirectUrl,
+        submitDisabledReason,
     } = useValues(sourceConnectSceneLogic)
     const { setCredentialsFormValue } = useActions(sourceConnectSceneLogic)
 
@@ -154,29 +153,13 @@ function SourceConnectForm(): JSX.Element {
                             showAccessMethodSelector={false}
                             showCdcConfig={false}
                             setSourceConnectionDetailsValue={setCredentialsFormValue}
-                            oauthRedirectUrl={
-                                combineUrl(urls.dataWarehouseSourceConnect(sourceConfig.name), {
-                                    ...(migrationParams
-                                        ? {
-                                              migration_id: migrationParams.migrationId,
-                                              migration_item_id: migrationParams.itemId,
-                                          }
-                                        : {}),
-                                    ...(returnToIndex ? { [RETURN_TO_PARAM]: RETURN_TO_INDEX } : {}),
-                                }).url
-                            }
+                            oauthRedirectUrl={oauthRedirectUrl}
                         />
                         <LemonButton
                             type="primary"
                             htmlType="submit"
                             loading={isCredentialsFormSubmitting}
-                            disabledReason={
-                                isCredentialsFormSubmitting
-                                    ? 'Saving…'
-                                    : migrationPrefill && !prefillConfirmed
-                                      ? 'Confirm the server above first'
-                                      : undefined
-                            }
+                            disabledReason={submitDisabledReason}
                         >
                             {returnToIndex ? 'Save and create source' : 'Save credentials'}
                         </LemonButton>
