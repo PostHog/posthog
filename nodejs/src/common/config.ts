@@ -228,6 +228,7 @@ export type CommonConfig = BaseServerConfig & {
     SITE_URL: string
     ENCRYPTION_SALT_KEYS: string
     CAPTURE_INTERNAL_URL: string
+    CAPTURE_AI_INTERNAL_URL: string
     CAPTURE_CONFIG_REDIS_HOST: string | null
     MMDB_FILE_LOCATION: string
     LAZY_LOADER_DEFAULT_BUFFER_MS: number
@@ -508,6 +509,9 @@ export function getDefaultCommonConfig(): CommonConfig {
         CAPTURE_INTERNAL_URL: isProdEnv()
             ? 'http://capture.posthog.svc.cluster.local:3000/capture'
             : 'http://localhost:8010/capture',
+        CAPTURE_AI_INTERNAL_URL: isProdEnv()
+            ? 'http://capture-ai.capture-ai.svc.cluster.local:3000'
+            : 'http://localhost:8010',
         CAPTURE_CONFIG_REDIS_HOST: null,
         MMDB_FILE_LOCATION: '../share/GeoLite2-City.mmdb',
         LAZY_LOADER_DEFAULT_BUFFER_MS: 10,
