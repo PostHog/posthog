@@ -56,7 +56,8 @@ export type WithImages<T extends object> = T & { [POSTHOG_IMAGES_KEY]: ToolResul
 
 /** Attaches images that the response builder sends as MCP image content after the text. */
 export function withImages<T extends object>(result: T, images: ToolResultImage[]): WithImages<T> {
-    return { ...result, [POSTHOG_IMAGES_KEY]: images }
+    const copy = Array.isArray(result) ? [...result] : { ...result }
+    return Object.assign(copy, { [POSTHOG_IMAGES_KEY]: images }) as WithImages<T>
 }
 
 export function toolResultImages(result: unknown): ToolResultImage[] {
