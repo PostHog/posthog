@@ -99,8 +99,14 @@ class UnusableEmailSender:
 
 @frozen
 class UnusableEmailStep:
+    """An email step that cannot send all its emails. `senders` is empty when the step names no sender at all."""
+
     name: str
     senders: tuple[UnusableEmailSender, ...]
+
+    @property
+    def has_no_sender(self) -> bool:
+        return not self.senders
 
 
 @frozen

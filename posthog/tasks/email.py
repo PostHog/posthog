@@ -1024,8 +1024,8 @@ def send_workflow_email_sender_unusable(
     created_by_id: int | None = None,
 ) -> None:
     """
-    Tell a project's admins and the workflow's creator that a live workflow's email steps send from
-    a sender that is deleted or whose domain isn't verified, so every send from those steps fails.
+    Tell a project's admins and the workflow's creator that a live workflow's email steps have no sender,
+    or send from a sender that is deleted or whose domain isn't verified, so those sends fail.
     """
     if not is_email_available(with_absolute_urls=True):
         return
@@ -1037,7 +1037,10 @@ def send_workflow_email_sender_unusable(
     viewers = _users_who_can_view_workflow(team, hog_flow_id, created_by_id, recipients)
     if not viewers:
         return
-    senders_digest = hashlib.sha256("|".join(sorted(str(sender_id) for sender_id in sender_ids)).encode()).hexdigest()
+    broken = sorted(str(sender_id) for sender_id in sender_ids)
+    if any(step.get("no_sender") for step in steps):
+        broken.append("no_sender")
+    senders_digest = hashlib.sha256("|".join(broken).encode()).hexdigest()
     workflow_label = single_line(hog_flow_name or "an unnamed workflow")
     message = EmailMessage(
         campaign_key=f"workflow_email_sender_unusable_{hog_flow_id}_{senders_digest[:32]}",

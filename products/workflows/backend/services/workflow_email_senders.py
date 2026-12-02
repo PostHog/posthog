@@ -46,11 +46,15 @@ class WorkflowWithUnusableSenders:
         ids = {sender.sender_id for step in self.steps for sender in step.senders}
         return sorted(ids, key=lambda sender_id: (sender_id is None, sender_id or ""))
 
+    @property
+    def has_step_without_sender(self) -> bool:
+        return any(step.has_no_sender for step in self.steps)
+
 
 def email_step_sender_ids(action: dict[str, Any]) -> list[str | None]:
-    config = action.get("config") or {}
-    if action.get("type") != "function_email" and config.get("template_id") != "template-email":
+    if not _is_email_step(action):
         return []
+    config = action.get("config") or {}
     email_input = (config.get("inputs") or {}).get("email")
     value = email_input.get("value") if isinstance(email_input, dict) else None
     sender = value.get("from") if isinstance(value, dict) else None
@@ -70,10 +74,9 @@ def email_step_sender_ids(action: dict[str, Any]) -> list[str | None]:
 
 
 def unusable_email_steps(actions: list[dict[str, Any]], *, team_id: int) -> list[UnusableEmailStep]:
-    """The email steps among `actions` with a sender that is deleted or whose domain isn't verified yet."""
-    if not any(email_step_sender_ids(action) for action in actions):
-        return []
-    return _unusable_steps(actions, own_sender_verification(team_id))
+    """The email steps among `actions` with no sender, or with a sender that is deleted or whose domain isn't verified yet."""
+    names_a_sender = any(email_step_sender_ids(action) for action in actions)
+    return _unusable_steps(actions, own_sender_verification(team_id) if names_a_sender else {})
 
 
 def live_workflows_with_unusable_senders(team_id: int) -> list[WorkflowWithUnusableSenders]:
@@ -138,7 +141,14 @@ def _notify_team(team_id: int) -> _TeamOutcome:
         logger.info(
             "workflow_email_sender_unusable_held_back",
             team_id=team_id,
-            workflows=[{"workflow_id": workflow.id, "sender_ids": workflow.sender_ids} for workflow in workflows],
+            workflows=[
+                {
+                    "workflow_id": workflow.id,
+                    "sender_ids": workflow.sender_ids,
+                    "has_step_without_sender": workflow.has_step_without_sender,
+                }
+                for workflow in workflows
+            ],
         )
         return _TeamOutcome(held_back=len(workflows))
     for workflow in workflows:
@@ -149,14 +159,22 @@ def _notify_team(team_id: int) -> _TeamOutcome:
 def _unusable_steps(actions: list[dict[str, Any]], verification: Mapping[str, bool]) -> list[UnusableEmailStep]:
     steps = []
     for action in actions:
+        if not _is_email_step(action):
+            continue
+        sender_ids = email_step_sender_ids(action)
         senders = tuple(
             UnusableEmailSender(sender_id=sender_id, unverified=sender_id in verification)
-            for sender_id in email_step_sender_ids(action)
+            for sender_id in sender_ids
             if sender_id is None or not verification.get(sender_id)
         )
-        if senders:
+        if senders or not sender_ids:
             steps.append(UnusableEmailStep(name=action.get("name") or "Email", senders=senders))
     return steps
+
+
+def _is_email_step(action: dict[str, Any]) -> bool:
+    config = action.get("config") or {}
+    return action.get("type") == "function_email" or config.get("template_id") == "template-email"
 
 
 def _teams_with_live_email_workflows() -> Iterator[int]:
@@ -193,6 +211,7 @@ def _queue_sender_unusable_email(team_id: int, workflow: WorkflowWithUnusableSen
             steps=[
                 {
                     "name": step.name,
+                    "no_sender": step.has_no_sender,
                     "missing": any(not sender.unverified for sender in step.senders),
                     "unverified": any(sender.unverified for sender in step.senders),
                 }

@@ -6,13 +6,13 @@ from unittest.mock import patch
 
 from django.core import mail
 from django.core.mail import EmailMultiAlternatives
+from django.test import override_settings
 
 import posthoganalytics
 from parameterized import parameterized
 from structlog.testing import capture_logs
 
 from posthog.constants import AvailableFeature
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
@@ -30,11 +30,15 @@ def email_step(step_id: str, name: str, sender_id: int, *rotation: int) -> dict[
         "integrationId": sender_id,
         **({"integrationIds": [sender_id, *rotation]} if rotation else {}),
     }
+    return step_sending_as(step_id, name, {"from": sender})
+
+
+def step_sending_as(step_id: str, name: str, email: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": step_id,
         "name": name,
         "type": "function_email",
-        "config": {"template_id": "template-email", "inputs": {"email": {"value": {"from": sender}}}},
+        "config": {"template_id": "template-email", "inputs": {"email": {"value": email}}},
     }
 
 
@@ -42,7 +46,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.rolled_out: bool | None = True
-        self.enterContext(override_instance_config("EMAIL_HOST", "localhost"))
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         evaluate = posthoganalytics.feature_enabled
         self.enterContext(
             patch(
@@ -78,6 +82,8 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             email_step("hello", "Hello email", self.verified),
             email_step("reminder", "Reminder email", self.deleted),
             email_step("tips", "Tips email", self.unverified),
+            step_sending_as("follow_up", "Follow-up email", {"from": {"integrationId": None, "integrationIds": []}}),
+            step_sending_as("last_call", "Last call email", {"subject": "Last call"}),
         )
         self.workflow("Healthy", email_step("hello", "Hello email", self.verified))
         self.workflow("Draft", email_step("welcome", "Welcome email", self.deleted), state=HogFlow.State.DRAFT)
@@ -95,7 +101,9 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         assert (
             "Welcome email : A sender can't be found. A sender's domain isn't verified yet. "
             "Reminder email : A sender can't be found. "
-            "Tips email : A sender's domain isn't verified yet. How to fix it"
+            "Tips email : A sender's domain isn't verified yet. "
+            "Follow-up email : It has no sender. Choose a verified sender. "
+            "Last call email : It has no sender. Choose a verified sender. How to fix it"
         ) in text
         assert "Hello email" not in text
         assert f"/project/{self.team.id}/workflows/{broken.id}/workflow" in body
@@ -109,10 +117,15 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
 
         assert ["Onboarding" in message.subject for message in mail.outbox] == [True]
 
-    def test_emails_again_when_the_steps_senders_break_differently(self) -> None:
+    @parameterized.expand([("the_sender_becomes_unverified",), ("a_step_without_a_sender_joins",)])
+    def test_emails_again_when_the_steps_senders_break_differently(self, change: str) -> None:
         flow = self.workflow("Onboarding", email_step("welcome", "Welcome email", self.deleted))
         notify_unusable_workflow_email_senders()
-        flow.actions = [flow.actions[0], email_step("welcome", "Welcome email", self.unverified)]
+        trigger, welcome = flow.actions
+        flow.actions = {
+            "the_sender_becomes_unverified": [trigger, email_step("welcome", "Welcome email", self.unverified)],
+            "a_step_without_a_sender_joins": [trigger, welcome, step_sending_as("follow_up", "Follow-up email", {})],
+        }[change]
         flow.save()
 
         notify_unusable_workflow_email_senders()
@@ -140,7 +153,9 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         listed = [log for log in logs if log["event"] == "workflow_email_sender_unusable_held_back"]
         expected = {
             "team_id": self.team.id,
-            "workflows": [{"workflow_id": str(flow.id), "sender_ids": [str(self.deleted)]}],
+            "workflows": [
+                {"workflow_id": str(flow.id), "sender_ids": [str(self.deleted)], "has_step_without_sender": False}
+            ],
         }
         assert [{key: log[key] for key in expected} for log in listed] == [expected][:held_back]
 

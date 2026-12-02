@@ -4889,6 +4889,8 @@ def _refuse_unusable_email_senders(actions: list[dict], *, team_id: int) -> None
         and not email_step_sender_ids(step_action)
     ]
     for step in unusable_email_steps(actions, team_id=team_id):
+        if step.has_no_sender:
+            continue
         sender = step.senders[0]
         if sender.unverified:
             url = absolute_uri(f"/project/{team_id}/workflows/channels/email/{sender.sender_id}")
