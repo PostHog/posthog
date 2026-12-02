@@ -2,18 +2,21 @@ import uuid
 import logging
 import datetime as dt
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import Any
 
 import pytest
 
 from django.db import OperationalError
+from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.backends.signals import connection_created
 
 from asgiref.sync import sync_to_async
 from prometheus_client import REGISTRY
 from pydantic import BaseModel
+from pytest_django.fixtures import Settings as DjangoSettings
 from temporalio import activity, workflow
 from temporalio.client import Client
 from temporalio.contrib.pydantic import pydantic_data_converter
@@ -88,7 +91,7 @@ class ReadBoundary:
         self.release.set()
         self.held = threading.Event()
 
-    def __call__(self, execute, sql, params, many, context):
+    def __call__(self, execute: Callable[..., Any], sql: str, params: Any, many: bool, context: dict[str, Any]) -> Any:
         self.statements += 1
         if 'FROM "posthog_organization"' in sql:
             self.reads += 1
@@ -112,7 +115,7 @@ def reads(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> 
     monkeypatch.setattr(organization_admission, "ORGANIZATION_ADMISSION", admission)
     boundary = ReadBoundary()
 
-    def on_any_connection(sender, connection, **kwargs) -> None:
+    def on_any_connection(sender: object, connection: BaseDatabaseWrapper, **kwargs: Any) -> None:
         boundary.connections += 1
         connection.execute_wrappers.append(boundary)
 
@@ -125,7 +128,9 @@ def reads(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> 
 
 @pytest.fixture
 def pydantic_client(temporal_client: Client) -> Client:
-    return Client(**{**temporal_client.config(), "data_converter": pydantic_data_converter})
+    config = temporal_client.config()
+    config["data_converter"] = pydantic_data_converter
+    return Client(**config)
 
 
 def _checks(task_queue: str, activity_type: str) -> dict[str, float]:
@@ -203,7 +208,12 @@ RAN = ["ran x", "ran x", "ran x"]
     ],
 )
 async def test_shadow_counts_each_activity_and_leaves_its_result(
-    pydantic_client: Client, settings, reads: ReadBoundary, is_active: bool | None, by_organization: bool, expected: str
+    pydantic_client: Client,
+    settings: DjangoSettings,
+    reads: ReadBoundary,
+    is_active: bool | None,
+    by_organization: bool,
+    expected: str,
 ) -> None:
     settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = "shadow"
     team = await _team_in_organization(is_active)
@@ -224,7 +234,7 @@ async def test_shadow_counts_each_activity_and_leaves_its_result(
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 async def test_a_running_worker_reloads_the_set_without_any_activity(
-    pydantic_client: Client, settings, reads: ReadBoundary
+    pydantic_client: Client, settings: DjangoSettings, reads: ReadBoundary
 ) -> None:
     settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = "shadow"
     team = await _team_in_organization(is_active=True)
@@ -241,7 +251,7 @@ async def test_a_running_worker_reloads_the_set_without_any_activity(
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 async def test_an_activity_never_waits_for_a_pending_read(
-    pydantic_client: Client, settings, reads: ReadBoundary
+    pydantic_client: Client, settings: DjangoSettings, reads: ReadBoundary
 ) -> None:
     settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = "shadow"
     team = await _team_in_organization(is_active=True)
@@ -271,7 +281,7 @@ async def test_an_activity_never_waits_for_a_pending_read(
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 async def test_shadow_runs_the_activity_when_postgres_fails(
-    pydantic_client: Client, settings, reads: ReadBoundary, capfd: pytest.CaptureFixture
+    pydantic_client: Client, settings: DjangoSettings, reads: ReadBoundary, capfd: pytest.CaptureFixture
 ) -> None:
     settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = "shadow"
     reads.fail = True
@@ -287,7 +297,9 @@ async def test_shadow_runs_the_activity_when_postgres_fails(
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
-async def test_off_reads_nothing_and_counts_nothing(pydantic_client: Client, settings, reads: ReadBoundary) -> None:
+async def test_off_reads_nothing_and_counts_nothing(
+    pydantic_client: Client, settings: DjangoSettings, reads: ReadBoundary
+) -> None:
     settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = "off"
 
     async with _probe_worker(pydantic_client) as task_queue:
@@ -300,7 +312,7 @@ async def test_off_reads_nothing_and_counts_nothing(pydantic_client: Client, set
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["enforce", "Shadow"])
-async def test_worker_refuses_an_unknown_mode(settings, mode: str) -> None:
+async def test_worker_refuses_an_unknown_mode(settings: DjangoSettings, mode: str) -> None:
     settings.TEMPORAL_ORGANIZATION_ADMISSION_MODE = mode
 
     with pytest.raises(ValueError):

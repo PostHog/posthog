@@ -14,8 +14,12 @@ from posthog.models.organization import Organization
 REFRESH_INTERVAL_SECONDS = 30.0
 READ_TIMEOUT_MILLISECONDS = 5_000
 CONNECT_TIMEOUT_SECONDS = 3
-READ_DEADLINE_SECONDS = 10.0
-MAX_STUCK_READS_PER_DATABASE = 3
+TCP_KEEPALIVES = {
+    "keepalives": 1,
+    "keepalives_idle": 5,
+    "keepalives_interval": 2,
+    "keepalives_count": 3,
+}
 RELOAD_THREAD_NAME = "organization-admission-reload"
 
 _Deactivated = tuple[frozenset[uuid.UUID], frozenset[int]]
@@ -45,13 +49,11 @@ class OrganizationAdmission:
         primary: str = "default",
         replica: str = "replica",
         refresh_interval: float = REFRESH_INTERVAL_SECONDS,
-        read_deadline: float = READ_DEADLINE_SECONDS,
     ) -> None:
         self._clock = clock
         self._primary = primary
         self._replica = replica
         self._refresh_interval = refresh_interval
-        self._read_deadline = read_deadline
         self._deactivated: _DeactivatedTenants | None = None
         self._swap_lock = threading.Lock()
         self._reloader: threading.Thread | None = None
@@ -87,7 +89,7 @@ class OrganizationAdmission:
                 return
             self._stop.clear()
             self._reloader = threading.Thread(
-                target=self._reload_forever, args=(on_reload,), name=f"{RELOAD_THREAD_NAME}-schedule", daemon=True
+                target=self._reload_forever, args=(on_reload,), name=RELOAD_THREAD_NAME, daemon=True
             )
             self._reloader.start()
 
@@ -99,36 +101,18 @@ class OrganizationAdmission:
             self._reloader = None
 
     def _reload_forever(self, on_reload: Callable[[Exception | None], None]) -> None:
-        stuck: dict[str, list[threading.Thread]] = {}
         while not self._stop.is_set():
             started = time.monotonic()
-            error = self._reload_within_deadline(stuck)
+            error: Exception | None = None
+            try:
+                self.refresh()
+            except Exception as failure:
+                error = failure
+            finally:
+                connections.close_all()
             with contextlib.suppress(Exception):
                 on_reload(error)
             self._stop.wait(max(0.0, self._refresh_interval - (time.monotonic() - started)))
-
-    def _reload_within_deadline(self, stuck: dict[str, list[threading.Thread]]) -> Exception | None:
-        error: Exception = DatabaseError("every database has too many stuck reads")
-        for database in self._databases():
-            pending = [reader for reader in stuck.get(database, []) if reader.is_alive()]
-            stuck[database] = pending
-            if len(pending) >= MAX_STUCK_READS_PER_DATABASE:
-                continue
-            loaded_at = self._clock()
-            result: list[_Deactivated | Exception] = []
-            reader = threading.Thread(target=_read_into, args=(database, result), name=RELOAD_THREAD_NAME, daemon=True)
-            reader.start()
-            reader.join(self._read_deadline)
-            if reader.is_alive():
-                pending.append(reader)
-                error = TimeoutError(f"the reload read from {database} passed its deadline")
-                continue
-            if isinstance(result[0], Exception):
-                error = result[0]
-                continue
-            self._publish(result[0], loaded_at)
-            return None
-        return error
 
     def _databases(self) -> list[str]:
         if self._replica in settings.DATABASES:
@@ -142,15 +126,6 @@ class OrganizationAdmission:
                 self._deactivated = _DeactivatedTenants(
                     organization_ids=organization_ids, team_ids=team_ids, loaded_at=loaded_at
                 )
-
-
-def _read_into(database: str, result: list[_Deactivated | Exception]) -> None:
-    try:
-        result.append(_load_deactivated(database))
-    except Exception as error:
-        result.append(error)
-    finally:
-        connections.close_all()
 
 
 def _load_deactivated(database: str) -> _Deactivated:
@@ -167,11 +142,9 @@ def _load_deactivated(database: str) -> _Deactivated:
 def _bound_connect(database: str) -> None:
     connection = connections[database]
     options = connection.settings_dict.get("OPTIONS", {})
-    if "connect_timeout" not in options:
-        connection.settings_dict = {
-            **connection.settings_dict,
-            "OPTIONS": {**options, "connect_timeout": CONNECT_TIMEOUT_SECONDS},
-        }
+    bounded = {"connect_timeout": CONNECT_TIMEOUT_SECONDS, **TCP_KEEPALIVES, **options}
+    if bounded != options:
+        connection.settings_dict = {**connection.settings_dict, "OPTIONS": bounded}
 
 
 def _parse_uuid(value: uuid.UUID | str | None) -> uuid.UUID | None:
