@@ -920,9 +920,12 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 for index in range(101)
             ],
         )
-        # Run buckets truncate the UTC start, whatever the team timezone.
-        start_hour = datetime.strptime(started, "%Y-%m-%d %H:%M:%S").replace(minute=0, second=0)
-        expected_bucket = start_hour.replace(hour=0) if daily else start_hour
+        # The fixture's timestamps are team-local wall-clock time. A bucket is keyed by the UTC instant
+        # of its team-local start.
+        local_hour = datetime.strptime(started, "%Y-%m-%d %H:%M:%S").replace(
+            minute=0, second=0, tzinfo=ZoneInfo(timezone_name)
+        )
+        expected_bucket = (local_hour.replace(hour=0) if daily else local_hour).astimezone(UTC)
 
         items = api.list_workflow_health(team=self.team, date_from=date_from)
 
