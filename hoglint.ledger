@@ -2802,9 +2802,6 @@ model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	pos
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.tasks.tasks	other(Attribute:delete_expired_assets)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.temporal.event_screenshots.activities	write(acreate)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.temporal.exports.activities	other(Attribute:objects_including_ttl_deleted)	2
-model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.temporal.session_replay.rasterize_recording.activities.rasterize	instance-single	1
-model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.temporal.session_replay.rasterize_recording.activities.rasterize	lock	1
-model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.temporal.session_replay.rasterize_recording.activities.record_failure	instance-single	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.logs.backend.presentation.views.api	write(create)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.media_expiry	write(update)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.call_scanner_provider	instance-single	1
@@ -2817,6 +2814,9 @@ model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	pro
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.observation_media	write(aupdate)	2
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.observation_media	write(update)	2
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.upload_video_to_gemini	instance-many(aget)	1
+model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.session_replay.backend.temporal.rasterize_recording.activities.rasterize	instance-single	1
+model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.session_replay.backend.temporal.rasterize_recording.activities.rasterize	lock	1
+model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.session_replay.backend.temporal.rasterize_recording.activities.record_failure	instance-single	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.subscriptions.backend.logic.subscription_utils	construct	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.subscriptions.backend.logic.subscription_utils	other(Attribute:compute_expires_after)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.subscriptions.backend.logic.subscription_utils	write(bulk_create)	1
@@ -3323,6 +3323,7 @@ no-new-package-cycles	experiments	tasks	1
 no-new-package-cycles	experiments	warehouse_sources	1
 no-new-package-cycles	exports	dashboards	1
 no-new-package-cycles	exports	product_analytics	1
+no-new-package-cycles	exports	session_replay	1
 no-new-package-cycles	feature_flags	alerts	1
 no-new-package-cycles	feature_flags	approvals	1
 no-new-package-cycles	feature_flags	cohorts	1
@@ -3389,6 +3390,7 @@ no-new-package-cycles	replay_vision	cohorts	1
 no-new-package-cycles	replay_vision	dashboards	1
 no-new-package-cycles	replay_vision	experiments	1
 no-new-package-cycles	replay_vision	exports	1
+no-new-package-cycles	replay_vision	session_replay	1
 no-new-package-cycles	replay_vision	signals	1
 no-new-package-cycles	replay_vision	tasks	1
 no-new-package-cycles	revenue_analytics	data_modeling	1
@@ -3399,6 +3401,8 @@ no-new-package-cycles	review_hog	signals	1
 no-new-package-cycles	review_hog	skills	1
 no-new-package-cycles	review_hog	stamphog	1
 no-new-package-cycles	review_hog	tasks	1
+no-new-package-cycles	session_replay	batch_exports	1
+no-new-package-cycles	session_replay	exports	1
 no-new-package-cycles	signals	actions	1
 no-new-package-cycles	signals	alerts	1
 no-new-package-cycles	signals	business_knowledge	1
@@ -4379,35 +4383,6 @@ temporal-placement	salesforce_enrichment	posthog.temporal.salesforce_enrichment.
 temporal-placement	salesforce_enrichment	posthog.temporal.salesforce_enrichment.stripe_workflow	1
 temporal-placement	salesforce_enrichment	posthog.temporal.salesforce_enrichment.usage_workflow	1
 temporal-placement	salesforce_enrichment	posthog.temporal.salesforce_enrichment.workflow	1
-temporal-placement	session_replay	posthog.temporal.session_replay	1
-temporal-placement	session_replay	posthog.temporal.session_replay.count_playlist_items	1
-temporal-placement	session_replay	posthog.temporal.session_replay.count_playlist_items.activities	1
-temporal-placement	session_replay	posthog.temporal.session_replay.count_playlist_items.counting_logic	1
-temporal-placement	session_replay	posthog.temporal.session_replay.count_playlist_items.types	1
-temporal-placement	session_replay	posthog.temporal.session_replay.count_playlist_items.workflow	1
-temporal-placement	session_replay	posthog.temporal.session_replay.delete_recordings	1
-temporal-placement	session_replay	posthog.temporal.session_replay.delete_recordings.activities	1
-temporal-placement	session_replay	posthog.temporal.session_replay.delete_recordings.metrics	1
-temporal-placement	session_replay	posthog.temporal.session_replay.delete_recordings.object_storage	1
-temporal-placement	session_replay	posthog.temporal.session_replay.delete_recordings.staff	1
-temporal-placement	session_replay	posthog.temporal.session_replay.delete_recordings.types	1
-temporal-placement	session_replay	posthog.temporal.session_replay.delete_recordings.workflow	1
-temporal-placement	session_replay	posthog.temporal.session_replay.enforce_max_replay_retention	1
-temporal-placement	session_replay	posthog.temporal.session_replay.enforce_max_replay_retention.activities	1
-temporal-placement	session_replay	posthog.temporal.session_replay.enforce_max_replay_retention.types	1
-temporal-placement	session_replay	posthog.temporal.session_replay.enforce_max_replay_retention.workflow	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording.activities	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording.activities.rasterize	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording.activities.record_failure	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording.storage_keys	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording.types	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording.workflow	1
-temporal-placement	session_replay	posthog.temporal.session_replay.replay_count_metrics	1
-temporal-placement	session_replay	posthog.temporal.session_replay.replay_count_metrics.activities	1
-temporal-placement	session_replay	posthog.temporal.session_replay.replay_count_metrics.types	1
-temporal-placement	session_replay	posthog.temporal.session_replay.replay_count_metrics.workflow	1
 temporal-placement	tests	posthog.temporal.tests.ai	1
 temporal-placement	tests	posthog.temporal.tests.ai.test_anomaly_investigation_event_provenance	1
 temporal-placement	tests	posthog.temporal.tests.ai.test_anomaly_investigation_metric_definition	1
@@ -4431,26 +4406,6 @@ temporal-placement	tests	posthog.temporal.tests.salesforce_enrichment.test_conve
 temporal-placement	tests	posthog.temporal.tests.salesforce_enrichment.test_stripe_workflow	1
 temporal-placement	tests	posthog.temporal.tests.salesforce_enrichment.test_usage_workflow	1
 temporal-placement	tests	posthog.temporal.tests.salesforce_enrichment.test_workflow	1
-temporal-placement	tests	posthog.temporal.tests.session_replay	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.count_playlist_items	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.count_playlist_items.test_counting_logic	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.count_playlist_items.test_expiry_helpers	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.count_playlist_items.test_workflow	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.delete_recordings	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.delete_recordings.test_activities	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.delete_recordings.test_chunk_storage	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.delete_recordings.test_metrics	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.delete_recordings.test_workflow	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.enforce_max_replay_retention	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.enforce_max_replay_retention.test_activities	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.enforce_max_replay_retention.test_workflow	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.rasterize_recording	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.rasterize_recording.test_activities	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.rasterize_recording.test_record_failure	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.rasterize_recording.test_stuck_counter	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.rasterize_recording.test_workflow	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.replay_count_metrics	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.replay_count_metrics.test_workflow	1
 temporal-placement	tests	posthog.temporal.tests.test_alerts_activities	1
 temporal-placement	tests	posthog.temporal.tests.test_alerts_admission	1
 temporal-placement	tests	posthog.temporal.tests.test_alerts_alert_firing_signal	1
