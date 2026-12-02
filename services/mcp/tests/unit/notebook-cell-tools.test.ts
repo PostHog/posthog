@@ -1222,6 +1222,14 @@ describe('notebook cell tools', () => {
                 title: 'New title',
             },
             {
+                name: 'sends the new title when an anchor sits above the leading heading',
+                markdown: '<!--ph:phb-title-->\n# Old title\n\nBody.',
+                code: '# Old title',
+                replacement: '# New title',
+                title: 'New title',
+                nodeId: 'phb-title',
+            },
+            {
                 name: 'sends no title when the leading heading matches the stored one',
                 markdown: '# Title\n\nBody.',
                 code: 'Body.',
@@ -1242,14 +1250,14 @@ describe('notebook cell tools', () => {
                 replacement: 'New intro.',
                 title: undefined,
             },
-        ])('$name', async ({ markdown, code, replacement, title }) => {
+        ])('$name', async ({ markdown, code, replacement, title, nodeId = 'mdp-cell-0' }) => {
             const state = makeState(markdown)
             state.title = 'Title'
             const start = markdown.indexOf(code)
-            state.stateCells = [{ node_id: 'mdp-cell-0', cell_type: 'markdown', code, start, end: start + code.length }]
+            state.stateCells = [{ node_id: nodeId, cell_type: 'markdown', code, start, end: start + code.length }]
             await updateCellHandler(createMockContext(state), {
                 notebook_id: 'aBcD1234',
-                node_id: 'mdp-cell-0',
+                node_id: nodeId,
                 markdown: replacement,
             })
             expect(state.saveBodies).toHaveLength(1)
