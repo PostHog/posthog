@@ -24,7 +24,7 @@ export const metricSpec: VizSpec<MetricOptions> = {
     type: 'metric',
     label: 'Metric',
     // Eight rows fit the title, the number, its date and the sparkline. Any shorter and the sparkline goes.
-    size: { w: 6, h: 8, minW: 5, minH: 8 },
+    size: { w: 6, h: 8, minW: 4, minH: 8 },
     optionsSchema: metricOptionsSchema,
     ignoredFilterTypes: [BREAKDOWN_FILTER_TYPE],
 }

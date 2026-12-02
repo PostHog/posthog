@@ -419,12 +419,12 @@ export const kitchenSinkDashboard: Dashboard = {
                     tile('ts-kind-stale-funnel', 0, 12, 24, 12, { ...chart('Stale funnel', SAMPLE.stale, { type: 'funnel' }), refreshedAt: REFRESHED_AT }),
                 ]),
                 section('ts-metric-colors', 0, 190, 24, 'Metric colors', [
-                    tile('ts-color-up', 0, 0, 6, 10, chart('Higher is better', SAMPLE.loading, { type: 'metric' })),
-                    tile('ts-color-down', 6, 0, 6, 10, chart('Lower is better', SAMPLE.loading, { type: 'metric', options: { lowerIsBetter: true } })),
-                    tile('ts-color-red', 12, 0, 6, 10, chart('Red above 100', SAMPLE.loading, { type: 'metric', options: { thresholds: [{ above: 100, color: 'red' }] } })),
-                    tile('ts-color-yellow', 18, 0, 6, 10, chart('Yellow above 150, red above 500', SAMPLE.loading, { type: 'metric', options: { thresholds: [{ above: 150, color: 'yellow' }, { above: 500, color: 'red' }] } })),
-                    tile('ts-color-green', 0, 10, 6, 10, chart('Green above 50, lower is better', SAMPLE.loading, { type: 'metric', options: { lowerIsBetter: true, thresholds: [{ above: 50, color: 'green' }] } })),
-                    tile('ts-color-none', 6, 10, 6, 10, chart('Below every threshold', SAMPLE.loading, { type: 'metric', options: { thresholds: [{ above: 1000, color: 'red' }] } })),
+                    tile('ts-color-up', 0, 0, 6, 10, chart('Higher is better', SQL.pageviewsOverTime, { type: 'metric' })),
+                    tile('ts-color-down', 6, 0, 6, 10, chart('Lower is better', SQL.pageviewsOverTime, { type: 'metric', options: { lowerIsBetter: true } })),
+                    tile('ts-color-red', 12, 0, 6, 10, chart('Red above 100', SQL.pageviewsOverTime, { type: 'metric', options: { thresholds: [{ above: 100, color: 'red' }] } })),
+                    tile('ts-color-yellow', 18, 0, 6, 10, chart('Yellow above 150, red above 500', SQL.pageviewsOverTime, { type: 'metric', options: { thresholds: [{ above: 150, color: 'yellow' }, { above: 500, color: 'red' }] } })),
+                    tile('ts-color-green', 0, 10, 6, 10, chart('Green above 50, lower is better', SQL.pageviewsOverTime, { type: 'metric', options: { lowerIsBetter: true, thresholds: [{ above: 50, color: 'green' }] } })),
+                    tile('ts-color-none', 6, 10, 6, 10, chart('Below every threshold', SQL.pageviewsOverTime, { type: 'metric', options: { thresholds: [{ above: 1000, color: 'red' }] } })),
                 ]),
                 section('ts-skeletons', 0, 138, 24, 'Loading skeletons', [
                     tile('ts-skeleton-metric', 0, 0, 6, 10, chart('Metric', SAMPLE.loading, { type: 'metric' })),

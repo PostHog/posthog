@@ -59,13 +59,14 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
 
 const DATE_INTERVALS = new Set(['day', 'week', 'month'])
 
-// Day and longer buckets come back as UTC midnight, which read in a timezone behind UTC would land on the evening before.
 function formatTimeLabel(label: string, interval: string | null | undefined, timezone: string | undefined): string {
-    const utc = dayjs.utc(label)
-    if (!label.includes('T') || (interval && DATE_INTERVALS.has(interval))) {
-        return utc.format('MMM D, YYYY')
+    // A bare date has no time to shift, so reading it in a timezone behind UTC would land on the evening before.
+    if (!label.includes('T')) {
+        return dayjs.utc(label).format('MMM D, YYYY')
     }
-    return (timezone ? utc.tz(timezone) : utc.local()).format('MMM D, YYYY HH:mm')
+    // Trends buckets are midnight in the project's timezone, so they are read there to keep their date.
+    const time = timezone ? dayjs.utc(label).tz(timezone) : dayjs.utc(label).local()
+    return time.format(interval && DATE_INTERVALS.has(interval) ? 'MMM D, YYYY' : 'MMM D, YYYY HH:mm')
 }
 
 const THRESHOLD_COLORS = {
