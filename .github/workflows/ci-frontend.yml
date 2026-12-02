@@ -369,7 +369,7 @@ jobs:
             - name: Remove the run-ci-frontend label once this run has read it from the event
               id: full-run-label
               if: >-
-                  ${{ github.event_name == 'pull_request'
+                  ${{ !cancelled() && github.event_name == 'pull_request'
                   && github.event.pull_request.head.repo.full_name == github.repository
                   && !startsWith(github.head_ref, 'trunk-merge/')
                   && github.run_attempt == 1

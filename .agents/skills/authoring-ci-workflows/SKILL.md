@@ -501,7 +501,7 @@ To make every suite that reuses results run again, add the `ci-no-reuse` label a
 
 Each label buys one full run, not one per push.
 The `changes` job of the first run that carries the label and runs the labeled suite removes it, and events GitHub creates after that select tests again.
-A push that lands before the removal carries the label too, so its run is also full.
+A push that lands before the removal carries the label too, so each labeled suite it runs is also full.
 The run that removes the label still runs the full matrix, because every job reads labels from the event payload, not from the live PR.
 `ci-storybook.yml` reads the same payload for the same event, so when that event renders stories, it renders every story.
 Only `ci-frontend.yml` removes `run-ci-frontend`, and only in a run that runs Jest, which is a run whose diff matches `frontend_code`.
