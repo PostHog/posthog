@@ -2228,19 +2228,25 @@ describe('generateToolCode with confirmed_action', () => {
         expect(result.code).toContain("method: 'PATCH'")
     })
 
-    it('uses only verifiedArgs as the downstream action params', () => {
-        const result = generateToolCode(
-            'organization-enforce-2fa-update',
-            makeConfirmedConfig(),
-            makePatchResolved(),
-            defaultCategory,
-            makeSpec(),
-            new Set<string>(),
-            stubGetQuerySchema
-        )
-        expect(result.code).toContain('const params = __guard.verifiedArgs')
-        expect(result.code).toContain('incomingArgs: confirmationParams')
-    })
+    it.each<[string, NonNullable<ResolvedOperation['operation']['parameters']>, boolean]>([
+        ['reads a path parameter', [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], true],
+        ['takes no arguments', [], false],
+    ])(
+        'uses only verifiedArgs as the downstream action params, for a tool that %s',
+        (_case, parameters, readsParams) => {
+            const result = generateToolCode(
+                'organization-enforce-2fa-update',
+                makeConfirmedConfig(),
+                { ...makePatchResolved(), operation: { operationId: 'organizations_partial_update', parameters } },
+                defaultCategory,
+                makeSpec(),
+                new Set<string>(),
+                stubGetQuerySchema
+            )
+            expect(result.code.includes('const params = __guard.verifiedArgs')).toBe(readsParams)
+            expect(result.code).toContain('incomingArgs: confirmationParams')
+        }
+    )
 
     it('uses the tool title as the fallback action_label when none is set', () => {
         const config: ToolConfig = {

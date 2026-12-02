@@ -11865,38 +11865,6 @@
             "validators": []
         }
     },
-    "cohorts-realtime-join": {
-        "name": "cohorts-realtime-join",
-        "kind": "http",
-        "requires": [],
-        "hooks": null,
-        "uiApp": null,
-        "request": {
-            "method": "POST",
-            "path": "/api/projects/{project_id}/realtime_cohorts/join/",
-            "pathParams": [],
-            "fallbacks": [],
-            "query": null,
-            "body": null,
-            "injectBody": {},
-            "softDelete": null,
-            "transformBody": false
-        },
-        "response": {
-            "list": false,
-            "filter": null,
-            "stripNulls": false,
-            "enrich": null,
-            "agentNote": null,
-            "informational": null,
-            "textInclude": []
-        },
-        "input": {
-            "aliases": {},
-            "casts": {},
-            "validators": []
-        }
-    },
     "cohorts-retrieve": {
         "name": "cohorts-retrieve",
         "kind": "http",

@@ -10215,8 +10215,13 @@ class TestCohortRealtimeSwitch(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("never_joined", "This project hasn't joined the realtime cohorts beta."),
-            ("join_running", "Realtime cohorts are being set up for this project."),
+            ("never_joined", True, "This project hasn't joined the realtime cohorts beta."),
+            ("join_running", True, "Realtime cohorts are being set up for this project."),
+            (
+                "turning_off_in_a_project_that_never_joined",
+                False,
+                "Realtime cohorts aren't available for this project.",
+            ),
         ]
     )
     @override_settings(
@@ -10227,13 +10232,15 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         BEHAVIORAL_BACKFILL_PERSON_TTL_ATTESTED=True,
         BEHAVIORAL_BACKFILL_PERSON_TOPIC_BYTES_BUDGET=1_000_000,
     )
-    def test_turning_on_in_a_project_that_has_not_joined_says_what_to_do(self, name: str, detail: str) -> None:
+    def test_switching_in_a_project_that_has_not_joined_says_what_to_do(
+        self, name: str, enabled: bool, detail: str
+    ) -> None:
         self.enterContext(override_instance_config("REALTIME_COHORT_JOIN_OPEN", True))
         RealtimeCohortTeamAccess.objects.filter(team=self.team).delete()
         if name == "join_running":
             assert self.client.post(f"/api/projects/{self.team.id}/realtime_cohorts/join/").status_code == 200
 
-        response = self._switch(self._cohort(_REALTIME_PAGEVIEW_LEAF), True)
+        response = self._switch(self._cohort(_REALTIME_PAGEVIEW_LEAF, enabled=not enabled), enabled)
 
         assert (response.status_code, response.json()["code"]) == (400, "realtime_unavailable")
         assert response.json()["detail"].startswith(detail)

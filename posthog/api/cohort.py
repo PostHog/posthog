@@ -3171,22 +3171,23 @@ def get_environments_using_cohort_in_test_account_filters(cohort: Cohort) -> lis
     ]
 
 
-def _realtime_unavailable_message(root_team_id: int) -> str:
+def _realtime_unavailable_message(root_team_id: int, *, turning_on: bool) -> str:
     from products.cohorts.backend.facade.realtime_join import (  # noqa: PLC0415 - circular via posthog.cohort_resave
         RealtimeCohortsJoinState,
         join_state,
     )
 
-    match join_state(root_team_id):
-        case RealtimeCohortsJoinState.AVAILABLE:
-            return (
-                "This project hasn't joined the realtime cohorts beta. A project member can join from Feature previews "
-                "in PostHog, or with a personal API key or OAuth token that has the cohort:write scope."
-            )
-        case RealtimeCohortsJoinState.SETTING_UP:
-            return "Realtime cohorts are being set up for this project. Try again in a few minutes."
-        case _:
-            return "Realtime cohorts aren't available for this project."
+    # A join resumes realtime for every cohort that has it on, so it is no way to turn one off.
+    if turning_on:
+        match join_state(root_team_id):
+            case RealtimeCohortsJoinState.AVAILABLE:
+                return (
+                    "This project hasn't joined the realtime cohorts beta. A project member can join from Feature "
+                    "previews in PostHog, or with a personal API key or OAuth token that has the cohort:write scope."
+                )
+            case RealtimeCohortsJoinState.SETTING_UP:
+                return "Realtime cohorts are being set up for this project. Try again in a few minutes."
+    return "Realtime cohorts aren't available for this project."
 
 
 @extend_schema(extensions={"x-product": "cohorts"})
@@ -3707,12 +3708,13 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
     @action(methods=["POST"], detail=True, required_scopes=["cohort:write"])
     def realtime(self, request: ValidatedRequest, **kwargs) -> Response:
         cohort: Cohort = self.get_object()
+        enabled: bool = request.validated_data["enabled"]
         if not is_realtime_cohort_flag_targeting_enabled(request, team=self.team):
             raise ValidationError(
-                _realtime_unavailable_message(self.team.parent_team_id or self.team.id), code="realtime_unavailable"
+                _realtime_unavailable_message(self.team.parent_team_id or self.team.id, turning_on=enabled),
+                code="realtime_unavailable",
             )
 
-        enabled: bool = request.validated_data["enabled"]
         before = cohort.to_dict()
         retried = False
         if enabled:
