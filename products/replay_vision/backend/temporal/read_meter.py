@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from temporalio.client import Client
 
 with workflow.unsafe.imports_passed_through():
-    from products.replay_vision.backend.temporal.activities import meter_scanner_read_bytes_activity
+    from products.replay_vision.backend.temporal.activities.meter_scanner_reads import meter_scanner_read_bytes_activity
 
 
 @workflow.defn(name=READ_METER_WORKFLOW_NAME)

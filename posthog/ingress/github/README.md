@@ -49,7 +49,7 @@ See [Regional forwarding](../README.md#regional-forwarding) for the lane the pro
 ## Consumers
 
 - `posthog/ingress/github/provider.py` registers `installation_lifecycle` and `installation_repositories` on the `posthog` app.
-- `products/{commands,conversations,error_tracking,knowledge_writer,review_hog,stamphog,tasks,visual_review,workflows}/backend/webhook_consumers.py` register the product consumers on the `posthog` app.
+- `products/{commands,conversations,error_tracking,knowledge_writer,review_hog,signals,stamphog,tasks,visual_review,workflows}/backend/webhook_consumers.py` register the product consumers on the `posthog` app.
 - `products/stamphog/backend/webhook_consumers.py` registers `stamphog_review`, `stamphog_reviewer_routing` and `stamphog_broadcast_request_pull_requests` on the `stamphog` app.
 
 The Error Tracking consumer handles opened and edited issues and pull requests from repository owners, members, and collaborators.
@@ -60,6 +60,9 @@ Removing a link from a later description does not remove the reference.
 The commands consumer reads `@posthog <command>` lines in new pull request comments from repository owners, members and collaborators, and queues one task per command.
 The task checks the commenter's write access with GitHub and their linked PostHog account before any command runs.
 See `products/commands/README.md`.
+
+The Signals consumer counts a new pull request comment from a person as activity on a pull request that a project links to an inbox report, so the inactivity sweep leaves that report open.
+It ignores comments from bots, and it writes inside the request under a statement timeout.
 
 The two `stamphog_broadcast_request_*` consumers keep a request for a person to review in step with its pull request.
 The `stamphog` app's closes and review requests, and the `posthog` app's submitted and dismissed reviews, each queue one task.

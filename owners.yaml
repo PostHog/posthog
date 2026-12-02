@@ -58,6 +58,8 @@ teams:
 rules:
     - match: Dockerfile.llm-analytics
       owners: team-ai-observability
+    - match: Dockerfile.aeo
+      owners: team-analytics
     - match:
           - Dockerfile
           - 'docker-compose*.yml'
@@ -183,7 +185,6 @@ rules:
           - '/posthog/test/repo_invariants/test_startup_import_budget.py'
           - '/products/README.md'
           - '/products/architecture.md'
-          - '/products/isolation_baseline.txt'
           - '/tools/hoglint/'
           - '/tools/openapi-codegen/'
       owners: team-devex
@@ -331,3 +332,8 @@ rules:
     - match:
           - '/frontend/src/layout/navigation-3000/sidepanel/panels/max/*.test.*'
       owners: team-surfaces
+    - match:
+          - '/frontend/src/lib/utils/sensitiveUrlRedaction.*'
+          - '/posthog/invite_analytics.py'
+          - '/posthog/test/test_invite_analytics.py'
+      owners: team-security

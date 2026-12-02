@@ -568,11 +568,14 @@ class TestExtractionFailureDoesNotCleanupS3:
         s3_writer.cleanup.assert_not_called()
 
 
+_DEFAULT_SOURCE = object()
+
+
 # Both properties below are silent when wrong: a `full_refresh` overwrites the customer's table
 # with one micro-batch of changes, and a missing `cdc_write_mode` turns off enrichment and position
 # resolution while every other test still passes.
 class TestCDCSourceWiring:
-    def _build(self, cdc_write_mode: str | None) -> tuple[PipelineV3, MagicMock]:
+    def _build(self, cdc_write_mode: str | None, source: Any = _DEFAULT_SOURCE) -> tuple[PipelineV3, MagicMock]:
         mock_job = MagicMock(team_id=1, workflow_run_id="wfrun-abc", billable=False, id="job-1")
         mock_schema = MagicMock(
             id="schema-1",
@@ -623,7 +626,10 @@ class TestCDCSourceWiring:
                 shutdown_monitor=MagicMock(),
                 resumable_source_manager=None,
                 models=ImportJobModels(
-                    job=mock_job, schema=mock_schema, source=MagicMock(source_type="Postgres"), table=None
+                    job=mock_job,
+                    schema=mock_schema,
+                    source=MagicMock(source_type="Postgres") if source is _DEFAULT_SOURCE else source,
+                    table=None,
                 ),
             )
         return pipeline, mock_producer_cls
@@ -641,6 +647,18 @@ class TestCDCSourceWiring:
         assert pipeline._is_incremental is False
         assert mock_producer_cls.call_args.kwargs["sync_type"] == "full_refresh"
         assert mock_producer_cls.call_args.kwargs["cdc_write_mode"] is None
+
+    @pytest.mark.parametrize(
+        "source, expected",
+        [
+            (MagicMock(source_type="Stripe"), "Stripe"),
+            (MagicMock(source_type=None), None),
+        ],
+    )
+    def test_batches_carry_the_source_type(self, source: Any, expected: str | None) -> None:
+        _, mock_producer_cls = self._build(None, source=source)
+
+        assert mock_producer_cls.call_args.kwargs["source_type"] == expected
 
 
 _PENDING_SCHEME = {
