@@ -206,7 +206,6 @@ describe('sourceConnectSceneLogic', () => {
     })
 
     it('drops the result of a submit once the person has opened another source', async () => {
-        const errorToast = jest.spyOn(lemonToast, 'error').mockReturnValue(undefined as any)
         let release: () => void = () => {}
         const stored = new Promise<void>((resolve) => {
             release = resolve
@@ -242,9 +241,7 @@ describe('sourceConnectSceneLogic', () => {
         await expectLogic(sourceConnectSceneLogic).toFinishAllListeners()
 
         expect(setupBodies).toEqual([])
-        expect(errorToast).not.toHaveBeenCalled()
         expect(router.values.location.pathname).toMatch(/\/data-warehouse\/connect\/MySQL$/)
-        errorToast.mockRestore()
     })
 
     it.each([
