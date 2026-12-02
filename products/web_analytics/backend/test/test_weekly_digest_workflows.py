@@ -416,10 +416,13 @@ async def test_wa_weekly_digest_passes_fast_path_inputs_and_reports_wall_clock()
         ):
             result = await env.client.execute_workflow(
                 WAWeeklyDigestWorkflow.run,
-                WAWeeklyDigestInput(use_batch_path=True, parity_sample_rate=0.5, emails_per_hour=1000),
+                WAWeeklyDigestInput(
+                    use_batch_path=True, parity_sample_rate=0.5, emails_per_hour=1000, use_weekly_snapshots=True
+                ),
                 id=str(uuid.uuid4()),
                 task_queue=task_queue,
             )
 
     assert [(i.use_batch_path, i.parity_sample_rate, i.emails_per_hour) for i in batch_inputs] == [(True, 0.5, 1000)]
     assert pushed[0]["wall_clock_duration"] == result["wall_clock_seconds"]
+    assert batch_inputs[0].snapshot_anchor is not None

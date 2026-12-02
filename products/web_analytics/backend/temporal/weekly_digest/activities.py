@@ -1,7 +1,7 @@
 import time
 import hashlib
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from datetime import datetime, timedelta
 from enum import StrEnum
 from functools import partial
@@ -40,7 +40,7 @@ from posthog.user_permissions import UserPermissions
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
-from products.web_analytics.backend import weekly_digest, weekly_digest_batch
+from products.web_analytics.backend import weekly_digest, weekly_digest_batch, weekly_digest_snapshots
 from products.web_analytics.backend.models import WebAnalyticsVisit
 from products.web_analytics.backend.recap import recap_url_for_team
 from products.web_analytics.backend.temporal.weekly_digest.types import (
@@ -105,6 +105,13 @@ def _get_org_batch_page(input: OrgBatchPageInput) -> OrgBatchPageResult:
 
     workflow_input = input.workflow_input
     cutoff: datetime | None = None
+
+    if input.cursor is None and not workflow_input.dry_run:
+        try:
+            weekly_digest_snapshots.delete_expired_snapshots()
+        except Exception as e:
+            logger.warning("WA digest could not delete expired snapshots", error=str(e))
+            capture_exception(e)
 
     if workflow_input.org_ids:
         page_org_ids, next_cursor = paginate_index(list(workflow_input.org_ids), input.cursor, input.page_size)
@@ -608,6 +615,7 @@ def _build_and_send_for_org(
     dry_run: bool = False,
     retry_budget: weekly_digest.CapacityRetryBudget | None = None,
     pacer: SendPacer | None = None,
+    build_with_traffic: Callable[[Team], dict] | None = None,
 ) -> OrgDigestCounts:
     close_old_connections()
 
@@ -622,6 +630,7 @@ def _build_and_send_for_org(
         zero_traffic_team_ids=resolved.zero_traffic_team_ids,
         probe_sessions=False,
         retry_budget=retry_budget,
+        build_with_traffic=build_with_traffic,
     )
     build_duration = time.monotonic() - build_start
 
@@ -653,6 +662,16 @@ def _add_org_counts(totals: DigestBatchResult, counts: OrgDigestCounts) -> None:
     totals.send_duration += counts.send_duration
 
 
+def _snapshot_builder(input: DigestBatchInput) -> Callable[[Team], dict] | None:
+    if input.snapshot_anchor is None:
+        return None
+    return partial(
+        weekly_digest_snapshots.build_team_digest_with_snapshot,
+        anchor=datetime.fromisoformat(input.snapshot_anchor),
+        persist=not input.dry_run,
+    )
+
+
 def _run_wa_digest_batch(input: DigestBatchInput) -> DigestBatchResult:
     close_old_connections()
 
@@ -665,9 +684,16 @@ def _run_wa_digest_batch(input: DigestBatchInput) -> DigestBatchResult:
     totals = DigestBatchResult(batch_size=len(input.org_ids))
     retry_budget = weekly_digest.CapacityRetryBudget(seconds_left=CAPACITY_RETRY_BUDGET_SECONDS)
     pacer = SendPacer(per_hour=input.emails_per_hour)
+    build_with_traffic = _snapshot_builder(input)
 
     if input.use_batch_path:
-        _run_fast_path(input, totals, retry_budget=retry_budget, pacer=pacer)
+        _run_fast_path(
+            input,
+            totals,
+            retry_budget=retry_budget,
+            pacer=pacer,
+            build_with_traffic=build_with_traffic,
+        )
     else:
         for org_id in input.org_ids:
             try:
@@ -676,6 +702,7 @@ def _run_wa_digest_batch(input: DigestBatchInput) -> DigestBatchResult:
                     dry_run=input.dry_run,
                     retry_budget=retry_budget,
                     pacer=pacer,
+                    build_with_traffic=build_with_traffic,
                 )
             except Exception as e:
                 _log_org_failure(org_id, e)
@@ -725,6 +752,7 @@ def _run_fast_path(
     *,
     retry_budget: weekly_digest.CapacityRetryBudget,
     pacer: SendPacer,
+    build_with_traffic: Callable[[Team], dict] | None,
 ) -> None:
     plans: list[_OrgPlan] = []
     for org_id in input.org_ids:
@@ -789,6 +817,7 @@ def _run_fast_path(
                 zero_traffic_team_ids=zero_traffic_team_ids,
                 probe_sessions=False,
                 retry_budget=retry_budget,
+                build_with_traffic=build_with_traffic,
             )
         except Exception as e:
             if not resolved.needed_team_ids & digests.keys():
