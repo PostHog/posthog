@@ -82,7 +82,6 @@ const routes: Route[] = [
     {
         paths: [SWITCH_REGION_PATH],
         method: 'GET',
-        // The handler hands the request to `redirectToRegionalAuthorize`, which relies on these having one value.
         validators: [noDuplicateParams(...SINGLE_VALUE_AUTHORIZE_PARAMS)],
         handler: handleSwitchRegion,
     },

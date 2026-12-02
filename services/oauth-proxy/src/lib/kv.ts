@@ -110,7 +110,6 @@ export async function deletePendingCallback(kv: KVNamespace, callbackPath: strin
     await kv.delete(await pendingCallbackKey(callbackPath, nonce))
 }
 
-// Outlives every record of the flow, since none lives longer than PENDING_CALLBACK_TTL.
 export async function markFlowCompleted(kv: KVNamespace, flowId: string): Promise<void> {
     await kv.put(`${COMPLETED_FLOW_PREFIX}${await hashKey(flowId)}`, '1', { expirationTtl: PENDING_CALLBACK_TTL })
 }

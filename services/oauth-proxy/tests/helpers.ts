@@ -10,7 +10,6 @@ export function createMockKV(): KVNamespace {
     } as unknown as KVNamespace
 }
 
-/** Honours `expiration` and `expirationTtl` against `Date.now()`, so fake timers can expire keys. */
 export function createInMemoryKV(): KVNamespace {
     const store = new Map<string, { value: string; expiresAtMs: number | null }>()
     return {
@@ -24,7 +23,6 @@ export function createInMemoryKV(): KVNamespace {
         put: vi.fn((key: string, value: string, options?: KVNamespacePutOptions) => {
             let expiresAtMs: number | null = null
             if (options?.expiration !== undefined) {
-                // Cloudflare rejects an expiration less than 60 seconds away.
                 if (options.expiration * 1000 - Date.now() < 60_000) {
                     return Promise.reject(new Error('KV put failed: 400 Invalid expiration'))
                 }
