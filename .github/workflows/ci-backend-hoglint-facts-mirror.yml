@@ -1,13 +1,13 @@
 name: Backend Hoglint facts mirror
 
 # Backend CI runs on Depot CI, which keeps its artifacts apart from GitHub Actions. After a passing
-# Hoglint check, the repo-checks job of a master push uploads Hoglint's fact database as a Depot
+# Hoglint check, the repo-boundaries job of a master push uploads Hoglint's fact database as a Depot
 # artifact. This workflow copies the newest one into a GitHub artifact named hoglint-facts. Backend
 # CI pull request jobs download that artifact with their GitHub token, so Hoglint extracts only the
 # files that changed since.
 #
 # Pull requests rely on this guarantee: only this workflow writes the hoglint-facts artifact they
-# install, it runs only on master, and it takes facts only from the repo-checks job of a Depot push
+# install, it runs only on master, and it takes facts only from the repo-boundaries job of a Depot push
 # run whose commit is on master. A pull request cannot write into either run. The readers in
 # .github/scripts/hoglint_fact_cache.py accept only an artifact of a successful run of this workflow
 # on master in this repository, and still check every archive member before they install it.
@@ -51,10 +51,10 @@ jobs:
                   DEPOT_TOKEN: ${{ secrets.DEPOT_TOKEN }}
                   GH_TOKEN: ${{ github.token }}
               run: |
-                  # Any finished status: repo-checks uploads the database only after its Hoglint check
+                  # Any finished status: repo-boundaries uploads the database only after its Hoglint check
                   # passed, so a run whose other job failed still carries a good one.
                   python3 .github/scripts/depot_backend_runs.py find --trigger push --status finished --status failed \
-                      --prefix hoglint-facts --job ci-backend.yml:repo-checks --max-age-days 1 > "$RUNNER_TEMP/source"
+                      --prefix hoglint-facts --job ci-backend.yml:repo-boundaries --max-age-days 1 > "$RUNNER_TEMP/source"
                   read -r run_id sha < "$RUNNER_TEMP/source" || true
                   if [ -z "${run_id:-}" ]; then
                       echo "::warning::No Depot master push run with a Hoglint fact database in the last day"
@@ -82,7 +82,7 @@ jobs:
                   RUN_ID: ${{ steps.source.outputs.run_id }}
               run: |
                   python3 .github/scripts/depot_backend_runs.py download "$RUN_ID" --pattern hoglint-facts \
-                      --job ci-backend.yml:repo-checks --dir "$RUNNER_TEMP/depot"
+                      --job ci-backend.yml:repo-boundaries --dir "$RUNNER_TEMP/depot"
 
             - name: Upload the Hoglint fact database
               if: steps.source.outputs.run_id != ''

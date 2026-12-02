@@ -347,7 +347,7 @@ const EXPECTATIONS: Expectation[] = [
         {
             name: 'ready PR, self-cancelled after a deterministic repo-checks failure',
             cancelled: true,
-            completedBeforeCancel: ['changes', 'repo-checks', 'repo-boundaries'],
+            completedBeforeCancel: ['changes', 'repo-checks'],
             steps: {
                 'repo-checks': {
                     'Run repo invariants (whole-repo pytest guards)': { outcome: 'failure' },
@@ -358,6 +358,23 @@ const EXPECTATIONS: Expectation[] = [
         {
             runs: ['django_tests', 'cancel-backend-on-repo-check-failure'],
             results: { 'repo-checks': 'failure' },
+        }
+    ),
+    depotBackend(
+        {
+            name: 'ready PR, self-cancelled after a deterministic repo-boundaries failure',
+            cancelled: true,
+            completedBeforeCancel: ['changes', 'repo-boundaries'],
+            steps: {
+                'repo-boundaries': {
+                    'Check boundaries (hoglint)': { outcome: 'failure' },
+                    'deterministic-failure': { outputs: { deterministic_failure: 'true' } },
+                },
+            },
+        },
+        {
+            runs: ['django_tests', 'cancel-backend-on-repo-boundaries-failure'],
+            results: { 'repo-boundaries': 'failure' },
         }
     ),
     depotBackend(

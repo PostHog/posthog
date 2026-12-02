@@ -9,7 +9,7 @@ file, and a changed file misses and is extracted again. Hoglint's design record
 that may be copied to another machine: the other stores are checked only against the reads their
 writer declared, and `extractors/` and `engines/` hold binaries that a lookup runs.
 
-`stage` runs in the repo-checks job of a master push, after its Hoglint check passed. It copies
+`stage` runs in the repo-boundaries job of a master push, after its Hoglint check passed. It copies
 each database into a staging directory with SQLite's backup API, which gives a consistent copy that
 includes the pages still in the write-ahead log. That run uploads the staging directory as a Depot
 artifact. .github/workflows/ci-backend-hoglint-facts-mirror.yml, which runs only on master, copies
@@ -25,7 +25,7 @@ dropped, and the run extracts its facts again.
 
 A checksum finds damage, not a forged database, so trust comes from the writer. Only the master
 mirror workflow can write the GitHub artifact a pull request reads, and that workflow takes facts
-only from the repo-checks job of a master push run. A pull request cannot write into either run.
+only from the repo-boundaries job of a master push run. A pull request cannot write into either run.
 The merge queue never installs this database.
 """
 
