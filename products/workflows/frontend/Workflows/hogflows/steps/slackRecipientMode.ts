@@ -47,13 +47,33 @@ export function switchSlackStep<T extends SlackStep>(step: T, mode: SlackRecipie
     }
 }
 
+type OutputMapping = { key: string; spread?: boolean | null }
+
+function outputMappings(output: unknown): OutputMapping[] {
+    return [output ?? []]
+        .flat()
+        .filter((mapping): mapping is OutputMapping => !!(mapping as Partial<OutputMapping> | null)?.key)
+}
+
+function textsIn(value: unknown): string[] {
+    if (typeof value === 'string') {
+        return [value]
+    }
+    return value && typeof value === 'object' ? Object.values(value).flatMap(textsIn) : []
+}
+
+function variableLookup({ key, spread }: OutputMapping): RegExp {
+    const name = `${escapeRegex(key)}${spread ? '(?:_\\w+)?' : ''}`
+    return new RegExp(`\\bvariables(?:\\.${name}\\b|\\[\\s*(['"])${name}\\1\\s*\\])`)
+}
+
 export function stepReadingOutputOf(steps: HogFlowAction[], stepId: string): { name: string; key: string } | null {
-    const output = steps.find((step) => step.id === stepId)?.output_variable
-    const keys = [output ?? []].flat().map((mapping) => mapping.key)
+    const mappings = outputMappings(steps.find((step) => step.id === stepId)?.output_variable)
     for (const step of steps.filter((step) => step.id !== stepId)) {
-        const key = keys.find((key) => new RegExp(`\\bvariables\\.${escapeRegex(key)}\\b`).test(JSON.stringify(step)))
-        if (key) {
-            return { name: step.name, key }
+        const texts = textsIn(step.config)
+        const mapping = mappings.find((mapping) => texts.some((text) => variableLookup(mapping).test(text)))
+        if (mapping) {
+            return { name: step.name, key: mapping.key }
         }
     }
     return null

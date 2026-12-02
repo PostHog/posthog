@@ -5795,25 +5795,44 @@ export const workflowLogic = kea<workflowLogicType>([
             }
         },
         switchSlackRecipientMode: async ({ actionId, mode }) => {
-            const reader = stepReadingOutputOf(values.workflow.actions, actionId)
-            if (reader) {
-                lemonToast.error(
-                    `"${reader.name}" uses {variables.${reader.key}} from this step. Remove it there before you switch.`
-                )
+            const refusedByReader = (): boolean => {
+                const reader = stepReadingOutputOf(values.workflow.actions, actionId)
+                if (reader) {
+                    lemonToast.error(
+                        `"${reader.name}" uses {variables.${reader.key}} from this step. Remove it there before you switch.`
+                    )
+                }
+                return !!reader
+            }
+            const slackStep = (): HogFlowAction | undefined =>
+                values.workflow.actions.find((action) => action.id === actionId)
+            const stepBefore = slackStep()
+            const fromTemplateId = stepBefore && isFunctionAction(stepBefore) ? stepBefore.config.template_id : null
+            const request = {}
+            cache.latestSlackSwitchByActionId = { ...cache.latestSlackSwitchByActionId, [actionId]: request }
+            if (refusedByReader()) {
                 return
             }
             const templateId = TEMPLATE_ID_BY_MODE[mode]
             if (!values.hogFunctionTemplatesById[templateId]) {
                 await asyncActions.loadMissingHogFunctionTemplates([templateId])
             }
-            const step = values.workflow.actions.find((action) => action.id === actionId)
+            const step = slackStep()
+            if (
+                cache.latestSlackSwitchByActionId[actionId] !== request ||
+                !step ||
+                !isFunctionAction(step) ||
+                step.config.template_id !== fromTemplateId
+            ) {
+                return
+            }
             if (!values.hogFunctionTemplatesById[templateId]) {
                 lemonToast.error(
                     `Couldn't switch this step to a ${mode === 'channel' ? 'channel' : 'team member'}. Try again.`
                 )
                 return
             }
-            if (step && isFunctionAction(step)) {
+            if (!refusedByReader()) {
                 actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
             }
         },

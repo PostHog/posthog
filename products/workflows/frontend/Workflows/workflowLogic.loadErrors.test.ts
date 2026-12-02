@@ -207,10 +207,10 @@ describe('workflowLogic load errors', () => {
                     results: [{ id: 'template-slack', name: 'Slack' }],
                     count: 3,
                 },
-                '/api/projects/:team_id/hog_function_templates/template-native-push/': {
-                    id: 'template-native-push',
-                    name: 'Push notification',
-                    inputs_schema: [{ key: 'title', type: 'string', label: 'Title', required: true }],
+                '/api/projects/:team_id/hog_function_templates/template-webhook/': {
+                    id: 'template-webhook',
+                    name: 'Webhook',
+                    inputs_schema: [{ key: 'url', type: 'string', label: 'Webhook URL', required: true }],
                 },
                 '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': async () => {
                     await slackDmAnswered
@@ -234,18 +234,18 @@ describe('workflowLogic load errors', () => {
         } as typeof first)
         logic.actions.setWorkflowAction('second', {
             ...second,
-            config: { template_id: 'template-native-push', inputs: {} },
+            config: { template_id: 'template-webhook', inputs: {} },
         } as typeof second)
-        await waitFor(() => expect(templateIds(logic)).toEqual(['template-native-push', 'template-slack']))
+        await waitFor(() => expect(templateIds(logic)).toEqual(['template-slack', 'template-webhook']))
 
         expect(logic.values.actionValidationErrorsById.first?.errors?._template_id).toBeUndefined()
-        expect(logic.values.actionValidationErrorsById.second?.errors).toHaveProperty('title')
+        expect(logic.values.actionValidationErrorsById.second?.errors).toHaveProperty('url')
         answerSlackDm()
         await waitFor(() =>
             expect(templateIds(logic)).toEqual([
-                'template-native-push',
                 'template-posthog-slack-dm-team-member',
                 'template-slack',
+                'template-webhook',
             ])
         )
     })
@@ -353,6 +353,8 @@ describe('workflowLogic load errors', () => {
     it('shows a step whose template does not exist as not found while a second template list request is still open', async () => {
         let answerFirstCatalog: () => void = () => {}
         const firstCatalogAnswered = new Promise<void>((resolve) => (answerFirstCatalog = resolve))
+        let secondCatalogRequested: () => void = () => {}
+        const secondCatalogRequest = new Promise<void>((resolve) => (secondCatalogRequested = resolve))
         let catalogRequests = 0
         useMocks({
             get: {
@@ -364,6 +366,7 @@ describe('workflowLogic load errors', () => {
                 '/api/projects/:team_id/hog_function_templates/': async () => {
                     catalogRequests += 1
                     if (catalogRequests > 1) {
+                        secondCatalogRequested()
                         return new Promise(() => {})
                     }
                     await firstCatalogAnswered
@@ -375,10 +378,7 @@ describe('workflowLogic load errors', () => {
         initKeaTests()
         const logic = workflowLogic({ id: 'gone-workflow' })
         logic.mount()
-        await expectLogic(logic, () => void logic.values.hogFunctionTemplatesById).toDispatchActions([
-            'loadWorkflowSuccess',
-            'loadHogFunctionTemplatesById',
-        ])
+        await secondCatalogRequest
         answerFirstCatalog()
 
         await waitFor(() =>
