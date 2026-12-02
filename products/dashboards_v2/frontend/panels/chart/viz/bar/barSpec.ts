@@ -2,7 +2,13 @@ import { z } from 'zod'
 
 import type { VizSpec } from '../../vizTypes'
 
-export const barOptionsSchema = z.strictObject({ stack: z.boolean().optional().describe('Stack bars') })
+export const barOptionsSchema = z.strictObject({
+    stack: z.boolean().optional().describe('Stack bars'),
+    orientation: z
+        .enum(['vertical', 'horizontal'])
+        .optional()
+        .describe('Horizontal draws one bar per category, such as a breakdown value, instead of one per time'),
+})
 
 export type BarOptions = z.infer<typeof barOptionsSchema>
 

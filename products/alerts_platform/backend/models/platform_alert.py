@@ -138,6 +138,10 @@ class PlatformAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDMo
     owner_changed_at = models.DateTimeField(null=True, blank=True)
     labels = models.JSONField(default=dict, db_default={})
     annotations = models.JSONField(default=dict, db_default={})
+    # Keyed by `ManagedClient`, each value an ISO 8601 UTC time. A declarative client re-reads every
+    # resource it manages on each run, so a recent read means it still manages the alert. Nothing
+    # reports when a client stops, so a reader decides how old a time may be.
+    managed_via = models.JSONField(default=dict, db_default={})
 
     activity_logging_on_delete = True
 
@@ -154,6 +158,12 @@ class PlatformAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDMo
         return models.Q(legacy_configuration_id__in=listed) | models.Q(
             legacy_configuration_id__isnull=True, id__in=listed
         )
+
+    @staticmethod
+    def held() -> models.Q:
+        """Matches the configurations whose settings the platform holds: those with no source row, and the
+        copies the platform owns."""
+        return models.Q(legacy_configuration_id__isnull=True) | models.Q(owner=PlatformAlertOwner.PLATFORM)
 
     def _should_log_activity_for_update(self, **kwargs: Any) -> tuple[bool, Any]:
         # A copy its source owns is not logged, so its writes skip the read of the row before the update.

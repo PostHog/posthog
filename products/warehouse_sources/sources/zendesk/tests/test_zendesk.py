@@ -35,6 +35,7 @@ from products.warehouse_sources.sources.zendesk.zendesk import (
     get_declarative_resource,
     get_resource,
     normalize_subdomain,
+    plan_zendesk_fanout,
     to_zendesk_iso8601,
     to_zendesk_start_time,
     zendesk_source,
@@ -444,6 +445,40 @@ class TestZendeskTicketCommentsWarehouseParent:
     def test_takes_the_api_path_without_a_completed_parent_sync(self) -> None:
         assert self._resolve(datetime.now(UTC) - timedelta(hours=6), snapshot_at=None).call_count == 0
 
+    @pytest.mark.parametrize(
+        "use_warehouse_parent,has_snapshot,table_readable,checkpoints",
+        [
+            (False, True, True, True),
+            (True, False, True, True),
+            (True, True, False, True),
+            (True, True, True, False),
+        ],
+        ids=["reuse_off", "no_parent_sync", "table_unreadable", "warehouse_scan"],
+    )
+    def test_checkpoints_exactly_when_the_walk_reads_the_ticket_listing(
+        self, use_warehouse_parent: bool, has_snapshot: bool, table_readable: bool, checkpoints: bool
+    ) -> None:
+        with (
+            patch(
+                "products.warehouse_sources.sources.zendesk.zendesk.parent_snapshot_covers_through",
+                return_value=datetime.now(UTC) if has_snapshot else None,
+            ),
+            patch(
+                "products.warehouse_sources.sources.zendesk.zendesk.try_resolve_parent_table",
+                return_value=ParentTableRef(uri="s3://bucket/team_1/tickets", version=3) if table_readable else None,
+            ),
+        ):
+            plan = plan_zendesk_fanout(
+                ZENDESK_ENDPOINTS["ticket_comments"],
+                team_id=1,
+                db_incremental_field_last_value=datetime.now(UTC) - timedelta(hours=6),
+                source_id="source-1",
+                use_warehouse_parent=use_warehouse_parent,
+            )
+
+        assert plan.checkpoints is checkpoints
+        assert plan.fanout.parent_source == ("api" if checkpoints else "warehouse")
+
     def test_no_cap_when_the_parent_table_cannot_be_resolved(self) -> None:
         child = _FakeResource("ticket_comments")
         with (
@@ -456,7 +491,7 @@ class TestZendeskTicketCommentsWarehouseParent:
                 return_value=datetime.now(UTC) - timedelta(hours=6),
             ),
             patch(
-                "products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.warehouse_parent.try_resolve_parent_table",
+                "products.warehouse_sources.sources.zendesk.zendesk.try_resolve_parent_table",
                 return_value=None,
             ),
         ):
@@ -594,6 +629,94 @@ class TestZendeskResume:
             # The saved URL carries its own query string; re-sending the seed params duplicates them.
             assert dict(request.query) == {}
         assert result.saved_states == []
+
+    def test_a_resumed_ticket_comments_walk_continues_at_the_saved_ticket_page(self) -> None:
+        # A first sync walks every ticket, which outlasts a worker on a large account. Without a
+        # checkpoint each attempt starts again at the first ticket, so the sync never finishes.
+        page_2_url = f"{BASE}/api/v2/tickets?page%5Bafter%5D=t2"
+        page_3_url = f"{BASE}/api/v2/tickets?page%5Bafter%5D=t3"
+        ticket_pages = [
+            {"tickets": [{"id": 1}], "links": {"next": page_2_url}},
+            {"tickets": [{"id": 2}], "links": {"next": page_3_url}},
+            {"tickets": [{"id": 3}, {"id": 4}], "links": {"next": None}},
+        ]
+
+        def comments(comment_id: int) -> dict[str, Any]:
+            return {"comments": [{"id": comment_id, "created_at": "2026-01-01T00:00:00Z"}], "links": {"next": None}}
+
+        first = self._drive(
+            "ticket_comments",
+            [ticket_pages[0], comments(10), ticket_pages[1], comments(20), ticket_pages[2], comments(30)],
+            should_use_incremental_field=False,
+        )
+        assert first.raised is not None
+        assert first.response is not None and first.response.supports_resume is True
+        assert first.final_state is not None
+
+        resumed = self._drive(
+            "ticket_comments",
+            [ticket_pages[1], ticket_pages[2], comments(40)],
+            should_use_incremental_field=False,
+            resume_state=first.final_state,
+        )
+
+        assert resumed.raised is None
+        assert resumed.urls[0] == page_2_url
+        assert resumed.paths[1:] == ["/api/v2/tickets", "/api/v2/tickets/4/comments"]
+        assert [(row["ticket_id"], row["id"]) for row in resumed.rows] == [(4, 40)]
+
+    @pytest.mark.parametrize(
+        "rejected,cleared",
+        [("ticket_page", True), ("comment_page", True), ("another_ticket", False)],
+    )
+    def test_a_rejected_ticket_comments_cursor_is_cleared_before_retry(self, rejected: str, cleared: bool) -> None:
+        # Without this, every retry replays the rejected URL, and its 404 disables the schema as an
+        # authentication error. A 404 for a ticket deleted during the walk is not an expired cursor.
+        ticket_pages = [
+            {"tickets": [{"id": 1}], "links": {"next": f"{BASE}/api/v2/tickets?page%5Bafter%5D=t2"}},
+            {"tickets": [{"id": 2}], "links": {"next": f"{BASE}/api/v2/tickets?page%5Bafter%5D=t3"}},
+            {"tickets": [{"id": 3}, {"id": 4}], "links": {"next": None}},
+        ]
+
+        def comments(comment_id: int, next_url: str | None = None) -> ScriptedResponse:
+            body = {"comments": [{"id": comment_id, "created_at": "2026-01-01T00:00:00Z"}], "links": {"next": next_url}}
+            return ScriptedResponse(json=body)
+
+        driver = SourceDriver(
+            ZendeskSource(),
+            ZendeskSourceConfig(subdomain="nibbles", api_key="token", email_address="user@example.com"),
+        )
+        first = driver.run(
+            "ticket_comments",
+            [
+                ScriptedResponse(json=ticket_pages[0]),
+                comments(10),
+                ScriptedResponse(json=ticket_pages[1]),
+                comments(20),
+                ScriptedResponse(json=ticket_pages[2]),
+                comments(30, next_url=f"{BASE}/api/v2/tickets/3/comments.json?page%5Bafter%5D=c3"),
+            ],
+            should_use_incremental_field=False,
+        )
+        assert first.final_state is not None
+
+        not_found = ScriptedResponse(status=404, json={"error": "RecordNotFound"})
+        script = {
+            "ticket_page": [not_found],
+            "comment_page": [ScriptedResponse(json=ticket_pages[1]), ScriptedResponse(json=ticket_pages[2]), not_found],
+            "another_ticket": [
+                ScriptedResponse(json=ticket_pages[1]),
+                ScriptedResponse(json=ticket_pages[2]),
+                comments(31),
+                not_found,
+            ],
+        }[rejected]
+        resumed = driver.run(
+            "ticket_comments", script, should_use_incremental_field=False, resume_state=first.final_state
+        )
+
+        assert isinstance(resumed.raised, RuntimeError) is cleared
+        assert (resumed.final_state is None) is cleared
 
     def test_expired_cursor_is_cleared_before_retry(self) -> None:
         result = self._drive(

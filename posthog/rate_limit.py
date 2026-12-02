@@ -572,6 +572,12 @@ class PostHogAIAccessRequestIPThrottle(IPThrottle):
     rate = "1/day"
 
 
+# Each estimate compiles HogQL and runs a Trino EXPLAIN. Unlike the default throttles, this one also counts browser sessions.
+class ManagedWarehouseEstimateThrottle(UserRateThrottle):
+    scope = "managed_warehouse_estimate"
+    rate = "30/minute"
+
+
 class CodexConnectUserThrottle(UserRateThrottle):
     scope = "codex_connect_user"
     rate = "10/hour"
@@ -757,6 +763,17 @@ class CopyFlagsSustainedRateThrottle(PersonalApiKeyOrUserRateThrottle):
     # Bounds an hour to a couple of full bulk-copy sessions plus retries, well short of what
     # sustained abuse could rack up unthrottled.
     scope = "copy_flags_sustained"
+    rate = "300/hour"
+
+
+# One delete_in_projects call deletes a flag in up to 50 projects, so it gets its own budget.
+class DeleteFlagInProjectsBurstRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "delete_flag_in_projects_burst"
+    rate = "60/minute"
+
+
+class DeleteFlagInProjectsSustainedRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "delete_flag_in_projects_sustained"
     rate = "300/hour"
 
 
@@ -1009,6 +1026,32 @@ class AEOLastRunBurstRateThrottle(_TeamBucketRateThrottle):
 
 class AEOLastRunSustainedRateThrottle(_TeamBucketRateThrottle):
     scope = "aeo_last_run_sustained"
+    rate = "600/hour"
+
+
+# AEO rankings aggregate the window's checks and brand rows, its topic matrix included, and each distinct set of
+# filters is a new cache entry. A filter change on the Rankings tab is one request, so it gets the search detail's
+# rates in a bucket of its own.
+class AEORankingsBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_rankings_burst"
+    rate = "60/minute"
+
+
+class AEORankingsSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_rankings_sustained"
+    rate = "600/hour"
+
+
+# An AEO topic brand drill-down aggregates the window's checks and brand rows of one topic, and each distinct
+# topic and brand is a new cache entry. Opening a matrix cell is a click per request, so it gets the search
+# detail's rates in a bucket of its own.
+class AEOTopicBrandPromptsBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_topic_brand_prompts_burst"
+    rate = "60/minute"
+
+
+class AEOTopicBrandPromptsSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_topic_brand_prompts_sustained"
     rate = "600/hour"
 
 
@@ -2398,6 +2441,21 @@ class TicketNoteBurstThrottle(UserRateThrottle):
 class TicketNoteSustainedThrottle(UserRateThrottle):
     scope = "ticket_note_sustained"
     rate = "60/hour"
+
+
+class TicketTagsBurstThrottle(UserRateThrottle):
+    """
+    The ticket tag list counts every caller per user. The default throttles only count personal API
+    keys, so OAuth and session callers would otherwise run its aggregate query without a budget.
+    """
+
+    scope = "ticket_tags_burst"
+    rate = "60/minute"
+
+
+class TicketTagsSustainedThrottle(UserRateThrottle):
+    scope = "ticket_tags_sustained"
+    rate = "600/hour"
 
 
 class TeamsAdminGraphThrottle(UserRateThrottle):

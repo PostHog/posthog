@@ -14,7 +14,7 @@ from posthog.schema import MarketingAnalyticsAttributionBreakdown, SessionTableV
 from posthog.hogql import ast
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
-from posthog.hogql.transforms.preaggregated_table_transformation import is_integer_timezone
+from posthog.hogql.utils import is_integer_timezone
 from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.dataclasses import frozen

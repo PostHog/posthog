@@ -104,4 +104,16 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "rank_trend_delta": "Size of the latest rank change.",
         },
     },
+    "clubs": {
+        "description": "One row per listed player and Chess.com club the player is a member of.",
+        "columns": {
+            "player_key": "Opaque key of the player. The username is not stored.",
+            "club_key": (
+                "Opaque key of the club. The club name and URL are not stored. "
+                "A club has the same key as in the team_matches table."
+            ),
+            "joined_at": "Date and time the player joined the club.",
+            "last_activity_at": "Date and time of the player's last activity in the club.",
+        },
+    },
 }

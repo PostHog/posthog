@@ -14,6 +14,7 @@ pub mod batch_budget;
 pub mod config;
 pub mod fingerprinting;
 pub mod issue_resolution;
+pub mod lane;
 pub mod ledger;
 pub mod normalization;
 pub mod redis_heal;

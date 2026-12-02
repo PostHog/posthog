@@ -577,6 +577,20 @@ LogsSceneServicesTabV2.parameters = {
     },
 }
 
+export function LogsSceneServicesTabV2Narrow(): JSX.Element {
+    useEffect(() => {
+        router.actions.push(combineUrl(urls.logs(), { activeTab: 'services' }).url)
+    }, [])
+    return <App />
+}
+LogsSceneServicesTabV2Narrow.parameters = {
+    ...LogsSceneServicesTabV2.parameters,
+    testOptions: {
+        ...LogsSceneServicesTabV2.parameters.testOptions,
+        viewport: { width: 600, height: 720 },
+    },
+}
+
 export const LogsSceneMobile = {
     render: LogsScene,
     parameters: {
