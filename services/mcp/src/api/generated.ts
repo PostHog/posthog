@@ -41720,6 +41720,38 @@ export namespace Schemas {
       Off: 'off',
     } as const;
 
+    export interface DeleteFlagInProjectsRequest {
+      /** Key of the feature flag to delete */
+      feature_flag_key: string;
+      /**
+         * IDs of the projects to delete the flag from. All of them must belong to this organization.
+         * @minItems 1
+         * @maxItems 50
+         */
+      project_ids: number[];
+    }
+
+    export interface DeletedFlagInProject {
+      /** Project the flag was deleted from */
+      project_id: number;
+      /** ID of the deleted feature flag */
+      flag_id: number;
+    }
+
+    export interface FailedFlagDeleteInProject {
+      /** Project where the flag was not deleted */
+      project_id: number;
+      /** Why the flag was not deleted from this project */
+      error_message: string;
+    }
+
+    export interface DeleteFlagInProjectsResponse {
+      /** Projects the flag was deleted from */
+      deleted: DeletedFlagInProject[];
+      /** Projects where the flag was not deleted */
+      failed: FailedFlagDeleteInProject[];
+    }
+
     export interface DeleteTileRequest {
       /** ID of the dashboard tile to delete. Use dashboard-get to look up tile IDs. */
       tile_id: number;
@@ -111909,7 +111941,7 @@ export namespace Schemas {
     }
 
     /**
-     * SQL variable values by variable ID, as `/query` takes in `variables_override`.
+     * Dashboard variables by name, as `{name: {values: [...], all?: true}}`. PromQL fills in `$name`, SQL reads `{variables.name}` as a value, and a query node sets each SQL variable it declares with that `code_name`. Entries keyed by SQL variable ID, as `/query` takes in `variables_override`, pass through as they are.
      * @nullable
      */
     export type QueryBatchQueryVariables = { [key: string]: unknown } | null;
@@ -111981,7 +112013,7 @@ export namespace Schemas {
       /** The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour. */
       time?: QueryBatchTime | null;
       /**
-         * SQL variable values by variable ID, as `/query` takes in `variables_override`.
+         * Dashboard variables by name, as `{name: {values: [...], all?: true}}`. PromQL fills in `$name`, SQL reads `{variables.name}` as a value, and a query node sets each SQL variable it declares with that `code_name`. Entries keyed by SQL variable ID, as `/query` takes in `variables_override`, pass through as they are.
          * @nullable
          */
       variables?: QueryBatchQueryVariables;
@@ -116387,7 +116419,7 @@ export namespace Schemas {
       /** Bucket start, aligned to time_to_green_series_granularity (top of hour, midnight, or Monday). */
       bucket_start: string;
       /**
-         * Median wall-clock seconds from a PR push round's first run start until every workflow on that head SHA first completed benign, over rounds started in this bucket (merge-queue gates and partially-attributed fork rounds excluded). Null when the bucket had no fully green round (a gap, not instant CI).
+         * Median wall-clock seconds from a PR push round's first run start until every workflow on that head SHA first completed as success or neutral, over rounds started in this bucket (merge-queue gates and partially-attributed fork rounds excluded). A workflow whose runs on the push all skipped, or finished in seconds without failing, is left out. Null when the bucket had no fully green round (a gap, not instant CI).
          * @nullable
          */
       p50_seconds: number | null;
@@ -127820,6 +127852,11 @@ export namespace Schemas {
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
       /**
+         * Instructions that the agent gets with every task started in this channel. Null when none are set.
+         * @nullable
+         */
+      task_instructions: string | null;
+      /**
          * First name of the person who last changed this channel's settings. Null when unknown.
          * @nullable
          */
@@ -127864,6 +127901,12 @@ export namespace Schemas {
        * * `ask` - Asks before answering
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
+      /**
+         * Instructions that the agent gets with every task started in this channel, such as where the code lives or how to format answers. They do not override the request or each person's own instructions. Null or blank removes them.
+         * @maxLength 2000
+         * @nullable
+         */
+      task_instructions?: string | null;
     }
 
     export interface SlackAppDefaultProject {
@@ -150762,11 +150805,11 @@ export namespace Schemas {
      */
     author: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150789,11 +150832,11 @@ export namespace Schemas {
      */
     author: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150946,11 +150989,11 @@ export namespace Schemas {
      */
     author: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150973,11 +151016,11 @@ export namespace Schemas {
      */
     author?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -150996,22 +151039,22 @@ export namespace Schemas {
 
     export type EngineeringAnalyticsDepotCiUsageParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     };
 
     export type EngineeringAnalyticsDoraParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151055,7 +151098,7 @@ export namespace Schemas {
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151102,11 +151145,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151175,11 +151218,11 @@ export namespace Schemas {
 
     export type EngineeringAnalyticsLlmSpendCoverageParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151198,11 +151241,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h.
+     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151281,11 +151324,11 @@ export namespace Schemas {
      */
     author?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151312,7 +151355,7 @@ export namespace Schemas {
      */
     author?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
@@ -151363,11 +151406,11 @@ export namespace Schemas {
 
     export type EngineeringAnalyticsRepoOverviewParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151390,11 +151433,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151428,11 +151471,11 @@ export namespace Schemas {
 
     export type EngineeringAnalyticsRevertOutcomesParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151478,7 +151521,7 @@ export namespace Schemas {
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151505,7 +151548,7 @@ export namespace Schemas {
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151536,7 +151579,7 @@ export namespace Schemas {
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151570,11 +151613,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h.
+     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151669,11 +151712,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151710,11 +151753,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -151751,11 +151794,11 @@ export namespace Schemas {
      */
     branch?: string;
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string;
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string;
     /**
@@ -152293,7 +152336,11 @@ export namespace Schemas {
      */
     offset?: number;
     /**
-     * Sort keys, prefixed with `-` for descending. Default `-last_seen_at::date` then `name`. Projects with more than 100000 event definitions default to `name`, unless the request sets `search`, `exclude_stale`, `verified`, `names`, `tags` or `event_type=event_posthog`.
+     * When true, keep only events last ingested more than 30 days ago. Events never seen are left out. The inverse of `exclude_stale`.
+     */
+    only_stale?: boolean;
+    /**
+     * Sort keys, prefixed with `-` for descending. Default `-last_seen_at::date` then `name`. Projects with more than 100000 event definitions default to `name`, unless the request sets `search`, `exclude_stale`, `verified`, `names`, `tags` or `event_type=event_posthog`. `-query_usage` and `query_usage` sort by query usage in the last 30 days, most or least queried first, and replace every other key.
      */
     ordering?: string[];
     /**
@@ -160733,6 +160780,14 @@ export namespace Schemas {
      */
     before?: number;
     /**
+     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log and to every slice.
+     *
+     * * `chain` - chain
+     * * `run` - run
+     * @minLength 1
+     */
+    scope?: TasksRunsLogsRetrieveScope;
+    /**
      * With tail_bytes, return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. When those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start.
      * @minimum 0
      */
@@ -160751,6 +160806,14 @@ export namespace Schemas {
      */
     view?: TasksRunsLogsRetrieveView;
     };
+
+    export type TasksRunsLogsRetrieveScope = typeof TasksRunsLogsRetrieveScope[keyof typeof TasksRunsLogsRetrieveScope];
+
+
+    export const TasksRunsLogsRetrieveScope = {
+      Chain: 'chain',
+      Run: 'run',
+    } as const;
 
     export type TasksRunsLogsRetrieveView = typeof TasksRunsLogsRetrieveView[keyof typeof TasksRunsLogsRetrieveView];
 

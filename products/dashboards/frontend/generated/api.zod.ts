@@ -525,7 +525,9 @@ export const DashboardV2QueryBatchCreateBody = /* @__PURE__ */ zod.object({
                 variables: zod
                     .record(zod.string(), zod.unknown())
                     .nullish()
-                    .describe('SQL variable values by variable ID, as `\/query` takes in `variables_override`.'),
+                    .describe(
+                        'Dashboard variables by name, as `{name: {values: [...], all?: true}}`. PromQL fills in `$name`, SQL reads `{variables.name}` as a value, and a query node sets each SQL variable it declares with that `code_name`. Entries keyed by SQL variable ID, as `\/query` takes in `variables_override`, pass through as they are.'
+                    ),
                 interval: zod
                     .string()
                     .max(dashboardV2QueryBatchCreateBodyQueriesItemIntervalMax)
