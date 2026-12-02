@@ -1,5 +1,8 @@
 ---
 name: sending-transactional-push
+metadata:
+  audience: customer
+  feature_flag: workflows-transactional-push-api
 description: >-
   Set up PostHog transactional push notifications: one-off pushes that code sends to one person, such as order
   updates, sign-in alerts, new messages and reminders a person's action triggers. Use whenever the user wants to send
