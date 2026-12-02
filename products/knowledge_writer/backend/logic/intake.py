@@ -1,6 +1,6 @@
 import json
 import dataclasses
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from uuid import UUID
 
 from django.db import IntegrityError, connection
@@ -26,13 +26,18 @@ from .pull_requests import (
     OpenDocsPullRequest,
     OpenPullRequestsUnavailable,
     PageClaim,
+    WriterPullRequestFailed,
     author_opt_in_state,
     capture_writer_event,
+    close_pull_request_to_rerun,
     docs_github,
+    is_stacked_rerun_wanted,
     open_docs_pull_requests,
     open_pull_request_page_claim,
     source_github_by_change,
     source_repository_github,
+    stacked_task_ids_by_pull_request,
+    stored_published_pull_request,
 )
 from .records import (
     BASE_SHA_STATE_KEY,
@@ -40,6 +45,7 @@ from .records import (
     PULL_REQUEST_STATE_KEY,
     DocsRequest,
     batched_request_state_key,
+    stacked_on_state_key,
     stored_request,
     task_request,
 )
@@ -245,19 +251,28 @@ def launch_batch(queued: Sequence[QueuedLaunch], writer: WriterSettings, *, team
             )
             continue
         routed.append(RoutedLaunch(queued=launch, routing=routing))
-    if not routed:
-        return BatchLaunch(outcome=outcome)
     try:
+        routed = [routed_launch for routed_launch in routed if is_still_wanted(routed_launch.queued, writer)]
+        if not routed:
+            return BatchLaunch(outcome=outcome)
         base_sha = docs_base_sha(writer)
         open_pull_requests = open_docs_pull_requests(writer)
-    except DOCS_READ_ERRORS as error:
+    except (*DOCS_READ_ERRORS, WriterPullRequestFailed) as error:
         raise WriterLaunchDeferred("the docs repository could not be read") from error
     if base_sha is None:
         return BatchLaunch(outcome=IntakeOutcome(status="unconfigured"))
     if open_pull_requests is None:
         requests = [routed_launch.queued.request for routed_launch in routed]
         return BatchLaunch(outcome=capped_outcome("open_pull_request_lookup", requests, team.id))
-    claims = [page_claim_of(routed_launch, open_pull_requests, writer) for routed_launch in routed]
+    withdrawn_numbers = withdrawn_pull_request_numbers(routed, writer)
+    open_pull_requests = [
+        listed
+        for listed in open_pull_requests
+        if listed.writer_pull_request is None or listed.writer_pull_request.number not in withdrawn_numbers
+    ]
+    stacked_numbers = stacked_task_ids_by_pull_request(writer).keys()
+    claimable = [listed for listed in open_pull_requests if not is_retargeted_stack(listed, stacked_numbers)]
+    claims = [page_claim_of(routed_launch, claimable, writer) for routed_launch in routed]
     batch = [
         routed_launch
         for routed_launch, claim in zip(routed, claims)
@@ -269,6 +284,28 @@ def launch_batch(queued: Sequence[QueuedLaunch], writer: WriterSettings, *, team
     listed_open_count = sum(1 for listed in open_pull_requests if listed.writer_pull_request is not None)
     started = launch_routed_batch(batch, writer, claims[0], base_sha, listed_open_count, team=team)
     return BatchLaunch(outcome=started, held_back_dedupe_ids=held_back_dedupe_ids)
+
+
+def is_still_wanted(queued: QueuedLaunch, writer: WriterSettings) -> bool:
+    if queued.replacing_task_id is None or is_stacked_rerun_wanted(queued.replacing_task_id, writer):
+        return True
+    logger.info("knowledge_writer_rerun_not_needed", team_id=writer.team_id, dedupe_id=queued.request.dedupe_id)
+    return False
+
+
+def withdrawn_pull_request_numbers(routed: Sequence[RoutedLaunch], writer: WriterSettings) -> set[int]:
+    published = [
+        stored_published_pull_request(routed_launch.queued.replacing_task_id, writer.team_id)
+        for routed_launch in routed
+        if routed_launch.queued.replacing_task_id is not None
+    ]
+    return {pull_request.number for pull_request in published if pull_request is not None}
+
+
+def is_retargeted_stack(listed: OpenDocsPullRequest, stacked_numbers: Collection[int]) -> bool:
+    writer_pull_request = listed.writer_pull_request
+    is_on_default_branch = listed.stacked_base_branch is None
+    return writer_pull_request is not None and is_on_default_branch and writer_pull_request.number in stacked_numbers
 
 
 def page_claim_of(
@@ -301,14 +338,20 @@ def launch_routed_batch(
     team: Team,
 ) -> IntakeOutcome:
     requests = [routed_launch.queued.request for routed_launch in batch]
-    request, replacing_task_id = requests[0], batch[0].queued.replacing_task_id
+    request = requests[0]
     page_urls = tuple(dict.fromkeys(url for routed_launch in batch for url in routed_launch.routing.page_urls))
     routing = PageRouting(page_urls=page_urls)
     writer_base_sha = claim.start_sha or base_sha
     try:
         rules_text_by_path = docs_rules_texts(writer, writer_base_sha, rules_file_paths(request, routing, writer))
-    except DOCS_READ_ERRORS as error:
-        raise WriterLaunchDeferred("the docs repository could not be read") from error
+        joined_head_branch = claim.joined.pull_request.head_branch if claim.joined is not None else None
+        if is_open_pull_request_cap_reached(writer, listed_open_count, joined_head_branch):
+            return capped_outcome("open_pull_request", requests, team.id)
+        for routed_launch in batch:
+            if routed_launch.queued.replacing_task_id is not None:
+                close_pull_request_to_rerun(routed_launch.queued.replacing_task_id, writer)
+    except (*DOCS_READ_ERRORS, WriterPullRequestFailed) as error:
+        raise WriterLaunchDeferred("the docs repository could not be read or changed") from error
     try:
         task_id = start_writer(
             request,
@@ -321,9 +364,12 @@ def launch_routed_batch(
             before_task_create=lambda: admit_launch(
                 writer,
                 listed_open_count,
-                request,
-                replacing_task_id,
-                joined_head_branch=claim.joined.pull_request.head_branch if claim.joined is not None else None,
+                tuple(
+                    routed_launch.queued.request.dedupe_id
+                    for routed_launch in batch
+                    if routed_launch.queued.replacing_task_id is not None
+                ),
+                joined_head_branch=joined_head_branch,
             ),
             joined_pull_request=claim.joined.pull_request if claim.joined is not None else None,
             stacked_pull_request=claim.stacked,
@@ -356,6 +402,15 @@ def writer_task_of_run(task_run_id: UUID, *, team_id: int) -> WriterRunTask | No
     if launched_on is None or not launched_on.repository:
         return None
     return WriterRunTask(task_id=run.task_id, docs_repository=launched_on.repository)
+
+
+def task_ids_stacked_on(docs_repository: str, pull_request_number: int, *, team_id: int, user_id: int) -> set[UUID]:
+    return tasks_facade.owner_origin_task_ids_with_state_entry(
+        team_id=team_id,
+        created_by_id=user_id,
+        origin_product=tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER,
+        key=stacked_on_state_key(docs_repository, pull_request_number),
+    )
 
 
 def relaunch_run_without_base(task_run_id: UUID, *, team_id: int) -> bool:
@@ -434,11 +489,18 @@ def remove_held_entry(task_id: UUID, entry: object, team_id: int) -> None:
     tasks_facade.update_task_state_entry(task_id, team_id, LEGACY_HELD_REQUESTS_STATE_KEY, remove)
 
 
+def is_open_pull_request_cap_reached(
+    writer: WriterSettings, open_pull_request_count: int, joined_head_branch: str | None
+) -> bool:
+    if joined_head_branch is not None:
+        return False
+    return open_pull_request_count + len(in_flight_task_ids(writer)) >= OPEN_PULL_REQUEST_CAP
+
+
 def admit_launch(
     writer: WriterSettings,
     open_pull_request_count: int,
-    request: DocsRequest,
-    replacing_task_id: UUID | None,
+    replaced_dedupe_ids: Sequence[str],
     *,
     joined_head_branch: str | None = None,
 ) -> None:
@@ -447,11 +509,10 @@ def admit_launch(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
             [f"knowledge-writer-open-pull-request-cap:{writer.team_id}:{writer.user_id}"],
         )
-    task_ids = in_flight_task_ids(writer)
-    if joined_head_branch is None and open_pull_request_count + len(task_ids) >= OPEN_PULL_REQUEST_CAP:
+    if is_open_pull_request_cap_reached(writer, open_pull_request_count, joined_head_branch):
         raise WriterCapReached("open_pull_request")
-    if replacing_task_id is not None:
-        tasks_facade.release_task_origin_key(writer.team_id, request.dedupe_id)
+    for dedupe_id in replaced_dedupe_ids:
+        release_request(dedupe_id, writer)
 
 
 def docs_base_sha(writer: WriterSettings) -> str | None:

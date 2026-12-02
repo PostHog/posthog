@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.db import connection
 from django.test import override_settings
@@ -31,6 +31,7 @@ from posthog.models.integration import GitHubIntegrationError, Integration
 from posthog.storage import object_storage
 
 from products.knowledge_writer.backend.adapters.repo_merge import RepoMergeAdapter
+from products.knowledge_writer.backend.facade.api import record_pull_request_event
 from products.knowledge_writer.backend.facade.contracts import DocsRequest, MergeCheckReport
 from products.knowledge_writer.backend.facade.enums import DocsChangeKind, DocsRequestSource, MergeCheckFailure
 from products.knowledge_writer.backend.feature_flags import (
@@ -78,6 +79,7 @@ from products.knowledge_writer.backend.logic.records import (
 )
 from products.knowledge_writer.backend.logic.writer_change import MAX_WRITER_CHANGE_BYTES, WRITER_CHANGE_ARTIFACT_NAME
 from products.knowledge_writer.backend.task_profiles import WRITER
+from products.knowledge_writer.backend.temporal.docs_queue_workflow import enqueue_reruns_of_refused_stack
 from products.knowledge_writer.backend.temporal.merge_workflow import MergeCheckInputs, check_merge
 from products.knowledge_writer.backend.temporal.publish_workflow import (
     MAX_FAILURE_CHARACTERS,
@@ -143,12 +145,14 @@ WRITER_APP_LOGIN = "posthog-app[bot]"
 CAPTURE_VERDICT = "products.knowledge_writer.backend.logic.intake.capture_verdict"
 KNOWLEDGE_WRITER_ENABLED = "products.knowledge_writer.backend.settings.is_writer_enabled"
 MERGE_WORKFLOW_MODULE = "products.knowledge_writer.backend.temporal.merge_workflow"
+START_DOCS_QUEUE = "products.knowledge_writer.backend.temporal.docs_queue_workflow.start_docs_queue"
 START_PUBLISH = "products.knowledge_writer.backend.temporal.client.start_publish"
 CAPTURE_DRAFT = "products.knowledge_writer.backend.logic.pull_requests.ph_scoped_capture"
 GROUNDING_GATEWAY = "products.knowledge_writer.backend.logic.grounding.build_anthropic_client"
 PERSON_PULL_REQUEST_NUMBER = 77
 PERSON_HEAD_BRANCH = "docs/retention-rework"
 PERSON_HEAD_SHA = "e" * 40
+PERSON_CLOSED_AT = "2026-12-02T12:00:00Z"
 SHARING_PAGE_PATH = "contents/docs/session-replay/sharing.mdx"
 SHARING_PAGE = "https://posthog.com/docs/session-replay/sharing"
 NEW_PAGE_HEADING = "# Retention presets"
@@ -310,6 +314,10 @@ class DocsGitHub:
         ]
         self.approving_associations = approving_associations
         self.pull_request_state = "open"
+        self.pull_request_closed_at: str | None = None
+        self.pull_request_merged_at: str | None = None
+        self.person_state = "open"
+        self.person_merged_at: str | None = None
         self.person_head_sha = PERSON_HEAD_SHA
         self.person_comparison = "identical"
         self.body_status_code = 200
@@ -319,6 +327,7 @@ class DocsGitHub:
         self.is_draft_change_refused = False
         self.updated_refs: list[dict] = []
         self.updated_bodies: list[str] = []
+        self.closed_pull_request_count = 0
         self.published_page_paths = published_page_paths
         self.lookup_error = lookup_error
         self.base_files = base_files
@@ -373,6 +382,9 @@ class DocsGitHub:
         if method == "PATCH" and path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}") and self.body_status_code != 200:
             return MagicMock(status_code=self.body_status_code, text="unavailable")
         if method == "PATCH" and path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}"):
+            if kwargs["json_body"] == {"state": "closed"}:
+                self.closed_pull_request_count += 1
+                return _replied({"number": OPENED_PULL_REQUEST_NUMBER})
             self.updated_bodies.append(kwargs["json_body"]["body"])
             return _replied({"number": OPENED_PULL_REQUEST_NUMBER})
         if path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}/reviews"):
@@ -417,7 +429,9 @@ class DocsGitHub:
             return _replied(
                 {
                     "number": PERSON_PULL_REQUEST_NUMBER,
-                    "state": self.pull_request_state,
+                    "state": self.person_state,
+                    "closed_at": PERSON_CLOSED_AT,
+                    "merged_at": self.person_merged_at,
                     "head": {"sha": self.person_head_sha},
                 }
             )
@@ -429,6 +443,9 @@ class DocsGitHub:
                     "number": OPENED_PULL_REQUEST_NUMBER,
                     "node_id": OPENED_PULL_REQUEST_NODE_ID,
                     "state": self.pull_request_state,
+                    "closed_at": self.pull_request_closed_at,
+                    "merged_at": self.pull_request_merged_at,
+                    "base": {"ref": PERSON_HEAD_BRANCH},
                     "draft": self.is_draft,
                     "body": next(
                         (listed["body"] for listed in self.listed if listed["number"] == OPENED_PULL_REQUEST_NUMBER),
@@ -1958,6 +1975,11 @@ PERSON_PULL_REQUEST = {
     "author_association": "MEMBER",
     "head": {"ref": PERSON_HEAD_BRANCH, "sha": PERSON_HEAD_SHA, "repo": {"full_name": "PostHog/posthog.com"}},
 }
+PERSON_PULL_REQUEST_CLOSED = {
+    "action": "closed",
+    "repository": {"full_name": "PostHog/posthog.com"},
+    "pull_request": PERSON_PULL_REQUEST,
+}
 PERSON_STACK = {"number": PERSON_PULL_REQUEST_NUMBER, "head_branch": PERSON_HEAD_BRANCH, "head_sha": PERSON_HEAD_SHA}
 
 
@@ -1965,7 +1987,7 @@ PERSON_STACK = {"number": PERSON_PULL_REQUEST_NUMBER, "head_branch": PERSON_HEAD
     "github_state_at_publish, expected_base",
     [
         pytest.param({}, PERSON_HEAD_BRANCH, id="opens_on_their_branch"),
-        pytest.param({"pull_request_state": "closed"}, None, id="refuses_once_theirs_closed"),
+        pytest.param({"person_state": "closed"}, None, id="refuses_once_theirs_closed"),
         pytest.param(
             {"person_head_sha": "f" * 40, "person_comparison": "ahead"},
             PERSON_HEAD_BRANCH,
@@ -2006,6 +2028,103 @@ def test_a_request_for_a_page_a_person_is_changing_opens_a_pull_request_on_their
     )
     assert [commit["parents"] for commit in docs_github.commits] == [[PERSON_HEAD_SHA]]
     assert len(docs_github.created_branches) == (1 if expected_base else 0)
+
+
+@pytest.mark.parametrize(
+    "writer_state_at_close, is_closed_before_publish, expected_close_count, expected_is_rerun",
+    [
+        pytest.param({}, False, 1, True, id="after_publish"),
+        pytest.param({}, True, 0, True, id="before_publish"),
+        pytest.param(
+            {"pull_request_state": "closed", "pull_request_closed_at": PERSON_CLOSED_AT},
+            False,
+            0,
+            True,
+            id="github_closed_both",
+        ),
+        pytest.param(
+            {"pull_request_state": "closed", "pull_request_closed_at": "2026-12-01T12:00:00Z"},
+            False,
+            0,
+            False,
+            id="a_reviewer_closed_ours_first",
+        ),
+        pytest.param(
+            {
+                "pull_request_state": "closed",
+                "pull_request_merged_at": "2026-12-02T13:00:00Z",
+                "person_merged_at": PERSON_CLOSED_AT,
+            },
+            False,
+            0,
+            True,
+            id="ours_merged_into_their_branch_after_it_landed",
+        ),
+        pytest.param({"listing_status_code": 403}, False, 0, False, id="the_open_pull_requests_cannot_be_listed"),
+    ],
+)
+@pytest.mark.django_db
+def test_a_persons_closed_pull_request_reruns_the_requests_stacked_on_it_from_the_default_branch(
+    team,
+    writer_env,
+    django_capture_on_commit_callbacks,
+    monkeypatch,
+    writer_state_at_close: dict[str, str],
+    is_closed_before_publish: bool,
+    expected_close_count: int,
+    expected_is_rerun: bool,
+) -> None:
+    monkeypatch.setattr(KNOWLEDGE_WRITER_ENABLED, lambda team_id: True)
+    monkeypatch.setattr(START_PUBLISH, _run_publish_workflow_inline)
+    monkeypatch.setenv("KNOWLEDGE_WRITER_DOCS_PATHS", "contents/docs")
+    docs_github = DocsGitHub(
+        changed_paths_by_number=dict.fromkeys(
+            (PERSON_PULL_REQUEST_NUMBER, OPENED_PULL_REQUEST_NUMBER), (DOCS_PAGE_PATH,)
+        )
+    )
+    docs_github.listed = [PERSON_PULL_REQUEST]
+    with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=docs_github), patch(START_WORKFLOW):
+        stacked = intake.submit(
+            _verdict(suggested_page_urls=(RETENTION_PAGE,), author_login="octo-person"), team_id=team.id
+        )
+    assert stacked.task_id is not None
+    docs_github.person_state = "closed" if is_closed_before_publish else "open"
+    with patch(CREATE_PULL_REQUEST, return_value=OPENED), patch(CAPTURE_DRAFT):
+        _finish_run(stacked.task_id, django_capture_on_commit_callbacks, github=docs_github)
+    docs_github.person_state = "closed"
+    for attribute_name, value in writer_state_at_close.items():
+        setattr(docs_github, attribute_name, value)
+    stacked_run = TaskRun.objects.get(task_id=stacked.task_id)
+    with patch(START_DOCS_QUEUE, new_callable=AsyncMock) as start_docs_queue:
+        if is_closed_before_publish:
+            enqueue_reruns_of_refused_stack(stacked_run.id, team_id=team.id)
+        record_pull_request_event(PERSON_PULL_REQUEST_CLOSED)
+    docs_github.listed = [
+        {
+            **PERSON_PULL_REQUEST,
+            "number": OPENED_PULL_REQUEST_NUMBER,
+            "user": {"login": WRITER_APP_LOGIN},
+            "head": {**PERSON_PULL_REQUEST["head"], "ref": WRITER_HEAD_BRANCH},
+            "base": "master",
+        }
+    ]
+    with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=docs_github), patch(START_WORKFLOW):
+        launches = [
+            intake.launch_queued_requests(
+                [intake.queued_launch(queued.request_json, replacing_task_id=uuid.UUID(queued.replacing_task_id))],
+                team_id=team.id,
+            )
+            for queued in (call.args[0] for call in start_docs_queue.call_args_list)
+        ]
+
+    rerun_task_ids = {launched.outcome.task_id for launched in launches} - {None, stacked.task_id}
+    assert (docs_github.closed_pull_request_count, len(rerun_task_ids)) == (
+        expected_close_count,
+        int(expected_is_rerun),
+    )
+    for task_id in rerun_task_ids:
+        assert tasks_facade.read_task_state_entry(task_id, team.id, BASE_SHA_STATE_KEY) == BASE_SHA
+        assert tasks_facade.read_task_state_entry(task_id, team.id, STACKED_PULL_REQUEST_STATE_KEY) is None
 
 
 @pytest.mark.parametrize(

@@ -16,6 +16,8 @@ PULL_REQUEST_STATE_KEY = "knowledge_writer_pull_request"
 EXTRA_REQUESTS_STATE_KEY = "knowledge_writer_extra_requests"
 BATCHED_REQUEST_STATE_KEY_PREFIX = "knowledge_writer_batched_request:"
 STACKED_PULL_REQUEST_STATE_KEY = "knowledge_writer_stacked_pull_request"
+STACKED_ON_STATE_KEY_PREFIX = "knowledge_writer_stacked_on:"
+CLOSED_TO_RERUN_STATE_KEY_PREFIX = "knowledge_writer_closed_to_rerun:"
 JOINED_PULL_REQUEST_STATE_KEY = "knowledge_writer_joined_pull_request"
 PULL_REQUEST_FAILURE_STATE_KEY = "knowledge_writer_pull_request_failure"
 DOCS_CONTENT_ROOT_STATE_KEY = "knowledge_writer_docs_content_root"
@@ -129,6 +131,14 @@ def extra_requests(task_id: UUID, team_id: int) -> tuple[DocsRequest, ...]:
 
 def batched_request_state_key(dedupe_id: str) -> str:
     return f"{BATCHED_REQUEST_STATE_KEY_PREFIX}{dedupe_id}"
+
+
+def stacked_on_state_key(docs_repository: str, pull_request_number: int) -> str:
+    return f"{STACKED_ON_STATE_KEY_PREFIX}{docs_repository.lower()}#{pull_request_number}"
+
+
+def closed_to_rerun_state_key(docs_repository: str, pull_request_number: int) -> str:
+    return f"{CLOSED_TO_RERUN_STATE_KEY_PREFIX}{docs_repository.lower()}#{pull_request_number}"
 
 
 def task_requests(task_id: UUID, team_id: int) -> tuple[DocsRequest, ...]:

@@ -40,6 +40,7 @@ from .records import (
     request_json,
     source_change_json,
     source_change_of,
+    stacked_on_state_key,
     stacked_pull_request_json,
 )
 from .routing import PageRouting
@@ -267,6 +268,8 @@ def start_writer(
         if stacked_pull_request is not None
         else None,
     }
+    if stacked_pull_request is not None:
+        state_entries[stacked_on_state_key(writer.docs_repository, stacked_pull_request.number)] = True
     description = build_writer_prompt(
         requests,
         routing,

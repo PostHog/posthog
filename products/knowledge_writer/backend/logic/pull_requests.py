@@ -28,7 +28,7 @@ from products.tasks.backend.facade.contracts import TaskRunDTO
 
 from ..facade.contracts import DocsRequest
 from ..feature_flags import open_pull_requests_author_flag_state, open_pull_requests_flag_state
-from ..settings import WriterSettings, docs_source_for, writer_settings
+from ..settings import WriterSettings, configured_writer_user_id, docs_source_for, writer_settings
 from .docs_pages import (
     DOCS_SOURCE_EXTENSIONS,
     CompanionCheck,
@@ -61,6 +61,7 @@ from .records import (
     StackedPullRequest,
     WriterPullRequest,
     change_title,
+    closed_to_rerun_state_key,
     draft_content_json,
     pull_request_json,
     source_authors_of,
@@ -153,10 +154,11 @@ REVIEW_REQUEST_FAILED = "review_request_failed"
 REVIEW_REQUEST_REJECTED = "review_request_rejected"
 STACKED_PULL_REQUEST_CLOSED = "stacked_pull_request_closed"
 STACKED_PULL_REQUEST_MOVED = "stacked_pull_request_moved"
+STACK_REFUSALS = (STACKED_PULL_REQUEST_CLOSED, STACKED_PULL_REQUEST_MOVED)
 MAINTAINER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 DraftOutcome = Literal["refused", "logged", "opened", "joined", "failed"]
 STALE_AFTER = timedelta(days=7)
-CloseReason = Literal["merged", "closed_by_reviewer", "closed_stale"]
+CloseReason = Literal["merged", "closed_by_reviewer", "closed_stale", "closed_to_rerun"]
 MAX_LISTED_UNSUPPORTED_LINES = 50
 MAX_LISTED_LINE_CHARACTERS = 300
 MAX_LISTED_COMPANION_FLAGS = 50
@@ -733,12 +735,8 @@ def stacked_base_refusal(
 ) -> str | None:
     if stacked is None:
         return None
-    listed = read_github_json(
-        github,
-        f"/repos/{docs_repository}/pulls/{stacked.number}",
-        endpoint="/repos/{owner}/{repo}/pulls/{pull_number}",
-    )
-    if not isinstance(listed, dict) or listed.get("state") != "open":
+    listed = read_pull_request(github, docs_repository, stacked.number)
+    if listed.get("state") != "open":
         return STACKED_PULL_REQUEST_CLOSED
     if listed["head"]["sha"] == stacked.head_sha:
         return None
@@ -749,6 +747,76 @@ def stacked_base_refusal(
     )
     is_head_kept = isinstance(compared, dict) and compared.get("status") == "ahead"
     return None if is_head_kept else STACKED_PULL_REQUEST_MOVED
+
+
+def is_stack_refused(task_id: UUID, team_id: int) -> bool:
+    return tasks_facade.read_task_state_entry(task_id, team_id, PULL_REQUEST_FAILURE_STATE_KEY) in STACK_REFUSALS
+
+
+def stored_published_pull_request(task_id: UUID, team_id: int) -> WriterPullRequest | None:
+    stored = tasks_facade.read_task_state_entry(task_id, team_id, PULL_REQUEST_STATE_KEY)
+    return pull_request_json.validate_python(stored) if isinstance(stored, dict) else None
+
+
+def stacked_task_ids_by_pull_request(writer: WriterSettings) -> dict[int, set[UUID]]:
+    task_ids_by_number: dict[int, set[UUID]] = {}
+    for task_id in tasks_facade.owner_origin_task_ids_with_state_entry(
+        team_id=writer.team_id,
+        created_by_id=writer.user_id,
+        origin_product=tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER,
+        key=STACKED_PULL_REQUEST_STATE_KEY,
+    ):
+        published = stored_published_pull_request(task_id, writer.team_id)
+        if published is not None:
+            task_ids_by_number.setdefault(published.number, set()).add(task_id)
+    return task_ids_by_number
+
+
+def is_stacked_rerun_wanted(task_id: UUID, writer: WriterSettings) -> bool:
+    stacked = stored_stacked_pull_request(task_id, writer.team_id)
+    if stacked is None:
+        return True
+    published = stored_published_pull_request(task_id, writer.team_id)
+    if published is None:
+        return is_stack_refused(task_id, writer.team_id)
+    github = rerun_github(writer)
+    base = read_pull_request(github, writer.docs_repository, stacked.number)
+    if base["state"] != "closed":
+        return False
+    listed = read_pull_request(github, writer.docs_repository, published.number)
+    if listed.get("merged_at"):
+        is_merged_into_stack = listed["base"]["ref"] == stacked.head_branch
+        return is_merged_into_stack and not is_landed_by(base, listed["merged_at"])
+    if listed["state"] == "closed":
+        return github_time(listed["closed_at"]) >= github_time(base["closed_at"])
+    return True
+
+
+def is_landed_by(base: dict, merged_into_base_at: str) -> bool:
+    return bool(base.get("merged_at")) and github_time(base["merged_at"]) >= github_time(merged_into_base_at)
+
+
+def rerun_github(writer: WriterSettings) -> GitHubIntegration:
+    github = docs_github(writer.team_id, writer.docs_repository.split("/", 1)[0], priority=Priority.NORMAL)
+    if github is None:
+        raise WriterPullRequestFailed("knowledge writer lost its docs GitHub integration before rerunning a stack")
+    return github
+
+
+def close_pull_request_to_rerun(task_id: UUID, writer: WriterSettings) -> None:
+    published = stored_published_pull_request(task_id, writer.team_id)
+    if published is None:
+        return
+    github = rerun_github(writer)
+    if read_pull_request(github, writer.docs_repository, published.number)["state"] == "closed":
+        return
+    tasks_facade.update_task_state_entry(
+        task_id,
+        writer.team_id,
+        closed_to_rerun_state_key(writer.docs_repository, published.number),
+        replace_entry_with(True),
+    )
+    close_pull_request(github, writer.docs_repository, published.number)
 
 
 def stored_joined_pull_request(task_id: UUID, team_id: int) -> WriterPullRequest | None:
@@ -1393,7 +1461,7 @@ def settle_pull_request(
     )
     if closed is None:
         return False
-    close_reason = pull_request_close_reason(github, repository, closed)
+    close_reason = pull_request_close_reason(github, team_id, repository, closed)
     capture_outcome(team_id, repository, closed, close_reason=close_reason, approval_times=approval_times)
     if close_reason != "merged":
         delete_writer_branch(github, team_id, repository, closed)
@@ -1405,6 +1473,17 @@ def read_github_json(github: GitHubIntegration, path: str, *, endpoint: str, par
     if response.status_code != 200:
         raise WriterPullRequestFailed(f"knowledge writer could not read {endpoint}: {response.status_code}")
     return response.json()
+
+
+def read_pull_request(github: GitHubIntegration, repository: str, pull_request_number: int) -> dict:
+    listed = read_github_json(
+        github,
+        f"/repos/{repository}/pulls/{pull_request_number}",
+        endpoint="/repos/{owner}/{repo}/pulls/{pull_number}",
+    )
+    if not isinstance(listed, dict):
+        raise WriterPullRequestFailed("knowledge writer read a pull request that is not an object")
+    return listed
 
 
 def pull_request_approval_times(github: GitHubIntegration, repository: str, pull_request_number: int) -> list[datetime]:
@@ -1447,14 +1526,18 @@ def closed_pull_request(
         return None
     if not is_head_stale(github, repository, listed):
         return None
+    return close_pull_request(github, repository, listed["number"])
+
+
+def close_pull_request(github: GitHubIntegration, repository: str, pull_request_number: int) -> dict:
     closed = github.api_request(
         "PATCH",
-        f"/repos/{repository}/pulls/{listed['number']}",
+        f"/repos/{repository}/pulls/{pull_request_number}",
         endpoint="/repos/{owner}/{repo}/pulls/{pull_number}",
         json_body={"state": "closed"},
     )
     if closed.status_code != 200:
-        raise WriterPullRequestFailed(f"knowledge writer could not close a stale pull request: {closed.status_code}")
+        raise WriterPullRequestFailed(f"knowledge writer could not close a pull request: {closed.status_code}")
     return closed.json()
 
 
@@ -1469,7 +1552,19 @@ def is_head_stale(github: GitHubIntegration, repository: str, listed: dict) -> b
     return timezone.now() - github_time(head_commit["committer"]["date"]) >= STALE_AFTER
 
 
-def pull_request_close_reason(github: GitHubIntegration, repository: str, closed: dict) -> CloseReason:
+def is_closed_to_rerun(team_id: int, repository: str, pull_request_number: int) -> bool:
+    user_id = configured_writer_user_id()
+    return user_id is not None and bool(
+        tasks_facade.owner_origin_task_ids_with_state_entry(
+            team_id=team_id,
+            created_by_id=user_id,
+            origin_product=tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER,
+            key=closed_to_rerun_state_key(repository, pull_request_number),
+        )
+    )
+
+
+def pull_request_close_reason(github: GitHubIntegration, team_id: int, repository: str, closed: dict) -> CloseReason:
     if closed.get("merged") is True or closed.get("merged_at"):
         return "merged"
     issue = read_github_json(
@@ -1479,9 +1574,9 @@ def pull_request_close_reason(github: GitHubIntegration, repository: str, closed
     )
     closed_by = str(((issue if isinstance(issue, dict) else {}).get("closed_by") or {}).get("login", "")).lower()
     app_login = github_app_login()
-    if app_login is not None and closed_by == app_login:
-        return "closed_stale"
-    return "closed_by_reviewer"
+    if app_login is None or closed_by != app_login:
+        return "closed_by_reviewer"
+    return "closed_to_rerun" if is_closed_to_rerun(team_id, repository, closed["number"]) else "closed_stale"
 
 
 def delete_writer_branch(github: GitHubIntegration, team_id: int, repository: str, closed: dict) -> None:

@@ -19,8 +19,15 @@ from posthog.temporal.common.client import async_connect
 from posthog.temporal.common.utils import close_db_connections
 
 from ..logic.caps import in_flight_task_ids
-from ..logic.intake import WriterLaunchDeferred, launch_queued_requests, queued_launch, writer_task_of_run
-from ..logic.records import DocsRequest, request_json
+from ..logic.intake import (
+    WriterLaunchDeferred,
+    launch_queued_requests,
+    queued_launch,
+    request_task_ids,
+    writer_task_of_run,
+)
+from ..logic.pull_requests import is_stack_refused
+from ..logic.records import DocsRequest, request_json, task_requests
 from ..settings import docs_source, writer_settings
 
 logger = structlog.get_logger(__name__)
@@ -208,16 +215,43 @@ class DocsQueueWorkflow:
             return None
 
 
-def enqueue_docs_request(request: DocsRequest, *, team_id: int) -> None:
+def enqueue_docs_request(request: DocsRequest, *, team_id: int, replacing_task_id: UUID | None = None) -> None:
     writer = writer_settings()
     if writer is None:
         return
-    queued = QueuedRequest(dedupe_id=request.dedupe_id, request_json=request_json.dump_json(request).decode())
+    queued = QueuedRequest(
+        dedupe_id=request.dedupe_id,
+        request_json=request_json.dump_json(request).decode(),
+        replacing_task_id=str(replacing_task_id) if replacing_task_id is not None else None,
+    )
     asyncio.run(
         asyncio.wait_for(
             start_docs_queue(queued, team_id=team_id, docs_repository=writer.docs_repository), START_TIMEOUT_SECONDS
         )
     )
+
+
+def enqueue_reruns(task_id: UUID, *, team_id: int) -> None:
+    writer = writer_settings()
+    if writer is None:
+        return
+    for request in task_requests(task_id, team_id):
+        if task_id in request_task_ids(request.dedupe_id, writer):
+            enqueue_docs_request(request, team_id=team_id, replacing_task_id=task_id)
+
+
+def try_enqueue_reruns(task_id: UUID, *, team_id: int) -> None:
+    try:
+        enqueue_reruns(task_id, team_id=team_id)
+    except Exception as error:
+        logger.warning("knowledge_writer_reruns_not_queued", task_id=str(task_id), error_type=type(error).__name__)
+        capture_exception(error, {"team_id": team_id, "task_id": str(task_id)})
+
+
+def enqueue_reruns_of_refused_stack(task_run_id: UUID, *, team_id: int) -> None:
+    ended = writer_task_of_run(task_run_id, team_id=team_id)
+    if ended is not None and is_stack_refused(ended.task_id, team_id):
+        enqueue_reruns(ended.task_id, team_id=team_id)
 
 
 async def start_docs_queue(
