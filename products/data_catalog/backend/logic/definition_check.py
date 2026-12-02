@@ -80,12 +80,23 @@ def check_outcome(error: Exception) -> CheckOutcome:
     return CheckOutcome.INCONCLUSIVE
 
 
+def _within_row_limit(limit: ast.Expr | None) -> bool:
+    # A negative limit counts from the end of the result, so it does not cap the rows.
+    return (
+        isinstance(limit, ast.Constant)
+        and isinstance(limit.value, int)
+        and not isinstance(limit.value, bool)
+        and 0 <= limit.value <= _CHECK_ROWS
+    )
+
+
 def _with_row_limit(query: ast.SelectQuery | ast.SelectSetQuery) -> ast.SelectQuery | ast.SelectSetQuery:
     limited = clone_expr(query)
     for select in extract_select_queries(limited):
-        limit = select.limit
-        if not (isinstance(limit, ast.Constant) and isinstance(limit.value, int) and limit.value <= _CHECK_ROWS):
+        if not _within_row_limit(select.limit):
             select.limit = ast.Constant(value=_CHECK_ROWS)
+        if select.limit_by is not None and not _within_row_limit(select.limit_by.n):
+            select.limit_by.n = ast.Constant(value=_CHECK_ROWS)
         # WITH TIES returns every row tied at the limit, so the limit would bound nothing.
         select.limit_with_ties = None
     return limited
