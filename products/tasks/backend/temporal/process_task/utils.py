@@ -33,7 +33,7 @@ from posthog.models.user_integration import (
     UserGitHubIntegration,
     UserIntegration,
 )
-from posthog.temporal.oauth import TOKEN_EXPIRATION_SECONDS, PosthogMcpScopes, has_write_scopes
+from posthog.temporal.oauth import TOKEN_EXPIRATION_SECONDS, PosthogMcpScopes, has_write_scopes, resolve_scopes
 
 from products.mcp_store.backend.facade.api import resolve_installations_for_sandbox
 from products.mcp_store.backend.facade.contracts import UnmountedInstallation, UnmountedInstallationReason
@@ -704,7 +704,8 @@ def get_user_mcp_server_configs(
         credential_owner_id=credential_owner_id,
         allowed_installation_ids=allowed_installation_ids,
         allowed_gateway_server_ids=allowed_gateway_server_ids,
-        may_run_write_tools=has_write_scopes(scopes),
+        # Third-party writes need `project:write`, the bar the member proxy applies; `has_write_scopes` is broader.
+        may_run_write_tools="project:write" in resolve_scopes(scopes),
     )
     api_base = get_sandbox_api_url().rstrip("/")
     consumer = _resolve_mcp_consumer(

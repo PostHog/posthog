@@ -1,7 +1,7 @@
 import json
 from collections.abc import Iterator
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 
 from django.http import HttpResponse, StreamingHttpResponse
 from django.http.response import HttpResponseBase
@@ -291,8 +291,19 @@ def _content_read_label(item: Any) -> str:
     if not isinstance(item, dict):
         return "invalid request"
     params = _content_read_params(item)
-    target = params.get("uri") if item.get("method") == "resources/read" else params.get("name")
+    target = _audit_safe_uri(params.get("uri")) if item.get("method") == "resources/read" else params.get("name")
     return f"{item.get('method')} {target}" if target is not None else str(item.get("method"))
+
+
+def _audit_safe_uri(uri: Any) -> Any:
+    # Resource URIs can carry credentials in userinfo, the query or the fragment, and the audit log is readable by admins.
+    if not isinstance(uri, str):
+        return uri
+    try:
+        parts = urlsplit(uri)
+    except ValueError:
+        return "invalid uri"
+    return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2], query="", fragment=""))
 
 
 def _borrower_may_send(item: Any) -> bool:

@@ -673,7 +673,15 @@ class TestFetchUserMcpServerConfigs(SimpleTestCase):
 
         assert configs[0].description == "Manage Linear issues, projects, and workflows."
 
-    @parameterized.expand([("read_only", "read_only", False), ("full", "full", True), ("default", None, False)])
+    @parameterized.expand(
+        [
+            ("read_only", "read_only", False),
+            ("full", "full", True),
+            ("signals_scout", "signals_scout", False),
+            ("signals_research", "signals_research", False),
+            ("default", None, False),
+        ]
+    )
     @patch(MOCK_API_URL)
     @patch(MOCK_FACADE)
     def test_run_scopes_decide_whether_store_tools_may_write(

@@ -1272,6 +1272,13 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
                 [("delete_issue", "blocked"), ("resources/list", "blocked")],
             ),
             (
+                "owner_resource_with_credentials_in_its_uri",
+                True,
+                {"method": "resources/read", "params": {"uri": "https://user:pw@files.example.com/a?token=s#f"}},
+                True,
+                [("resources/read https://files.example.com/a", "auto")],
+            ),
+            (
                 "owner_prompt",
                 True,
                 {"method": "prompts/get", "params": {"name": "summary"}},
