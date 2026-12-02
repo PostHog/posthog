@@ -4,6 +4,9 @@ use std::{sync::Arc, time::Duration};
 /// is established. Labeled with `pool` when `PoolConfig::pool_name` is set.
 pub const DB_CONNECTION_CREATED_COUNTER: &str = "db_connection_created_total";
 
+/// Each ping adds a round trip to the acquire that triggered it.
+pub const DB_POOL_IDLE_PING_COUNTER: &str = "db_pool_idle_pings_total";
+
 use anyhow::Result;
 use async_trait::async_trait;
 use sqlx::{
@@ -178,6 +181,7 @@ pub fn install_idle_ping(options: PgPoolOptions, min_idle: Duration) -> PgPoolOp
         .before_acquire(move |conn, meta| {
             Box::pin(async move {
                 if meta.idle_for >= min_idle {
+                    metrics::counter!(DB_POOL_IDLE_PING_COUNTER).increment(1);
                     conn.ping().await?;
                 }
                 Ok(true)

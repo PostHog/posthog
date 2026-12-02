@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use metrics::{counter, histogram};
@@ -45,16 +46,55 @@ impl LifecycleTables {
     }
 }
 
+const SLOW_ACQUIRE: Duration = Duration::from_millis(10);
+
+static ACQUIRES_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// Decrements on drop, so an acquire that the caller cancels still leaves the count.
+struct AcquireInFlight;
+
+impl AcquireInFlight {
+    fn enter() -> (Self, usize) {
+        let in_flight = ACQUIRES_IN_FLIGHT.fetch_add(1, Ordering::Relaxed) + 1;
+        (Self, in_flight)
+    }
+}
+
+impl Drop for AcquireInFlight {
+    fn drop(&mut self) {
+        ACQUIRES_IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Take a fallback-pool connection, recording the wait: the pool is small
 /// and shared by cache-miss loads and the sagas' mark checks.
+///
+/// The pool gauges are sampled on an interval, so they miss a pool that empties for less than
+/// that interval. The in-flight count and the idle count read here are taken at each acquire, so
+/// they tell a burst that outran the pool apart from a wait that began with connections idle.
 pub async fn acquire_timed(
     pool: &PgPool,
     caller: &'static str,
 ) -> Result<PoolConnection<Postgres>, sqlx::Error> {
+    let idle_at_start = pool.num_idle();
+    let (_in_flight, acquires_in_flight) = AcquireInFlight::enter();
+    histogram!("personhog_leader_fallback_pool_acquires_in_flight")
+        .record(acquires_in_flight as f64);
+
     let start = Instant::now();
     let conn = pool.acquire().await;
+    let waited = start.elapsed();
     histogram!("personhog_leader_fallback_pool_acquire_ms", "caller" => caller)
-        .record(start.elapsed().as_secs_f64() * 1000.0);
+        .record(waited.as_secs_f64() * 1000.0);
+    if waited >= SLOW_ACQUIRE {
+        let idle_at_start = if idle_at_start == 0 { "none" } else { "some" };
+        counter!(
+            "personhog_leader_fallback_pool_slow_acquires_total",
+            "caller" => caller,
+            "idle_at_start" => idle_at_start
+        )
+        .increment(1);
+    }
     conn
 }
 
@@ -276,7 +316,10 @@ async fn fetch_person_row(
 ) -> Result<Option<PgRow>, sqlx::Error> {
     let mut conn = acquire_timed(pool, "load_person").await?;
     let query = sqlx::query(sql).bind(team_id).bind(person_id);
+    let start = Instant::now();
     let outcome = tokio::time::timeout(QUERY_DEADLINE, query.fetch_optional(&mut *conn)).await;
+    histogram!("personhog_leader_pg_fallback_query_ms")
+        .record(start.elapsed().as_secs_f64() * 1000.0);
     release_or_discard(conn, outcome, "load_person")
 }
 
