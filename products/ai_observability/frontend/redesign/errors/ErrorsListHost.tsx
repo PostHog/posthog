@@ -18,6 +18,7 @@ import { ListTable } from '../lists/components/ListTable'
 import { ListToolbar } from '../lists/components/ListToolbar'
 import { QuickFilterChips } from '../lists/components/QuickFilterChips'
 import { listFiltersLogic } from '../lists/listFiltersLogic'
+import { valueOf } from '../shared/cellLoads'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
 import { ErrorsSetupState } from './components/ErrorsSetupState'
 import { errorsTableColumns } from './components/ErrorsTableColumns'
@@ -97,7 +98,7 @@ export function ErrorsListHost(): JSX.Element {
                     {
                         id: AiObservabilityErrorsListView.New,
                         label: 'New',
-                        count: newCountLoad?.status === 'ready' ? newCountLoad.value : null,
+                        count: valueOf(newCountLoad),
                         countStatus: newCountLoad?.status,
                     },
                 ]}
