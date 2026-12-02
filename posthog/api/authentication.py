@@ -1886,6 +1886,27 @@ def _identity_provider_identity(
     return IdPIdentity(provider=backend.name, issuer=issuer, subject=subject)
 
 
+def _idp_email_already_proven(user: User, identity: IdPIdentity, email: str) -> bool:
+    """Whether this login may skip the first-time mailbox proof.
+
+    Either the mailbox approved this exact identity before, or a security hub rule exempts the
+    asserted address.
+    """
+    if IdentityProviderEmailVerification.objects.filter(
+        user=user,
+        provider=identity.provider,
+        issuer=identity.issuer,
+        subject=identity.subject,
+        email=email,
+        target_email=user.email.strip(),
+    ).exists():
+        return True
+    if is_idp_email_verification_exempt(email):
+        logger.info("idp_email_verification_bypassed_via_access_rule", user_id=user.pk, provider=identity.provider)
+        return True
+    return False
+
+
 def social_require_idp_email_verification(
     strategy: DjangoStrategy,
     backend: BaseAuth,
@@ -1912,19 +1933,7 @@ def social_require_idp_email_verification(
         return redirect(sso_failure_redirect_url(strategy.request, "improperly_configured_sso"))
 
     target_email = user.email.strip()
-    if IdentityProviderEmailVerification.objects.filter(
-        user=user,
-        provider=identity.provider,
-        issuer=identity.issuer,
-        subject=identity.subject,
-        email=email,
-        target_email=target_email,
-    ).exists():
-        _clear_unverified_local_credentials(user)
-        return None
-
-    if is_idp_email_verification_exempt(email):
-        logger.info("idp_email_verification_bypassed_via_access_rule", user_id=user.pk, backend=backend.name)
+    if _idp_email_already_proven(user, identity, email):
         _clear_unverified_local_credentials(user)
         return None
 

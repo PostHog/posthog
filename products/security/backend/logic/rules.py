@@ -16,9 +16,14 @@ _MIN_PATTERN_LOCAL_LITERALS = 3
 _MAX_PATTERN_DOMAIN_LENGTH = 253
 _PATTERN_DOMAIN_LABEL = re.compile(r"[a-z0-9*-]+")
 
-# Scopes whose exemption may name a whole-address pattern. Everywhere else the hub writes a
-# pattern as a block only, so an exemption there cannot quietly cover a whole domain.
+# The only scopes whose exemption may name a whole-address pattern.
 _PATTERN_EXEMPT_SCOPES = frozenset({"idp_email_verification"})
+
+
+def _pattern_effect_allowed(effect: str, scope: str) -> bool:
+    # An exemption on a pattern would drop the login email code for every address it covers,
+    # so an exempt pattern is refused wherever it was not asked for.
+    return effect == "block" or scope in _PATTERN_EXEMPT_SCOPES
 
 
 @frozen
@@ -125,9 +130,7 @@ class SnapshotRule:
 
         email_pattern = None
         if values["targetType"] == "email_pattern":
-            # An exemption on a pattern would drop the login email code for every address it
-            # covers, so only the scopes that asked for one accept it.
-            if values["effect"] != "block" and values["scope"] not in _PATTERN_EXEMPT_SCOPES:
+            if not _pattern_effect_allowed(values["effect"], values["scope"]):
                 return None
             email_pattern = EmailPattern.parse(target_value)
             if email_pattern is None:
