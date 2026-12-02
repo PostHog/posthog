@@ -7,6 +7,18 @@ import { buildJsSnippet } from '@/lib/js-snippet'
 const DOCS_SNIPPETS = new URL('../../../../docs/onboarding/product-analytics/_snippets/', import.meta.url)
 
 describe('buildJsSnippet', () => {
+    it('keeps a token with a quote and a closing script tag inside its string', () => {
+        const snippet = buildJsSnippet({
+            projectToken: "phc_x'</script><script>alert(1)</script>",
+            apiHost: 'https://us.i.posthog.com',
+        })
+
+        expect({
+            closingTags: snippet.split('</script>').length - 1,
+            init: snippet.includes("posthog.init('phc_x\\'\\u003c/script>\\u003cscript>alert(1)\\u003c/script>', {"),
+        }).toEqual({ closingTags: 1, init: true })
+    })
+
     it('builds the same snippet as the docs onboarding builder', async () => {
         const { buildJsHtmlSnippet, DEFAULT_SNIPPET_METHODS } = await import(
             /* @vite-ignore */ fileURLToPath(new URL('js-snippet-builder.ts', DOCS_SNIPPETS))

@@ -7,12 +7,18 @@ const SNIPPET_LOADER = `!function(t,e){var o,n,p,r;e.__SV||(window.posthog && wi
 
 const SNIPPET_DEFAULTS_DATE = '2026-08-30'
 
+// A single-quoted JS string with `<` escaped, so no value can close the <script> element, and an ordinary token
+// still reads exactly as the docs builder writes it.
+function scriptString(value: string): string {
+    return `'${JSON.stringify(value).slice(1, -1).replace(/'/g, "\\'").replace(/</g, '\\u003c')}'`
+}
+
 export function buildJsSnippet({ projectToken, apiHost }: { projectToken: string; apiHost: string }): string {
     return [
         '<script>',
         `    ${SNIPPET_LOADER}`,
-        `    posthog.init('${projectToken}', {`,
-        `        api_host: '${apiHost}',`,
+        `    posthog.init(${scriptString(projectToken)}, {`,
+        `        api_host: ${scriptString(apiHost)},`,
         `        defaults: '${SNIPPET_DEFAULTS_DATE}',`,
         `        person_profiles: 'identified_only', // or 'always' to create profiles for anonymous users as well`,
         `    })`,
