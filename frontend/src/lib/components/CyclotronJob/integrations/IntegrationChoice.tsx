@@ -11,7 +11,7 @@ import api from 'lib/api'
 import { useIntegrationManagementRestriction } from 'lib/integrations/integrationPermissions'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { IntegrationView } from 'lib/integrations/IntegrationView'
-import { getIntegrationNameFromKind } from 'lib/integrations/utils'
+import { getIntegrationNameFromKind, integrationDisconnectBlockedReason } from 'lib/integrations/utils'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { urls } from 'scenes/urls'
 
@@ -175,6 +175,7 @@ export function IntegrationChoice({
                                       deleteIntegration(integrationKind.id)
                                   },
                                   label: 'Disconnect integration',
+                                  disabledReason: integrationDisconnectBlockedReason(integrationKind),
                                   status: 'danger' as const,
                                   sideIcon: <IconTrash />,
                               }

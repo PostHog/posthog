@@ -7817,24 +7817,34 @@ class TestGitHubIntegrationUninstall:
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert not Integration.objects.filter(id=integration.id).exists()
 
+    @pytest.mark.parametrize(
+        "task_title,expected_runs",
+        [
+            ("Fix the login redirect", 'the in-progress background agent task "Fix the login redirect"'),
+            (
+                "[sandbox_prompt:signals_scout:signals-scout-first-report] Find a first report",
+                "an in-progress signals scout run",
+            ),
+            ("[sandbox_prompt:repo_selection] Select the repository", "an in-progress background agent task"),
+            (None, "an in-progress background agent task"),
+        ],
+    )
     @patch("posthog.api.integration.GitHubIntegration.uninstall_app_installation_status")
     @patch("posthog.api.integration.get_in_progress_runs_for_github_integration")
     def test_destroy_github_blocked_while_background_agent_runs_in_progress(
-        self, mock_count, _mock_uninstall, client: HttpClient
+        self, mock_count, _mock_uninstall, client: HttpClient, task_title: str | None, expected_runs: str
     ):
         integration = self._create_github_integration("12345")
         _mock_uninstall.return_value = "uninstalled"
         task_id = uuid4()
-        mock_count.return_value = InProgressGithubRunsDTO(
-            count=3, oldest_task_id=task_id, oldest_task_title="Fix the login redirect"
-        )
+        mock_count.return_value = InProgressGithubRunsDTO(count=3, oldest_task_id=task_id, oldest_task_title=task_title)
 
         client.force_login(self.user)
         response = client.delete(f"/api/environments/{self.team.pk}/integrations/{integration.id}/")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["detail"] == (
-            'This GitHub integration is being used by the in-progress background agent task "Fix the login redirect" '
+            f"This GitHub integration is being used by {expected_runs} "
             f"({settings.SITE_URL}/project/{self.team.pk}/ai?task={task_id}) and 2 other runs. "
             "Wait for them to finish or cancel them before disconnecting it."
         )
