@@ -188,6 +188,28 @@ DELETION_ERROR_PATTERNS: tuple[str, ...] = (
     "ExternalDataJob matching query does not exist",
 )
 
+# The only sync type whose queued batches the loader still loads after their job failed
+# (see `_drainable_after_failure`).
+DRAINABLE_AFTER_FAILURE_SYNC_TYPE = "incremental"
+
+
+def loader_drains_failed_job(status: str, latest_error: str | None) -> bool:
+    """Whether the loader still loads the queued incremental batches of a job that ended this way.
+
+    The job finalizer reads this too, so it does not fail batches that the loader would load.
+    `_drainable_after_failure` explains each exclusion. A lock takeover is excluded as well: the
+    loader treats that job as alive, and the takeover needs every leftover batch failed.
+    """
+    error = latest_error or ""
+    if status != ExternalDataJobStatus.FAILED or error == LOCK_TAKEOVER_LATEST_ERROR:
+        return False
+    if error in DELIBERATE_STOP_ERRORS:
+        return False
+    if any(pattern in error for pattern in DISABLE_SCHEMA_ERROR_PATTERNS):
+        return False
+    return not any(pattern in error for pattern in DELETION_ERROR_PATTERNS)
+
+
 # Errors that fail identically on every attempt. Substring-matched because they
 # surface as generic exceptions; keep entries specific so transients can't match.
 # The disable set above, plus the permanent failures that must not stop the schedule: a deleted row
@@ -1149,7 +1171,7 @@ class DeltaBatchConsumerAdapter:
         cursor and does not read those rows again, so this drain is the only way they land. That
         job may not complete while one of these batches is unloaded (``continued_job_ids``).
         """
-        if batch.sync_type != "incremental":
+        if batch.sync_type != DRAINABLE_AFTER_FAILURE_SYNC_TYPE:
             return False
 
         status_and_error = self._job_dead_cache_status.get(batch.job_id)
@@ -1157,14 +1179,7 @@ class DeltaBatchConsumerAdapter:
             return False
 
         status, error = status_and_error
-        error = error or ""
-        if error in DELIBERATE_STOP_ERRORS:
-            return False
-        if any(pattern in error for pattern in DISABLE_SCHEMA_ERROR_PATTERNS):
-            return False
-        if any(pattern in error for pattern in DELETION_ERROR_PATTERNS):
-            return False
-        return status == ExternalDataJobStatus.FAILED
+        return loader_drains_failed_job(status, error)
 
     async def _is_job_dead(self, batch: PendingBatch) -> bool:
         """Whether the batch's ExternalDataJob is in a terminal non-Completed state (e.g. cancelled)."""

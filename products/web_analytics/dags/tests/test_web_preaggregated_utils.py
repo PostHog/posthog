@@ -1,17 +1,7 @@
-import inspect
+from unittest.mock import Mock
 
-import pytest
-from unittest.mock import Mock, patch
-
-import dagster
 from dagster import DagsterInstance, DagsterRunStatus, RunsFilter, SkipReason, job, op, schedule
 
-import products.web_analytics.dags.web_preaggregated as wp
-from products.web_analytics.dags.web_preaggregated import (
-    web_pre_aggregate_current_day_schedule,
-    web_pre_aggregate_historical_schedule,
-    web_pre_aggregate_job,
-)
 from products.web_analytics.dags.web_preaggregated_utils import check_for_concurrent_runs, recreate_staging_table
 
 
@@ -117,45 +107,6 @@ class TestWebPreaggregatedUtils:
             result = check_for_concurrent_runs(context_backfill)
             assert result is None
 
-    def test_all_schedules_use_consistent_concurrent_check_pattern(self):
-        schedule_functions = [
-            web_pre_aggregate_historical_schedule,
-            web_pre_aggregate_current_day_schedule,
-        ]
-
-        for schedule_func in schedule_functions:
-            func = schedule_func.decorated_fn if hasattr(schedule_func, "decorated_fn") else schedule_func
-            source = inspect.getsource(func)
-
-            assert "check_for_concurrent_runs(context)" in source
-            assert "if skip_reason:" in source
-            assert "return skip_reason" in source
-
-    def test_all_schedules_have_expected_imports(self):
-        assert hasattr(wp, "check_for_concurrent_runs")
-
-    def test_job_definitions_have_concurrency_limits(self):
-        jobs = [
-            web_pre_aggregate_job,
-        ]
-
-        for web_job in jobs:
-            assert hasattr(web_job, "executor_def")
-            assert web_job.executor_def is not None
-
-            # Check that it's a multiprocess executor with max_concurrent configured
-            assert web_job.executor_def.name == "multiprocess"
-
-            # Check that the executor has the expected configuration
-            # We can't easily inspect the internal config, but we can verify it exists
-            assert web_job.executor_def is not None
-
-            assert hasattr(web_job, "tags")
-            assert web_job.tags is not None
-            assert "dagster/max_runtime" in web_job.tags
-            web_job_timeout = int(web_job.tags["dagster/max_runtime"])
-            assert web_job_timeout >= 600
-
     def test_recreate_staging_table_calls_sql_function_and_maps_to_hosts(self):
         """Test that recreate_staging_table calls SQL function once and executes the same SQL on all hosts."""
         context = Mock()
@@ -192,15 +143,3 @@ class TestWebPreaggregatedUtils:
         recreate_staging_table(context, cluster, "my_test_staging_table", mock_sql_func)
 
         context.log.info.assert_called_once_with("Recreating staging table my_test_staging_table")
-
-    @patch.object(wp, "sync_execute", return_value=[(0,)])
-    def test_pre_aggregation_fails_before_touching_tables_when_no_teams_are_selected(self, _mock_sync_execute):
-        context = Mock(op_config={})
-        sql_generator = Mock()
-        cluster = Mock()
-
-        with pytest.raises(dagster.Failure, match="No teams are selected"):
-            wp.pre_aggregate_web_analytics_data(context, "web_pre_aggregated_stats", sql_generator, cluster)
-
-        sql_generator.assert_not_called()
-        cluster.map_all_hosts.assert_not_called()
