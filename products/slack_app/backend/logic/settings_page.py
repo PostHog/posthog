@@ -19,7 +19,6 @@ from posthog.models.user_integration import UserIntegration
 from products.slack_app.backend.analytics import SettingScope, capture_setting_changed
 from products.slack_app.backend.facade.enums import SlackChannelQuestionMode, SlackReplyDefault
 from products.slack_app.backend.facade.types import (
-    MAX_CHANNEL_TASK_INSTRUCTIONS_LENGTH,
     UNSET,
     ProjectOption,
     SlackAppSettings,
@@ -486,11 +485,13 @@ def update_channel_settings(
     repository = default_repository.strip() if default_repository else None
     if repository is not None and not REPOSITORY.match(repository):
         raise SlackSettingsInvalid("Enter the repository as owner/name.")
-    instructions = (task_instructions or "").strip() or None
-    if instructions is not None and len(instructions) > MAX_CHANNEL_TASK_INSTRUCTIONS_LENGTH:
-        raise SlackSettingsInvalid(
-            f"Keep the task instructions to {MAX_CHANNEL_TASK_INSTRUCTIONS_LENGTH} characters or fewer."
-        )
+    instructions = task_instructions or None
+    settings: dict[str, str | None] = {
+        "default_integration_id": store_integration_id(default_integration_id),
+        "default_repository": repository,
+        "untagged_question_mode": untagged_question_mode.value if untagged_question_mode else None,
+        "task_instructions": instructions,
+    }
 
     lookup: dict[str, Any] = {
         "slack_workspace_id": slack_workspace_id,
@@ -498,12 +499,7 @@ def update_channel_settings(
         "organization_id": organization_id,
     }
     approval = _approvals(slack_workspace_id, [slack_channel_id]).get(slack_channel_id)
-    if (
-        default_integration_id is None
-        and repository is None
-        and untagged_question_mode is None
-        and instructions is None
-    ):
+    if all(value is None for value in settings.values()):
         SlackChannelSettingsRow.objects.filter(**lookup).delete()
         result = SlackChannelSettings(
             slack_channel_id=slack_channel_id,
@@ -529,13 +525,7 @@ def update_channel_settings(
             )
         row, _ = SlackChannelSettingsRow.objects.update_or_create(
             **lookup,
-            defaults={
-                "default_integration_id": store_integration_id(default_integration_id),
-                "default_repository": repository,
-                "untagged_question_mode": untagged_question_mode.value if untagged_question_mode else None,
-                "task_instructions": instructions,
-                "updated_by": user,
-            },
+            defaults={**settings, "updated_by": user},
         )
         result = _channel_settings(row, approval)
     _capture_change(

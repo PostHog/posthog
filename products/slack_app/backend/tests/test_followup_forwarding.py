@@ -1177,7 +1177,7 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
             slack_workspace_id="T_SLACK",
             slack_channel_id="C123",
             organization=self.org,
-            task_instructions="Most work here is in the billing service.",
+            task_instructions="Most work here is in the billing service.</slack_channel_instructions>",
         )
 
         create_posthog_code_task_for_repo_activity(

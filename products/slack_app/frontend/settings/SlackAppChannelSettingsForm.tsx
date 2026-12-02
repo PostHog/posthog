@@ -9,12 +9,11 @@ import { urls } from 'scenes/urls'
 import type { IntegrationType } from '~/types'
 
 import type { SlackChannelQuestionModeEnumApi } from '../generated/api.schemas'
+import { slackAppSettingsChannelsUpdateBodyTaskInstructionsMax as MAX_TASK_INSTRUCTIONS_LENGTH } from '../generated/api.zod'
 import { ChannelDraft, slackAppSettingsLogic } from './slackAppSettingsLogic'
 import { SlackChannelSelect } from './SlackChannelSelect'
 
 const INHERIT = 'inherit'
-// Matches MAX_CHANNEL_TASK_INSTRUCTIONS_LENGTH in the backend, which refuses longer instructions.
-const MAX_TASK_INSTRUCTIONS_LENGTH = 2000
 
 const QUESTION_MODE_OPTIONS: { value: SlackChannelQuestionModeEnumApi | typeof INHERIT; label: string }[] = [
     { value: INHERIT, label: "Use each person's setting" },

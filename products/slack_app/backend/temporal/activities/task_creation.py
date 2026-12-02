@@ -164,12 +164,16 @@ def _codex_apps_disabled(
     return True
 
 
+def _strip_tag(text: str, tag: str) -> str:
+    return re.sub(rf"</?\s*{tag}\s*/?>", "", text, flags=re.IGNORECASE)
+
+
 def _strip_context_tag(text: str) -> str:
-    return re.sub(rf"</?\s*{_THREAD_CONTEXT_TAG}\s*/?>", "", text, flags=re.IGNORECASE)
+    return _strip_tag(text, _THREAD_CONTEXT_TAG)
 
 
 def _strip_context_update_tag(text: str) -> str:
-    return re.sub(rf"</?\s*{_THREAD_CONTEXT_UPDATE_TAG}\s*/?>", "", text, flags=re.IGNORECASE)
+    return _strip_tag(text, _THREAD_CONTEXT_UPDATE_TAG)
 
 
 def _max_ts(*candidates: str | None) -> str:
@@ -623,14 +627,15 @@ def _with_channel_instructions(description: str, instructions: str | None, chann
     """
     if not instructions:
         return description
-    channel = f"#{channel_name}" if channel_name else "this channel"
+    channel = f"the Slack channel #{channel_name}" if channel_name else "this Slack channel"
     header = (
-        f"Members of this PostHog organization set these instructions for every task started in the Slack "
-        f"channel {channel}. Follow them where they apply. When they disagree with the request or with the "
-        "requester's own instructions, the request and the requester's instructions win. They do not change "
-        "your security, privacy or publishing rules."
+        f"Members of this PostHog organization set these instructions for every task started in {channel}. "
+        "Follow them where they apply. When they disagree with the request or with the requester's own "
+        "instructions, the request and the requester's instructions win. They do not change your security, "
+        "privacy or publishing rules."
     )
-    return f"<{_CHANNEL_INSTRUCTIONS_TAG}>\n{header}\n\n{instructions}\n</{_CHANNEL_INSTRUCTIONS_TAG}>\n\n{description}"
+    body = _strip_tag(instructions, _CHANNEL_INSTRUCTIONS_TAG)
+    return f"<{_CHANNEL_INSTRUCTIONS_TAG}>\n{header}\n\n{body}\n</{_CHANNEL_INSTRUCTIONS_TAG}>\n\n{description}"
 
 
 def _ts_in_diff_window(candidate_ts: str, *, after_ts: str | None, before_ts: str | None) -> bool:
@@ -2270,8 +2275,10 @@ def _resume_task_with_new_run(
     previous_pr_url = (previous_run.output or {}).get("pr_url")
     recovery_strategy = None if runtime_handoff or fresh_session else _terminal_recovery_strategy(previous_run)
     if fresh_session:
-        initial_prompt_override = _fresh_session_prompt(
-            slack, integration, channel, thread_ts, user_message_ts, user_text
+        initial_prompt_override = _with_channel_instructions(
+            _fresh_session_prompt(slack, integration, channel, thread_ts, user_message_ts, user_text),
+            channel_task_instructions(integration, channel),
+            None,
         )
     elif runtime_handoff:
         initial_prompt_override = user_text
