@@ -1,6 +1,7 @@
 import time
 
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event
+from unittest.mock import patch
 
 from parameterized import parameterized
 
@@ -408,11 +409,11 @@ class TestEvents(ClickhouseTestMixin, APIBaseTest):
         # Compilation budget deadline is enforced during provenance recursion.
         prepared = prepare_ast_for_printing(parse_select(nested_sql), context=context, dialect="clickhouse")
         assert isinstance(prepared, ast.SelectQuery)
+        tracker = EnumArrayTracker(context=context, stack=[prepared])
         expired_budget = CompilationBudget()
         expired_budget.deadline = time.monotonic() - 1.0
         token = compilation_budget.set(expired_budget)
         try:
-            tracker = EnumArrayTracker(context=context, stack=[prepared])
             with self.assertRaises(QueryError):
                 tracker.is_enum_array_expr(prepared.select[0], [prepared])
         finally:
@@ -472,3 +473,258 @@ class TestEvents(ClickhouseTestMixin, APIBaseTest):
 
         assert tracker.is_enum_array_expr(ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=q_a_type)))
         assert tracker.is_enum_array_expr(ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=q_b_type)))
+
+    def test_lexical_cte_scoping_and_inline_aliases(self) -> None:
+        _create_event(
+            event="$autocapture",
+            team=self.team,
+            distinct_id="d1",
+            timestamp="2026-01-01T00:00:00Z",
+            elements_chain='button.btn:text="Submit"',
+        )
+        _create_event(event="$pageview", team=self.team, distinct_id="d1", timestamp="2026-01-01T00:01:00Z")
+
+        # Subquery CTE captures outer enum scalar CTE even when queried under a shadowing inner scalar CTE.
+        # ORDER BY event DESC selects the empty-chain $pageview row so unwrapped outer col[1] would fail in ClickHouse.
+        outer_enum_inner_plain = execute_hogql_query(
+            """
+            WITH
+                (SELECT elements_chain_elements FROM events ORDER BY event DESC LIMIT 1) AS outer_x,
+                cte AS (SELECT outer_x AS col FROM events)
+            SELECT
+                (WITH ['plain'] AS outer_x SELECT col[1] FROM cte LIMIT 1),
+                col[1]
+            FROM cte
+            LIMIT 1
+            """,
+            team=self.team,
+        )
+        assert outer_enum_inner_plain.clickhouse is not None
+        assert outer_enum_inner_plain.clickhouse.count("arrayMap(enum_item -> toString(enum_item),") == 2
+        self.assertEqual(outer_enum_inner_plain.results, [("plain", "")])
+
+        # Reverse shadowing: subquery CTE captures outer plain scalar CTE; inner enum scalar CTE must not leak.
+        context = HogQLContext(
+            team_id=self.team.pk,
+            database=Database.create_for(team=self.team),
+            enable_select_queries=True,
+        )
+        outer_plain_inner_enum_sql, _ = prepare_and_print_ast(
+            parse_select(
+                """
+                WITH
+                    ['plain'] AS outer_x,
+                    cte AS (SELECT outer_x AS col FROM events)
+                SELECT
+                    (WITH (SELECT elements_chain_elements FROM events ORDER BY event ASC LIMIT 1) AS outer_x SELECT col[1] FROM cte LIMIT 1),
+                    col[1]
+                FROM cte
+                LIMIT 1
+                """
+            ),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert "arrayMap(enum_item -> toString(enum_item)," not in outer_plain_inner_enum_sql
+
+        # Self-shadowing scalar CTE resolves against the outer scalar CTE.
+        self_shadow = execute_hogql_query(
+            """
+            WITH (SELECT elements_chain_elements FROM events ORDER BY event ASC LIMIT 1) AS x
+            SELECT (WITH arrayDistinct(x) AS x SELECT x[1] FROM events LIMIT 1)
+            FROM events
+            LIMIT 1
+            """,
+            team=self.team,
+        )
+        assert self_shadow.clickhouse is not None
+        assert "arrayMap(enum_item -> toString(enum_item)," in self_shadow.clickhouse
+        self.assertEqual(self_shadow.results, [("button",)])
+
+        # Inline non-top-level alias of a transformed enum array wraps both occurrences.
+        inline_positive = execute_hogql_query(
+            "SELECT (arrayDistinct(elements_chain_elements) AS x)[1], x[1] FROM events",
+            team=self.team,
+        )
+        assert inline_positive.clickhouse is not None
+        assert inline_positive.clickhouse.count("arrayMap(enum_item -> toString(enum_item),") == 2
+        self.assertCountEqual(inline_positive.results, [("button", "button"), ("", "")])
+
+        inline_negative_sql, _ = prepare_and_print_ast(
+            parse_select(
+                """
+                WITH (SELECT elements_chain_elements FROM events ORDER BY event ASC LIMIT 1) AS x
+                SELECT (['plain'] AS x)[1], x[1] FROM events LIMIT 1
+                """
+            ),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert "arrayMap(enum_item -> toString(enum_item)," not in inline_negative_sql
+
+        inline_subquery_negative = execute_hogql_query(
+            """
+            WITH (SELECT elements_chain_elements FROM events ORDER BY event ASC LIMIT 1) AS x
+            SELECT a, b FROM (SELECT (['plain'] AS x)[1] AS a, x[1] AS b FROM events LIMIT 1)
+            """,
+            team=self.team,
+        )
+        assert inline_subquery_negative.clickhouse is not None
+        assert "arrayMap(enum_item -> toString(enum_item)," not in inline_subquery_negative.clickhouse
+        self.assertEqual(inline_subquery_negative.results, [("plain", "plain")])
+
+        lambda_inline_negative_sql, _ = prepare_and_print_ast(
+            parse_select(
+                """
+                WITH (SELECT elements_chain_elements FROM events ORDER BY event ASC LIMIT 1) AS y
+                SELECT arrayMap(arr -> tuple((arr AS y)[1], y[1]), [['a', 'b']])
+                """
+            ),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert "arrayMap(enum_item -> toString(enum_item)," not in lambda_inline_negative_sql
+
+    def test_nested_union_with_scoping_does_not_leak_or_drop_ctes(self) -> None:
+        context = HogQLContext(
+            team_id=self.team.pk,
+            database=Database.create_for(team=self.team),
+            enable_select_queries=True,
+        )
+
+        # Parenthesized left union WITH must not leak onto outer subsequent union branch.
+        left_union_direct_sql, _ = prepare_and_print_ast(
+            parse_select(
+                """
+                WITH ['plain'] AS x
+                SELECT c FROM (
+                    (
+                        WITH (SELECT elements_chain_elements FROM events LIMIT 1) AS x
+                        SELECT ['a'][1] AS c FROM events
+                        UNION ALL
+                        SELECT ['b'][1] AS c FROM events
+                    )
+                    UNION ALL
+                    SELECT x[1] AS c FROM events
+                )
+                """
+            ),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert "arrayMap(enum_item -> toString(enum_item)," not in left_union_direct_sql
+
+        left_union_outer_index_sql, _ = prepare_and_print_ast(
+            parse_select(
+                """
+                WITH ['plain'] AS x
+                SELECT c[1] FROM (
+                    (
+                        WITH (SELECT elements_chain_elements FROM events LIMIT 1) AS x
+                        SELECT ['a'] AS c FROM events
+                        UNION ALL
+                        SELECT ['b'] AS c FROM events
+                    )
+                    UNION ALL
+                    SELECT x AS c FROM events
+                )
+                """
+            ),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert "arrayMap(enum_item -> toString(enum_item)," not in left_union_outer_index_sql
+
+        # Right-nested union WITH must propagate to its own subsequent branch and shadow outer enum CTE.
+        right_union_sql, _ = prepare_and_print_ast(
+            parse_select(
+                """
+                WITH (SELECT elements_chain_elements FROM events LIMIT 1) AS x
+                SELECT c[1] FROM (
+                    SELECT ['a'] AS c FROM events
+                    UNION ALL
+                    (
+                        WITH ['plain'] AS x
+                        SELECT ['b'] AS c FROM events
+                        UNION ALL
+                        SELECT (WITH arrayDistinct(x) AS y SELECT y) AS c FROM events
+                    )
+                )
+                """
+            ),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert "arrayMap(enum_item -> toString(enum_item)," not in right_union_sql
+
+    def test_dag_above_negative_cycle_stays_linear(self) -> None:
+        context = HogQLContext(
+            team_id=self.team.pk,
+            database=Database.create_for(team=self.team),
+            enable_select_queries=True,
+        )
+
+        # Synthetic 2-node negative cycle (c0 <-> c0_peer) beneath a 20-layer doubling DAG.
+        c0_type = ast.SelectQueryType()
+        c0_peer_type = ast.SelectQueryType()
+        c0_type.columns["x"] = ast.FieldType(name="x", table_type=c0_peer_type)
+        c0_peer_type.columns["x"] = ast.FieldType(name="x", table_type=c0_type)
+        nodes: list[ast.SelectQuery] = [
+            ast.SelectQuery(
+                type=c0_type,
+                select=[
+                    ast.Alias(
+                        alias="x",
+                        expr=ast.Call(
+                            name="arrayIntersect",
+                            args=[
+                                ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=c0_peer_type)),
+                                ast.Constant(value=["plain"]),
+                            ],
+                        ),
+                    )
+                ],
+            ),
+            ast.SelectQuery(
+                type=c0_peer_type,
+                select=[
+                    ast.Alias(
+                        alias="x",
+                        expr=ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=c0_type)),
+                    )
+                ],
+            ),
+        ]
+
+        prev_type = c0_type
+        for _ in range(20):
+            layer_type = ast.SelectQueryType()
+            layer_type.columns["x"] = ast.FieldType(name="x", table_type=prev_type)
+            nodes.append(
+                ast.SelectQuery(
+                    type=layer_type,
+                    select=[
+                        ast.Alias(
+                            alias="x",
+                            expr=ast.Call(
+                                name="arrayConcat",
+                                args=[
+                                    ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=prev_type)),
+                                    ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=prev_type)),
+                                ],
+                            ),
+                        )
+                    ],
+                )
+            )
+            prev_type = layer_type
+
+        tracker = EnumArrayTracker(context=context)
+        for node in nodes:
+            tracker.register_query_node(node)
+
+        with patch.object(tracker, "_check_expr", wraps=tracker._check_expr) as check_expr_mock:
+            assert not tracker.is_enum_array_expr(
+                ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=prev_type))
+            )
+            assert check_expr_mock.call_count < 200
