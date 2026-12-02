@@ -940,7 +940,7 @@ class InputsItemSerializer(serializers.Serializer):
         # We want to override the way this gets rendered as the underlying serializer is a DictField which does weird things
         return {k: v for k, v in value.items() if v is not None}
 
-    def validate(self, attrs):
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         schema = self.context["schema"]
         function_type = self.context["function_type"]
         is_dwh_source = self.context.get("is_dwh_source", False)

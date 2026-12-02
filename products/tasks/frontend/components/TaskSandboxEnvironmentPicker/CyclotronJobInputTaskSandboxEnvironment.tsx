@@ -33,11 +33,7 @@ function OptionLabel({ title, tag, detail }: { title: string; tag: string; detai
     )
 }
 
-/**
- * The "Create AI task" step's network access, saved as the id of a cloud environment shared with
- * the whole project. Empty keeps the workflow profile's trusted allowlist. A workflow is edited by
- * the whole team, so private environments are not offered: the run could not use them anyway.
- */
+// A workflow is edited by the whole team, so only environments shared with the project are offered.
 export default function CyclotronJobInputTaskSandboxEnvironment({
     value,
     onChange,
@@ -57,8 +53,7 @@ export default function CyclotronJobInputTaskSandboxEnvironment({
             <LemonSelect<string | null>
                 fullWidth
                 loading={environmentsLoading}
-                // The saved id stays the control value even when it no longer resolves, so picking
-                // Trusted sources still registers as a change and clears it.
+                // Keeps a stale id as the value, so picking Trusted sources registers as a change.
                 value={typeof value === 'string' && value !== '' ? value : null}
                 renderButtonContent={(leaf) =>
                     leaf?.label ??
