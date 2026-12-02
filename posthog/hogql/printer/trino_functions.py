@@ -1912,6 +1912,7 @@ TRINO_FUNCTION_HANDLERS: dict[str, Callable[[list[str]], str]] = {
     "maxIf": _aggregate_if("max"),
     "avgIf": _aggregate_if("avg"),
     "anyIf": _aggregate_if("arbitrary"),
+    "anyLastIf": _aggregate_if("arbitrary"),
     "uniq": _uniq,
     "uniqExact": _uniq,
     "uniqIf": _uniq_if,

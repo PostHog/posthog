@@ -405,6 +405,23 @@ _FIRST_ARGUMENT_TYPE_AGGREGATES = frozenset(
         "minif",
     }
 )
+_TRINO_SAMPLE_STATISTICS = frozenset(
+    {"stddevsamp", "stddevsampif", "varsamp", "varsampif", "covarsamp", "covarsampif", "corr"}
+)
+_TRINO_FILTER_AWARE_AGGREGATES = frozenset(
+    {"anyheavy", "anyheavyif", "avgweighted", "avgweightedif", "percentile_cont", "percentile_disc"}
+    | _TRINO_SAMPLE_STATISTICS
+    | TRINO_STATISTICAL_AGGREGATES
+    | TRINO_INTERSECTION_AGGREGATES
+    | TRINO_UNIQUE_ARRAY_AGGREGATES
+    | TRINO_MOVING_ARRAY_AGGREGATES
+    | TRINO_DELTA_AGGREGATES
+    | TRINO_ARRAY_INSERT_AGGREGATES
+    | TRINO_EXACT_QUANTILES
+    | TRINO_EXACT_WEIGHTED_MEDIANS
+    | TRINO_QUANTILES
+)
+_TRINO_IF_COMBINATOR_NAMES = {"array_agg": "groupArrayIf"}
 _ARRAY_READ = "__hogql_array_read"
 _ARRAY_INDEX = "__hogql_array_index"
 _PRINTED_IDENTIFIER = re.compile(r'"[^"]*"(?:\."[^"]*")*')
@@ -821,6 +838,12 @@ class TrinoPrinter(PostgresPrinter):
             unfiltered = clone_expr(node, clear_types=False)
             unfiltered.filter_expr = None
             return f"{self.visit_call(unfiltered)} FILTER (WHERE {self._visit_predicate(node.filter_expr)})"
+        if (
+            node.filter_expr is not None
+            and name not in _TRINO_FILTER_AWARE_AGGREGATES
+            and find_hogql_aggregation(node.name) is not None
+        ):
+            return self.visit_call(self._filter_as_if_combinator(node, node.filter_expr))
         if find_hogql_aggregation(node.name) is None and (
             node.distinct or node.within_group is not None or node.order_by is not None or node.filter_expr is not None
         ):
@@ -1178,7 +1201,7 @@ class TrinoPrinter(PostgresPrinter):
             value = self._visit_unary_arg(node)
             labels = f"filter(split(lower(trim(TRAILING '.' FROM {value})), '.'), __hogql_label -> __hogql_label <> '')"
             return f"IF(cardinality({labels}) < 2, '', array_join(slice({labels}, cardinality({labels}) - 1, 2), '.'))"
-        if name in {"stddevsamp", "stddevsampif", "varsamp", "varsampif", "covarsamp", "covarsampif", "corr"}:
+        if name in _TRINO_SAMPLE_STATISTICS:
             return self._visit_sample_statistic(node)
         if name in {"percentile_cont", "percentile_disc"}:
             return self._visit_percentile_within_group(node, continuous=name == "percentile_cont")
@@ -3775,6 +3798,23 @@ class TrinoPrinter(PostgresPrinter):
         if base in {"min", "max"} and isinstance(value_type, ast.FloatType):
             result = f"IF(any_match(__hogql_arg_rows, __hogql_arg_row -> coalesce(is_nan(__hogql_arg_row[1]), false)), fail('NaN argument-selection values are not supported'), {result})"
         return f"element_at(transform(ARRAY[{rows}], __hogql_arg_rows -> {result}), 1)"
+
+    def _filter_as_if_combinator(self, node: ast.Call, filter_expr: ast.Expr) -> ast.Call:
+        folded = clone_expr(node, clear_types=False)
+        folded.filter_expr = None
+        if node.name.lower().endswith("if"):
+            folded.args = [*folded.args[:-1], ast.And(exprs=[folded.args[-1], filter_expr])]
+            return folded
+        if_name = _TRINO_IF_COMBINATOR_NAMES.get(node.name.lower(), f"{node.name}If")
+        if find_hogql_aggregation(if_name) is None:
+            self._unsupported(
+                "TRINO_AGGREGATE_FILTER_UNSUPPORTED",
+                f"{node.name} does not support a FILTER clause in Trino mode.",
+                node,
+            )
+        folded.name = if_name
+        folded.args = [*folded.args, filter_expr]
+        return folded
 
     def _visit_aggregate_combinator(self, node: ast.Call, *, over: str = "") -> str:
         base, array, empty, conditional = TRINO_AGGREGATE_COMBINATORS[node.name.lower()]
