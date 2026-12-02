@@ -704,6 +704,22 @@ class TestDeniedTableError(BaseTest):
                 denied=True,
             ),
             param(
+                "system_table_read_through_two_warehouse_joins",
+                "none",
+                "SELECT event AS name FROM events",
+                resource="ticket",
+                join_events_to="plain_hop",
+                joined_table_joins_to="system.support_tickets",
+                denied=True,
+            ),
+            param(
+                "upstream_copy_edited_after_its_build",
+                "none",
+                "SELECT name FROM spans_src",
+                upstream="stale_copy",
+                denied=True,
+            ),
+            param(
                 "edited_then_built_only_on_managed_warehouse",
                 "none",
                 "SELECT '' AS name",
@@ -797,7 +813,8 @@ class TestDeniedTableError(BaseTest):
         join_events_to: str | None = None,
         rebuilt_on_managed_warehouse: bool = False,
         read_name: str = "slow_spans",
-        upstream: Literal["none", "plain", "soft_deleted"] = "none",
+        upstream: Literal["none", "plain", "soft_deleted", "stale_copy"] = "none",
+        joined_table_joins_to: str | None = None,
     ) -> None:
         from posthog.hogql.database.database import read_posthog_table_scopes
         from posthog.hogql.parser import parse_select
@@ -821,8 +838,29 @@ class TestDeniedTableError(BaseTest):
                 joining_table_key="name",
                 field_name="joined",
             )
+        if joined_table_joins_to is not None:
+            assert join_events_to is not None
+            DataWarehouseJoin.objects.create(
+                team=self.team,
+                source_table_name=join_events_to,
+                source_table_key="name",
+                joining_table_name=joined_table_joins_to,
+                joining_table_key="id",
+                field_name="joined_again",
+            )
         built_at = datetime.now(UTC)
-        if upstream != "none":
+        if upstream == "stale_copy":
+            # Its copy, built before the edit, still holds the trace rows the downstream build read from it.
+            upstream_view = self._materialized_view(
+                "spans_src",
+                "SELECT '' AS name",
+                built_at=built_at - timedelta(minutes=10),
+                query_updated_at=built_at - timedelta(minutes=5),
+            )
+            DataWarehouseSavedQuery.objects.filter(id=upstream_view.id).update(
+                created_at=built_at - timedelta(minutes=20)
+            )
+        elif upstream != "none":
             upstream_view = DataWarehouseSavedQuery.objects.create(
                 team=self.team,
                 name="spans_src",

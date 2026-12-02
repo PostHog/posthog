@@ -1068,36 +1068,39 @@ def _reads_tables_the_walk_cannot_name(
         if finder.found:
             return True
 
-    sources = set(read_names) | gated_tables
-    joined = set(
-        DataWarehouseJoin.objects.filter(team_id=team_id, source_table_name__in=sources)
-        .exclude(deleted=True)
-        .values_list("joining_table_name", flat=True)
-    )
-    if not joined:
-        return False
-    if joined & (gated_tables | {name.removeprefix("posthog.") for name in gated_tables}):
-        return True
-    # A joined view can read a gated table itself, so it fails closed instead of being walked too.
-    return (
-        DataWarehouseSavedQuery.objects.filter(
-            team_id=team_id, name__in=joined | {name.removeprefix("models.") for name in joined}
+    gated_names = gated_tables | {name.removeprefix("posthog.") for name in gated_tables}
+    # Joins chain: a joined table's own joins are lazy fields of it, so follow them until no table is new.
+    seen = set(read_names) | gated_tables
+    sources = set(seen)
+    while sources:
+        joined = set(
+            DataWarehouseJoin.objects.filter(team_id=team_id, source_table_name__in=sources)
+            .exclude(deleted=True)
+            .values_list("joining_table_name", flat=True)
         )
-        .exclude(deleted=True)
-        .exists()
-    )
+        if joined & gated_names:
+            return True
+        # A joined view can read a gated table itself, so it fails closed instead of being walked too.
+        if (
+            joined
+            and DataWarehouseSavedQuery.objects.filter(
+                team_id=team_id, name__in=joined | {name.removeprefix("models.") for name in joined}
+            )
+            .exclude(deleted=True)
+            .exists()
+        ):
+            return True
+        sources = joined - seen
+        seen |= joined
+    return False
 
 
-def _definition_changed_since_materialized(saved_query_id: str, view_names: Collection[str], team_id: int) -> bool:
-    """True when the view or a view its definition names was edited, created or deleted after its copy's build began."""
-    from django.db.models import Max  # noqa: PLC0415
-    from django.db.models.functions import Greatest  # noqa: PLC0415
-
+def _clickhouse_copy_built_at(saved_query_id: str, team_id: int, last_run_at: Optional[datetime]) -> Optional[datetime]:
+    """When the build of a view's ClickHouse copy began, or None when it has none."""
     from products.data_modeling.backend.facade.models import (  # noqa: PLC0415
         DataModelingJob,
         DataModelingJobEngine,
         DataModelingJobStatus,
-        DataWarehouseSavedQuery,
     )
 
     built_at = (
@@ -1112,6 +1115,20 @@ def _definition_changed_since_materialized(saved_query_id: str, view_names: Coll
         .values_list("created_at", flat=True)
         .first()
     )
+    if built_at is None and not DataModelingJob.objects.filter(team_id=team_id, saved_query_id=saved_query_id).exists():
+        # Views built before jobs were recorded only have the view's own timestamp. Once jobs exist,
+        # `last_run_at` may come from another engine's run, which left this copy as it was.
+        return last_run_at
+    return built_at
+
+
+def _definition_changed_since_materialized(saved_query_id: str, view_names: Collection[str], team_id: int) -> bool:
+    """True when the view or a view its definition names was edited, created or deleted after its copy's build began."""
+    from django.db.models import Max  # noqa: PLC0415
+    from django.db.models.functions import Greatest  # noqa: PLC0415
+
+    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
+
     root = (
         DataWarehouseSavedQuery.objects.filter(team_id=team_id, id=saved_query_id)
         .values_list("query_updated_at", "last_run_at")
@@ -1120,10 +1137,7 @@ def _definition_changed_since_materialized(saved_query_id: str, view_names: Coll
     if root is None:
         return True
     query_updated_at, last_run_at = root
-    if built_at is None and not DataModelingJob.objects.filter(team_id=team_id, saved_query_id=saved_query_id).exists():
-        # Views built before jobs were recorded only have the view's own timestamp. Once jobs exist,
-        # `last_run_at` may come from another engine's run, which left this copy as it was.
-        built_at = last_run_at
+    built_at = _clickhouse_copy_built_at(saved_query_id, team_id, last_run_at)
     if built_at is None:
         return True
     if query_updated_at is not None and query_updated_at > built_at:
@@ -1131,6 +1145,22 @@ def _definition_changed_since_materialized(saved_query_id: str, view_names: Coll
     names = {name.removeprefix("models.") for name in view_names} | set(view_names)
     if not names:
         return False
+    # A materialized upstream is read through its own copy, which holds what its definition read at its build.
+    upstream_copies = (
+        DataWarehouseSavedQuery.objects.filter(team_id=team_id, name__in=names, is_materialized=True)
+        .exclude(deleted=True)
+        .exclude(id=saved_query_id)
+    )
+    for upstream_id, upstream_updated_at, upstream_last_run_at in upstream_copies.values_list(
+        "id", "query_updated_at", "last_run_at"
+    ):
+        upstream_built_at = _clickhouse_copy_built_at(str(upstream_id), team_id, upstream_last_run_at)
+        if (
+            upstream_built_at is not None
+            and upstream_updated_at is not None
+            and upstream_updated_at > upstream_built_at
+        ):
+            return True
     # Deleted rows count too: a view removed after the build no longer shows what the copy read through it.
     # Soft deletion moves the name to `deleted_name`.
     latest_upstream_change = (
