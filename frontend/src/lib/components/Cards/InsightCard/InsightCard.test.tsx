@@ -55,6 +55,17 @@ describe('InsightCard', () => {
             expect(screen.getByText("This query couldn't run right now")).toBeVisible()
         })
 
+        it('offers a retry when a tile failed without an error', () => {
+            const refresh = jest.fn()
+            render(
+                <InsightCard insight={insight} placement="SavedInsightGrid" doNotLoad apiErrored refresh={refresh} />
+            )
+            act(() => mockAllIsIntersecting(true))
+
+            fireEvent.click(screen.getByTestId('insight-retry-button'))
+            expect(refresh).toHaveBeenCalledTimes(1)
+        })
+
         it.each([
             { source: 'card', cardStatus: 503, cardWait: 45, embeddedWait: null },
             { source: 'embedded query', cardStatus: null, cardWait: null, embeddedWait: 45 },
