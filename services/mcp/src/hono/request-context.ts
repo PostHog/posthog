@@ -19,6 +19,7 @@ import { RedisCache, type RedisLike } from './cache/RedisCache'
 import { getClientIpSigningKeys, getCustomApiBaseUrl, getPublicBaseUrl } from './constants'
 import {
     buildMCPRequestContext,
+    clientConversationKey,
     buildMCPSessionAnalyticsProperties,
     getEffectiveMCPClientContext,
     getEffectiveMCPClientIdentity,
@@ -79,13 +80,18 @@ export class RequestContext {
      * Include the credential because callers choose their session and conversation IDs.
      */
     get sessionScopedCache(): RedisCache<SessionScopedState> | undefined {
-        const mcpSessionId = this.requestContext.mcpSessionId
-        const conversationId = this.requestContext.mcpConversationId
-        if (!mcpSessionId && !conversationId) {
+        const { mcpSessionId, mcpConversationId, clientConversation } = this.requestContext
+        if (!mcpSessionId && !mcpConversationId && !clientConversation) {
             return undefined
         }
         if (!this.sessionScopedCacheInstance) {
-            const scopeId = mcpSessionId ?? `conversation\0${conversationId}`
+            // The client's own id comes before the echoed handle, as in the SDK, because an agent
+            // can echo the handle on only some calls of one conversation.
+            const scopeId =
+                mcpSessionId ??
+                (clientConversation
+                    ? `client-conversation\0${clientConversation.key}\0${clientConversation.id}`
+                    : `conversation\0${mcpConversationId}`)
             this.sessionScopedCacheInstance = this.sessionCacheFor(`${this.props.userHash ?? ''}\0${scopeId}`)
         }
         return this.sessionScopedCacheInstance
@@ -203,8 +209,7 @@ export class RequestContext {
      */
     async getEffectiveSessionUuid(requestContext: MCPRequestContext): Promise<string | undefined> {
         if (requestContext.clientConversation) {
-            const { key, id } = requestContext.clientConversation
-            return this.getSessionUuid(`client-conversation:${key}:${id}`)
+            return this.getSessionUuid(clientConversationKey(requestContext.clientConversation))
         }
         return this.getSessionUuid(resolveSessionKey(requestContext))
     }

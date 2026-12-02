@@ -3,7 +3,6 @@ from products.replay_vision.backend.models.replay_highlight_feed import (
     ReplayHighlightFeedState,
 )
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
-from products.replay_vision.backend.models.replay_observation_anchor_similarity import ReplayObservationAnchorSimilarity
 from products.replay_vision.backend.models.replay_observation_feed_dismissal import ReplayObservationFeedDismissal
 from products.replay_vision.backend.models.replay_observation_feed_impression import ReplayObservationFeedImpression
 from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
@@ -19,6 +18,7 @@ from products.replay_vision.backend.models.replay_scanner_semantics import (
     ReplayScannerSearchTheme,
     ReplayScannerSemanticCenter,
 )
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.models.replay_vision_learned_ruleset import ReplayVisionLearnedRuleset
 from products.replay_vision.backend.models.replay_vision_org_admission_budget import ReplayVisionOrgAdmissionBudget
 from products.replay_vision.backend.models.team_replay_vision_config import TeamReplayVisionConfig
@@ -33,7 +33,6 @@ __all__ = [
     "ReplayHighlightFeedState",
     "ReplayObservationRank",
     "ReplayObservation",
-    "ReplayObservationAnchorSimilarity",
     "ReplayObservationFeedDismissal",
     "ReplayObservationFeedImpression",
     "ReplayObservationLabel",
@@ -43,6 +42,7 @@ __all__ = [
     "ReplayObservationView",
     "ReplayScanner",
     "ReplayScannerBackfill",
+    "ReplayScannerSweepState",
     "ReplayScannerFeedGroup",
     "ReplayScannerSearchTheme",
     "ReplayScannerSemanticCenter",

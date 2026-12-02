@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 
 from products.review_hog.backend.facade.enums import (
@@ -263,6 +264,7 @@ class AutomaticReviewDecision:
 class ReviewUserRef:
     """The fields of a user that the core `UserBasicSerializer` reads."""
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None

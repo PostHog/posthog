@@ -252,7 +252,7 @@ pub fn write_timeseries_to_kafka_rows_with_options(
                 timestamps_overridden += 1;
                 sample_attributes.insert(
                     crate::log_record::ORIGINAL_TIMESTAMP_ATTRIBUTE.to_string(),
-                    original.to_rfc3339(),
+                    crate::log_record::original_timestamp_value(original),
                 );
             }
 

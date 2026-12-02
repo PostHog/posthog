@@ -380,14 +380,15 @@ pub struct Config {
     /// event in it, not just the offender. The multipart handler counts no
     /// drop at all: like every other error it raises, the refusal shows up
     /// only on `capture_error_by_stage_and_type`.
-    /// Keep this under the deployment's `KAFKA_INGESTION_PRODUCER_MESSAGE_MAX_BYTES`.
-    /// Above it the ceiling stops being a guard: capture reads the body, builds
-    /// the event, and the producer refuses it anyway. A deployment that has not
-    /// raised its producer cap wants a lower value than this default; the boot
+    /// In AI mode, capture lowers this to half of `KAFKA_INGESTION_PRODUCER_MESSAGE_MAX_BYTES`
+    /// minus the envelope, because escaping the event into the Kafka message can
+    /// double its size. Other modes use it as set, so keep it under the deployment's
+    /// producer limit there. Above it the ceiling stops being a guard: capture reads
+    /// the body, builds the event, and the producer refuses it anyway. The boot
     /// warning says so when the two are out of order.
     ///
     /// Must equal `AI_MAX_EVENT_BYTES_DEFAULT`, or `tests/ai_event_limits_parity.rs` fails.
-    #[envconfig(default = "8388608")] // 8MiB
+    #[envconfig(default = "12000000")]
     pub ai_max_event_bytes: u64,
 
     /// CSV list of `token=bytes` pairs raising `ai_max_event_bytes` for those
@@ -399,6 +400,11 @@ pub struct Config {
     // exempted from the llm_events quota limiter. Unset disables verification
     // (all $ai_gateway* props are stripped as untrusted).
     pub ai_gateway_signing_secret: Option<String>,
+
+    /// Publish the AI gateway signature result as Kafka `options` instead of editing
+    /// `$ai_gateway*` properties. Enable only after ingestion applies these options.
+    #[envconfig(default = "false")]
+    pub capture_v1_gateway_provenance_in_options: bool,
 
     // HTTP/1 header read timeout in milliseconds - closes connections that don't
     // send complete headers within this duration (slow loris protection).
@@ -430,10 +436,6 @@ pub struct Config {
     /// Batch size threshold for parallel scatter-gather serialization; 0 disables fanout.
     #[envconfig(default = "8")]
     pub capture_v1_scatter_gather_min_batch: usize,
-
-    /// Turn off only where every consumer of the capture topics applies the outbound `options`.
-    #[envconfig(default = "true")]
-    pub capture_v1_legacy_property_splice: bool,
 
     // --- Ingestion warnings emitter (fire-and-forget, best-effort) ---
     // Warnings go out as `$$client_ingestion_warning` events through a

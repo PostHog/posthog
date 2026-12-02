@@ -1,9 +1,9 @@
 import { CUSTOM_RANGE } from '@posthog/quill'
 
-import { type QuickRange, fromPickerValue, toPickerValue } from './timeRanges'
+import { type TimeRangePreset, describeTimeRange, fromPickerValue, toPickerValue } from './timeRanges'
 import { type TimeRange } from './timeRangeSchema'
 
-const RANGES: QuickRange[] = [
+const RANGES: TimeRangePreset[] = [
     { label: 'Last hour', from: 'now-1h' },
     { label: 'Last 2 hours', from: 'now-2h' },
 ]
@@ -51,10 +51,44 @@ describe('timeRanges', () => {
             custom: true,
             timezone: 'America/New_York',
         },
+        {
+            name: 'months step back on the calendar in the project timezone, not by a fixed span',
+            time: { from: 'now-1M', to: 'now' },
+            saved: { from: '2025-12-15T12:00:00.000Z', to: '2026-01-15T12:00:00.000Z' },
+            custom: true,
+            timezone: 'America/New_York',
+        },
     ])('$name', ({ time, saved, custom, timezone }) => {
         const value = toPickerValue(time, RANGES, timezone)
 
         expect(value.range.id === CUSTOM_RANGE.id).toBe(custom)
         expect(fromPickerValue(value, RANGES)).toEqual(saved)
+    })
+
+    test.each<{ name: string; time: TimeRange; label: string }>([
+        { name: 'unlisted relative range', time: { from: 'now-3h', to: 'now' }, label: 'Last 3 hours' },
+        {
+            name: 'whole days name their last day',
+            time: { from: '2026-01-05T00:00:00Z', to: '2026-01-08T00:00:00Z' },
+            label: 'Jan 5 – Jan 7',
+        },
+        {
+            name: 'dates through the end of the last one',
+            time: { from: '2026-01-05', to: '2026-01-07' },
+            label: 'Jan 5 – Jan 7',
+        },
+        { name: 'one date', time: { from: '2026-01-05', to: '2026-01-05' }, label: 'Jan 5' },
+        {
+            name: 'hours within one day',
+            time: { from: '2026-01-05T09:00:00Z', to: '2026-01-05T13:30:00Z' },
+            label: 'Jan 5, 09:00 – 13:30',
+        },
+        {
+            name: 'hours across days',
+            time: { from: '2026-01-05T22:00:00Z', to: '2026-01-06T02:00:00Z' },
+            label: 'Jan 5, 22:00 – Jan 6, 02:00',
+        },
+    ])('describes $name', ({ time, label }) => {
+        expect(describeTimeRange(time, RANGES, 'UTC')).toBe(label)
     })
 })

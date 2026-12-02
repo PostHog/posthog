@@ -61,9 +61,22 @@ const ExperimentActionExposureConfigSchema = z.object({
     properties: z.array(z.any()).optional(),
 })
 
+// The backend runs this config in the customer's warehouse and validates it. The MCP reads none of
+// its fields, so looseObject passes the stored config through whole instead of naming fields that
+// z.object would strip.
+const ExperimentWarehouseNativeExposureConfigSchema = z.looseObject({
+    kind: z.literal('ExperimentWarehouseNativeExposureConfig'),
+})
+
+const ExperimentActivationConfigSchema = z.union([
+    ExperimentEventExposureConfigSchema,
+    ExperimentActionExposureConfigSchema,
+])
+
 const ExperimentExposureConfigSchema = z.union([
     ExperimentEventExposureConfigSchema,
     ExperimentActionExposureConfigSchema,
+    ExperimentWarehouseNativeExposureConfigSchema,
 ])
 
 const ExperimentExposureCriteriaSchema = z.object({
@@ -72,7 +85,7 @@ const ExperimentExposureCriteriaSchema = z.object({
     exposure_config: ExperimentExposureConfigSchema.nullish(),
     // Zod 4 z.object strips unknown keys on parse, and getExposures round-trips the stored
     // criteria through this schema, so omitting a field here silently degrades the query.
-    activation_config: ExperimentExposureConfigSchema.nullish(),
+    activation_config: ExperimentActivationConfigSchema.nullish(),
     multiple_variant_handling: z.enum(['exclude', 'first_seen']).optional(),
 })
 
@@ -445,14 +458,36 @@ function stripBulkFields(data: unknown): unknown {
 const SEVERITIES: HealthFinding['severity'][] = ['critical', 'warning', 'info']
 const CHECK_STATUSES: HealthCheck['status'][] = ['passed', 'finding', 'not_applicable', 'not_checked']
 
+// The exposure checks whose warning says that the variants compare users who were not assigned the way the split says.
+// They run on the exposure query, apart from `/health/`, so the server's `result_ready` can't step aside for them as it
+// does for the checks of `/health/`. The health panel applies the same rule.
+const BIAS_EXPOSURE_CHECKS: ReadonlySet<string> = new Set([
+    'srm',
+    'multiple_variants_share',
+    'bias_risk_multiple_excluded',
+    'unserved_variant_exposures',
+] satisfies Schemas.ExperimentExposureHealthFindingCode[])
+// The server's reason when a warning of `/health/` makes `result_ready` step aside.
+const RESULT_READY_QUESTIONED_REASON = 'A warning says that the results can be biased'
+
 export function collectHealth(
     sources: { findings?: HealthFinding[] | null; checks?: HealthCheck[] | null }[],
     notRun: string[] = []
 ): ExperimentHealthDetails {
     const findings = sources.flatMap((source) => source.findings ?? [])
+    // `result_ready` offers to end the experiment, which is the wrong advice on results that can be biased.
+    const questioned = findings.some(({ code, severity }) => severity !== 'info' && BIAS_EXPOSURE_CHECKS.has(code))
     return {
-        findings: [...findings].sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity)),
-        checks: sources.flatMap((source) => source.checks ?? []),
+        findings: findings
+            .filter(({ code }) => !(questioned && code === 'result_ready'))
+            .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity)),
+        checks: sources
+            .flatMap((source) => source.checks ?? [])
+            .map((check) =>
+                questioned && check.key === 'result_ready' && check.status === 'finding'
+                    ? { ...check, status: 'not_applicable' as const, reason: RESULT_READY_QUESTIONED_REASON }
+                    : check
+            ),
         not_run: notRun,
     }
 }

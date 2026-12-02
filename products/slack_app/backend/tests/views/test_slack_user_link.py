@@ -10,9 +10,9 @@ levels up.
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from django.test import Client
+from django.test import Client, override_settings
 
 from posthog.constants import AvailableFeature
 from posthog.models.user import User
@@ -88,10 +88,7 @@ class TestAuthorizeView:
         ).encode()
         with (
             patch("products.slack_app.backend.views.slack_user_link.is_slack_app_oauth_enabled", return_value=True),
-            patch(
-                "posthog.credentials_service.instance_settings.get_instance_settings",
-                return_value={"SLACK_APP_CLIENT_ID": "cid", "SLACK_APP_CLIENT_SECRET": "csecret"},
-            ),
+            override_settings(SLACK_APP_CLIENT_ID="cid", SLACK_APP_CLIENT_SECRET="csecret"),
         ):
             response = client.get(f"/complete/slack-link/start/?state={token}")
         assert response.status_code == 302
@@ -126,10 +123,7 @@ class TestAuthorizeView:
                 "products.slack_app.backend.views.slack_user_link.slack_mcp_user_scopes",
                 return_value=("channels:history", "search:read.public"),
             ),
-            patch(
-                "posthog.credentials_service.instance_settings.get_instance_settings",
-                return_value={"SLACK_APP_CLIENT_ID": "cid", "SLACK_APP_CLIENT_SECRET": "csecret"},
-            ),
+            override_settings(SLACK_APP_CLIENT_ID="cid", SLACK_APP_CLIENT_SECRET="csecret"),
         ):
             response = client.get(f"/complete/slack-link/start/?state={token}")
 
@@ -354,16 +348,25 @@ class TestCallbackView:
         client = Client()
         client.force_login(outsider)
         state = self._state_for(outsider, workspace_integration.team_id)
+        slack_posts: list[dict] = []
+        slack_client = MagicMock(chat_postMessage=MagicMock(side_effect=lambda **sent: slack_posts.append(sent)))
 
         with (
             patch("products.slack_app.backend.views.slack_user_link.is_slack_app_oauth_enabled", return_value=True),
             patch("products.slack_app.backend.views.slack_user_link.exchange_code", return_value=self._identity()),
             patch("products.slack_app.backend.views.slack_user_link.capture_slack_event") as mock_capture,
+            patch("posthog.models.integration.slack.WebClient", return_value=slack_client),
         ):
             response = client.get(f"/complete/slack-link/?code=abc&state={state}")
 
         self._assert_settings_redirect_error(response, "org_mismatch")
         assert not UserIntegration.objects.filter(user=outsider).exists()
+        # The browser only shows an error, so Slack tells the person how to get an invite.
+        [posted] = slack_posts
+        assert posted["channel"] == SLACK_USER_ID
+        assert "outsider@example.com" in posted["text"]
+        action_ids = [element["action_id"] for element in posted["blocks"][1]["elements"]]
+        assert action_ids == ["slack_onboarding:invite_request", "slack_onboarding:link_again"]
         # The session check has passed here, so the failure keys to the same distinct id
         # a later success would use; otherwise one person's linking funnel splits in two.
         mock_capture.assert_called_once()

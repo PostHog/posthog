@@ -1,5 +1,5 @@
 import dataclasses
-from typing import Any, cast
+from typing import cast
 
 from products.warehouse_sources.sources.amazon_s3._config import AmazonS3AwsAuthConfig, AmazonS3SourceConfig
 from products.warehouse_sources.sources.sdk import (
@@ -18,11 +18,8 @@ from products.warehouse_sources.sources.sdk import (
     ObjectStoreProvider,
     ReleaseStatus,
     RoleCredentials,
-    SelfManagedCredential,
-    SelfManagedLocation,
     SourceConfig,
     SourceRegistry,
-    UnmappableTableError,
     aws_auth_field,
     detect,
     discovery_options_from,
@@ -87,7 +84,6 @@ class AmazonS3Source(ObjectStorageSource[AmazonS3SourceConfig]):
     )
 
     api_docs_url = "https://docs.aws.amazon.com/AmazonS3/latest/API/Welcome.html"
-    self_managed_service = "s3"
 
     flat_stored_selects = AWS_FLAT_STORED_SELECTS
     aws_session_actions = AWS_SESSION_ACTIONS
@@ -138,17 +134,6 @@ class AmazonS3Source(ObjectStorageSource[AmazonS3SourceConfig]):
 
     def discovery_options(self, config: AmazonS3SourceConfig) -> DiscoveryOptions:
         return discovery_options_from(config)
-
-    def self_managed_connection_inputs(
-        self, location: SelfManagedLocation, credential: SelfManagedCredential
-    ) -> dict[str, Any]:
-        if location.region is None:
-            raise UnmappableTableError("the URL doesn't name the bucket's region")
-        return {
-            "url_pattern": f"https://s3.{location.region}.amazonaws.com/{location.bucket}/",
-            "access_key_id": credential.access_key,
-            "secret_access_key": credential.access_secret,
-        }
 
     @property
     def get_source_config(self) -> SourceConfig:

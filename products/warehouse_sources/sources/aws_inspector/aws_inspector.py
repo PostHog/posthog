@@ -179,6 +179,17 @@ def normalize_row(endpoint: AwsInspectorEndpoint, item: dict[str, Any], region: 
     return row
 
 
+def expand_items(endpoint: AwsInspectorEndpoint, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if endpoint.nested_rows_key is None:
+        return items
+    key = endpoint.nested_rows_key
+    return [
+        {**{field: value for field, value in item.items() if field != key}, **entry}
+        for item in items
+        for entry in item.get(key) or []
+    ]
+
+
 def get_rows(
     config: AwsInspectorSourceConfig,
     credentials: Credentials,
@@ -199,7 +210,8 @@ def get_rows(
             if next_token:
                 request_body["nextToken"] = next_token
             body = client.request(endpoint, request_body)
-            rows = [normalize_row(endpoint, item, config.region) for item in body.get(endpoint.result_key, [])]
+            items = expand_items(endpoint, list(body.get(endpoint.result_key) or []))
+            rows = [normalize_row(endpoint, item, config.region) for item in items]
             token = next_page_token(body, next_token)
             manager.save_state(
                 AwsInspectorResumeConfig(

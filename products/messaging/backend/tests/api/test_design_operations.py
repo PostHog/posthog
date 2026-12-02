@@ -175,6 +175,21 @@ class TestApplyDesignOperations:
         result = apply_design_operations(_sample_design(), [{"op": "remove_row", "id": "row1"}])
         assert result["body"]["rows"] == []
 
+    @pytest.mark.parametrize(
+        "doc_attrs,expected_document",
+        [
+            ({}, None),
+            ({"ownPlainText": True}, {"doc": {"attrs": {"ownPlainText": True}}}),
+        ],
+    )
+    def test_drops_the_new_editor_document(self, doc_attrs, expected_document):
+        document = {"version": 2, "doc": {"type": "doc", "attrs": doc_attrs}, "html": "<p>old</p>"}
+        result = apply_design_operations(
+            {**_sample_design(), "emailDocument": document},
+            [{"op": "update_content", "id": "txt1", "patch": {"values": {"text": "<p>x</p>"}}}],
+        )
+        assert result.get("emailDocument") == expected_document
+
     def test_does_not_mutate_input(self):
         original = _sample_design()
         snapshot = deepcopy(original)

@@ -310,6 +310,11 @@ class MprocsGenerator(ConfigGenerator):
                     'export POSTHOG_DESKTOP_SKILLS="${POSTHOG_DESKTOP_SKILLS:-local}"; ' + proc_config["shell"]
                 )
 
+            # bin/wait-for-docker times out, and an image pull inside `docker compose up`
+            # can outlast that timeout. phrocs holds the proc until compose is up instead.
+            if self._WAIT_FOR_DOCKER in proc_config.get("shell", ""):
+                proc_config["depends_on"] = list(dict.fromkeys([*proc_config.get("depends_on", []), "docker-compose"]))
+
             # Wrap Python/Node service commands in the dev sandbox when opted in
             proc_config = self._add_sandbox_wrapper(proc_config, name)
 
@@ -503,7 +508,8 @@ printf '  {gray}Run {reset}{blue}hogli dev:setup{reset}{gray} to tailor this to 
     # OUTSIDE the sandbox (the socket is denied inside it — reaching the daemon is
     # a full escape via `docker run -v $HOME:/host`). They contain no dependency
     # code, so running them unsandboxed doesn't widen the untrusted attack surface.
-    _SANDBOX_DOCKER_GATES = ("bin/wait-for-docker", "bin/wait-for-postgres-tables")
+    _WAIT_FOR_DOCKER = "bin/wait-for-docker"
+    _SANDBOX_DOCKER_GATES = (_WAIT_FOR_DOCKER, "bin/wait-for-postgres-tables")
 
     # Trusted helpers peeled out to run OUTSIDE the sandbox for a reason other than
     # the docker socket. bin/dev-open-when-ready backgrounds a poller and opens the

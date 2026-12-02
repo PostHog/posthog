@@ -58,7 +58,12 @@ from products.replay_vision.backend.scanner_config import MAX_PROMPT_LENGTH
 from products.replay_vision.backend.scanning import MAX_SESSIONS_PER_SCAN
 from products.replay_vision.backend.tags import slugify_tag
 from products.replay_vision.backend.temporal.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
-from products.replay_vision.backend.tests.helpers import create_experiment, seed_scanner_spend, snapshot_for
+from products.replay_vision.backend.tests.helpers import (
+    create_experiment,
+    make_scanner,
+    seed_scanner_spend,
+    snapshot_for,
+)
 from products.replay_vision.backend.variant_analysis import VariantAnalysisDifference, VariantAnalysisLine
 
 from ee.hogai.tool import ApprovalResumePayload, MaxTool
@@ -703,7 +708,7 @@ class TestCompareReplayVisionVariantsTool(BaseTest):
         )
         _, artifact = await self._tool()._arun_impl(scanner_id=str(scanner.id))
 
-        assert artifact == {"error": "wrong_scanner_type"}
+        assert artifact == {"error": "no_experiment_scope"}
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
@@ -842,7 +847,7 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         scanner_kwargs = {"scanner_id": str((await sync_to_async(self._scanner)()).id)} if saved else {"prompt": "p?"}
         with (
             self._only_found("found"),
-            patch("products.replay_vision.backend.scanning.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 0),
+            patch("products.replay_vision.backend.core.constants.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 0),
         ):
             content, artifact = await self._tool()._arun_impl(session_ids=["found", "gone"], **scanner_kwargs)
 
@@ -1375,7 +1380,7 @@ class TestUpdateReplayVisionScannerTool(BaseTest):
             "estimated_at": timezone.now(),
         }
         defaults.update(overrides)
-        return ReplayScanner.objects.create(**defaults)
+        return make_scanner(**defaults)
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
@@ -1602,7 +1607,7 @@ class TestReplayVisionLifecycleTools(BaseTest):
             "model": ScannerModel.GEMINI_3_8_FLASH,
         }
         defaults.update(overrides)
-        return ReplayScanner.objects.create(**defaults)
+        return make_scanner(**defaults)
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
