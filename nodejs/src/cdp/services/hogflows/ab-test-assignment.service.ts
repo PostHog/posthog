@@ -1,0 +1,64 @@
+import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
+import { DEFAULT_LOADER_RETRY, LazyLoader } from '~/common/utils/lazy-loader'
+import { internalFetch } from '~/common/utils/request'
+
+export type ABTestAssignment = { flagKey: string; variant: string | null }
+
+type ExperimentFlag = { flagKey: string; apiToken: string }
+
+/** Asks the flags service which variant of an experiment's flag a person gets. */
+export class ABTestAssignmentService {
+    private experimentFlags: LazyLoader<ExperimentFlag>
+
+    constructor(
+        private postgres: PostgresRouter,
+        private flagsServiceUrl: string
+    ) {
+        this.experimentFlags = new LazyLoader({
+            name: 'hogflow_ab_test_experiment_flags',
+            loader: async (keys) => await this.fetchExperimentFlags(keys),
+            loaderRetry: DEFAULT_LOADER_RETRY,
+            // A just-published experiment may not be on the read replica yet, and the step retries in 10s.
+            refreshNullAgeMs: 5000,
+        })
+    }
+
+    async assign(teamId: number, experimentId: number, distinctId: string): Promise<ABTestAssignment> {
+        const flag = await this.experimentFlags.get(`${teamId}:${experimentId}`)
+        if (!flag) {
+            throw new Error(`Experiment ${experimentId} has no feature flag in this project`)
+        }
+        const response = await internalFetch(`${this.flagsServiceUrl}/flags?v=2`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: flag.apiToken, distinct_id: distinctId, flag_keys: [flag.flagKey] }),
+        })
+        if (response.status !== 200) {
+            throw new Error(`Flags service answered ${response.status}`)
+        }
+        const body = (await response.json()) as { flags?: Record<string, { variant?: string | null }> }
+        return { flagKey: flag.flagKey, variant: body.flags?.[flag.flagKey]?.variant ?? null }
+    }
+
+    private async fetchExperimentFlags(keys: string[]): Promise<Record<string, ExperimentFlag | null>> {
+        const experimentIds = keys.map((key) => Number(key.split(':')[1]))
+        const { rows } = await this.postgres.query<{ id: number; team_id: number; key: string; api_token: string }>(
+            PostgresUse.COMMON_READ,
+            `SELECT e.id, e.team_id, f.key, t.api_token
+             FROM posthog_experiment e
+             JOIN posthog_featureflag f ON f.id = e.feature_flag_id
+             JOIN posthog_team t ON t.id = e.team_id
+             WHERE e.id = ANY($1) AND e.deleted = false`,
+            [experimentIds],
+            'fetchABTestExperimentFlags'
+        )
+        const result: Record<string, ExperimentFlag | null> = Object.fromEntries(keys.map((key) => [key, null]))
+        for (const row of rows) {
+            const key = `${row.team_id}:${row.id}`
+            if (key in result) {
+                result[key] = { flagKey: row.key, apiToken: row.api_token }
+            }
+        }
+        return result
+    }
+}

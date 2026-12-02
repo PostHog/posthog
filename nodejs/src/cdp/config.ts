@@ -96,6 +96,8 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS: string
     // Off until Django emits `$workflow_step_resume`, or parked steps never wake.
     CDP_HOGFLOW_AWAITED_STEPS_ENABLED: boolean
+    // Where ab_test steps ask for a person's variant. Same service and setting as Django's.
+    FEATURE_FLAGS_SERVICE_URL: string
     WORKFLOWS_SANDBOX_SENDER_ENABLED: boolean
     SES_SANDBOX_CONFIGURATION_SET: string
     SES_SANDBOX_TENANT_NAME: string
@@ -440,6 +442,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_CYCLOTRON_RELEASE_WRITE_RETRY: false,
         CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS: '',
         CDP_HOGFLOW_AWAITED_STEPS_ENABLED: isProdEnv() ? false : true,
+        FEATURE_FLAGS_SERVICE_URL: 'http://localhost:3001',
         WORKFLOWS_SANDBOX_SENDER_ENABLED: false,
         SES_SANDBOX_CONFIGURATION_SET: '',
         SES_SANDBOX_TENANT_NAME: '',
