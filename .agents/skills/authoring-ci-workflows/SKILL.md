@@ -504,10 +504,10 @@ The `changes` job of the first run that carries the label and runs the labeled s
 A push that lands before the removal carries the label too, so each labeled suite it runs is also full.
 The run that removes the label still runs the full matrix, because every job reads labels from the event payload, not from the live PR.
 `ci-storybook.yml` reads the same payload for the same event, so when that event renders stories, it renders every story.
-Only `ci-frontend.yml` removes `run-ci-frontend`, and only in a run that runs Jest.
-The removal step uses the same conditions as the Jest job, the `frontend_code` filter and the Node workspace exclusion, and falls back to a full run when the filter step fails.
-A push that runs no Jest keeps the label, also when Storybook renders every story for it.
-A push that runs Jest but renders no stories removes the label, so a later story change needs the label again.
+Only `ci-frontend.yml` removes `run-ci-frontend`, and only in a run that runs the `jest` matrix, not only `jest-replay-shared`.
+The removal step uses the same conditions as the `jest` job, the `frontend_code` filter and the Node workspace exclusion, and falls back to a full run when the filter step fails.
+A push that skips the `jest` matrix keeps the label, also when Storybook renders every story for it.
+A push that runs the `jest` matrix but renders no stories removes the label, so a later story change needs the label again.
 One workflow removes each label, so two runs for one push cannot both delete it.
 A re-run never removes a label, because its payload can predate a label someone added again.
 The removal sits in `changes`, not in the gate, because a push that supersedes a run cancels its later jobs, and a label left in place forces the full matrix on every following push.
