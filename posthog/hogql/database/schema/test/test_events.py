@@ -1,12 +1,17 @@
+import time
+
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event
 
 from parameterized import parameterized
 
 from posthog.hogql import ast
+from posthog.hogql.compilation import CompilationBudget, compilation_budget
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.errors import QueryError
 from posthog.hogql.parser import parse_select
-from posthog.hogql.printer import prepare_and_print_ast
+from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing, print_prepared_ast
+from posthog.hogql.printer.clickhouse import ClickHousePrinter
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.uuidt import uuid7
@@ -221,3 +226,249 @@ class TestEvents(ClickhouseTestMixin, APIBaseTest):
         )
         expected = [(7, ""), (8, ""), (9, "")] if "nested_union" in _name else [(7, ""), (8, "")]
         self.assertCountEqual(response.results, expected)
+
+    @parameterized.expand(
+        [
+            (
+                "same_select_alias",
+                "SELECT arrayDistinct(elements_chain_elements) AS e, e[1] FROM events",
+                [("button",), ("",)],
+            ),
+            (
+                "same_select_alias_array_first",
+                "SELECT arrayDistinct(elements_chain_elements) AS e, arrayFirst(x -> x = 'button', e) FROM events",
+                [("button",), ("",)],
+            ),
+            (
+                "chained_same_select_aliases",
+                "SELECT b[1] FROM (SELECT arrayDistinct(elements_chain_elements) AS a, a AS b FROM events)",
+                [("button",), ("",)],
+            ),
+            (
+                "subquery_alias_and_bare_field",
+                "SELECT x[1] FROM (SELECT arrayDistinct(elements_chain_elements) AS x, x FROM events)",
+                [("button",), ("",)],
+            ),
+            (
+                "scalar_subquery",
+                "SELECT (SELECT elements_chain_elements FROM events ORDER BY event ASC LIMIT 1)[1]",
+                [("button",)],
+            ),
+            (
+                "scalar_subquery_union",
+                "SELECT (SELECT elements_chain_elements FROM events WHERE event = '$autocapture' UNION ALL SELECT ['a'] WHERE 0)[1]",
+                [("button",)],
+            ),
+            (
+                "scalar_cte_transformed",
+                "WITH (SELECT arrayDistinct(elements_chain_elements) FROM events ORDER BY event ASC LIMIT 1) AS e SELECT e[1]",
+                [("button",)],
+            ),
+            (
+                "scalar_cte_union",
+                "WITH (SELECT elements_chain_elements FROM events WHERE event = '$autocapture' UNION ALL SELECT ['a'] WHERE 0) AS x SELECT x[1]",
+                [("button",)],
+            ),
+            (
+                "scalar_cte_chained_expr",
+                "WITH (SELECT arrayDistinct(elements_chain_elements) FROM events ORDER BY event ASC LIMIT 1) AS a, arrayReverse(a) AS b SELECT b[1]",
+                [("button",)],
+            ),
+            ("reverse_func", "SELECT reverse(elements_chain_elements)[1] FROM events", [("button",), ("",)]),
+            (
+                "case_with_expression",
+                "SELECT (CASE event WHEN '$autocapture' THEN elements_chain_elements ELSE ['fallback'] END)[1] FROM events",
+                [("button",), ("fallback",)],
+            ),
+            (
+                "any_aggregate",
+                "SELECT any(elements_chain_elements)[1] FROM events GROUP BY event",
+                [("button",), ("",)],
+            ),
+            (
+                "any_last_aggregate",
+                "SELECT anyLast(elements_chain_elements)[1] FROM events GROUP BY event",
+                [("button",), ("",)],
+            ),
+            (
+                "arg_min_aggregate",
+                "SELECT argMin(elements_chain_elements, timestamp)[1] FROM events GROUP BY event",
+                [("button",), ("",)],
+            ),
+            (
+                "arg_max_aggregate",
+                "SELECT argMax(elements_chain_elements, timestamp)[1] FROM events GROUP BY event",
+                [("button",), ("",)],
+            ),
+        ]
+    )
+    def test_enum_array_unwrapping_across_aliases_subqueries_and_functions(
+        self, _name: str, query: str, expected: list[tuple[str, ...]] | None
+    ) -> None:
+        _create_event(
+            event="$autocapture",
+            team=self.team,
+            distinct_id="d1",
+            timestamp="2026-01-01T00:00:00Z",
+            elements_chain='button.btn:text="Submit"',
+        )
+        _create_event(event="$pageview", team=self.team, distinct_id="d1", timestamp="2026-01-01T00:01:00Z")
+
+        response = execute_hogql_query(query, team=self.team)
+        assert response.clickhouse is not None
+        assert "arrayMap(enum_item -> toString(enum_item)," in response.clickhouse
+        if expected is not None:
+            if _name == "same_select_alias" or _name == "same_select_alias_array_first":
+                self.assertCountEqual([row[1:] for row in response.results], expected)
+            else:
+                self.assertCountEqual(response.results, expected)
+
+    def test_same_select_alias_in_where_and_order_by_unwraps_enum_array(self) -> None:
+        _create_event(
+            event="$autocapture",
+            team=self.team,
+            distinct_id="d1",
+            timestamp="2026-01-01T00:00:00Z",
+            elements_chain='button.btn:text="Submit"',
+        )
+        _create_event(event="$pageview", team=self.team, distinct_id="d1", timestamp="2026-01-01T00:01:00Z")
+
+        where_response = execute_hogql_query(
+            "SELECT arrayDistinct(elements_chain_elements) AS e, event FROM events WHERE e[1] = 'button'",
+            team=self.team,
+        )
+        assert where_response.clickhouse is not None
+        assert "arrayMap(enum_item -> toString(enum_item), e)[1]" in where_response.clickhouse
+        self.assertEqual([row[1] for row in where_response.results], ["$autocapture"])
+
+        order_response = execute_hogql_query(
+            "SELECT arrayDistinct(elements_chain_elements) AS e, event FROM events ORDER BY e[1] DESC",
+            team=self.team,
+        )
+        assert order_response.clickhouse is not None
+        assert "arrayMap(enum_item -> toString(enum_item), e)[1]" in order_response.clickhouse
+        self.assertEqual([row[1] for row in order_response.results], ["$autocapture", "$pageview"])
+
+    def test_print_prepared_ast_with_stack_unwraps_enum_array(self) -> None:
+        context = HogQLContext(
+            team_id=self.team.pk,
+            database=Database.create_for(team=self.team),
+            enable_select_queries=True,
+        )
+        prepared_same_select = prepare_ast_for_printing(
+            parse_select("SELECT arrayDistinct(elements_chain_elements) AS e, e[1] FROM events"),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert isinstance(prepared_same_select, ast.SelectQuery)
+        sql_same_select = print_prepared_ast(
+            prepared_same_select.select[1], context=context, dialect="clickhouse", stack=[prepared_same_select]
+        )
+        assert "arrayMap(enum_item -> toString(enum_item), e)[1]" in sql_same_select
+
+        prepared_subquery = prepare_ast_for_printing(
+            parse_select("SELECT e[1] FROM (SELECT arrayDistinct(elements_chain_elements) AS e FROM events)"),
+            context=context,
+            dialect="clickhouse",
+        )
+        assert isinstance(prepared_subquery, ast.SelectQuery)
+        sql_subquery = print_prepared_ast(
+            prepared_subquery.select[0], context=context, dialect="clickhouse", stack=[prepared_subquery]
+        )
+        assert "arrayMap(enum_item -> toString(enum_item)," in sql_subquery
+
+    def test_deep_nested_and_cte_diamond_provenance_is_linear_and_bounded(self) -> None:
+        context = HogQLContext(
+            team_id=self.team.pk,
+            database=Database.create_for(team=self.team),
+            enable_select_queries=True,
+        )
+
+        # 25 layers of arrayIntersect(a, a) over a non-enum array forces exhaustive negative traversal.
+        nested_sql = "SELECT ['x'] AS a FROM events"
+        for _ in range(25):
+            nested_sql = f"SELECT arrayIntersect(a, a) AS a FROM ({nested_sql})"
+        nested_sql = f"SELECT a[1] FROM ({nested_sql})"
+        start = time.monotonic()
+        printed_nested, _ = prepare_and_print_ast(parse_select(nested_sql), context=context, dialect="clickhouse")
+        assert time.monotonic() - start < 2.0
+        assert "arrayMap(enum_item -> toString(enum_item)," not in printed_nested
+
+        # 20-layer CTE/UNION diamond over a non-enum array.
+        ctes = ["c0 AS (SELECT ['x'] AS a FROM events)"]
+        for idx in range(1, 21):
+            prev = f"c{idx - 1}"
+            ctes.append(f"c{idx} AS (SELECT a FROM {prev} UNION ALL SELECT a FROM {prev})")
+        diamond_sql = f"WITH {', '.join(ctes)} SELECT a[1] FROM c20"
+        start = time.monotonic()
+        printed_diamond, _ = prepare_and_print_ast(parse_select(diamond_sql), context=context, dialect="clickhouse")
+        assert time.monotonic() - start < 2.0
+        assert "arrayMap(enum_item -> toString(enum_item)," not in printed_diamond
+
+        # Compilation budget deadline is enforced during provenance recursion.
+        prepared = prepare_ast_for_printing(parse_select(nested_sql), context=context, dialect="clickhouse")
+        assert isinstance(prepared, ast.SelectQuery)
+        expired_budget = CompilationBudget()
+        expired_budget.deadline = time.monotonic() - 1.0
+        token = compilation_budget.set(expired_budget)
+        try:
+            printer = ClickHousePrinter(context=context, stack=[prepared])
+            with self.assertRaises(QueryError):
+                printer._is_enum_array_expr(prepared.select[0])
+        finally:
+            compilation_budget.reset(token)
+
+    def test_cycle_truncated_branch_does_not_poison_memo_cache(self) -> None:
+        context = HogQLContext(
+            team_id=self.team.pk,
+            database=Database.create_for(team=self.team),
+            enable_select_queries=True,
+        )
+        # Graph: q_a.x -> (q_b.x, elements_chain_elements), q_b.x -> (q_a.x, ['non_enum']).
+        # Visiting q_a.x reaches q_b.x, hits active cycle at q_a.x, and must NOT cache q_b.x = False.
+        events_type = ast.TableType(table=context.database.get_table("events"))
+        q_a_type = ast.SelectQueryType()
+        q_b_type = ast.SelectQueryType()
+        q_a_type.columns["x"] = ast.FieldType(name="x", table_type=q_b_type)
+        q_b_type.columns["x"] = ast.FieldType(name="x", table_type=q_a_type)
+
+        q_a_node = ast.SelectQuery(
+            type=q_a_type,
+            select=[
+                ast.Alias(
+                    alias="x",
+                    expr=ast.Call(
+                        name="arrayIntersect",
+                        args=[
+                            ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=q_b_type)),
+                            ast.Field(
+                                chain=["elements_chain_elements"],
+                                type=ast.FieldType(name="elements_chain_elements", table_type=events_type),
+                            ),
+                        ],
+                    ),
+                )
+            ],
+        )
+        q_b_node = ast.SelectQuery(
+            type=q_b_type,
+            select=[
+                ast.Alias(
+                    alias="x",
+                    expr=ast.Call(
+                        name="arrayIntersect",
+                        args=[
+                            ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=q_a_type)),
+                            ast.Constant(value=["non_enum"]),
+                        ],
+                    ),
+                )
+            ],
+        )
+
+        printer = ClickHousePrinter(context=context)
+        printer._register_query_node(q_a_node)
+        printer._register_query_node(q_b_node)
+
+        assert printer._is_enum_array_expr(ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=q_a_type)))
+        assert printer._is_enum_array_expr(ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=q_b_type)))
