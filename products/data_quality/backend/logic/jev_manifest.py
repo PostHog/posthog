@@ -20,6 +20,8 @@ from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.asyncpa import AsyncRecordBatchReader
 from posthog.temporal.common.clickhouse import ChunkBytesAsyncStreamIterator, get_client
 
+from products.authorization.backend.facade.contracts import Subject
+
 from ..facade.enums import CheckRunStatus, SubjectType
 from .contracts import SubjectRef
 from .jev_cache import EVALUATOR_VERSION
@@ -208,7 +210,9 @@ def authorize_warehouse_question_subject(
             raise ValueError("A selected question field is not available on the subject.")
     modifiers = create_default_modifiers_for_team(team)
     database = Database.create_for(team=team, user=user, modifiers=modifiers)
-    if not sql_denial_context(team.id, database).readable.contains(subject.subject_type, subject.subject_uuid):
+    if not sql_denial_context(team, Subject(user_id=user.pk), database).readable.contains(
+        subject.subject_type, subject.subject_uuid
+    ):
         raise ValueError("The executing user cannot read the question check's subject.")
     return database, modifiers
 
