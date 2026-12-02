@@ -60,8 +60,14 @@ class TestValidateGraph(TestCase):
         actions = [TRIGGER, _fn("a")]
         assert "unknown target action 'ghost'" in _graph_errors(actions, [_edge("a", "ghost")])
 
-    def test_branch_edge_on_non_branching_action_raises(self):
-        actions = [TRIGGER, _fn("a"), EXIT]
+    @parameterized.expand(
+        [
+            ("function", _fn("a")),
+            ("ab_test_with_a_list_config", {"id": "a", "name": "a", "type": "ab_test", "config": ["boom"]}),
+        ]
+    )
+    def test_branch_edge_on_non_branching_action_raises(self, _name, action):
+        actions = [TRIGGER, action, EXIT]
         assert "does not support branch edges" in _graph_errors(actions, [_edge("a", "x", "branch", index=0)])
 
     def test_branch_edge_missing_index_raises(self):

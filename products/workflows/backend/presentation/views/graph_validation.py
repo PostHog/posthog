@@ -12,7 +12,9 @@ from rest_framework import serializers
 
 
 def _branch_slot_count(action: dict) -> int:
-    config = action.get("config") or {}
+    config = action.get("config")
+    if not isinstance(config, dict):
+        config = {}
     action_type = action.get("type")
     if action_type == "conditional_branch":
         return len(config.get("conditions") or [])
