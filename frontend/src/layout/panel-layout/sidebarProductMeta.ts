@@ -79,7 +79,6 @@ export const SIDEBAR_PRODUCTS_WITHOUT_DOCS = new Set<string>([
     'Engineering analytics',
     'Identity matching',
     'Platform alerts',
-    'Product tours',
     'Pulse',
     'Transactional',
     'Uptime monitoring',
@@ -126,7 +125,6 @@ const examples: Record<string, string> = {
     'Marketing analytics': 'Compare campaign performance alongside your product data.',
     Metrics: 'Investigate a change in application performance over time.',
     Playground: 'Try a revised prompt before using it in your application.',
-    'Product tours': 'Guide new users through their first useful action.',
     Prompts: 'Keep track of changes to the prompts your application uses.',
     Pulse: 'Follow what is happening across your project.',
     'Replay vision': 'Explore patterns found in session recordings.',
@@ -163,10 +161,12 @@ const examples: Record<string, string> = {
     Subscriptions: 'Send the weekly activation dashboard to your team every Monday.',
 }
 
-// Pinned pages that have no scene config of their own to carry a docs link.
+// Rows whose docs page differs from their scene's: a pinned page with no scene config of its own,
+// or a tab that shares the scene of a larger product.
 const docsHrefs: Record<string, string> = {
     Activity: 'https://posthog.com/docs/data/events',
     Persons: 'https://posthog.com/docs/data/persons',
+    Scouts: 'https://posthog.com/docs/self-driving/scouts',
 }
 
 export interface SidebarProductMeta {
@@ -187,7 +187,7 @@ export function sidebarProductCopy(name: string): SidebarProductMeta {
     return { description: descriptions[name], example: examples[name], docsHref: docsHrefs[name] }
 }
 
-/** Description and docs link for a sidebar product, both read from the product's scene config. */
+/** Description and docs link for a sidebar product. Copy keyed by the row's path wins over the product's scene config. */
 export function sidebarProductMeta(product: FileSystemImport): SidebarProductMeta {
     // Most tree items name their scene explicitly; the rest are generated with a single-scene list.
     const sceneKey = product.sceneKey ?? (product.sceneKeys?.length === 1 ? product.sceneKeys[0] : undefined)
@@ -200,6 +200,6 @@ export function sidebarProductMeta(product: FileSystemImport): SidebarProductMet
             ? SIDEBAR_GROUP_META.description
             : (descriptions[product.path] ?? sceneConfig?.description),
         example: isGroup ? SIDEBAR_GROUP_META.example : examples[product.path],
-        docsHref: sceneConfig?.docsHref ?? docsHrefs[product.path],
+        docsHref: docsHrefs[product.path] ?? sceneConfig?.docsHref,
     }
 }

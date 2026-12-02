@@ -17,9 +17,7 @@ from posthog.schema import (
     WebStatsTableQuery,
 )
 
-from posthog.clickhouse.client.execute import sync_execute
 from posthog.models.utils import uuid7
-from posthog.models.web_preaggregated.sql import WEB_STATS_INSERT_SQL
 
 from products.actions.backend.facade.testing import create_action
 from products.web_analytics.backend.hogql_queries.stats_table import WebStatsTableQueryRunner
@@ -66,8 +64,7 @@ class TestWebStatsTablePreAggregatedConversions(WebAnalyticsPreAggregatedTestBas
 
         flush_persons_and_events()
 
-    def test_conversion_goal_with_preaggregated_tables(self):
-        """Test that conversion goals work with pre-aggregated tables by using hybrid approach"""
+    def test_conversion_goal_page_breakdown(self) -> None:
         self._setup_test_data(user_prefix="hybrid")
 
         # Create a conversion action
@@ -83,17 +80,8 @@ class TestWebStatsTablePreAggregatedConversions(WebAnalyticsPreAggregatedTestBas
             ],
         )
 
-        # Populate pre-aggregated stats table with visitor data
-        sql = WEB_STATS_INSERT_SQL(
-            date_start="2024-01-01", date_end="2024-01-02", team_ids=[self.team.pk], select_only=True
-        )
-        sync_execute(f"INSERT INTO web_pre_aggregated_stats {sql}")
-
         with time_machine.travel("2024-01-02T00:00:00Z", tick=False):
-            modifiers = HogQLQueryModifiers(
-                sessionTableVersion=SessionTableVersion.V2,
-                useWebAnalyticsPreAggregatedTables=True,
-            )
+            modifiers = HogQLQueryModifiers(sessionTableVersion=SessionTableVersion.V2)
             query = WebStatsTableQuery(
                 dateRange=DateRange(date_from="2024-01-01", date_to="2024-01-02"),
                 breakdownBy=WebStatsBreakdown.PAGE,
@@ -101,11 +89,6 @@ class TestWebStatsTablePreAggregatedConversions(WebAnalyticsPreAggregatedTestBas
                 properties=[],
             )
             runner = WebStatsTableQueryRunner(team=self.team, query=query, modifiers=modifiers)
-
-            # Verify pre-aggregated tables can be used
-            assert runner.preaggregated_query_builder.can_use_preaggregated_tables()
-
-            # Execute the query
             response = runner.calculate()
 
             # Verify we get conversion data
@@ -165,7 +148,7 @@ class TestWebStatsTablePreAggregatedConversions(WebAnalyticsPreAggregatedTestBas
             assert without_goal_row["context.columns.sessions"] == traffic_row["context.columns.sessions"]
             assert without_goal_row["context.columns.views"] == traffic_row["context.columns.views"]
 
-    def test_traffic_population_excludes_goal_only_sessions(self):
+    def test_traffic_population_excludes_goal_only_sessions(self) -> None:
         for i in range(3):
             distinct_id = f"goal_only_{i}"
             _create_person(team_id=self.team.pk, distinct_ids=[distinct_id])
@@ -181,35 +164,27 @@ class TestWebStatsTablePreAggregatedConversions(WebAnalyticsPreAggregatedTestBas
                 },
             )
         flush_persons_and_events()
-        sql = WEB_STATS_INSERT_SQL(
-            date_start="2024-01-01", date_end="2024-01-02", team_ids=[self.team.pk], select_only=True
-        )
-        sync_execute(f"INSERT INTO web_pre_aggregated_stats {sql}")
         with time_machine.travel("2024-01-02T00:00:00Z", tick=False):
-            for preaggregated in [False, True]:
-                for goal in [CustomEventConversionGoal(customEventName="customer_created"), None]:
-                    response = WebStatsTableQueryRunner(
-                        team=self.team,
-                        query=WebStatsTableQuery(
-                            dateRange=DateRange(date_from="2024-01-01", date_to="2024-01-02"),
-                            breakdownBy=WebStatsBreakdown.PAGE,
-                            conversionGoal=goal,
-                            includeTrafficMetrics=True,
-                            properties=[],
-                        ),
-                        modifiers=HogQLQueryModifiers(
-                            sessionTableVersion=SessionTableVersion.V2,
-                            useWebAnalyticsPreAggregatedTables=preaggregated,
-                        ),
-                    ).calculate()
-                    assert response.columns is not None
-                    row = dict(zip(response.columns, next(row for row in response.results if row[0] == "/page1")))
-                    assert row["context.columns.visitors"][0] == 1
-                    assert row["context.columns.sessions"][0] == 1
-                    assert row["context.columns.views"][0] == 1
-                    if goal:
-                        assert row["context.columns.unique_conversions"][0] == 3
-                        assert row["context.columns.conversion_rate"][0] == 3
+            for goal in [CustomEventConversionGoal(customEventName="customer_created"), None]:
+                response = WebStatsTableQueryRunner(
+                    team=self.team,
+                    query=WebStatsTableQuery(
+                        dateRange=DateRange(date_from="2024-01-01", date_to="2024-01-02"),
+                        breakdownBy=WebStatsBreakdown.PAGE,
+                        conversionGoal=goal,
+                        includeTrafficMetrics=True,
+                        properties=[],
+                    ),
+                    modifiers=HogQLQueryModifiers(sessionTableVersion=SessionTableVersion.V2),
+                ).calculate()
+                assert response.columns is not None
+                row = dict(zip(response.columns, next(row for row in response.results if row[0] == "/page1")))
+                assert row["context.columns.visitors"][0] == 1
+                assert row["context.columns.sessions"][0] == 1
+                assert row["context.columns.views"][0] == 1
+                if goal:
+                    assert row["context.columns.unique_conversions"][0] == 3
+                    assert row["context.columns.conversion_rate"][0] == 3
 
     @parameterized.expand(
         [
@@ -242,9 +217,7 @@ class TestWebStatsTablePreAggregatedConversions(WebAnalyticsPreAggregatedTestBas
                     includeAvgTimeOnPage=average_time,
                     properties=[EventPropertyFilter(key="$pathname", value="/page1")] if session_set else [],
                 ),
-                modifiers=HogQLQueryModifiers(
-                    sessionTableVersion=SessionTableVersion.V2, useWebAnalyticsPreAggregatedTables=False
-                ),
+                modifiers=HogQLQueryModifiers(sessionTableVersion=SessionTableVersion.V2),
             ).calculate()
             assert response.columns is not None
             row = dict(zip(response.columns, next(row for row in response.results if row[0] == "/page1")))
@@ -254,96 +227,3 @@ class TestWebStatsTablePreAggregatedConversions(WebAnalyticsPreAggregatedTestBas
             assert row["context.columns.bounce_rate"][0] == 1
             if average_time:
                 assert "context.columns.avg_time_on_page" in row
-
-    def test_conversion_goal_with_preaggregated_tables_bounce_style(self):
-        """Test conversion goals using bounce-rate-style query pattern (alternative implementation)"""
-        from products.web_analytics.backend.hogql_queries.stats_table_pre_aggregated import (
-            StatsTablePreAggregatedQueryBuilder,
-        )
-
-        # Enable bounce-style query for this test
-        original_flag = StatsTablePreAggregatedQueryBuilder.USE_BOUNCE_STYLE_CONVERSION_QUERY
-        StatsTablePreAggregatedQueryBuilder.USE_BOUNCE_STYLE_CONVERSION_QUERY = True
-
-        try:
-            self._setup_test_data(user_prefix="bounce")
-
-            action = create_action(
-                team=self.team,
-                name="Converted",
-                steps_json=[
-                    {
-                        "event": "$pageview",
-                        "url": "/page1",
-                        "url_matching": "contains",
-                    }
-                ],
-            )
-
-            # Populate pre-aggregated stats table with visitor data
-            sql = WEB_STATS_INSERT_SQL(
-                date_start="2024-01-01", date_end="2024-01-02", team_ids=[self.team.pk], select_only=True
-            )
-            sync_execute(f"INSERT INTO web_pre_aggregated_stats {sql}")
-
-            with time_machine.travel("2024-01-02T00:00:00Z", tick=False):
-                modifiers = HogQLQueryModifiers(
-                    sessionTableVersion=SessionTableVersion.V2,
-                    useWebAnalyticsPreAggregatedTables=True,
-                )
-                query = WebStatsTableQuery(
-                    dateRange=DateRange(date_from="2024-01-01", date_to="2024-01-02"),
-                    breakdownBy=WebStatsBreakdown.PAGE,
-                    conversionGoal=ActionConversionGoal(actionId=action.id),
-                    properties=[],
-                )
-                runner = WebStatsTableQueryRunner(team=self.team, query=query, modifiers=modifiers)
-
-                # Verify pre-aggregated tables can be used
-                assert runner.preaggregated_query_builder.can_use_preaggregated_tables()
-
-                # Execute the query
-                response = runner.calculate()
-
-                # Verify we get conversion data
-                assert response.results is not None
-                assert len(response.results) >= 2  # At least 2 pages
-
-                # Verify columns include conversion metrics
-                assert response.columns is not None
-                assert "context.columns.visitors" in response.columns
-                assert "context.columns.total_conversions" in response.columns
-                assert "context.columns.unique_conversions" in response.columns
-                assert "context.columns.conversion_rate" in response.columns
-
-                # Find the row with the conversion
-                page1_row = next((row for row in response.results if row[0] == "/page1"), None)
-                assert page1_row is not None
-                visitors_current, visitors_previous = page1_row[1]
-                total_conversions_current, total_conversions_previous = page1_row[2]
-                unique_conversions_current, unique_conversions_previous = page1_row[3]
-                conversion_rate_current, conversion_rate_previous = page1_row[4]
-
-                # Page1 should have at least 1 visitor and 1 conversion
-                assert visitors_current >= 1
-                assert total_conversions_current >= 1.0
-                assert unique_conversions_current >= 1.0
-                assert conversion_rate_current > 0
-
-                # Page 2 should have no conversions
-                page2_row = next((row for row in response.results if row[0] == "/page2"), None)
-                assert page2_row is not None
-
-                visitors_current, visitors_previous = page2_row[1]
-                total_conversions_current, total_conversions_previous = page2_row[2]
-                unique_conversions_current, unique_conversions_previous = page2_row[3]
-                conversion_rate_current, conversion_rate_previous = page2_row[4]
-
-                # Page2 should have visitors but no conversions
-                assert visitors_current >= 1
-                assert total_conversions_current == 0.0
-                assert unique_conversions_current == 0.0
-                assert conversion_rate_current == 0.0
-        finally:
-            # Restore original flag value
-            StatsTablePreAggregatedQueryBuilder.USE_BOUNCE_STYLE_CONVERSION_QUERY = original_flag

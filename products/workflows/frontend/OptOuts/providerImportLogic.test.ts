@@ -65,6 +65,8 @@ const importRun = (status: ProviderImportRunApi['status']): ProviderImportRunApi
             items: [],
             warnings_omitted: 0,
             items_omitted: 0,
+            total: null,
+            seconds_left: null,
             skipped: false,
         },
     ],
@@ -444,6 +446,24 @@ describe('providerImportLogic', () => {
             expect(logic.values.selectedProvider?.key).toBe('customerio')
         }
     )
+
+    it.each([
+        ['a second passes', () => jest.advanceTimersByTime(1000)],
+        ['the window closes', () => logic.actions.closeImportModal()],
+    ])('ignores requests to close the window once an import starts, until %s', (_, release) => {
+        jest.useFakeTimers()
+        try {
+            logic.actions.openImportModal()
+            logic.actions.startImportSuccess(importRun('queued'))
+            jest.advanceTimersByTime(999)
+            expect(logic.values.ignoreCloseRequests).toBe(true)
+
+            release()
+            expect(logic.values.ignoreCloseRequests).toBe(false)
+        } finally {
+            jest.useRealTimers()
+        }
+    })
 
     it('lists the tools by name, whatever order the API sends', () => {
         const tool = (key: string, label: string): typeof PROVIDER_OPTION => ({ ...PROVIDER_OPTION, key, label })

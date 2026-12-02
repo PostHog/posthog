@@ -42,6 +42,7 @@ ENDPOINT_KEYS: dict[str, tuple[list[str], Optional[str]]] = {
     "activity_log_entries": (["uri"], "occurred_at"),
     "outgoing_communications": (["type", "to", "event_uri", "created_at"], "created_at"),
     "meeting_recap_transcripts": (["uri"], None),
+    "user_availability_schedules": (["uri"], None),
 }
 
 # Parent row each fan-out child is bound to, keyed by the child endpoint.
@@ -249,6 +250,40 @@ class TestRequestParams:
         assert result.requests[1].param("min_start_time") is None
 
 
+class TestOrganizationInvitations:
+    INVITATIONS_URL = f"{CALENDLY_BASE_URL}/organizations/ABC123/invitations"
+
+    def test_walks_every_page_under_the_token_organization(self) -> None:
+        result = _driver().run(
+            "organization_invitations",
+            [
+                _me_page(),
+                _page([{"uri": "i1"}], next_page=f"{self.INVITATIONS_URL}?count=100&page_token=t2"),
+                _page([{"uri": "i2"}]),
+            ],
+        )
+
+        # The organization rides in the path, not in the `organization` query param.
+        assert result.raised is None
+        assert result.paths == ["/users/me", "/organizations/ABC123/invitations", "/organizations/ABC123/invitations"]
+        assert result.requests[1].param("organization") is None
+        assert result.requests[1].param("sort") == "created_at:asc"
+        assert result.params("page_token") == [None, None, "t2"]
+        assert [row["uri"] for row in result.rows] == ["i1", "i2"]
+
+    def test_resume_starts_from_saved_url(self) -> None:
+        resume_url = f"{self.INVITATIONS_URL}?count=100&page_token=t5"
+        result = _driver().run(
+            "organization_invitations",
+            [_me_page(), _page([{"uri": "i5"}])],
+            resume_state=CalendlyResumeConfig(next_url=resume_url),
+        )
+
+        assert result.raised is None
+        assert result.urls[1:] == [resume_url]
+        assert [row["uri"] for row in result.rows] == ["i5"]
+
+
 class TestFanoutEndpoints:
     """The three child endpoints scoped to a parent resource, fanned out one request per parent."""
 
@@ -314,6 +349,41 @@ class TestFanoutEndpoints:
         # The transcript endpoint returns one object and takes no paging params.
         assert result.requests[1].query == {}
         assert result.rows == [{**transcript, "meeting_recap": "https://api.calendly.com/meeting_recaps/R1"}]
+
+    def test_availability_schedules_fan_out_over_each_member_user(self) -> None:
+        memberships = [
+            {
+                "uri": "https://api.calendly.com/organization_memberships/M1",
+                "user": {"uri": "https://api.calendly.com/users/U1"},
+            },
+            {
+                "uri": "https://api.calendly.com/organization_memberships/M2",
+                "user": {"uri": "https://api.calendly.com/users/U2"},
+            },
+        ]
+        schedule = {"uri": "https://api.calendly.com/user_availability_schedule/S1", "default": True, "rules": []}
+
+        result = _driver().run(
+            "user_availability_schedules",
+            [
+                _me_page(),
+                _page(memberships),
+                # The endpoint returns one unpaginated collection.
+                ScriptedResponse(json={"collection": [{**schedule, "user": "https://api.calendly.com/users/U1"}]}),
+                ScriptedResponse(json={"collection": []}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/users/me",
+            "/organization_memberships",
+            "/user_availability_schedules",
+            "/user_availability_schedules",
+        ]
+        assert result.params("user")[2:] == ["https://api.calendly.com/users/U1", "https://api.calendly.com/users/U2"]
+        assert result.requests[2].query == {"user": ("https://api.calendly.com/users/U1",)}
+        assert [row["uri"] for row in result.rows] == [schedule["uri"]]
 
 
 class TestCalendlySource:

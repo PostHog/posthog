@@ -11,18 +11,18 @@ import { Spinner } from 'lib/lemon-ui/Spinner'
 import { experimentLogic, getSectionMetricUuids } from 'scenes/experiments/experimentLogic'
 import { experimentMetricsLogic } from 'scenes/experiments/experimentMetricsLogic'
 import { isMetricThresholdCueVisible } from 'scenes/experiments/ExperimentMetricThreshold'
-import {
-    EXPOSURE_DEFAULT_EVENT,
-    getActivationConfig,
-    getExposureEventAndProperty,
-    resolvedExposureEvent,
-} from 'scenes/experiments/exposureContract'
 import { urls } from 'scenes/urls'
 
 import type { Breakdown, EventsNode, ExperimentMetric } from '~/queries/schema/schema-general'
 import { NodeKind } from '~/queries/schema/schema-general'
 import type { Experiment } from '~/types'
 
+import {
+    EXPOSURE_DEFAULT_EVENT,
+    getActivationConfig,
+    getExposureEventAndProperty,
+    resolvedExposureEvent,
+} from 'products/experiments/frontend/exposureContract'
 import {
     METRIC_CONTEXTS,
     experimentMetricModalLogic,

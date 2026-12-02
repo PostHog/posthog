@@ -7,6 +7,7 @@ import {
     DropdownMenuTrigger,
 } from '@posthog/quill'
 
+import { FilterActionMenuItems } from '../bar/FilterActionMenuItems'
 import { FilterPillContent } from '../bar/FilterPillContent'
 import { type FilterControlProps, summarizeValues } from '../filterDefinition'
 import type { SelectFilterConfig, SelectFilterValue } from './selectFilterSpec'
@@ -16,6 +17,7 @@ export function SelectFilter({
     value = [],
     onChange,
     defaultOpen,
+    actions,
 }: FilterControlProps<SelectFilterConfig, SelectFilterValue>): JSX.Element {
     // A value picked before the option was removed still shows, so it can be cleared.
     const options = [...new Set([...filter.config.options, ...value])]
@@ -44,6 +46,7 @@ export function SelectFilter({
                         </DropdownMenuCheckboxItem>
                     ))}
                 </DropdownMenuGroup>
+                <FilterActionMenuItems actions={actions} />
             </DropdownMenuContent>
         </DropdownMenu>
     )

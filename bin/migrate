@@ -5,7 +5,7 @@ set -o pipefail     # Exit if any command in a pipeline fails
 SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
 
 # --scope flag: run specific migration(s) only. Without --scope, runs all.
-# Usage: bin/migrate [--scope=postgres] [--scope=clickhouse] [--scope=async] ...
+# Usage: bin/migrate [--scope=postgres] [--scope=clickhouse] ...
 SCOPES=()
 for arg in "$@"; do
     [[ "$arg" == --scope=* ]] && SCOPES+=("${arg#*=}")
@@ -213,30 +213,6 @@ if run_scope "persons"; then
             echo "Error in apply_persons_migrations, exiting."
             exit 1
         fi
-    fi
-fi
-
-if run_scope "async"; then
-    # NOTE: we do not apply any non-noop migrations here. Rather these are run
-    # manually within the UI. See https://posthog.com/docs/runbook/async-migrations
-    # for details.
-    python manage.py run_async_migrations --complete-noop-migrations
-    if [ $? -ne 0 ]; then
-        echo "Error in run_async_migrations, killing background process and exiting."
-        [ -n "$CLICKHOUSE_PID" ] && kill $CLICKHOUSE_PID 2>/dev/null || true
-        [ -n "$CLICKHOUSE_STATUS" ] && rm -f $CLICKHOUSE_STATUS
-        exit 1
-    fi
-    
-    # NOTE: this check should not fail if a migration isn't complete but within the
-    # given async migration posthog version range, thus this should not block e.g.
-    # k8s pod deployments.
-    python manage.py run_async_migrations --check
-    if [ $? -ne 0 ]; then
-        echo "Error in run_async_migrations --check, killing background process and exiting."
-        [ -n "$CLICKHOUSE_PID" ] && kill $CLICKHOUSE_PID 2>/dev/null || true
-        [ -n "$CLICKHOUSE_STATUS" ] && rm -f $CLICKHOUSE_STATUS
-        exit 1
     fi
 fi
 
