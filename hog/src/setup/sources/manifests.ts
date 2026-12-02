@@ -293,11 +293,13 @@ export function normalizeGitRemote(remote: string): string {
     let value = remote.trim().toLowerCase()
     const scheme = /^[a-z][a-z0-9+.-]*:\/\//.exec(value)
     value = scheme ? value.slice(scheme[0].length) : value.replace(/^([^/:]+):/, '$1/')
-    return value
-        .replace(/^[^@/]+@/, '')
-        .replace(/^([^/:]+):\d+\//, '$1/')
-        .replace(/\/+$/, '')
-        .replace(/\.git$/, '')
+    const path = value.replace(/^[^@/]+@/, '').replace(/^([^/:]+):\d+\//, '$1/')
+    // A loop, because `/\/+$/` retries from every slash of a long run that doesn't end the string.
+    let end = path.length
+    while (end > 0 && path[end - 1] === '/') {
+        end -= 1
+    }
+    return path.slice(0, end).replace(/\.git$/, '')
 }
 
 function parsePackageSwift(content: string): string[] {
