@@ -4,16 +4,14 @@ import { hogSetupPrompt } from './hogSetupPrompt'
 
 describe('hogSetupPrompt', () => {
     it.each([
-        { region: Region.US, cloud: 'My PostHog account is on US Cloud.' },
-        { region: Region.EU, cloud: 'My PostHog account is on EU Cloud.' },
-    ])('writes a coding agent prompt for a $region account', ({ region, cloud }) => {
-        const prompt = hogSetupPrompt(region)
-
-        expect(prompt).toContain(cloud)
-        expect(prompt).toContain('run `hog setup`,')
-        expect(prompt).not.toContain('--region')
-        expect(prompt).toContain("If you can't install hog or a PostHog SDK")
-        expect(prompt).toContain('https://posthog.com/docs/libraries/js')
-        expect(prompt).toContain('https://posthog.com/docs/api/capture')
+        { instance: 'US Cloud', region: Region.US, prompt: 'Set up PostHog with posthog.com/install.sh' },
+        {
+            instance: 'EU Cloud',
+            region: Region.EU,
+            prompt: 'Set up PostHog with posthog.com/install.sh. My PostHog account is on the EU cloud.',
+        },
+        { instance: 'a self-hosted instance', region: null, prompt: 'Set up PostHog with posthog.com/install.sh' },
+    ])('writes the coding agent prompt for $instance', ({ region, prompt }) => {
+        expect(hogSetupPrompt(region)).toBe(prompt)
     })
 })

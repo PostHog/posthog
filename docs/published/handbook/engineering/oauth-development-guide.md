@@ -396,7 +396,8 @@ Analytics: `/login` and `/signup` render the same page, which asks for the email
 ### Setup step after consent
 
 A person who signed up inside a connection to the PostHog MCP server can see one setup step after they select Authorize, before the redirect to the application.
-The step offers a `hog setup` prompt for a coding agent, a pull request from the setup agent through GitHub, and the website builder guides.
+The step offers a prompt that points a coding agent at `posthog.com/install.sh`, a pull request from the setup agent through GitHub, and the website builder guides.
+On EU Cloud the prompt also says the account is on the EU cloud, because `hog setup` logs in to US Cloud unless the person asks for the EU.
 
 - Who sees it: the `oauth-connect-setup-step` flag, evaluated for the organization, returns `test`. The authorize view evaluates the flag only for a person who signed up through a connector in the last 24 hours, into the current organization, when no project in that organization has ingested an event and no member of it has connected a third-party application before. The pending connection cookie must name the application being authorized, so the step appears only for the connection the person signed up through. The request must connect the PostHog MCP server and redirect to an `https` web address, and the session must not be an impersonation. A command line client waits on a loopback redirect for a few minutes from the start of the login, so the step could make it time out. `posthog/api/oauth/connect_setup_step.py` holds the rule, and an error in it shows the consent screen without the step.
 - Flag targeting: the server evaluates the flag locally, with the person and group properties that `flag_identity` sends. Local evaluation cannot resolve a cohort, so a release condition on a cohort or on another property shows no step, with no warning.
