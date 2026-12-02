@@ -366,9 +366,9 @@ export const organizationsProjectsCreateBodyMarketingAnalyticsConfigConversionGo
 export const organizationsProjectsCreateBodyMarketingAnalyticsConfigConversionGoalsOneItemThreePropertiesOneItemSixTypeDefault = `data_warehouse`
 export const organizationsProjectsCreateBodyMarketingAnalyticsConfigAttributionWindowDaysMax = 90
 
-export const organizationsProjectsCreateBodyMarketingAnalyticsConfigRecommendationMinCampaignConversionsMax = 10000
+export const organizationsProjectsCreateBodyMarketingAnalyticsConfigBrandNamesItemMax = 80
 
-export const organizationsProjectsCreateBodyMarketingAnalyticsConfigRecommendationMinClicksMax = 100000
+export const organizationsProjectsCreateBodyMarketingAnalyticsConfigBrandNamesMax = 20
 
 export const organizationsProjectsCreateBodyCustomerAnalyticsConfigDefaultPinnedPropertiesItemIdMax = 64
 
@@ -2818,36 +2818,12 @@ export const OrganizationsProjectsCreateBody = () => zod
                     .describe(
                         'Which field to match campaigns on per integration type, campaign_name or campaign_id. Manual mappings in campaign_name_mappings still take precedence.'
                     ),
-                recommendation_min_campaign_conversions: zod
-                    .number()
-                    .min(1)
-                    .max(organizationsProjectsCreateBodyMarketingAnalyticsConfigRecommendationMinCampaignConversionsMax)
+                brand_names: zod
+                    .array(zod.string().max(organizationsProjectsCreateBodyMarketingAnalyticsConfigBrandNamesItemMax))
+                    .max(organizationsProjectsCreateBodyMarketingAnalyticsConfigBrandNamesMax)
                     .nullish()
                     .describe(
-                        'Conversions a campaign needs in the selected dates before Google Ads recommendations judge its cost per conversion. Null uses the default in recommendation_threshold_defaults.'
-                    ),
-                recommendation_min_clicks: zod
-                    .number()
-                    .min(1)
-                    .max(organizationsProjectsCreateBodyMarketingAnalyticsConfigRecommendationMinClicksMax)
-                    .nullish()
-                    .describe(
-                        'Clicks a search term or ad group needs in the selected dates before Google Ads recommendations judge how it performs. Null uses the default in recommendation_threshold_defaults.'
-                    ),
-                recommendation_threshold_defaults: zod
-                    .object({
-                        min_campaign_conversions: zod
-                            .number()
-                            .describe(
-                                'Conversions a campaign needs when recommendation_min_campaign_conversions is null.'
-                            ),
-                        min_clicks: zod
-                            .number()
-                            .describe('Clicks a search term or ad group needs when recommendation_min_clicks is null.'),
-                    })
-                    .optional()
-                    .describe(
-                        'The data floors recommendations use when the two recommendation_min_\* settings are null.'
+                        'Brand names that marketing recommendations treat as brand searches, replacing the brand read from the Search Console domain. Null uses the domain. An empty list leaves only searches that behave like brand searches. Matched as whole words, joined or not, ignoring case, accents and punctuation.'
                     ),
             })
             .optional(),
@@ -3364,9 +3340,9 @@ export const organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigConve
 export const organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigConversionGoalsOneItemThreePropertiesOneItemSixTypeDefault = `data_warehouse`
 export const organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigAttributionWindowDaysMax = 90
 
-export const organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigRecommendationMinCampaignConversionsMax = 10000
+export const organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigBrandNamesItemMax = 80
 
-export const organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigRecommendationMinClicksMax = 100000
+export const organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigBrandNamesMax = 20
 
 export const organizationsProjectsPartialUpdateBodyCustomerAnalyticsConfigDefaultPinnedPropertiesItemIdMax = 64
 
@@ -5826,38 +5802,16 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                     .describe(
                         'Which field to match campaigns on per integration type, campaign_name or campaign_id. Manual mappings in campaign_name_mappings still take precedence.'
                     ),
-                recommendation_min_campaign_conversions: zod
-                    .number()
-                    .min(1)
-                    .max(
-                        organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigRecommendationMinCampaignConversionsMax
+                brand_names: zod
+                    .array(
+                        zod
+                            .string()
+                            .max(organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigBrandNamesItemMax)
                     )
+                    .max(organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigBrandNamesMax)
                     .nullish()
                     .describe(
-                        'Conversions a campaign needs in the selected dates before Google Ads recommendations judge its cost per conversion. Null uses the default in recommendation_threshold_defaults.'
-                    ),
-                recommendation_min_clicks: zod
-                    .number()
-                    .min(1)
-                    .max(organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigRecommendationMinClicksMax)
-                    .nullish()
-                    .describe(
-                        'Clicks a search term or ad group needs in the selected dates before Google Ads recommendations judge how it performs. Null uses the default in recommendation_threshold_defaults.'
-                    ),
-                recommendation_threshold_defaults: zod
-                    .object({
-                        min_campaign_conversions: zod
-                            .number()
-                            .describe(
-                                'Conversions a campaign needs when recommendation_min_campaign_conversions is null.'
-                            ),
-                        min_clicks: zod
-                            .number()
-                            .describe('Clicks a search term or ad group needs when recommendation_min_clicks is null.'),
-                    })
-                    .optional()
-                    .describe(
-                        'The data floors recommendations use when the two recommendation_min_\* settings are null.'
+                        'Brand names that marketing recommendations treat as brand searches, replacing the brand read from the Search Console domain. Null uses the domain. An empty list leaves only searches that behave like brand searches. Matched as whole words, joined or not, ignoring case, accents and punctuation.'
                     ),
             })
             .optional(),

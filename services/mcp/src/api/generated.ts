@@ -98258,13 +98258,6 @@ export namespace Schemas {
       filter_test_accounts?: boolean;
     }
 
-    export interface RecommendationThresholdDefaults {
-      /** Conversions a campaign needs when recommendation_min_campaign_conversions is null. */
-      min_campaign_conversions: number;
-      /** Clicks a search term or ad group needs when recommendation_min_clicks is null. */
-      min_clicks: number;
-    }
-
     export interface TeamMarketingAnalyticsConfig {
       /** Column mapping per external data source, keyed by source id. Tells marketing analytics which column holds campaign, source, cost, clicks and impressions for that source. */
       sources_map?: MarketingAnalyticsSourceMapping;
@@ -98293,21 +98286,12 @@ export namespace Schemas {
       /** Which field to match campaigns on per integration type, campaign_name or campaign_id. Manual mappings in campaign_name_mappings still take precedence. */
       campaign_field_preferences?: MarketingAnalyticsCampaignFieldPreferences;
       /**
-         * Conversions a campaign needs in the selected dates before Google Ads recommendations judge its cost per conversion. Null uses the default in recommendation_threshold_defaults.
-         * @minimum 1
-         * @maximum 10000
+         * Brand names that marketing recommendations treat as brand searches, replacing the brand read from the Search Console domain. Null uses the domain. An empty list leaves only searches that behave like brand searches. Matched as whole words, joined or not, ignoring case, accents and punctuation.
+         * @maxItems 20
          * @nullable
+         * @items.maxLength 80
          */
-      recommendation_min_campaign_conversions?: number | null;
-      /**
-         * Clicks a search term or ad group needs in the selected dates before Google Ads recommendations judge how it performs. Null uses the default in recommendation_threshold_defaults.
-         * @minimum 1
-         * @maximum 100000
-         * @nullable
-         */
-      recommendation_min_clicks?: number | null;
-      /** The data floors recommendations use when the two recommendation_min_* settings are null. */
-      readonly recommendation_threshold_defaults: RecommendationThresholdDefaults;
+      brand_names?: string[] | null;
     }
 
     export interface TeamCustomerAnalyticsPinnedAccountProperty {
