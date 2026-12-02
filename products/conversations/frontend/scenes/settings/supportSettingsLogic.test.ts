@@ -2,6 +2,7 @@ import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_PROJECT, MOCK_DEFAULT_TEAM } fr
 
 import { expectLogic } from 'kea-test-utils'
 
+import { ApiConfig } from 'lib/api'
 import { FEATURE_FLAGS, OrganizationMembershipLevel } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -73,12 +74,14 @@ describe('supportSettingsLogic', () => {
             errorToastSpy.mockRestore()
         })
 
-        it('connects the address to the project the user is looking at', async () => {
-            const connectedProjectIds: string[] = []
+        it('connects the address to the active team even when team id differs from project id', async () => {
+            ApiConfig.setCurrentProjectId(111)
+            ApiConfig.setCurrentTeamId(222)
+            const connectedTeamIds: string[] = []
             useMocks({
                 post: {
                     '/api/projects/:team_id/conversations/email/connect/': async ({ params, request }) => {
-                        connectedProjectIds.push(String(params.team_id))
+                        connectedTeamIds.push(String(params.team_id))
                         expect(await request.json()).toEqual({
                             from_email: 'help@example.com',
                             from_name: 'Example Support',
@@ -96,7 +99,7 @@ describe('supportSettingsLogic', () => {
             logic.actions.connectEmail()
             await expectLogic(logic).toFinishAllListeners()
 
-            expect(connectedProjectIds).toEqual([String(MOCK_DEFAULT_TEAM.project_id)])
+            expect(connectedTeamIds).toEqual(['222'])
             expect(errorToastSpy).not.toHaveBeenCalled()
         })
 

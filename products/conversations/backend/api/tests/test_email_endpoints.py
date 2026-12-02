@@ -14,6 +14,7 @@ from django.utils import timezone
 from parameterized import parameterized
 from PIL import Image
 
+from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.models.comment import Comment
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.team import Team
@@ -226,6 +227,66 @@ class TestEmailChannelPermissions(BaseTest):
 
         assert response.status_code in (403, 404)
         assert not EmailChannel.objects.filter(team=other_team).exists()
+
+    @parameterized.expand(
+        [
+            ("status", "get", {}),
+            ("disconnect", "post", {"config_id": "00000000-0000-0000-0000-000000000999"}),
+            ("verify_domain", "post", {"config_id": "00000000-0000-0000-0000-000000000999"}),
+            ("set_default", "post", {"config_id": "00000000-0000-0000-0000-000000000999"}),
+            (
+                "set_trusted_relay",
+                "post",
+                {"config_id": "00000000-0000-0000-0000-000000000999", "trusted_relay_sender": "relay@example.com"},
+            ),
+            (
+                "set_sender_name_template",
+                "post",
+                {"config_id": "00000000-0000-0000-0000-000000000999", "sender_name_template": "{author_first_name}"},
+            ),
+        ]
+    )
+    def test_impersonation_jwt_cannot_access_email_settings(self, action, method, body):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        token = encode_jwt({"id": self.user.id}, timedelta(minutes=15), PosthogJwtAudience.IMPERSONATED_USER)
+        self.client.logout()
+
+        url = f"/api/projects/{self.team.id}/conversations/email/{action}/"
+        if method == "post":
+            response = self.client.post(
+                url, body, content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {token}"
+            )
+        else:
+            response = self.client.get(url, HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        assert response.status_code == 403
+
+    def test_project_token_cannot_override_url_team(self):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        other_team = Team.objects.create(organization=self.organization)
+        other_channel = EmailChannel.objects.create(
+            team=other_team,
+            kind=EmailChannelKind.SUPPORT,
+            inbound_token="other-team-token",
+            from_email="other@example.com",
+            from_name="Other Support",
+            domain="example.com",
+        )
+
+        status_response = self.client.get(
+            f"/api/projects/{self.team.id}/conversations/email/status/?token={other_team.api_token}"
+        )
+        assert status_response.status_code == 200
+        assert status_response.json()["configs"] == []
+
+        disconnect_response = self.client.post(
+            f"/api/projects/{self.team.id}/conversations/email/disconnect/",
+            {"token": other_team.api_token, "config_id": str(other_channel.id)},
+        )
+        assert disconnect_response.status_code == 404
+        assert EmailChannel.objects.filter(id=other_channel.id).exists()
 
     def test_member_lists_only_owned_customer_communication_channels(self) -> None:
         other_owner = User.objects.create(email="other-owner@example.com")

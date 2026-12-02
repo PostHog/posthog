@@ -162,7 +162,7 @@ export const composeTicketLogic = kea<composeTicketLogicType>([
             {
                 loadEmailConfigs: async (): Promise<EmailConfigStatus[]> => {
                     try {
-                        const response = await conversationsEmailStatusRetrieve(String(ApiConfig.getCurrentProjectId()))
+                        const response = await conversationsEmailStatusRetrieve(String(ApiConfig.getCurrentTeamId()))
                         return [...(response.configs ?? [])]
                     } catch {
                         return []

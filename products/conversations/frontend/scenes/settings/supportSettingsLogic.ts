@@ -71,10 +71,10 @@ export interface EmailConfigStatus {
     confirmation_available: boolean
 }
 
-// Email channel settings are project-scoped. Use the project the user is looking at, never the one
-// the backend remembers as the user's current project (another tab can change that).
-function currentProjectId(): string {
-    return String(ApiConfig.getCurrentProjectId())
+// Email channel settings are team-scoped. Use the team the user is looking at (including child
+// environments where team id differs from project id), never user.current_team on the backend.
+function currentTeamId(): string {
+    return String(ApiConfig.getCurrentTeamId())
 }
 
 function emailSettingsErrorMessage(error: unknown, fallback: string): string {
@@ -1784,7 +1784,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         // Email multi-config listeners
         loadEmailConfigs: async () => {
             try {
-                const response = await conversationsEmailStatusRetrieve(currentProjectId())
+                const response = await conversationsEmailStatusRetrieve(currentTeamId())
                 actions.loadEmailConfigsDone([...(response.configs ?? [])])
             } catch {
                 actions.loadEmailConfigsDone([])
@@ -1798,7 +1798,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
                 return
             }
             try {
-                const response = await conversationsEmailConnectCreate(currentProjectId(), {
+                const response = await conversationsEmailConnectCreate(currentTeamId(), {
                     from_email: newEmailFromEmail,
                     from_name: newEmailFromName,
                 })
@@ -1822,7 +1822,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         },
         disconnectEmail: async ({ configId }) => {
             try {
-                await conversationsEmailDisconnectCreate(currentProjectId(), { config_id: configId })
+                await conversationsEmailDisconnectCreate(currentTeamId(), { config_id: configId })
             } catch {
                 lemonToast.error('Failed to disconnect email')
                 return
@@ -1841,7 +1841,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         },
         setDefaultEmail: async ({ configId }) => {
             try {
-                await conversationsEmailSetDefaultCreate(currentProjectId(), { config_id: configId })
+                await conversationsEmailSetDefaultCreate(currentTeamId(), { config_id: configId })
             } catch {
                 lemonToast.error('Failed to set default email address')
                 actions.setDefaultEmailFailed()
@@ -1852,7 +1852,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         },
         verifyEmailDomain: async ({ configId }) => {
             try {
-                const response = await conversationsEmailVerifyDomainCreate(currentProjectId(), {
+                const response = await conversationsEmailVerifyDomainCreate(currentTeamId(), {
                     config_id: configId,
                 })
                 actions.verifyEmailDomainDone(configId, response.domain_verified, response.dns_records || null)
@@ -1868,7 +1868,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         },
         sendTestEmail: async ({ configId }) => {
             try {
-                const response = await conversationsEmailSendTestCreate(currentProjectId(), {
+                const response = await conversationsEmailSendTestCreate(currentTeamId(), {
                     config_id: configId,
                 })
                 actions.sendTestEmailDone(configId)
@@ -1883,7 +1883,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
             const enabled = trustedRelaySender.length > 0
             posthog.capture(TRUSTED_RELAY_UPDATE_EVENT, { status: 'started', enabled })
             try {
-                await conversationsEmailSetTrustedRelayCreate(currentProjectId(), {
+                await conversationsEmailSetTrustedRelayCreate(currentTeamId(), {
                     config_id: configId,
                     trusted_relay_sender: trustedRelaySender,
                 })
@@ -1900,7 +1900,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
             const fromName = (values.emailDisplayNameDrafts[configId] ?? '').trim()
             posthog.capture(EMAIL_DISPLAY_NAME_UPDATE_EVENT, { status: 'started' })
             try {
-                await conversationsEmailSetDisplayNameCreate(currentProjectId(), {
+                await conversationsEmailSetDisplayNameCreate(currentTeamId(), {
                     config_id: configId,
                     from_name: fromName,
                 })
@@ -1918,7 +1918,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
             const enabled = template.length > 0
             posthog.capture(EMAIL_SENDER_NAME_TEMPLATE_UPDATE_EVENT, { status: 'started', enabled })
             try {
-                await conversationsEmailSetSenderNameTemplateCreate(currentProjectId(), {
+                await conversationsEmailSetSenderNameTemplateCreate(currentTeamId(), {
                     config_id: configId,
                     sender_name_template: template,
                 })

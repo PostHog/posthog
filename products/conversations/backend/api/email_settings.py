@@ -5,6 +5,7 @@ import secrets
 import unicodedata
 from email.utils import formataddr, make_msgid
 from enum import StrEnum
+from functools import lru_cache
 from hashlib import sha256
 from typing import cast
 
@@ -20,11 +21,14 @@ from drf_spectacular.utils import OpenApiResponse, extend_schema
 from free_email_domains import whitelist as free_email_domains_list
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
+from rest_framework.permissions import BasePermission
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from posthog.api.mixins import ResponseDeclaration, ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.auth import SessionAuthentication
 from posthog.dataclasses import frozen
 from posthog.email import EmailMessage, is_smtp_email_service_available
 from posthog.helpers.email_utils import email_domain
@@ -585,12 +589,27 @@ def _resolve_support_config(
     return result
 
 
+class _SessionOnlyPermission(BasePermission):
+    # "INTERNAL" only rejects scoped tokens, so impersonation JWTs would still pass APIScopePermission
+    # without a web session.
+    message = "Email channel settings are only available in the web app."
+
+    def has_permission(self, request: Request, view: APIView) -> bool:
+        return isinstance(request.successful_authenticator, SessionAuthentication)
+
+
 # The project comes from the URL, never from `user.current_team`: that is the project the user last opened in any
 # tab, so it can differ from the settings page the user is on. The mixin's TeamMemberAccessPermission checks access
 # to the routed project, and IsConversationsAdmin gates on the routed project's organization.
 class EmailChannelViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     # Settings-only, session-auth endpoints, not exposed as a public API scope.
     scope_object = "INTERNAL"
+    permission_classes = [_SessionOnlyPermission]
+
+    @lru_cache(maxsize=1)  # noqa: B019
+    def _get_team_from_request(self) -> Team | None:
+        # Never allow a public project token in query or form params to redirect away from the URL team.
+        return None
 
     def _user(self) -> User:
         return cast(User, self.request.user)
@@ -859,7 +878,7 @@ class EmailChannelViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     @action(
         detail=False,
         methods=["post"],
-        permission_classes=[IsConversationsAdmin],
+        permission_classes=[_SessionOnlyPermission, IsConversationsAdmin],
         throttle_classes=[EmailVerifyDomainThrottle],
     )
     def verify_domain(self, request: Request, *args, **kwargs) -> Response:
@@ -979,7 +998,7 @@ class EmailChannelViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             404: OpenApiResponse(response=EmailChannelErrorSerializer),
         },
     )
-    @action(detail=False, methods=["post"], permission_classes=[IsConversationsAdmin])
+    @action(detail=False, methods=["post"], permission_classes=[_SessionOnlyPermission, IsConversationsAdmin])
     def set_default(self, request: ValidatedRequest, *args, **kwargs) -> Response:
         """Make a support channel the team's default send-from identity."""
         user, team = self._user(), self.team
@@ -1015,7 +1034,7 @@ class EmailChannelViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         request_serializer=EmailSetTrustedRelaySerializer,
         responses=_SUPPORT_CHANNEL_SETTING_RESPONSES,
     )
-    @action(detail=False, methods=["post"], permission_classes=[IsConversationsAdmin])
+    @action(detail=False, methods=["post"], permission_classes=[_SessionOnlyPermission, IsConversationsAdmin])
     def set_trusted_relay(self, request: ValidatedRequest, *args, **kwargs) -> Response:
         """Set the sender trusted to name the customer on relayed support email."""
         result = _resolve_support_config(
@@ -1072,7 +1091,7 @@ class EmailChannelViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         request_serializer=EmailSetSenderNameTemplateSerializer,
         responses=_SUPPORT_CHANNEL_SETTING_RESPONSES,
     )
-    @action(detail=False, methods=["post"], permission_classes=[IsConversationsAdmin])
+    @action(detail=False, methods=["post"], permission_classes=[_SessionOnlyPermission, IsConversationsAdmin])
     def set_sender_name_template(self, request: ValidatedRequest, *args, **kwargs) -> Response:
         """Set the sender name template used for replies a person writes."""
         result = _resolve_support_config(
