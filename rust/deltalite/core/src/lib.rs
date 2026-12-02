@@ -36,6 +36,8 @@ pub mod handle;
 pub mod history;
 pub mod limits;
 mod logprobe;
+pub mod pkhash;
+pub mod pkindex;
 pub mod pkset;
 pub mod prefetch;
 pub mod probecache;

@@ -426,12 +426,14 @@ impl SourceFootprint {
 
 /// Per-`HashSet`-entry overhead: `Vec<u8>` header (24) + hash-table slot bookkeeping.
 const PK_ENTRY_OVERHEAD: usize = 48;
+/// The 64-bit hash `PkSet` keeps per key beside the set (`key_hashes`).
+const PK_HASH_BYTES: usize = 8;
 
 /// Estimate the PK-set size from the source's PK columns: encoded key width is
 /// approximated by the columns' in-memory bytes per row, which upper-bounds the
 /// row-encoding for fixed-width types and tracks it closely for strings.
 pub fn estimate_pk_set_bytes(pk_bytes: usize, rows: usize) -> usize {
-    pk_bytes.saturating_add(rows.saturating_mul(PK_ENTRY_OVERHEAD))
+    pk_bytes.saturating_add(rows.saturating_mul(PK_ENTRY_OVERHEAD + PK_HASH_BYTES))
 }
 
 /// Resolve the guard ceiling: explicit argument > `DELTALITE_MAX_SOURCE_BYTES` env >
@@ -512,7 +514,8 @@ mod tests {
 
     #[test]
     fn pk_estimate_includes_per_entry_overhead() {
-        assert_eq!(estimate_pk_set_bytes(1000, 10), 1000 + 480);
+        assert_eq!(estimate_pk_set_bytes(1000, 10), 1000 + 10 * (48 + 8));
+        assert_eq!(estimate_pk_set_bytes(0, 3), 3 * 56);
         assert_eq!(estimate_pk_set_bytes(0, 0), 0);
     }
 
