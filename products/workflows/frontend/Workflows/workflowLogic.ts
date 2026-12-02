@@ -31,6 +31,7 @@ import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { type FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
+import { uuid } from 'lib/utils/dom'
 import { objectsEqual } from 'lib/utils/objects'
 import { sanitizeInputs } from 'scenes/hog-functions/configuration/hogFunctionConfigurationLogic'
 import { selectedSenderIds } from 'scenes/hog-functions/email-templater/emailSenderFields'
@@ -560,7 +561,7 @@ export interface workflowLogicValues {
     hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>
     hogFunctionTemplatesByIdLoading: boolean
     hogFunctionTemplatesByIdSource: Record<string, HogFunctionTemplateType>
-    slackSwitchPendingActionIds: string[]
+    slackSwitchIdByActionId: Record<string, string>
     isAutoSave: boolean
     isAutoSavePending: boolean
     isRowScopedTrigger: boolean
@@ -655,6 +656,9 @@ export interface workflowLogicActions {
     discardChanges: () => {
         value: true
     }
+    discardChangesConfirmed: () => {
+        value: true
+    }
     discardDraft: () => {
         value: true
     }
@@ -670,8 +674,12 @@ export interface workflowLogicActions {
     hogFunctionTemplateFetched: (template: HogFunctionTemplateType) => {
         template: HogFunctionTemplateType
     }
-    slackSwitchFinished: (actionId: string) => {
+    slackSwitchFinished: (
+        actionId: string,
+        switchId: string
+    ) => {
         actionId: string
+        switchId: string
     }
     keepMyWorkflowVersion: () => {
         value: true
@@ -703,6 +711,7 @@ export interface workflowLogicActions {
     ) => {
         actionId: string
         mode: SlackRecipientMode
+        switchId: string
     }
     loadHogFunctionTemplatesById: () => any
     loadHogFunctionTemplatesByIdFailure: (
@@ -3888,10 +3897,14 @@ export const workflowLogic = kea<workflowLogicType>([
     })),
     actions({
         loadHogFunctionTemplateOnce: (templateId: string) => ({ templateId }),
-        switchSlackRecipientMode: (actionId: string, mode: SlackRecipientMode) => ({ actionId, mode }),
+        switchSlackRecipientMode: (actionId: string, mode: SlackRecipientMode) => ({
+            actionId,
+            mode,
+            switchId: uuid(),
+        }),
         hogFunctionTemplateLookupFailed: (templateIds: string[]) => ({ templateIds }),
         hogFunctionTemplateFetched: (template: HogFunctionTemplateType) => ({ template }),
-        slackSwitchFinished: (actionId: string) => ({ actionId }),
+        slackSwitchFinished: (actionId: string, switchId: string) => ({ actionId, switchId }),
         partialSetWorkflowActionConfig: (actionId: string, config: Partial<HogFlowAction['config']>) => ({
             actionId,
             config,
@@ -3937,6 +3950,7 @@ export const workflowLogic = kea<workflowLogicType>([
         deleteSchedule: (scheduleId: string) => ({ scheduleId }),
         deleteScheduleFailure: (scheduleId: string) => ({ scheduleId }),
         discardChanges: true,
+        discardChangesConfirmed: true,
         duplicate: true,
         autoSaveWorkflow: true,
         markAutoSave: (isAutoSave: boolean) => ({ isAutoSave }),
@@ -4373,11 +4387,16 @@ export const workflowLogic = kea<workflowLogicType>([
                 hogFunctionTemplateFetched: (state, { template }) => ({ ...state, [template.id]: template }),
             },
         ],
-        slackSwitchPendingActionIds: [
-            [] as string[],
+        slackSwitchIdByActionId: [
+            {} as Record<string, string>,
             {
-                switchSlackRecipientMode: (ids, { actionId }) => [...new Set([...ids, actionId])],
-                slackSwitchFinished: (ids, { actionId }) => ids.filter((id) => id !== actionId),
+                switchSlackRecipientMode: (state, { actionId, switchId }) => ({ ...state, [actionId]: switchId }),
+                slackSwitchFinished: (state, { actionId, switchId }) =>
+                    state[actionId] === switchId
+                        ? Object.fromEntries(Object.entries(state).filter(([id]) => id !== actionId))
+                        : state,
+                loadWorkflowSuccess: () => ({}),
+                discardChangesConfirmed: () => ({}),
             },
         ],
         aiEmailDraftApplied: [
@@ -5725,18 +5744,17 @@ export const workflowLogic = kea<workflowLogicType>([
                 description: 'Are you sure?',
                 primaryButton: {
                     children: 'Discard',
-                    onClick: () => {
-                        actions.resetWorkflow(
-                            values.originalWorkflow ? withStagedDraft(values.originalWorkflow) : NEW_WORKFLOW
-                        )
-                        // An edit from elsewhere can wait for typed edits to save, and a discard saves nothing.
-                        actions.replayDeferredResourceEdited()
-                    },
+                    onClick: () => actions.discardChangesConfirmed(),
                 },
                 secondaryButton: {
                     children: 'Cancel',
                 },
             })
+        },
+        discardChangesConfirmed: () => {
+            actions.resetWorkflow(values.originalWorkflow ? withStagedDraft(values.originalWorkflow) : NEW_WORKFLOW)
+            // An edit from elsewhere can wait for typed edits to save, and a discard saves nothing.
+            actions.replayDeferredResourceEdited()
         },
         setWorkflowInfo: async ({ workflow }) => {
             if (values.isViewOnly) {
@@ -5811,7 +5829,7 @@ export const workflowLogic = kea<workflowLogicType>([
                 actions.loadMissingHogFunctionTemplates([templateId])
             }
         },
-        switchSlackRecipientMode: async ({ actionId, mode }) => {
+        switchSlackRecipientMode: async ({ actionId, mode, switchId }) => {
             const slackStep = (): HogFlowAction | undefined =>
                 values.workflow.actions.find((action) => action.id === actionId)
             const refusedForOutput = (): boolean => {
@@ -5824,8 +5842,7 @@ export const workflowLogic = kea<workflowLogicType>([
                 return refused
             }
             try {
-                const stepBefore = slackStep()
-                if (!stepBefore || !isFunctionAction(stepBefore) || refusedForOutput()) {
+                if (refusedForOutput()) {
                     return
                 }
                 const templateId = TEMPLATE_ID_BY_MODE[mode]
@@ -5835,6 +5852,9 @@ export const workflowLogic = kea<workflowLogicType>([
                         actions.hogFunctionTemplateFetched(fetched)
                     }
                 }
+                if (values.slackSwitchIdByActionId[actionId] !== switchId) {
+                    return
+                }
                 if (!values.hogFunctionTemplatesById[templateId]) {
                     lemonToast.error(
                         `Couldn't switch this step to a ${mode === 'channel' ? 'channel' : 'team member'}. Try again.`
@@ -5842,17 +5862,12 @@ export const workflowLogic = kea<workflowLogicType>([
                     return
                 }
                 const step = slackStep()
-                if (
-                    !step ||
-                    !isFunctionAction(step) ||
-                    step.config.template_id !== stepBefore.config.template_id ||
-                    refusedForOutput()
-                ) {
+                if (!step || !isFunctionAction(step) || refusedForOutput()) {
                     return
                 }
                 actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
             } finally {
-                actions.slackSwitchFinished(actionId)
+                actions.slackSwitchFinished(actionId, switchId)
             }
         },
         setWorkflowAction: async ({ actionId, action }) => {

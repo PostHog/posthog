@@ -350,41 +350,35 @@ describe('workflowLogic load errors', () => {
         )
     })
 
-    it('shows a step whose template does not exist as not found while a second template list request is still open', async () => {
-        let answerFirstCatalog: () => void = () => {}
-        const firstCatalogAnswered = new Promise<void>((resolve) => (answerFirstCatalog = resolve))
-        let secondCatalogRequested: () => void = () => {}
-        const secondCatalogRequest = new Promise<void>((resolve) => (secondCatalogRequested = resolve))
-        let catalogRequests = 0
+    it('shows a loaded step whose template does not exist as not found while another step template is on the way', async () => {
         useMocks({
             get: {
                 '/api/environments/:team_id/hog_flows/:id/': {
                     id: 'gone-workflow',
                     name: 'Gone',
-                    actions: [functionStep('gone', 'template-gone')],
+                    actions: [
+                        functionStep('gone', 'template-gone'),
+                        functionStep('slow', 'template-posthog-slack-dm-team-member'),
+                    ],
                 },
-                '/api/projects/:team_id/hog_function_templates/': async () => {
-                    catalogRequests += 1
-                    if (catalogRequests > 1) {
-                        secondCatalogRequested()
-                        return new Promise(() => {})
-                    }
-                    await firstCatalogAnswered
-                    return [200, { results: [{ id: 'template-slack', name: 'Slack' }], count: 2 }]
+                '/api/projects/:team_id/hog_function_templates/': {
+                    results: [{ id: 'template-slack', name: 'Slack' }],
+                    count: 3,
                 },
                 '/api/projects/:team_id/hog_function_templates/template-gone/': () => [404, { detail: 'Not found.' }],
+                '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': () =>
+                    new Promise(() => {}),
             },
         })
         initKeaTests()
         const logic = workflowLogic({ id: 'gone-workflow' })
         logic.mount()
-        await secondCatalogRequest
-        answerFirstCatalog()
 
         await waitFor(() =>
             expect(logic.values.actionValidationErrorsById.gone?.errors?._template_id).toEqual('Template not found')
         )
-        expect(logic.values.hogFunctionTemplateLoading('template-gone')).toBe(false)
+        expect(logic.values.hogFunctionTemplateLoading('template-posthog-slack-dm-team-member')).toBe(true)
+        expect(logic.values.actionValidationErrorsById.slow?.errors?._template_id).toBeUndefined()
     })
 
     it('keeps a step template that loaded when another step template fails to load', async () => {
