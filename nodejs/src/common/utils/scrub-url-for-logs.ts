@@ -69,6 +69,10 @@ const BEARER_TOKEN = new RegExp(
     String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s+|%20|\+)(${body('A-Za-z0-9._~+/=_-', ESCAPE)}+)`,
     'g'
 )
+const AUTHORIZATION_BEARER = new RegExp(
+    String.raw`(${START}[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]["']?\s*[:=]\s*(?:["']\s*)?)[Bb][Ee][Aa][Rr][Ee][Rr](?:\s+|%20|\+)${body('A-Za-z0-9._~+/=_-', ESCAPE)}+`,
+    'g'
+)
 const BEARER_TOKEN_IN_URL = new RegExp(
     String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s|%20|\+)+(${body('A-Za-z0-9._~+/=_-', ESCAPE)}+)`,
     'g'
@@ -348,7 +352,8 @@ const endOfUrl = (text: string, start: number, end: number): number => {
     }
 }
 
-const redactOutsideUrls = (text: string): string => redactSecretShapes(text, BEARER_TOKEN, looksLikeToken)
+const redactOutsideUrls = (text: string): string =>
+    redactSecretShapes(text.replace(AUTHORIZATION_BEARER, `$1${REDACTED}`), BEARER_TOKEN, looksLikeToken)
 
 const scrubUrlsInText = (text: string): string => {
     let output = ''

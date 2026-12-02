@@ -494,6 +494,16 @@ describe('scrubUrlForLogs', () => {
             'Authorization: [REDACTED]',
         ],
         [
+            'lowercase_bearer_token_in_a_header',
+            'Authorization: Bearer abcdefghijklmnopqrstuvwxyz',
+            'Authorization: [REDACTED]',
+        ],
+        [
+            'short_bearer_token_in_a_json_header',
+            'headers {"authorization": "Bearer abcdefgh"} sent',
+            'headers {"authorization": "[REDACTED]"} sent',
+        ],
+        [
             'exclamation_mark_in_a_password',
             'GET https://example.com/?password=!hunter2 done',
             'GET https://example.com/?password=[REDACTED] done',
