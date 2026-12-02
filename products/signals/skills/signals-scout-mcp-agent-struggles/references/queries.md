@@ -105,7 +105,7 @@ LIMIT 25
 
 Stage two. Replace `<buckets>` with the slots the run chose, quoted and comma-separated.
 It returns 40 `global` rows, the lowest-hash slice of every eligible conversation, and up to 20 `bucket` rows per chosen bucket, the lowest-hash slice of that bucket outside the global rows. Both are uniform for what they cover.
-The window is the day that started 48 to 24 hours ago, so daily runs tile it, or the last 7 days when the scout recorded no verdict in the last 9 days (`window_days`), so a first run can file.
+The window is the day that started 48 to 24 hours ago, so daily runs tile it, or the last 7 days when the scout recorded no verdict in the last 9 days (`window_days`), so the second run can file.
 Conversations judged in the last 10 days are excluded, so no conversation is judged twice. `population` goes into the baseline record.
 
 ```sql
