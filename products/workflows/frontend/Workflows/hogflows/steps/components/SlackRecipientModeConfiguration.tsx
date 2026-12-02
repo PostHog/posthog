@@ -10,9 +10,11 @@ import { SlackRecipientMode } from '../slackRecipientMode'
 
 export function SlackRecipientModeConfiguration({
     mode,
+    switching,
     onChange,
 }: {
     mode: SlackRecipientMode
+    switching: boolean
     onChange: (mode: SlackRecipientMode) => void
 }): JSX.Element | null {
     const { featureFlags } = useValues(featureFlagLogic)
@@ -30,6 +32,7 @@ export function SlackRecipientModeConfiguration({
                 fullWidth
                 value={mode}
                 onChange={onChange}
+                disabledReason={switching ? 'Switching…' : undefined}
                 options={[
                     { value: 'channel', label: 'Channel' },
                     {

@@ -111,7 +111,7 @@ import {
 import {
     SlackRecipientMode,
     TEMPLATE_ID_BY_MODE,
-    stepReadingOutputOf,
+    savesOutput,
     switchSlackStep,
 } from './hogflows/steps/slackRecipientMode'
 import { getTemplatingError } from './hogflows/steps/templatingError'
@@ -560,6 +560,7 @@ export interface workflowLogicValues {
     hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>
     hogFunctionTemplatesByIdLoading: boolean
     hogFunctionTemplatesByIdSource: Record<string, HogFunctionTemplateType>
+    slackSwitchPendingActionIds: string[]
     isAutoSave: boolean
     isAutoSavePending: boolean
     isRowScopedTrigger: boolean
@@ -665,6 +666,12 @@ export interface workflowLogicActions {
     }
     hogFunctionTemplateLookupFailed: (templateIds: string[]) => {
         templateIds: string[]
+    }
+    hogFunctionTemplateFetched: (template: HogFunctionTemplateType) => {
+        template: HogFunctionTemplateType
+    }
+    slackSwitchFinished: (actionId: string) => {
+        actionId: string
     }
     keepMyWorkflowVersion: () => {
         value: true
@@ -3883,6 +3890,8 @@ export const workflowLogic = kea<workflowLogicType>([
         loadHogFunctionTemplateOnce: (templateId: string) => ({ templateId }),
         switchSlackRecipientMode: (actionId: string, mode: SlackRecipientMode) => ({ actionId, mode }),
         hogFunctionTemplateLookupFailed: (templateIds: string[]) => ({ templateIds }),
+        hogFunctionTemplateFetched: (template: HogFunctionTemplateType) => ({ template }),
+        slackSwitchFinished: (actionId: string) => ({ actionId }),
         partialSetWorkflowActionConfig: (actionId: string, config: Partial<HogFlowAction['config']>) => ({
             actionId,
             config,
@@ -4361,6 +4370,14 @@ export const workflowLogic = kea<workflowLogicType>([
                     ...state,
                     ...hogFunctionTemplatesById,
                 }),
+                hogFunctionTemplateFetched: (state, { template }) => ({ ...state, [template.id]: template }),
+            },
+        ],
+        slackSwitchPendingActionIds: [
+            [] as string[],
+            {
+                switchSlackRecipientMode: (ids, { actionId }) => [...new Set([...ids, actionId])],
+                slackSwitchFinished: (ids, { actionId }) => ids.filter((id) => id !== actionId),
             },
         ],
         aiEmailDraftApplied: [
@@ -5031,7 +5048,7 @@ export const workflowLogic = kea<workflowLogicType>([
             },
         ],
     }),
-    listeners(({ actions, asyncActions, values, props, cache, selectors }) => ({
+    listeners(({ actions, values, props, cache, selectors }) => ({
         setScheduleStartsAtFromPicker: ({ pickerDate }) => {
             if (!pickerDate) {
                 actions.setScheduleStartsAt(null)
@@ -5795,45 +5812,47 @@ export const workflowLogic = kea<workflowLogicType>([
             }
         },
         switchSlackRecipientMode: async ({ actionId, mode }) => {
-            const refusedByReader = (): boolean => {
-                const reader = stepReadingOutputOf(values.workflow.actions, actionId)
-                if (reader) {
-                    lemonToast.error(
-                        `"${reader.name}" uses {variables.${reader.key}} from this step. Remove it there before you switch.`
-                    )
-                }
-                return !!reader
-            }
             const slackStep = (): HogFlowAction | undefined =>
                 values.workflow.actions.find((action) => action.id === actionId)
-            const stepBefore = slackStep()
-            const fromTemplateId = stepBefore && isFunctionAction(stepBefore) ? stepBefore.config.template_id : null
-            const request = {}
-            cache.latestSlackSwitchByActionId = { ...cache.latestSlackSwitchByActionId, [actionId]: request }
-            if (refusedByReader()) {
-                return
+            const refusedForOutput = (): boolean => {
+                const refused = savesOutput(slackStep()?.output_variable)
+                if (refused) {
+                    lemonToast.error(
+                        'This step saves its result to a variable. Remove it under Output variables before you switch.'
+                    )
+                }
+                return refused
             }
-            const templateId = TEMPLATE_ID_BY_MODE[mode]
-            if (!values.hogFunctionTemplatesById[templateId]) {
-                await asyncActions.loadMissingHogFunctionTemplates([templateId])
-            }
-            const step = slackStep()
-            if (
-                cache.latestSlackSwitchByActionId[actionId] !== request ||
-                !step ||
-                !isFunctionAction(step) ||
-                step.config.template_id !== fromTemplateId
-            ) {
-                return
-            }
-            if (!values.hogFunctionTemplatesById[templateId]) {
-                lemonToast.error(
-                    `Couldn't switch this step to a ${mode === 'channel' ? 'channel' : 'team member'}. Try again.`
-                )
-                return
-            }
-            if (!refusedByReader()) {
+            try {
+                const stepBefore = slackStep()
+                if (!stepBefore || !isFunctionAction(stepBefore) || refusedForOutput()) {
+                    return
+                }
+                const templateId = TEMPLATE_ID_BY_MODE[mode]
+                if (!values.hogFunctionTemplatesById[templateId]) {
+                    const fetched = await api.hogFunctions.getTemplate(encodeURIComponent(templateId)).catch(() => null)
+                    if (fetched) {
+                        actions.hogFunctionTemplateFetched(fetched)
+                    }
+                }
+                if (!values.hogFunctionTemplatesById[templateId]) {
+                    lemonToast.error(
+                        `Couldn't switch this step to a ${mode === 'channel' ? 'channel' : 'team member'}. Try again.`
+                    )
+                    return
+                }
+                const step = slackStep()
+                if (
+                    !step ||
+                    !isFunctionAction(step) ||
+                    step.config.template_id !== stepBefore.config.template_id ||
+                    refusedForOutput()
+                ) {
+                    return
+                }
                 actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
+            } finally {
+                actions.slackSwitchFinished(actionId)
             }
         },
         setWorkflowAction: async ({ actionId, action }) => {

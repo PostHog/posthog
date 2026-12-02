@@ -14,7 +14,7 @@ import { slackRecipientMode } from './slackRecipientMode'
 import { SHOW_SURVEY_TEMPLATE_ID } from './surveyResponseWait'
 
 export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }): JSX.Element {
-    const { actionValidationErrorsById } = useValues(workflowLogic)
+    const { actionValidationErrorsById, slackSwitchPendingActionIds } = useValues(workflowLogic)
     const { partialSetWorkflowActionConfig, switchSlackRecipientMode } = useActions(workflowLogic)
 
     const templateId = node.data.config.template_id
@@ -44,6 +44,7 @@ export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }):
             {slackMode && (
                 <SlackRecipientModeConfiguration
                     mode={slackMode}
+                    switching={slackSwitchPendingActionIds.includes(node.id)}
                     onChange={(mode) => {
                         if (mode === slackMode) {
                             return
