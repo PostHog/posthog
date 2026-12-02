@@ -652,36 +652,6 @@ class TestHogQLCohortQuery(ClickhouseTestMixin, APIBaseTest):
 
         self.assertEqual(self._cohort_member_ids(cohort, 0), {str(members[expected_member].uuid)})
 
-    def test_parent_cohort_calculates_an_uncalculated_child_with_a_negated_condition(self) -> None:
-        _create_person(
-            team=self.team, distinct_ids=["free"], properties={"plan": "free", "subscribed": "true"}, immediate=True
-        )
-        paid = _create_person(
-            team=self.team, distinct_ids=["paid"], properties={"plan": "paid", "subscribed": "true"}, immediate=True
-        )
-        flush_persons_and_events()
-        subscribed = {"key": "subscribed", "type": "person", "operator": "exact", "value": "true"}
-        not_free = {"key": "plan", "type": "person", "operator": "exact", "value": "free", "negation": True}
-        child = Cohort.objects.create(
-            team=self.team,
-            name="subscribed and not free",
-            filters={"properties": {"type": "AND", "values": [{"type": "AND", "values": [subscribed, not_free]}]}},
-        )
-        parent = Cohort.objects.create(
-            team=self.team,
-            name="includes not free",
-            filters={
-                "properties": {
-                    "type": "AND",
-                    "values": [{"type": "AND", "values": [{"key": "id", "type": "cohort", "value": child.pk}]}],
-                }
-            },
-        )
-
-        parent.calculate_people_ch(pending_version=0)
-
-        self.assertEqual(self._cohort_member_ids(parent, 0), {str(paid.uuid)})
-
     def _cohort_member_ids(self, cohort: Cohort, version: int) -> set[str]:
         rows = sync_execute(
             "SELECT person_id FROM cohortpeople WHERE cohort_id = %(cohort_id)s AND team_id = %(team_id)s "

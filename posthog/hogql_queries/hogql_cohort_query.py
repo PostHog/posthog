@@ -271,14 +271,12 @@ class HogQLCohortQuery:
         property_groups: Optional[PropertyGroup] = None,
         cohort: Optional[Cohort] = None,
         team: Optional[Team] = None,
-    ) -> None:
+    ):
         if cohort is not None:
             self.hogql_context = HogQLContext(team_id=cohort.team.pk, enable_select_queries=True)
             self.team = team or cohort.team
             property_groups = unwrap_cohort(
-                expand_cohort_properties(
-                    parse_property_group_data(cohort.properties), cohort.team, for_cohort_calculation=True
-                ),
+                expand_cohort_properties(parse_property_group_data(cohort.properties), cohort.team),
                 self.team.pk,
                 self.team,
                 cohort,

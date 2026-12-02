@@ -142,6 +142,7 @@ class TestAudienceV2(ClickhouseTestMixin, BaseTest):
                 }
             },
         )
+        cohort.calculate_people_ch(pending_version=0)
         filters = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}]}
 
         result = get_person_audience_count_v2(self.team, filters)
@@ -150,7 +151,6 @@ class TestAudienceV2(ClickhouseTestMixin, BaseTest):
         assert (result.affected, result.total) == (3, 6)
         assert (result.affected, result.total) == (v1_result.affected, v1_result.total)
 
-        cohort.calculate_people_ch(pending_version=0)
         with self.settings(USE_PRECALCULATED_CH_COHORT_PEOPLE=True):
             result = get_person_audience_count_v2(self.team, filters)
 

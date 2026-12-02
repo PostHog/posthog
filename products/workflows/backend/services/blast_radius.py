@@ -38,8 +38,12 @@ from products.workflows.backend.services.batch_audience_cohorts import (
     realtime_cohort_can_finish,
     realtime_cohort_is_ready,
     realtime_cohort_status,
+    reject_uncalculated_cohorts,
 )
-from products.workflows.backend.services.batch_audience_test_accounts import skipped_test_account_filter_keys
+from products.workflows.backend.services.batch_audience_test_accounts import (
+    skipped_test_account_filter_keys,
+    with_person_test_account_filters,
+)
 from products.workflows.backend.utils.batch_trigger_limit import resolve_batch_audience_limit
 
 # An open send screen re-sizes a realtime cohort audience every few seconds while the cohort calculates. The
@@ -171,6 +175,8 @@ def get_audience_size(
         )
     # A realtime cohort's count and send read no masked property, so only the ClickHouse count is checked.
     reject_audience_reading_restricted_properties(team, filters, user)
+    # Before the cached count, so a count from before an edit can't approve an audience the send refuses.
+    reject_uncalculated_cohorts(team.project_id, with_person_test_account_filters(team, filters))
     applied_dedupe_key = dedupe_key if group_type_index is None else None
     if applied_dedupe_key == EMAIL_DEDUPE_KEY and not (can_read_email(user, team.pk) and can_read_email(None, team.pk)):
         # The deduped count groups people by email, so it matches the send only when both this user and the

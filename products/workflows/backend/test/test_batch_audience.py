@@ -28,6 +28,7 @@ _PAID = {"key": "plan", "type": "person", "value": ["paid"], "operator": "exact"
 _FREE = {"key": "plan", "type": "person", "value": ["free"], "operator": "exact"}
 _BETA_FLAG = {"key": "beta", "type": "flag", "value": "true", "operator": "exact"}
 _NOT_CALCULATED = "until it has calculated who's in it"
+_NEGATED_GROUPS = [{"type": "AND", "values": [_SUBSCRIBED, {**_FREE, "negation": True}]}]
 
 
 def _uuid(index: int) -> str:
@@ -144,85 +145,106 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            (
-                "negated_condition",
-                [{"type": "AND", "values": [_SUBSCRIBED, {**_FREE, "negation": True}]}],
-                False,
-                _NOT_CALCULATED,
-            ),
-            (
-                "empty_group",
-                [{"type": "AND", "values": [_PAID]}, {"type": "AND", "values": []}],
-                False,
-                _NOT_CALCULATED,
-            ),
-            ("empty_value_list", [{"type": "AND", "values": [{**_PAID, "value": []}]}], False, _NOT_CALCULATED),
+            ("plain_conditions", [{"type": "AND", "values": [_SUBSCRIBED, _PAID]}]),
+            ("negated_condition", _NEGATED_GROUPS),
+            ("empty_group", [{"type": "AND", "values": [_PAID]}, {"type": "AND", "values": []}]),
+            ("empty_value_list", [{"type": "AND", "values": [{**_PAID, "value": []}]}]),
             (
                 "is_set_with_empty_value_list",
                 [{"type": "AND", "values": [{"key": "plan", "type": "person", "value": [], "operator": "is_set"}]}],
-                False,
-                _NOT_CALCULATED,
             ),
-            ("filters_out_test_accounts", [{"type": "AND", "values": [_SUBSCRIBED]}], True, _NOT_CALCULATED),
-            (
-                "negated_condition_declared_as_precalculated",
-                [{"type": "AND", "values": [_SUBSCRIBED, {**_FREE, "negation": True}]}],
-                False,
-                _NOT_CALCULATED,
-                "precalculated-cohort",
-            ),
-            (
-                "negated_condition_declared_as_static",
-                [{"type": "AND", "values": [_SUBSCRIBED, {**_FREE, "negation": True}]}],
-                False,
-                _NOT_CALCULATED,
-                "static-cohort",
-            ),
+            ("filters_out_test_accounts", [{"type": "AND", "values": [_SUBSCRIBED]}], {"filter_test_accounts": True}),
+            ("declared_as_precalculated", _NEGATED_GROUPS, {"reference_type": "precalculated-cohort"}),
+            ("declared_as_static", _NEGATED_GROUPS, {"reference_type": "static-cohort"}),
+            ("read_by_a_calculated_cohort", _NEGATED_GROUPS, {"nested": True}),
             (
                 "flag_condition_beside_a_negated_one",
                 [{"type": "AND", "values": [{**_FREE, "negation": True}, _BETA_FLAG]}],
-                False,
-                "Feature flags can't be used",
+                {"snapshot_rejection": "Feature flags can't be used"},
             ),
         ]
     )
-    def test_an_uncalculated_cohort_whose_conditions_cannot_inline_is_refused_until_it_calculates(
-        self, _name, cohort_groups, filter_test_accounts, expected_rejection, reference_type="cohort"
-    ):
+    def test_a_dynamic_cohort_is_refused_until_it_has_calculated(self, _name, cohort_groups, options=None):
+        options = options or {}
         cohort = Cohort.objects.create(
             team=self.team,
             name="Plans",
             filters={
                 "properties": {"type": "OR", "values": cohort_groups},
-                **({"filterTestAccounts": True} if filter_test_accounts else {}),
+                **({"filterTestAccounts": True} if options.get("filter_test_accounts") else {}),
             },
         )
-        filters = {"properties": [{"key": "id", "type": reference_type, "value": cohort.pk, "operator": "in"}]}
-
-        def snapshot() -> list[str]:
-            return get_batch_audience_person_ids_snapshot(
-                self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
+        if options.get("nested"):
+            cohort = Cohort.objects.create(
+                team=self.team,
+                name="Reads plans",
+                last_calculation=_ON,
+                filters={
+                    "properties": {
+                        "type": "OR",
+                        "values": [{"type": "AND", "values": [{"key": "id", "type": "cohort", "value": cohort.pk}]}],
+                    }
+                },
             )
+        reference_type = options.get("reference_type", "cohort")
+        filters = {"properties": [{"key": "id", "type": reference_type, "value": cohort.pk, "operator": "in"}]}
 
         def preview(dedupe_key: str | None) -> int:
             return get_audience_size(
                 team_id=self.team.pk, filters=filters, group_type_index=None, dedupe_key=dedupe_key, sends_email=False
             ).affected
 
-        with self.assertRaisesMessage(ValidationError, expected_rejection):
-            snapshot()
+        with self.assertRaisesMessage(ValidationError, options.get("snapshot_rejection", _NOT_CALCULATED)):
+            get_batch_audience_person_ids_snapshot(
+                self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
+            )
         with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
             preview(None)
         with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
             preview("email")
 
+    def test_a_cached_count_does_not_approve_a_cohort_that_now_reads_an_uncalculated_one(self):
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Subscribed",
+            last_calculation=_ON,
+            filters={"properties": {"type": "OR", "values": [{"type": "AND", "values": [_SUBSCRIBED]}]}},
+        )
+        filters = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk, "operator": "in"}]}
+
+        def preview() -> int:
+            return get_audience_size(
+                team_id=self.team.pk,
+                filters=filters,
+                group_type_index=None,
+                dedupe_key=None,
+                sends_email=False,
+                use_cached_counts=True,
+            ).affected
+
+        preview()
+        new_cohort = Cohort.objects.create(
+            team=self.team, name="Plans", filters={"properties": {"type": "OR", "values": _NEGATED_GROUPS}}
+        )
+        cohort.filters = {
+            "properties": {
+                "type": "OR",
+                "values": [{"type": "AND", "values": [{"key": "id", "type": "cohort", "value": new_cohort.pk}]}],
+            }
+        }
+        cohort.save()
+
+        with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
+            preview()
+
     @parameterized.expand(
         [
-            ("plain_cohort_before_its_first_calculation", [_SUBSCRIBED, _PAID], False),
-            ("negated_cohort_once_calculated", [_SUBSCRIBED, {**_FREE, "negation": True}], True),
+            ("plain_conditions", [_SUBSCRIBED, _PAID]),
+            ("negated_condition", [_SUBSCRIBED, {**_FREE, "negation": True}]),
         ]
     )
-    def test_a_cohort_reaches_only_its_eligible_people(self, _name, conditions, calculate):
+    @override_settings(USE_PRECALCULATED_CH_COHORT_PEOPLE=True)
+    def test_a_calculated_cohort_reaches_only_its_members(self, _name, conditions):
         for index, plan in [(1, "free"), (2, "paid")]:
             _create_person(
                 team=self.team,
@@ -236,8 +258,7 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
             name="Subscribed, paid",
             filters={"properties": {"type": "OR", "values": [{"type": "AND", "values": conditions}]}},
         )
-        if calculate:
-            cohort.calculate_people_ch(pending_version=0)
+        cohort.calculate_people_ch(pending_version=0)
         filters = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk, "operator": "in"}]}
 
         snapshot = get_batch_audience_person_ids_snapshot(
@@ -346,6 +367,7 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
             team=self.team,
             name="c",
             cohort_type=CohortType.REALTIME if realtime else None,
+            last_calculation=_ON,
             filters={
                 "properties": {
                     "type": "AND",

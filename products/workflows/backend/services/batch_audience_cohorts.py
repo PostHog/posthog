@@ -1,8 +1,10 @@
 from rest_framework import exceptions
 
 from posthog.models.property import PropertyGroup
+from posthog.models.property.parse import parse_property_group_data
 from posthog.schema_enums import PropertyOperator
 
+from products.cohorts.backend.facade.readiness import first_uncalculated_dynamic_cohort_id
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.util import get_all_cohort_dependencies
 from products.cohorts.backend.realtime_state import CohortRealtimeState, resolve_realtime_readiness
@@ -67,44 +69,58 @@ def find_realtime_behavioral_cohort(project_id: int, cohort_ids: list[int | str]
     return None
 
 
-def reject_cohorts_without_members(project_id: int, prop_group: PropertyGroup) -> None:
-    """Refuse an audience that reads a cohort whose members are not complete yet.
+def reject_excluded_cohort_without_members(project_id: int, prop_group: PropertyGroup) -> None:
+    """Refuse an audience that excludes a cohort whose members are not complete yet.
 
-    An excluded cohort stays a NOT IN over the stored members: none before a dynamic cohort's first calculation,
-    and a partial list while an upload matches or after it fails, so the send would reach the people it must leave
-    out. An included person-property cohort expands into its own conditions before its first calculation, unless
-    those conditions read differently as property filters. Then it stays a reference to members it does not have
-    yet, and the reference hides its exclusions from this check.
+    Cohort expansion turns an included person-property cohort into its own conditions, so it matches
+    before any calculation. An excluded one stays a NOT IN over the stored members: none before a dynamic
+    cohort's first calculation, and a partial list while an upload matches or after it fails, so the send
+    would reach the people it must leave out.
     """
     for prop in prop_group.flat:
-        if prop.type not in ("cohort", "static-cohort", "precalculated-cohort") or not isinstance(
-            prop.value, str | int
+        excluded = prop.negation or prop.operator == PropertyOperator.NOT_IN.value
+        if (
+            prop.type not in ("cohort", "static-cohort", "precalculated-cohort")
+            or not excluded
+            or not isinstance(prop.value, str | int)
         ):
             continue
         cohort = Cohort.objects.filter(pk=prop.value, team__project_id=project_id, deleted=False).first()
         if cohort is None:
             continue
-        excluded = prop.negation or prop.operator == PropertyOperator.NOT_IN.value
-        if excluded and cohort.is_static and (cohort.is_calculating or cohort.errors_calculating > 0):
+        if cohort.is_static and (cohort.is_calculating or cohort.errors_calculating > 0):
             raise exceptions.ValidationError(
                 {
                     "filters": f"Can't exclude cohort {cohort.pk} until its uploaded list has matched everyone. "
                     "Wait for the upload to finish, or upload the list again if it failed."
                 }
             )
-        if cohort.is_static or cohort.last_calculation is not None:
-            continue
-        if excluded:
+        if not cohort.is_static and cohort.last_calculation is None:
             raise exceptions.ValidationError(
                 {
                     "filters": f"Can't exclude cohort {cohort.pk} until it has calculated who's in it. "
                     "Try again when its calculation finishes."
                 }
             )
-        if not _filters_on_behavior(cohort):
+
+
+def reject_uncalculated_cohorts(project_id: int, filters: dict) -> None:
+    """Refuse an audience that reads a dynamic cohort, at any depth, that has never calculated.
+
+    Until then the query rebuilds the cohort from its conditions, and property filters read some of them differently
+    from the calculation: a negated condition, an empty group or value list, the cohort's test account filters.
+    Waiting for the calculation keeps the send from reaching people the cohort leaves out.
+    """
+    for prop in parse_property_group_data((filters or {}).get("properties")).flat:
+        if prop.type not in ("cohort", "static-cohort", "precalculated-cohort") or not isinstance(
+            prop.value, str | int
+        ):
+            continue
+        uncalculated_id = first_uncalculated_dynamic_cohort_id(project_id=project_id, cohort_id=prop.value)
+        if uncalculated_id is not None:
             raise exceptions.ValidationError(
                 {
-                    "filters": f"Can't send to cohort {cohort.pk} until it has calculated who's in it. "
+                    "filters": f"Can't send to cohort {uncalculated_id} until it has calculated who's in it. "
                     "Try again when its calculation finishes. If it keeps failing, check the cohort's conditions."
                 }
             )

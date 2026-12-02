@@ -7,7 +7,7 @@ import dataclasses
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal, Optional, cast
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 from django.conf import settings
 from django.db import DEFAULT_DB_ALIAS, InterfaceError, OperationalError, connections
@@ -1085,71 +1085,72 @@ def get_cohort_size(cohort: Cohort, override_version: Optional[int] = None, *, t
         return None
 
 
-def simplified_cohort_filter_properties(
-    cohort: Cohort, team: Team, is_negated: bool = False, *, for_cohort_calculation: bool = False
-) -> PropertyGroup:
+def simplified_cohort_filter_properties(cohort: Cohort, team: Team, is_negated=False) -> PropertyGroup:
     """
-    The filters a query reads to match a cohort.
-
-    A dynamic cohort that has never calculated expands into its own conditions, so it matches before its first
-    calculation, but only when property filters read those conditions the way the cohort calculation does.
-    Every other cohort stays a reference to its members. The cohort calculation expands with
-    `for_cohort_calculation`, because it reads negation and empty groups itself.
+    'Simplifies' cohort property filters, removing team-specific context from properties.
     """
     if cohort.is_static:
-        return _cohort_reference(cohort, "static-cohort", is_negated)
+        return PropertyGroup(
+            type=PropertyOperatorType.AND,
+            values=[Property(type="static-cohort", key="id", value=cohort.pk, negation=is_negated)],
+        )
+
+    # Cohort has been precalculated
     if is_precalculated_query(cohort):
-        return _cohort_reference(cohort, "precalculated-cohort", is_negated)
-    if for_cohort_calculation:
-        return _calculation_filter_properties(cohort, team, is_negated)
+        return PropertyGroup(
+            type=PropertyOperatorType.AND,
+            values=[
+                Property(
+                    type="precalculated-cohort",
+                    key="id",
+                    value=cohort.pk,
+                    negation=is_negated,
+                )
+            ],
+        )
 
-    properties = cohort.properties
-    if (
-        is_negated
-        or (cohort.filters or {}).get("filterTestAccounts")
-        or not _reads_the_same_as_property_filters(properties)
-    ):
-        return _cohort_reference(cohort, "cohort", is_negated)
-    if any(prop.type == "cohort" for prop in properties.flat):
-        return expand_cohort_properties(parse_property_group_data(properties.to_dict()), team)
-    return properties
+    # Cohort can have multiple match groups.
+    # Each group is either
+    # 1. "user has done X in time range Y at least N times" or
+    # 2. "user has properties XYZ", including belonging to another cohort
+    #
+    # Users who match _any_ of the groups are considered to match the cohort.
 
-
-def _calculation_filter_properties(cohort: Cohort, team: Team, is_negated: bool) -> PropertyGroup:
-    for prop in cohort.properties.flat:
-        if prop.type == "behavioral" or (prop.type == "cohort" and is_negated):
-            return _cohort_reference(cohort, "cohort", is_negated)
-        if prop.type == "cohort":
-            return expand_cohort_properties(
-                parse_property_group_data(cohort.properties.to_dict()), team, for_cohort_calculation=True
+    for property in cohort.properties.flat:
+        if property.type == "behavioral":
+            # TODO: Support behavioral property type in other insights
+            return PropertyGroup(
+                type=PropertyOperatorType.AND,
+                values=[Property(type="cohort", key="id", value=cohort.pk, negation=is_negated)],
             )
+
+        elif property.type == "cohort":
+            # If entire cohort is negated, just return the negated cohort.
+            if is_negated:
+                return PropertyGroup(
+                    type=PropertyOperatorType.AND,
+                    values=[
+                        Property(
+                            type="cohort",
+                            key="id",
+                            value=cohort.pk,
+                            negation=is_negated,
+                        )
+                    ],
+                )
+            # :TRICKY: We need to ensure we don't have infinite loops in here
+            # guaranteed during cohort creation
+            return expand_cohort_properties(parse_property_group_data(cohort.properties.to_dict()), team)
+
+    # We have person properties only
+    # TODO: Handle negating a complete property group
     if is_negated:
-        return _cohort_reference(cohort, "cohort", is_negated)
-    return cohort.properties
-
-
-def _cohort_reference(
-    cohort: Cohort, reference_type: Literal["static-cohort", "precalculated-cohort", "cohort"], is_negated: bool
-) -> PropertyGroup:
-    return PropertyGroup(
-        type=PropertyOperatorType.AND,
-        values=[Property(type=reference_type, key="id", value=cohort.pk, negation=is_negated)],
-    )
-
-
-def _reads_the_same_as_property_filters(group: PropertyGroup) -> bool:
-    return bool(group.values) and all(
-        _reads_the_same_as_property_filters(value)
-        if isinstance(value, PropertyGroup)
-        else _reads_the_same_as_a_property_filter(value)
-        for value in group.values
-    )
-
-
-def _reads_the_same_as_a_property_filter(prop: Property) -> bool:
-    if prop.type == "cohort":
-        return True
-    return prop.type != "behavioral" and not prop.negation and prop.value != []
+        return PropertyGroup(
+            type=PropertyOperatorType.AND,
+            values=[Property(type="cohort", key="id", value=cohort.pk, negation=is_negated)],
+        )
+    else:
+        return cohort.properties
 
 
 def _get_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Database) -> list[int]:

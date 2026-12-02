@@ -25,7 +25,11 @@ from products.feature_flags.backend.user_blast_radius import (
     replace_proxy_properties,
     unevaluable_filters_as_validation_errors,
 )
-from products.workflows.backend.services.batch_audience_cohorts import is_static_cohort, reject_cohorts_without_members
+from products.workflows.backend.services.batch_audience_cohorts import (
+    is_static_cohort,
+    reject_excluded_cohort_without_members,
+    reject_uncalculated_cohorts,
+)
 from products.workflows.backend.services.batch_audience_test_accounts import with_person_test_account_filters
 
 EMAIL_DEDUPE_KEY = "email"
@@ -107,9 +111,7 @@ def reject_unusable_audience_conditions(team: Team, filters: dict) -> None:
     if _has_unfinished_condition(properties):
         raise exceptions.ValidationError(INCOMPLETE_AUDIENCE_CONDITION)
     # Cohorts are expanded so a flag condition nested inside one is still caught.
-    property_groups = expand_cohort_properties(
-        parse_property_group_data((filters or {}).get("properties")), team, for_cohort_calculation=True
-    )
+    property_groups = expand_cohort_properties(parse_property_group_data((filters or {}).get("properties")), team)
     if any(prop.type == "flag" for prop in property_groups.flat):
         raise exceptions.ValidationError(BATCH_FLAG_CONDITION_REJECTION)
 
@@ -175,8 +177,10 @@ def get_batch_audience_person_ids_snapshot(
     """
     reject_unusable_audience_conditions(team, filters)
     with unevaluable_filters_as_validation_errors():
-        cleaned_filter = replace_proxy_properties(team, with_person_test_account_filters(team, filters))
-        reject_cohorts_without_members(team.project_id, cleaned_filter)
+        audience_filters = with_person_test_account_filters(team, filters)
+        cleaned_filter = replace_proxy_properties(team, audience_filters)
+        reject_excluded_cohort_without_members(team.project_id, cleaned_filter)
+        reject_uncalculated_cohorts(team.project_id, audience_filters)
         select_query = _build_audience_person_query(team, cleaned_filter, dedupe_key=dedupe_key, limit=limit)
 
         tag_queries(product=Product.WORKFLOWS, feature=Feature.QUERY)
