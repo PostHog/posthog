@@ -70,20 +70,27 @@ class Funnel:
     ownership: Ownership
 
 
-@dataclass(frozen=True)
-class Probe:
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ProbeCheck:
     name: str
+    method: str
     url: str
+    authorized: bool
     expected: int | None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Probe:
+    check: ProbeCheck
     status: int | None
 
     @property
     def ok(self) -> bool:
         if self.status is None:
             return False
-        if self.expected is None:
+        if self.check.expected is None:
             return self.status != 404 and self.status < 500
-        return self.status == self.expected
+        return self.status == self.check.expected
 
 
 @click.group(name="tasks:funnel", help="Expose your dev stack to Modal task sandboxes through Tailscale Funnel.")
@@ -134,7 +141,7 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
     _shared.print_done(f"Funnel up: https://{dns} (API) and https://{dns}:{MCP_PUBLIC_PORT}/mcp (MCP)")
 
     remaining = _laptop_env_steps(dns) if devbox is None else _sync_devbox(devbox, dns, non_interactive)
-    if not _probe(*_checks_for("gate", targets[API_PUBLIC_PORT])[0]).ok:
+    if not _probe(_checks_for("gate", targets[API_PUBLIC_PORT])[0]).ok:
         remaining["gate"] = GATE_STEP
     if remaining:
         _exit_with_steps(remaining)
@@ -197,7 +204,7 @@ def status(as_json: bool) -> None:
         "devbox": state.devbox,
         "forward": {"pid": state.forward_pid, "alive": forward_alive} if state.devbox else None,
         "funnels": [{"port": f.port, "served": f.served, "ownership": f.ownership} for f in funnels],
-        "probes": [{"name": p.name, "url": p.url, "status": p.status, "ok": p.ok} for p in probes],
+        "probes": [{"name": p.check.name, "url": p.check.url, "status": p.status, "ok": p.ok} for p in probes],
         "healthy": healthy,
     }
     if as_json:
@@ -508,30 +515,40 @@ def _probes(targets: Mapping[int, str], dns: str | None) -> list[Probe]:
         bases.append(("public URL", f"https://{dns}"))
     checks = [check for label, base in bases for check in _checks_for(label, base)]
     if dns is not None:
-        checks.append(("public MCP asks for a token", "POST", f"https://{dns}:{MCP_PUBLIC_PORT}/mcp", False, 401))
+        checks.append(
+            ProbeCheck(
+                name="public MCP asks for a token",
+                method="POST",
+                url=f"https://{dns}:{MCP_PUBLIC_PORT}/mcp",
+                authorized=False,
+                expected=401,
+            )
+        )
     with ThreadPoolExecutor(max_workers=len(checks)) as pool:
-        return list(pool.map(lambda check: _probe(*check), checks))
+        return list(pool.map(_probe, checks))
 
 
-def _checks_for(label: str, base: str) -> list[tuple[str, str, str, bool, int | None]]:
+def _checks_for(label: str, base: str) -> list[ProbeCheck]:
+    api = f"{base}/api/users/@me/"
     return [
-        (f"{label} blocks /login", "GET", f"{base}/login", False, 404),
-        (f"{label} blocks /api without a token", "GET", f"{base}/api/users/@me/", False, 404),
-        (f"{label} passes /api with a token", "GET", f"{base}/api/users/@me/", True, None),
+        ProbeCheck(name=f"{label} blocks /login", method="GET", url=f"{base}/login", authorized=False, expected=404),
+        ProbeCheck(name=f"{label} blocks /api without a token", method="GET", url=api, authorized=False, expected=404),
+        ProbeCheck(name=f"{label} passes /api with a token", method="GET", url=api, authorized=True, expected=None),
     ]
 
 
-def _probe(name: str, method: str, url: str, authorized: bool, expected: int | None) -> Probe:
+def _probe(check: ProbeCheck) -> Probe:
     import requests
 
-    headers = {"Authorization": PROBE_AUTHORIZATION} if authorized else {}
+    headers = {"Authorization": PROBE_AUTHORIZATION} if check.authorized else {}
+    status: int | None
     try:
         status = requests.request(
-            method, url, headers=headers, timeout=PROBE_TIMEOUT_SECONDS, allow_redirects=False
+            check.method, check.url, headers=headers, timeout=PROBE_TIMEOUT_SECONDS, allow_redirects=False
         ).status_code
     except requests.RequestException:
-        return Probe(name, url, expected, None)
-    return Probe(name, url, expected, status)
+        status = None
+    return Probe(check=check, status=status)
 
 
 def _print_status(
@@ -545,8 +562,8 @@ def _print_status(
         _shared.print_check(forward_alive, f"coder port-forward to {state.devbox}: {alive}")
     for probe in probes:
         status = probe.status if probe.status is not None else "no answer"
-        expected = probe.expected if probe.expected is not None else "not 404"
-        _shared.print_check(probe.ok, f"{probe.name}: {status} (expected {expected})")
+        expected = probe.check.expected if probe.check.expected is not None else "not 404"
+        _shared.print_check(probe.ok, f"{probe.check.name}: {status} (expected {expected})")
 
 
 def _exit_with_steps(remaining: Mapping[str, str]) -> NoReturn:
