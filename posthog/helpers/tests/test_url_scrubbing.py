@@ -51,6 +51,14 @@ class _CountedRender:
     __str__ = __repr__
 
 
+class _WithStructlogHook:
+    def __repr__(self) -> str:
+        return "<record fake-private-field>"
+
+    def __structlog__(self) -> dict[str, str]:
+        return {"url": "https://user:pw@example.com/a"}
+
+
 class _FailingType:
     def __getattribute__(self, name: str) -> object:
         raise RuntimeError("lazy value failed")
@@ -171,6 +179,13 @@ class TestScrubLogEvent(SimpleTestCase):
         line = renderer(None, "info", scrub_log_event(None, "info", {"field": value}))
 
         assert (json.loads(line), value.renders) == ({"field": "<rows from https://example.com/a>"}, 1)
+
+    def test_renders_an_object_through_its_structlog_hook(self) -> None:
+        event = scrub_log_event(None, "info", {"field": _WithStructlogHook()})
+
+        line = structlog.processors.JSONRenderer()(None, "info", event)
+
+        assert json.loads(line) == {"field": {"url": "https://example.com/a"}}
 
     def test_keeps_routing_keys_and_exc_info_as_given(self) -> None:
         error = ValueError("https://user:pw@example.com/a")

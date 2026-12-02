@@ -166,6 +166,18 @@ class _ScrubbedObject:
     def __str__(self) -> str:
         return _render(str, self._value)
 
+    def __structlog__(self) -> object:
+        try:
+            hook = self._value.__structlog__  # type: ignore[attr-defined]
+        except AttributeError:
+            return repr(self)
+        except Exception:
+            return REDACTED
+        try:
+            return _walk_value(hook(), 1)
+        except Exception:
+            return REDACTED
+
 
 def _render(render: Callable[[object], str], value: object) -> str:
     try:
