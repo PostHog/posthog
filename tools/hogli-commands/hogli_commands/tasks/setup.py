@@ -175,7 +175,7 @@ def _validate_products(_context: click.Context, _param: click.Parameter, value: 
 @click.option(
     "--token-stdin",
     is_flag=True,
-    help="Read a live gateway dev token from stdin instead of checking or minting one.",
+    help="Read dev token from stdin.",
 )
 @click.option(
     "--funnel-host",
@@ -207,7 +207,7 @@ def tasks_setup(
     as_json: bool,
 ) -> None:
     if token_stdin and refresh_token:
-        raise click.UsageError("--token-stdin and --refresh-token cannot be used together.")
+        raise click.UsageError("Use --token-stdin or --refresh-token, not both")
     supplied_token = _read_supplied_token() if token_stdin else None
     root = Path(REPO_ROOT)
     texts = read_env(root)
@@ -258,10 +258,10 @@ def _terminal() -> bool:
 
 def _read_supplied_token() -> str:
     if _terminal():
-        raise click.UsageError("--token-stdin reads a piped token. Pipe it in, so it is not typed into the terminal.")
+        raise click.UsageError("--token-stdin needs a pipe")
     token = sys.stdin.readline().strip()
     if not writable_token(token):
-        raise click.UsageError("--token-stdin expects a phe_ gateway dev token on stdin.")
+        raise click.UsageError("--token-stdin expects a phe_ token")
     return token
 
 
@@ -475,7 +475,7 @@ def _token_desired(
 ) -> Desired | None:
     replaceable = not current or current.startswith("phe_")
     if supplied is not None:
-        return Desired(supplied, "dev token supplied on stdin", overwrite_ok=replaceable)
+        return Desired(supplied, "from stdin", overwrite_ok=replaceable)
     problem = token_refresh_reason(current, refresh_token)
     if problem is None:
         return Desired(current, "live")

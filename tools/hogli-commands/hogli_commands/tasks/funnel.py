@@ -35,13 +35,10 @@ FORWARD_STOP_SECONDS = 5
 PROBE_TIMEOUT_SECONDS = 10
 PROBE_AUTHORIZATION = "Bearer hogli-tasks-funnel-probe"
 
-TAILSCALE_STEP = "Install Tailscale, connect it to the PostHog tailnet, and enable Funnel for this machine."
-SETUP_STEP = "Run `hogli tasks:setup` so SANDBOX_API_URL and SANDBOX_MCP_URL point at this machine's Funnel."
-GATE_STEP = (
-    "The token gate on port 8011 does not answer. Restart the dev stack (`hogli up -d`, on the devbox with --devbox) "
-    "so the proxy container listens on it, then check with `hogli tasks:funnel status`."
-)
-SSH_STEP = "Run `hogli devbox:setup` so hogli can reach the devbox over ssh, then re-run `hogli tasks:funnel up`."
+TAILSCALE_STEP = "Tailscale: install, join the PostHog tailnet, enable Funnel"
+SETUP_STEP = "Funnel URLs not set: hogli tasks:setup"
+GATE_STEP = "Gate on 8011 not answering: hogli up -d (on the devbox with --devbox)"
+SSH_STEP = "No ssh to the devbox: hogli devbox:setup"
 
 Ownership = Literal["free", "ours", "stale", "same", "foreign"]
 ACTION_STYLES: dict[str, dict[str, Any]] = {
@@ -93,19 +90,16 @@ class Probe:
         return self.status == self.check.expected
 
 
-@click.group(name="tasks:funnel", help="Expose your dev stack to Modal task sandboxes through Tailscale Funnel.")
+@click.group(name="tasks:funnel", help="Expose dev stack to sandboxes.")
 def tasks_funnel() -> None:
     if os.environ.get("CODER_WORKSPACE_NAME"):
-        raise click.ClickException(
-            "tasks:funnel runs on your laptop: devboxes have no Tailscale. "
-            "Run `hogli tasks:funnel up --devbox <name>` on your laptop instead."
-        )
+        raise click.ClickException("Run on your laptop: hogli tasks:funnel up --devbox <name>")
 
 
-@tasks_funnel.command(name="up", help="Start the Funnels, and the devbox port forward with --devbox.")
-@click.option("--devbox", "devbox_target", help="Devbox that runs the stack. Without it, the stack on this machine.")
-@click.option("--dry-run", is_flag=True, help="Print what would change and change nothing.")
-@click.option("--non-interactive", is_flag=True, help="Never open a browser to mint a gateway dev token.")
+@tasks_funnel.command(name="up", help="Start the Funnel.")
+@click.option("--devbox", "devbox_target", help="Devbox running the stack.")
+@click.option("--dry-run", is_flag=True, help="Show plan only.")
+@click.option("--non-interactive", is_flag=True, help="Never open a browser.")
 def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
     dns = coder.tailscale_self_dns()
     if dns is None:
@@ -116,7 +110,7 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
         coder.ensure_runtime_ready()
         devbox = _resolve_devbox(devbox_target)
     if state.devbox is not None and state.devbox != devbox:
-        raise click.ClickException(f"The Funnel is up for devbox {state.devbox}. Run `hogli tasks:funnel down` first.")
+        raise click.ClickException(f"Funnel is up for {state.devbox}: hogli tasks:funnel down")
     targets = _targets(devbox)
     funnels = _plan_funnels(_read_serve_config(), targets, state.funnels)
     foreign = [funnel for funnel in funnels if funnel.ownership == "foreign"]
@@ -138,7 +132,7 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
             _tailscale(["funnel", "--bg", "--yes", f"--https={funnel.port}", funnel.target])
             owned[funnel.port] = funnel.target
             _save_state(State(devbox=devbox, forward_pid=forward_pid, funnels=owned))
-    _shared.print_done(f"Funnel up: https://{dns} (API) and https://{dns}:{MCP_PUBLIC_PORT}/mcp (MCP)")
+    _shared.print_done(f"Funnel up: https://{dns}")
 
     remaining = _laptop_env_steps(dns) if devbox is None else _sync_devbox(devbox, dns, non_interactive)
     if not _probe(_checks_for("gate", targets[API_PUBLIC_PORT])[0]).ok:
@@ -147,24 +141,24 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
         _exit_with_steps(remaining)
 
 
-@tasks_funnel.command(name="down", help="Remove only the Funnels and port forward that `up` started.")
-@click.option("--dry-run", is_flag=True, help="Print what would change and change nothing.")
+@tasks_funnel.command(name="down", help="Stop what up started.")
+@click.option("--dry-run", is_flag=True, help="Show plan only.")
 def down(dry_run: bool) -> None:
     state = _load_state()
     config = _read_serve_config() if state.funnels else {}
-    _shared.echo(click.style("Plan for taking the tasks Funnel down", bold=True))
+    _shared.echo(click.style("Plan", bold=True))
     removals = []
     for port, target in state.funnels.items():
         if _served(config, port) == target:
             removals.append(port)
             _print_action("remove", f"Funnel on port {port} -> {target}")
         else:
-            _print_action("keep", f"port {port}: no longer serves {target}, left alone")
+            _print_action("keep", f"port {port}: changed, left alone")
     forward_alive = _forward_alive(state.forward_pid, state.devbox)
     if forward_alive:
-        _print_action("stop", f"coder port-forward to {state.devbox} (pid {state.forward_pid})")
+        _print_action("stop", f"port forward to {state.devbox}")
     if not removals and not forward_alive:
-        _shared.echo("  Nothing that tasks:funnel started is running.")
+        _shared.echo("  Nothing running.")
     if dry_run:
         _print_dry_run()
         return
@@ -177,8 +171,8 @@ def down(dry_run: bool) -> None:
     _shared.print_done("Funnel down")
 
 
-@tasks_funnel.command(name="status", help="Show the Funnels, the port forward, and whether the gate answers.")
-@click.option("--json", "as_json", is_flag=True, help="Print the status as JSON.")
+@tasks_funnel.command(name="status", help="Show Funnel health.")
+@click.option("--json", "as_json", is_flag=True, help="JSON output.")
 def status(as_json: bool) -> None:
     state = _load_state()
     dns = coder.tailscale_self_dns()
@@ -233,12 +227,9 @@ def _load_state() -> State:
     except FileNotFoundError:
         return State()
     except (ValueError, AttributeError, TypeError):
-        raise click.ClickException(
-            f"{STATE_PATH} is not a state file tasks:funnel wrote. Check `tailscale funnel status`, "
-            "remove the Funnels you no longer need, then delete the file."
-        )
+        raise click.ClickException(f"Unreadable {STATE_PATH}: check `tailscale funnel status`, then delete it")
     if not set(funnels) <= {API_PUBLIC_PORT, MCP_PUBLIC_PORT}:
-        raise click.ClickException(f"{STATE_PATH} records Funnels on ports tasks:funnel does not use.")
+        raise click.ClickException(f"Unexpected ports in {STATE_PATH}: delete it")
     return State(devbox=devbox, forward_pid=forward_pid if isinstance(forward_pid, int) else None, funnels=funnels)
 
 
@@ -269,7 +260,7 @@ def _tailscale(args: list[str]) -> subprocess.CompletedProcess[str]:
             check=False,
         )
     except subprocess.TimeoutExpired:
-        raise click.ClickException(f"`tailscale {' '.join(args)}` timed out. Is Funnel enabled for this machine?")
+        raise click.ClickException(f"`tailscale {' '.join(args)}` timed out")
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout).strip()
         raise click.ClickException(f"`tailscale {' '.join(args)}` failed: {detail}")
@@ -283,15 +274,15 @@ def _read_serve_config() -> dict[str, Any]:
     try:
         config = json.loads(output)
     except json.JSONDecodeError:
-        raise click.ClickException("`tailscale funnel status --json` did not return JSON, so nothing was changed.")
+        raise click.ClickException("`tailscale funnel status --json` is not JSON")
     if not isinstance(config, dict):
-        raise click.ClickException("`tailscale funnel status --json` returned an unexpected shape.")
+        raise click.ClickException("`tailscale funnel status --json` has an odd shape")
     return config
 
 
 def _served(config: Mapping[str, Any], port: int) -> str | None:
     if any(_served_in(foreground, port) is not None for foreground in (config.get("Foreground") or {}).values()):
-        return "(a foreground tailscale funnel)"
+        return "(foreground funnel)"
     return _served_in(config, port)
 
 
@@ -304,11 +295,11 @@ def _served_in(config: Mapping[str, Any], port: int) -> str | None:
         return None
     handlers = [handler for web in webs for handler in (web.get("Handlers") or {}).items()]
     if tcp != {"HTTPS": True} or len(handlers) != 1 or not funneled:
-        return "(a custom tailscale serve config)"
+        return "(custom serve config)"
     path, handler = handlers[0]
     proxy = handler.get("Proxy")
     if path != "/" or set(handler) != {"Proxy"} or not isinstance(proxy, str):
-        return "(a custom tailscale serve config)"
+        return "(custom serve config)"
     return proxy
 
 
@@ -331,22 +322,15 @@ def _ownership(served: str | None, target: str, recorded: str | None) -> Ownersh
 
 
 def _refuse(foreign: list[Funnel]) -> NoReturn:
-    _shared.echo(click.style("Refusing to change Funnels that tasks:funnel did not create:", fg="red"), err=True)
+    _shared.echo(click.style("Not ours, left alone:", fg="red"), err=True)
     for funnel in foreign:
         _shared.echo(f"  port {funnel.port} serves {funnel.served}", err=True)
     ports = ", ".join(str(funnel.port) for funnel in foreign)
-    _exit_with_steps(
-        {
-            "foreign": (
-                f"Port(s) {ports} already serve something else. If you no longer need it, "
-                f"remove it with `tailscale funnel --https=<port> off`, then re-run `hogli tasks:funnel up`."
-            )
-        }
-    )
+    _exit_with_steps({"foreign": (f"Port {ports} in use: tailscale funnel --https=<port> off, then retry")})
 
 
 def _print_up_plan(dns: str, devbox: str | None, funnels: list[Funnel], forward_alive: bool) -> None:
-    _shared.echo(click.style(f"Plan for the tasks Funnel on {dns}", bold=True))
+    _shared.echo(click.style(f"Plan ({dns})", bold=True))
     if devbox is not None:
         _print_action(
             "keep" if forward_alive else "start",
@@ -354,10 +338,10 @@ def _print_up_plan(dns: str, devbox: str | None, funnels: list[Funnel], forward_
         )
     for funnel in funnels:
         action = {"free": "add", "stale": "replace", "ours": "keep", "same": "keep"}[funnel.ownership]
-        note = " (not created by tasks:funnel, left alone)" if funnel.ownership == "same" else ""
+        note = " (not ours)" if funnel.ownership == "same" else ""
         _print_action(action, f"Funnel on port {funnel.port} -> {funnel.target}{note}")
     if devbox is not None:
-        _print_action("sync", f"gateway dev token and Funnel URLs into {devbox}'s env with `hogli tasks:setup`")
+        _print_action("sync", f"dev token and Funnel URLs to {devbox}")
 
 
 def _print_action(action: str, text: str) -> None:
@@ -385,9 +369,7 @@ def _forward_alive(pid: int | None, devbox: str | None) -> bool:
 def _start_forward(devbox: str) -> int:
     for port in (DEVBOX_API_PORT, DEVBOX_MCP_PORT):
         if _port_open(port):
-            raise click.ClickException(
-                f"Local port {port} is already in use, so the devbox port forward cannot start. Free it and re-run."
-            )
+            raise click.ClickException(f"Port {port} in use: free it and retry")
     args = coder.port_forward_args(devbox, [(DEVBOX_API_PORT, GATE_PORT), (DEVBOX_MCP_PORT, MCP_PORT)])
     FORWARD_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with FORWARD_LOG_PATH.open("a") as log:
@@ -396,9 +378,9 @@ def _start_forward(devbox: str) -> int:
     while not (_port_open(DEVBOX_API_PORT) and _port_open(DEVBOX_MCP_PORT)):
         if process.poll() is not None or time.monotonic() > deadline:
             process.terminate()
-            raise click.ClickException(f"coder port-forward did not come up. See {FORWARD_LOG_PATH}.")
+            raise click.ClickException(f"Port forward failed: see {FORWARD_LOG_PATH}")
         time.sleep(0.5)
-    _shared.print_done(f"Started coder port-forward to {devbox} (pid {process.pid})")
+    _shared.print_done(f"Port forward to {devbox} (pid {process.pid})")
     return process.pid
 
 
@@ -441,7 +423,7 @@ def _sync_devbox(devbox: str, dns: str, non_interactive: bool) -> dict[str, str]
     if token is None:
         return remaining
     setup = ["tasks:setup", "--yes", "--json", "--token-stdin", "--funnel-host", dns]
-    _shared.echo(f"Running `hogli tasks:setup` on {devbox} with the gateway dev token on stdin.")
+    _shared.echo(f"Running tasks:setup on {devbox}")
     try:
         completed = coder.run_in_workspace(
             devbox,
@@ -451,7 +433,7 @@ def _sync_devbox(devbox: str, dns: str, non_interactive: bool) -> dict[str, str]
             env={**os.environ, "CODER_SSH_WAIT": "no"},
         )
     except subprocess.TimeoutExpired:
-        return {"devbox": f"`hogli tasks:setup` on {devbox} timed out. Run it there by hand."}
+        return {"devbox": f"tasks:setup timed out on {devbox}: run it there"}
     report = _remote_report(completed)
     if report is None:
         return {"devbox": _remote_failure_step(devbox, dns, completed.stderr.replace(token, "…"))}
@@ -460,7 +442,7 @@ def _sync_devbox(devbox: str, dns: str, non_interactive: bool) -> dict[str, str]
     for item in report.get("remaining", []):
         remaining[f"devbox:{item['topic']}"] = f"On {devbox}: {item['step']}"
     if report.get("restart"):
-        remaining["devbox:restart"] = f"On {devbox}: re-activate flox, then run `{report['restart']}`."
+        remaining["devbox:restart"] = f"On {devbox}: re-activate flox, then {report['restart']}"
     return remaining
 
 
@@ -499,12 +481,9 @@ def _remote_report(completed: subprocess.CompletedProcess[str]) -> dict[str, Any
 
 def _remote_failure_step(devbox: str, dns: str, stderr: str) -> str:
     if "No such option" in stderr or "No such command" in stderr:
-        return (
-            f"The checkout on {devbox} predates `tasks:setup --token-stdin`. Update it "
-            "(`hogli devbox:sync`, or pull on the box), then re-run `hogli tasks:funnel up`."
-        )
+        return f"{devbox} checkout is too old: hogli devbox:sync, then retry"
     detail = stderr.strip().splitlines()[-1] if stderr.strip() else "no output"
-    return f"`hogli tasks:setup` on {devbox} stopped ({detail}). Run `hogli tasks:setup --funnel-host {dns}` there."
+    return f"tasks:setup failed on {devbox} ({detail}): hogli tasks:setup --funnel-host {dns}"
 
 
 def _probes(targets: Mapping[int, str], dns: str | None) -> list[Probe]:
@@ -515,7 +494,7 @@ def _probes(targets: Mapping[int, str], dns: str | None) -> list[Probe]:
     if dns is not None:
         checks.append(
             ProbeCheck(
-                name="public MCP asks for a token",
+                name="public MCP needs a token",
                 method="POST",
                 url=f"https://{dns}:{MCP_PUBLIC_PORT}/mcp",
                 authorized=False,
@@ -556,8 +535,8 @@ def _print_status(
     for funnel in funnels:
         _shared.echo(f"  Funnel on port {funnel.port}: {funnel.served or 'nothing'} ({funnel.ownership})")
     if state.devbox is not None:
-        alive = "running" if forward_alive else "not running, run `hogli tasks:funnel up` again"
-        _shared.print_check(forward_alive, f"coder port-forward to {state.devbox}: {alive}")
+        alive = "running" if forward_alive else "down: hogli tasks:funnel up"
+        _shared.print_check(forward_alive, f"port forward to {state.devbox}: {alive}")
     for probe in probes:
         status = probe.status if probe.status is not None else "no answer"
         expected = probe.check.expected if probe.check.expected is not None else "not 404"

@@ -339,9 +339,7 @@ def test_token_from_stdin_is_still_checked_with_the_gateway(sandbox: Sandbox) ->
     result = sandbox.run("--yes", "--json", "--token-stdin", answer=f"{_OLD_TOKEN}\n")
 
     assert result.exit_code == 0, result.output
-    assert {"label": "Gateway dev token live (the current one expires within a day)", "ok": False} in json.loads(
-        result.stdout
-    )["checks"]
+    assert {"label": "Dev token: expires within a day", "ok": False} in json.loads(result.stdout)["checks"]
 
 
 @pytest.mark.parametrize(
