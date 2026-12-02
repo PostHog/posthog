@@ -72,7 +72,8 @@ class Command(BaseCommand):
         if not all(name.strip() for name in tools):
             raise CommandError("--tool must name a tool")
 
-        scenario_file = load_scenarios(cast(Path, options["scenarios"]))
+        scenarios_path = cast(Path, options["scenarios"])
+        scenario_file = load_scenarios(scenarios_path)
         only = cast(list[str], options["only"])
         unknown = sorted(set(only) - {scenario.id for scenario in scenario_file.scenarios})
         if unknown:
@@ -80,6 +81,7 @@ class Command(BaseCommand):
         scenarios = tuple(scenario for scenario in scenario_file.scenarios if not only or scenario.id in only)
 
         config = RunConfig(
+            suite=scenarios_path.stem,
             url=_url(cast(str, options["url"])),
             headers=_headers(cast(list[str], options["header"]), os.environ.get(TOKEN_ENV)),
             scenarios=scenarios,

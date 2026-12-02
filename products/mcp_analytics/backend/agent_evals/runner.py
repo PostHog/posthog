@@ -41,6 +41,7 @@ CLIENT_INFO = Implementation(name="mcp-eval-agent", version="0.0.0")
 
 @frozen
 class RunConfig:
+    suite: str
     url: str
     headers: dict[str, str] = dataclasses.field(repr=False)
     scenarios: tuple[Scenario, ...]
@@ -58,6 +59,8 @@ class UnknownTools(ValueError):
 
 @frozen
 class AgentRunReport:
+    # Names the scenario file, so runs of the same scenarios can be told from runs of others.
+    suite: str
     # The origin only: a path can carry a capability token, and the report is shared.
     server_origin: str
     # Names only, because any header can carry a credential on a server we don't know.
@@ -107,6 +110,7 @@ async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -
         trials.extend(await asyncio.gather(*(bounded(scenario, trial) for scenario in config.scenarios)))
 
     return AgentRunReport(
+        suite=config.suite,
         server_origin=server_origin(config.url),
         header_names=tuple(config.headers),
         tool_names=tuple(tool.name for tool in tools),

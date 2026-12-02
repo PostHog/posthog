@@ -1,0 +1,139 @@
+"""Publish a graded agent eval run to PostHog's offline experiments.
+
+One graded run becomes one experiment: an item per trial, and one scorer result per grader verdict.
+Runs of the same scenario file share a suite key, so the scorer history of a suite puts a baseline
+and a candidate server next to each other.
+
+The upload sends each scenario's request, the agent's answer and its tool call inputs to project 2.
+"""
+
+import asyncio
+import dataclasses
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial
+from products.mcp_analytics.backend.agent_evals.grading import GradedReport, TrialGrade, Verdict
+from products.mcp_analytics.backend.agent_evals.runner import AgentRunReport
+from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
+from products.posthog_ai.eval_harness.engines.types import CaseResult, EvalSummary, ExperimentResult, ScorerResult
+from products.posthog_ai.eval_harness.offline_results import (
+    OfflineEvalPublisher,
+    OfflineEvalSettings,
+    OfflineEvalSuite,
+    OfflineScorer,
+    OfflineUploadError,
+)
+
+# One scorer per grader, registered in project 2. A version is immutable there, so a grader that
+# changes what passing means needs a new version here.
+SCORERS: dict[str, OfflineScorer] = {
+    "expected_tools": OfflineScorer(kind="boolean", version=UUID("01a238aa-f843-734f-9f7d-e7b6d0a51d60")),
+    "tool_errors": OfflineScorer(kind="boolean", version=UUID("01a23848-45fd-7152-abaa-71cba1afee40")),
+    "judge": OfflineScorer(kind="boolean", version=UUID("01a23848-3d2b-7ecb-898a-56f6821fe61b")),
+    "jev": OfflineScorer(kind="boolean", version=UUID("01a238aa-ff1b-7b13-a262-58d40226d766")),
+}
+UPLOAD_TIMEOUT_SECONDS = 60
+
+
+class UploadFailed(Exception):
+    pass
+
+
+def upload_graded_run(run: AgentRunReport, report: GradedReport) -> str | None:
+    """Return the experiment's URL, or None when no upload key is configured."""
+    try:
+        return _upload(run, report)
+    except OfflineUploadError as rejected:
+        raise UploadFailed(str(rejected)) from None
+    except TimeoutError:
+        raise UploadFailed(f"timed out after {UPLOAD_TIMEOUT_SECONDS} seconds") from None
+
+
+def _upload(run: AgentRunReport, report: GradedReport) -> str | None:
+    suite = _suite(run, report)
+    settings = OfflineEvalSettings.from_env(suite)
+    if settings is None:
+        return None
+    publisher = OfflineEvalPublisher(settings, suite)
+    name = f"{run.suite} on {run.server_origin}"
+    scenarios = {scenario.id: scenario for scenario in run.scenarios}
+    upload = publisher.prepare(
+        experiment_id=str(uuid4()),
+        experiment_name=name,
+        started_at=datetime.fromisoformat(run.started_at),
+        result=ExperimentResult(
+            summary=EvalSummary(engine_name="mcp_agent_evals", experiment_name=name, scores={}),
+            results=[
+                _case(scenarios[trial.scenario_id], trial, grade)
+                for trial, grade in zip(run.trials, report.grades, strict=True)
+            ],
+        ),
+        metadata={
+            "agent_model": run.model,
+            "effort": run.effort,
+            "trials": run.trials_per_scenario,
+            "tool_names": list(run.tool_names),
+            "grader_models": report.grader_models,
+        },
+    )
+
+    async def publish() -> str:
+        url = await publisher.publish(upload)
+        await publisher.tag(upload)
+        return url
+
+    return asyncio.run(asyncio.wait_for(publish(), timeout=UPLOAD_TIMEOUT_SECONDS))
+
+
+def _suite(run: AgentRunReport, report: GradedReport) -> OfflineEvalSuite:
+    suite = OfflineEvalSuite.from_scorers(
+        key=f"mcp_analytics/agent_evals::{run.suite}",
+        project_id=2,
+        scorers={grader: SCORERS[grader] for grader in report.grader_models},
+        tags=("team:mcp-analytics", "component:mcp/agent-evals"),
+    )
+    return dataclasses.replace(
+        suite,
+        experiment_options={
+            # The server is what an eval compares, so it is the version under test.
+            "application_version": run.server_origin,
+            "dataset_source": "local",
+            "dataset_revision_identifier": report.scenarios_digest,
+        },
+    )
+
+
+def _case(scenario: Scenario, trial: AgentTrial, grade: TrialGrade) -> CaseResult:
+    return CaseResult(
+        input={"name": scenario.id, "intent": scenario.intent},
+        output={
+            "answer": trial.final_text,
+            "outcome": trial.outcome,
+            # Tool results stay out, because one result can be larger than an item may be.
+            "tool_calls": [
+                {"name": call.name, "input": call.input, "is_error": call.is_error} for call in trial.tool_calls
+            ],
+        },
+        expected={"success_criteria": scenario.success_criteria, "expected_tools": list(scenario.expected_tools)},
+        scores={},
+        scorer_results={verdict.grader: _scorer_result(verdict) for verdict in grade.verdicts},
+        metadata={"turns": trial.turns, "duration_ms": trial.duration_ms, "usage": dataclasses.asdict(trial.usage)},
+        # The server never answered, so no grader had a trial to grade.
+        error=(trial.error or trial.outcome) if trial.outcome == "mcp_error" else None,
+        trial_index=trial.trial,
+    )
+
+
+def _scorer_result(verdict: Verdict) -> ScorerResult:
+    if verdict.error:
+        return ScorerResult(status="error", error_code="grader_failed", error_message=verdict.error)
+    if verdict.passed is None:
+        return ScorerResult(status="not_applicable", reasoning=verdict.rationale)
+    details = {"score": verdict.score, "grader_model": verdict.model}
+    return ScorerResult(
+        status="ok",
+        value=verdict.passed,
+        reasoning=verdict.rationale,
+        metadata={key: value for key, value in details.items() if value is not None},
+    )

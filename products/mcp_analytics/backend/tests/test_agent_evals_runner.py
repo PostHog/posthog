@@ -27,6 +27,7 @@ SCENARIO = Scenario(
     id="flags-list-active", intent="List all our active feature flags.", success_criteria="Returns the flags."
 )
 CONFIG = RunConfig(
+    suite="flags",
     url="http://localhost:8787/mcp/cap-secret",
     headers={},
     scenarios=(SCENARIO,),

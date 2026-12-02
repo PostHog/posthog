@@ -302,7 +302,7 @@ def _report_json(scenario_id: str) -> str:
         _trial(outcome="turn_limit", scenario_id=scenario_id),
     )
     return AgentRunReport(
-        server_origin="http://x", header_names=(), tool_names=("exec",), scenarios=(SCENARIO,), model="m",
+        suite="flags", server_origin="http://x", header_names=(), tool_names=("exec",), scenarios=(SCENARIO,), model="m",
         effort="low", system_prompt="s", trials_per_scenario=1, max_turns=3, max_tokens=10, started_at="t0",
         finished_at="t1", trials=trials,
     ).to_json()  # fmt: skip
@@ -317,7 +317,11 @@ class TestGradeCommand(SimpleTestCase):
     def _run(self, report_json: str, graders: str | None = None, out: str = "graded.json") -> tuple[str, str]:
         (self.directory / "run.json").write_text(report_json)
         stdout, stderr = StringIO(), StringIO()
-        options: dict[str, object] = {"report": self.directory / "run.json", "out": self.directory / out}
+        options: dict[str, object] = {
+            "report": self.directory / "run.json",
+            "out": self.directory / out,
+            "no_upload": True,
+        }
         if graders is not None:
             options["graders"] = graders
         call_command("grade_mcp_evals", stdout=stdout, stderr=stderr, **options)
