@@ -13953,6 +13953,8 @@ export interface SourceFilterPreviewResponseApi {
     passing: SourceFilterPreviewRecordApi[]
     /** The newest records that the filter excludes, at most 10. */
     excluded: SourceFilterPreviewRecordApi[]
+    /** Synced warehouse tables of the source that the preview did not read. The preview reads at most 20 tables, the most recently synced first, so the counts and records leave out the rest. 0 when it read every table, and 0 unless `status` is `ok`. */
+    skipped_table_count: number
 }
 
 export interface SourceFilterExpressionRequestApi {
