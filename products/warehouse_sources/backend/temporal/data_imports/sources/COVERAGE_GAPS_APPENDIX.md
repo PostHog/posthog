@@ -3484,7 +3484,7 @@ The chat entry stays open on purpose: those endpoints exist only on ClickUp's v3
 
 ## Cliniko — gaps
 
-Today (20): `appointment_types`, `attendees`, `billable_items`, `businesses`, `concession_types`, `contacts`, `daily_availabilities`, `group_appointments`, `individual_appointments`, `invoice_items`, `invoices`, `patient_cases`, `patients`, `practitioners`, `product_suppliers`, `products`, `referral_source_types`, `referral_sources`, `treatment_notes`, `users`
+Today (22): `appointment_types`, `attendees`, `billable_items`, `businesses`, `communications`, `concession_types`, `contacts`, `daily_availabilities`, `group_appointments`, `individual_appointments`, `invoice_items`, `invoices`, `patient_cases`, `patients`, `practitioners`, `product_suppliers`, `products`, `referral_source_types`, `referral_sources`, `stock_adjustments`, `treatment_notes`, `users`
 
 Diffed against: <https://docs.api.cliniko.com/_bundle/openapi.json?download>
 
@@ -3496,8 +3496,8 @@ Diffed against: <https://docs.api.cliniko.com/_bundle/openapi.json?download>
 - [x] `Users (GET /v1/users)` — resolve practitioner user links and identify staff responsible for clinic activity (high)
 - [x] `Referral source types (GET /v1/referral_source_types)` — resolve referral source type links to named acquisition categories (high)
 - [x] `Daily availabilities (GET /v1/daily_availabilities)` — compare recurring practitioner capacity with booked appointments to measure utilization (high)
-- [ ] `Stock adjustments (GET /v1/stock_adjustments)` — explain stock changes through sales, corrections, and replenishment activity (medium)
-- [ ] `Communications (GET /v1/communications)` — analyze patient messages, reminders, and communication outcomes (medium)
+- [x] `Stock adjustments (GET /v1/stock_adjustments)` — explain stock changes through sales, corrections, and replenishment activity (medium)
+- [x] `Communications (GET /v1/communications)` — analyze patient messages, reminders, and communication outcomes (medium)
 
 Note: The official bundled OpenAPI specification was parsed for collection GET operations and relationship fields. Lookup gaps were checked against invoice items, patients, practitioners, products, and referral sources. These endpoints are top-level collections; existing appointment and invoice lists cover many nested variants. Settings, uploads, and overlapping booking lists were excluded.
 

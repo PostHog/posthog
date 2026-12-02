@@ -26,6 +26,7 @@ from products.mcp_store.backend.facade.api import (
     member_server_tools,
     resolve_agent_gateway_server_ids,
     resolve_installations_for_sandbox,
+    slack_link_connects_slack_mcp,
     slack_mcp_installation_id,
     slack_mcp_user_scopes,
     team_tools_not_connected,
@@ -294,6 +295,10 @@ class TestConnectSlackMcpFromSlackLink(BaseTest):
                 auth_type="oauth",
                 sensitive_configuration={"access_token": existing_token},
             )
+        # A working connection stays as it is, so a new link would not connect it.
+        assert slack_link_connects_slack_mcp(self.team.id, self.user.id) is (
+            source == "slack_app" and team_enabled and not existing_token
+        )
         link = self._link_slack(granted)
 
         connected = connect_slack_mcp_from_slack_link(self.team.id, self.user, slack_link_id=str(link.id))
@@ -337,6 +342,7 @@ class TestConnectSlackMcpFromSlackLink(BaseTest):
         MCPServerInstallation.objects.create(
             team=self.team, user=self.user, url=SLACK_MCP_URL, auth_type="oauth", is_enabled=False
         )
+        assert slack_link_connects_slack_mcp(self.team.id, self.user.id) is False
         link = self._link_slack(self.SCOPES)
 
         connected = connect_slack_mcp_from_slack_link(self.team.id, self.user, slack_link_id=str(link.id))
