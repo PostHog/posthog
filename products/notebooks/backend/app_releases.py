@@ -7,6 +7,7 @@ from rest_framework.exceptions import ValidationError
 
 from products.notebooks.backend.app_release_results import capture_published_sql_rows
 from products.notebooks.backend.app_widget_sources import widget_source_slots
+from products.notebooks.backend.app_widgets import pin_app_widget_versions
 from products.notebooks.backend.facade.contracts import AppBlockSource, AppRelease, AppReleaseReview
 from products.notebooks.backend.markdown_collab import get_markdown_notebook_markdown
 from products.notebooks.backend.models import Notebook, NotebookAppRelease, NotebookNodeRun
@@ -68,6 +69,7 @@ def record_release(team_id: int, notebook_id: UUID, *, restore_previous: bool = 
     if restore:
         results_as_of = restore.results_as_of
     else:
+        layout = pin_app_widget_versions(notebook, layout)
         review = review_sources(
             notebook,
             markdown,
@@ -102,25 +104,42 @@ def review_release(
 def _widget_dependencies_for_review(
     notebook: Notebook, markdown: str, blocks: list[AppBlockSource], sources: dict[str, MarkdownBlock]
 ) -> tuple[list[AppBlockSource], list[str]]:
-    displayed = {block.node_id for block in blocks if block.kind == "cell" and block.display != "source"}
+    displayed = {block.node_id for block in blocks if block.kind in ("cell", "widget") and block.display != "source"}
+    app_widgets = {block.node_id for block in blocks if block.kind == "widget"}
     canvas = next((block for block in blocks if block.canvas_exports is not None), None)
     problems: list[str] = []
     exports = {item.slot: item.source_node_id for item in canvas.canvas_exports or []} if canvas else None
-    if canvas and (canvas.node_id not in sources or sources[canvas.node_id].tag_name != "Widget"):
+    if (
+        canvas
+        and canvas.node_id not in app_widgets
+        and (canvas.node_id not in sources or sources[canvas.node_id].tag_name != "Widget")
+    ):
         problems.append("Choose a generated React widget as the app canvas.")
-    if not any(node_id in sources and sources[node_id].tag_name == "Widget" for node_id in displayed):
+    if not app_widgets and not any(
+        node_id in sources and sources[node_id].tag_name == "Widget" for node_id in displayed
+    ):
         return [], problems
     widget_sources = widget_source_slots(
-        notebook.team_id, notebook.id, markdown, displayed, native_only=canvas is not None, canvas_exports=exports
+        notebook.team_id,
+        notebook.id,
+        markdown,
+        displayed,
+        native_only=canvas is not None,
+        canvas_exports=exports,
+        app_widgets=app_widgets,
+        versions={block.node_id: block.widget_version_id for block in blocks if block.widget_version_id},
     )
     if canvas:
         from products.notebooks.backend.widgets import get_widget_status
 
         if (
-            canvas.node_id in sources
-            and sources[canvas.node_id].tag_name == "Widget"
-            and get_widget_status(notebook=notebook, node_id=canvas.node_id).lifecycle_status != "ready"
-        ):
+            canvas.node_id in app_widgets
+            or (canvas.node_id in sources and sources[canvas.node_id].tag_name == "Widget")
+        ) and get_widget_status(
+            notebook=notebook,
+            node_id=canvas.node_id,
+            version_id=UUID(canvas.widget_version_id) if canvas.widget_version_id else None,
+        ).lifecycle_status != "ready":
             problems.append("Finish generating the canvas before publishing.")
         resolved = {slot.slot for slots in widget_sources.values() for slot in slots}
         for missing in sorted((exports or {}).keys() - resolved):

@@ -6,7 +6,7 @@ from posthog.dataclasses import frozen
 
 from products.notebooks.backend.facade.contracts import AppWidgetSlot
 from products.notebooks.backend.markdown_conversion import build_markdown_notebook_content
-from products.notebooks.backend.models import NotebookNodeRun, NotebookWidgetInstance
+from products.notebooks.backend.models import GeneratedWidgetVersion, NotebookNodeRun, NotebookWidgetInstance
 from products.notebooks.backend.sql_v2_state import extract_cells, get_dataframe_owners
 from products.notebooks.backend.util import _parse_markdown_component_props, iter_markdown_blocks
 from products.notebooks.backend.widgets import widget_node_ids, widget_source_name
@@ -26,9 +26,11 @@ def widget_source_slots(
     *,
     native_only: bool = True,
     canvas_exports: dict[str, str] | None = None,
+    app_widgets: set[str] | None = None,
+    versions: dict[str, str] | None = None,
 ) -> dict[str, list[AppWidgetSlot]]:
     content = build_markdown_notebook_content(markdown)
-    visible_widgets = displayed & widget_node_ids(content)
+    visible_widgets = displayed & (widget_node_ids(content) | (app_widgets or set()))
     if not visible_widgets:
         return {}
     cells = extract_cells(content)
@@ -42,8 +44,16 @@ def widget_source_slots(
         .select_related("pinned_version", "widget__current_version")
     )
     by_node: dict[str, list[AppWidgetSlot]] = defaultdict(list)
+    pinned = {
+        str(version.id): version
+        for version in GeneratedWidgetVersion.objects.for_team(team_id).filter(id__in=(versions or {}).values())
+    }
     for instance in instances:
         version = instance.pinned_version or instance.widget.current_version
+        if versions and instance.node_id in versions:
+            version = pinned.get(versions[instance.node_id])
+            if version is not None and version.widget_id != instance.widget_id:
+                continue
         if version is None:
             continue
         for item in version.input_contract:

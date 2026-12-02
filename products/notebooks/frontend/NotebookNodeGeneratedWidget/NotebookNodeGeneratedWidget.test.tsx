@@ -389,6 +389,7 @@ describe('NotebookNodeGeneratedWidget', () => {
                     String(MOCK_TEAM_ID),
                     SHORT_ID,
                     widgetNodeId,
+                    undefined,
                     expect.objectContaining({ signal: expect.anything() })
                 )
             )

@@ -316,12 +316,12 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksCreateBodyAppDraftOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -348,7 +348,13 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(notebooksCreateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksCreateBodyAppDraftOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .uuid()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
                             canvas_exports: zod
                                 .array(
                                     zod.object({
@@ -366,7 +372,7 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                                 )
                                 .optional()
                                 .describe(
-                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                                 ),
                             text: zod
                                 .string()
@@ -515,12 +521,12 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksCreateBodyAppPublishedOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -547,7 +553,13 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(notebooksCreateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksCreateBodyAppPublishedOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .uuid()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
                             canvas_exports: zod
                                 .array(
                                     zod.object({
@@ -565,7 +577,7 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                                 )
                                 .optional()
                                 .describe(
-                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                                 ),
                             text: zod
                                 .string()
@@ -921,12 +933,12 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksUpdateBodyAppDraftOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -953,7 +965,13 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(notebooksUpdateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksUpdateBodyAppDraftOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .uuid()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
                             canvas_exports: zod
                                 .array(
                                     zod.object({
@@ -971,7 +989,7 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                                 )
                                 .optional()
                                 .describe(
-                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                                 ),
                             text: zod
                                 .string()
@@ -1120,12 +1138,12 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksUpdateBodyAppPublishedOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -1152,7 +1170,13 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(notebooksUpdateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksUpdateBodyAppPublishedOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .uuid()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
                             canvas_exports: zod
                                 .array(
                                     zod.object({
@@ -1170,7 +1194,7 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                                 )
                                 .optional()
                                 .describe(
-                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                                 ),
                             text: zod
                                 .string()
@@ -1526,12 +1550,12 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksPartialUpdateBodyAppDraftOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -1558,7 +1582,13 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(notebooksPartialUpdateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksPartialUpdateBodyAppDraftOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .uuid()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
                             canvas_exports: zod
                                 .array(
                                     zod.object({
@@ -1578,7 +1608,7 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 )
                                 .optional()
                                 .describe(
-                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                                 ),
                             text: zod
                                 .string()
@@ -1733,12 +1763,12 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksPartialUpdateBodyAppPublishedOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -1765,7 +1795,13 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(notebooksPartialUpdateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksPartialUpdateBodyAppPublishedOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .uuid()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
                             canvas_exports: zod
                                 .array(
                                     zod.object({
@@ -1785,7 +1821,7 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 )
                                 .optional()
                                 .describe(
-                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                                 ),
                             text: zod
                                 .string()
@@ -2093,12 +2129,12 @@ export const NotebooksAppDraftComputeCreateBody = /* @__PURE__ */ zod.object({
                         .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemIdMax)
                         .describe('Stable component identifier within the app.'),
                     kind: zod
-                        .enum(['cell', 'text', 'input', 'divider'])
+                        .enum(['cell', 'widget', 'text', 'input', 'divider'])
                         .describe(
-                            '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                            '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                         )
                         .describe(
-                            'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                            'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                         ),
                     tab_id: zod
                         .string()
@@ -2125,7 +2161,13 @@ export const NotebooksAppDraftComputeCreateBody = /* @__PURE__ */ zod.object({
                         .string()
                         .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemNodeIdMax)
                         .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemNodeIdDefault)
-                        .describe('Source notebook cell ID.'),
+                        .describe('Source notebook cell ID or app widget placement ID.'),
+                    widget_version_id: zod
+                        .uuid()
+                        .optional()
+                        .describe(
+                            'Generated version frozen in this app release. Assigned by the server on publication.'
+                        ),
                     canvas_exports: zod
                         .array(
                             zod.object({
@@ -2143,7 +2185,7 @@ export const NotebooksAppDraftComputeCreateBody = /* @__PURE__ */ zod.object({
                         )
                         .optional()
                         .describe(
-                            'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                            'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                         ),
                     text: zod
                         .string()
@@ -2385,12 +2427,12 @@ export const NotebooksAppDraftQueriesCreateBody = /* @__PURE__ */ zod.object({
                         .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemIdMax)
                         .describe('Stable component identifier within the app.'),
                     kind: zod
-                        .enum(['cell', 'text', 'input', 'divider'])
+                        .enum(['cell', 'widget', 'text', 'input', 'divider'])
                         .describe(
-                            '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                            '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                         )
                         .describe(
-                            'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                            'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                         ),
                     tab_id: zod
                         .string()
@@ -2417,7 +2459,13 @@ export const NotebooksAppDraftQueriesCreateBody = /* @__PURE__ */ zod.object({
                         .string()
                         .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemNodeIdMax)
                         .default(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemNodeIdDefault)
-                        .describe('Source notebook cell ID.'),
+                        .describe('Source notebook cell ID or app widget placement ID.'),
+                    widget_version_id: zod
+                        .uuid()
+                        .optional()
+                        .describe(
+                            'Generated version frozen in this app release. Assigned by the server on publication.'
+                        ),
                     canvas_exports: zod
                         .array(
                             zod.object({
@@ -2435,7 +2483,7 @@ export const NotebooksAppDraftQueriesCreateBody = /* @__PURE__ */ zod.object({
                         )
                         .optional()
                         .describe(
-                            'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                            'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                         ),
                     text: zod
                         .string()
@@ -2644,10 +2692,12 @@ export const NotebooksAppPreviewCreateBody = /* @__PURE__ */ zod.object({
                     .max(notebooksAppPreviewCreateBodyBlocksItemIdMax)
                     .describe('Stable component identifier within the app.'),
                 kind: zod
-                    .enum(['cell', 'text', 'input', 'divider'])
-                    .describe('\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider')
+                    .enum(['cell', 'widget', 'text', 'input', 'divider'])
                     .describe(
-                        'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                        '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                    )
+                    .describe(
+                        'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                     ),
                 tab_id: zod
                     .string()
@@ -2674,7 +2724,11 @@ export const NotebooksAppPreviewCreateBody = /* @__PURE__ */ zod.object({
                     .string()
                     .max(notebooksAppPreviewCreateBodyBlocksItemNodeIdMax)
                     .default(notebooksAppPreviewCreateBodyBlocksItemNodeIdDefault)
-                    .describe('Source notebook cell ID.'),
+                    .describe('Source notebook cell ID or app widget placement ID.'),
+                widget_version_id: zod
+                    .uuid()
+                    .optional()
+                    .describe('Generated version frozen in this app release. Assigned by the server on publication.'),
                 canvas_exports: zod
                     .array(
                         zod.object({
@@ -2690,7 +2744,7 @@ export const NotebooksAppPreviewCreateBody = /* @__PURE__ */ zod.object({
                     )
                     .optional()
                     .describe(
-                        'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                        'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                     ),
                 text: zod
                     .string()
@@ -3221,12 +3275,12 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -3253,7 +3307,13 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .uuid()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
                             canvas_exports: zod
                                 .array(
                                     zod.object({
@@ -3273,7 +3333,7 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                                 )
                                 .optional()
                                 .describe(
-                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                                 ),
                             text: zod
                                 .string()
@@ -3440,12 +3500,12 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -3472,7 +3532,13 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .uuid()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
                             canvas_exports: zod
                                 .array(
                                     zod.object({
@@ -3492,7 +3558,7 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                                 )
                                 .optional()
                                 .describe(
-                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                                 ),
                             text: zod
                                 .string()
@@ -3892,12 +3958,12 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -3924,7 +3990,13 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .uuid()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
                             canvas_exports: zod
                                 .array(
                                     zod.object({
@@ -3944,7 +4016,7 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                                 )
                                 .optional()
                                 .describe(
-                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                                 ),
                             text: zod
                                 .string()
@@ -4111,12 +4183,12 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -4143,7 +4215,13 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .uuid()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
                             canvas_exports: zod
                                 .array(
                                     zod.object({
@@ -4163,7 +4241,7 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                                 )
                                 .optional()
                                 .describe(
-                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                                 ),
                             text: zod
                                 .string()
@@ -4535,12 +4613,12 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelStartCreateBodyAppDraftOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -4567,7 +4645,13 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(notebooksKernelStartCreateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelStartCreateBodyAppDraftOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .uuid()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
                             canvas_exports: zod
                                 .array(
                                     zod.object({
@@ -4587,7 +4671,7 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                                 )
                                 .optional()
                                 .describe(
-                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                                 ),
                             text: zod
                                 .string()
@@ -4752,12 +4836,12 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -4784,7 +4868,13 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .uuid()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
                             canvas_exports: zod
                                 .array(
                                     zod.object({
@@ -4804,7 +4894,7 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                                 )
                                 .optional()
                                 .describe(
-                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                                 ),
                             text: zod
                                 .string()
@@ -5174,12 +5264,12 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelStopCreateBodyAppDraftOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -5206,7 +5296,13 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(notebooksKernelStopCreateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelStopCreateBodyAppDraftOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .uuid()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
                             canvas_exports: zod
                                 .array(
                                     zod.object({
@@ -5226,7 +5322,7 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                                 )
                                 .optional()
                                 .describe(
-                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                                 ),
                             text: zod
                                 .string()
@@ -5389,12 +5485,12 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemIdMax)
                                 .describe('Stable component identifier within the app.'),
                             kind: zod
-                                .enum(['cell', 'text', 'input', 'divider'])
+                                .enum(['cell', 'widget', 'text', 'input', 'divider'])
                                 .describe(
-                                    '\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    '\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 )
                                 .describe(
-                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
+                                    'Type of app component.\n\n\* `cell` - Notebook cell\n\* `widget` - App widget\n\* `text` - Text\n\* `input` - Input\n\* `divider` - Divider'
                                 ),
                             tab_id: zod
                                 .string()
@@ -5421,7 +5517,13 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                                 .string()
                                 .max(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemNodeIdDefault)
-                                .describe('Source notebook cell ID.'),
+                                .describe('Source notebook cell ID or app widget placement ID.'),
+                            widget_version_id: zod
+                                .uuid()
+                                .optional()
+                                .describe(
+                                    'Generated version frozen in this app release. Assigned by the server on publication.'
+                                ),
                             canvas_exports: zod
                                 .array(
                                     zod.object({
@@ -5441,7 +5543,7 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                                 )
                                 .optional()
                                 .describe(
-                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                    'Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
                                 ),
                             text: zod
                                 .string()

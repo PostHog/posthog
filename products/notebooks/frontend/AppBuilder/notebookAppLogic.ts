@@ -52,6 +52,7 @@ import {
     mergeAppCellOutput,
     moveAppBlock,
     newAppBlock,
+    newCanvasAppLayout,
     normalizeAppLayout,
     pinAppCell,
     pinAppCells,
@@ -323,7 +324,7 @@ export async function getOrCreateAppDraft(project: string, shortId: string, canC
         try {
             result = await notebooksPartialUpdate(project, shortId, {
                 app_revision: result.app_revision ?? 0,
-                app_draft: { ...emptyAppLayout(), presentation: 'canvas', full_width: true },
+                app_draft: newCanvasAppLayout(),
             })
             posthog.capture('notebook app draft created', { presentation: 'canvas' })
         } catch (error) {

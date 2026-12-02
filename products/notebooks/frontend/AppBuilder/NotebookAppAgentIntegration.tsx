@@ -11,6 +11,7 @@ import { useAttachedContext, useComposerOverride, useMcpToolApplyBack } from 'pr
 import { notebookNodeGeneratedWidgetLogic } from '../NotebookNodeGeneratedWidget/notebookNodeGeneratedWidgetLogic'
 import { appSourceCells } from './notebookAppLayout'
 import { notebookAppLogic } from './notebookAppLogic'
+import { notebookAppWidgetLogic } from './notebookAppWidgetLogic'
 
 const APP_COMPOSER = {
     placeholder: 'Ask AI to build or change this app…',
@@ -29,7 +30,7 @@ export function NotebookAppAgentIntegration({ shortId }: { shortId: string }): n
             type: 'instructions',
             key: 'notebook-app-builder',
             label: 'App builder',
-            value: 'For requests to build or edit an analytical app or React canvas, read the building-notebook-apps skill. Use this notebook for analysis and variables. Build a single canvas output with explicit canvas_exports for a new React app. For a targeted change, keep the current layout, unrelated cells, controls, and exports. When canvas_widget_node_id is set, use notebooks-widget-status on that cell, then notebooks-widget-generate with generation_operation="improve" and its expected_current_version_id. Regenerate from scratch only when the user asks to start over. Use notebooks-get and notebooks-app-get before saving with notebooks-app-update. If attached editor state reports unsaved changes, ask the user to save those before editing that resource. Publish only when asked.',
+            value: 'For requests to build or edit an analytical app or React canvas, read the building-notebook-apps skill. Use this notebook for analysis and variables. Store the React presentation in app_draft as a kind="widget" block with explicit canvas_exports. Do not insert a Widget cell into notebook content for an app. For a targeted change, keep the current layout, unrelated cells, controls, and exports. canvas_widget_node_id identifies the app widget placement, which can live outside the notebook body. Read its notebooks-widget-status, then use notebooks-widget-generate with generation_operation="initial" for its first version or "improve" and expected_current_version_id for later edits. Regenerate from scratch only when the user asks to start over. Use notebooks-get and notebooks-app-get before saving with notebooks-app-update. If attached editor state reports unsaved changes, ask the user to save those before editing that resource. Publish only when asked.',
             dismissGroup,
         },
         {
@@ -107,6 +108,16 @@ export function NotebookAppAgentIntegration({ shortId }: { shortId: string }): n
             }
             if (!source.isMounted() || source.values.localContent !== null) {
                 return
+            }
+            const app = notebookAppLogic({ shortId })
+            if (app.isMounted()) {
+                for (const block of app.values.layout.blocks) {
+                    if (block.canvas_exports !== undefined && block.node_id) {
+                        notebookAppWidgetLogic
+                            .findMounted({ project: String(currentTeamId), shortId, nodeId: block.node_id })
+                            ?.actions.loadStatus()
+                    }
+                }
             }
             for (const cell of appSourceCells(source.values.markdownEditorValue)) {
                 if (cell.type === 'component' && cell.tagName === 'Widget') {

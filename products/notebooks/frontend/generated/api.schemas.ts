@@ -748,6 +748,7 @@ export interface NotebookAppTabApi {
 
 /**
  * * `cell` - Notebook cell
+ * * `widget` - App widget
  * * `text` - Text
  * * `input` - Input
  * * `divider` - Divider
@@ -756,6 +757,7 @@ export type NotebookAppBlockKindEnumApi = (typeof NotebookAppBlockKindEnumApi)[k
 
 export const NotebookAppBlockKindEnumApi = {
     Cell: 'cell',
+    Widget: 'widget',
     Text: 'text',
     Input: 'input',
     Divider: 'divider',
@@ -841,6 +843,7 @@ export interface NotebookAppBlockApi {
     /** Type of app component.
      *
      * * `cell` - Notebook cell
+     * * `widget` - App widget
      * * `text` - Text
      * * `input` - Input
      * * `divider` - Divider */
@@ -868,11 +871,13 @@ export interface NotebookAppBlockApi {
      */
     height?: number
     /**
-     * Source notebook cell ID.
+     * Source notebook cell ID or app widget placement ID.
      * @maxLength 160
      */
     node_id?: string
-    /** Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data. */
+    /** Generated version frozen in this app release. Assigned by the server on publication. */
+    widget_version_id?: string
+    /** Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data. */
     canvas_exports?: NotebookCanvasExportApi[]
     /**
      * Markdown for a text component.
@@ -2216,6 +2221,13 @@ export type NotebooksWidgetFrameParams = {
 export type NotebooksWidgetSourceParams = {
     /**
      * Immutable widget version whose source should be returned.
+     */
+    version_id?: string
+}
+
+export type NotebooksWidgetStatusParams = {
+    /**
+     * Immutable widget version to read. Defaults to the displayed version.
      */
     version_id?: string
 }

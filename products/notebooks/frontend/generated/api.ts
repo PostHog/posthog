@@ -47,6 +47,7 @@ import type {
     NotebooksWidgetFrameParams,
     NotebooksWidgetSnapshotFrameParams,
     NotebooksWidgetSourceParams,
+    NotebooksWidgetStatusParams,
     NotebooksWidgetVersionsParams,
     PaginatedNotebookMinimalListApi,
     PatchedNotebookApi,
@@ -1379,8 +1380,25 @@ export const notebooksWidgetSource = async (
     })
 }
 
-export const getNotebooksWidgetStatusUrl = (projectId: string, shortId: string, nodeId: string) => {
-    return `/api/projects/${projectId}/notebooks/${shortId}/widgets/${nodeId}/status/`
+export const getNotebooksWidgetStatusUrl = (
+    projectId: string,
+    shortId: string,
+    nodeId: string,
+    params?: NotebooksWidgetStatusParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/notebooks/${shortId}/widgets/${nodeId}/status/?${stringifiedParams}`
+        : `/api/projects/${projectId}/notebooks/${shortId}/widgets/${nodeId}/status/`
 }
 
 /**
@@ -1390,9 +1408,10 @@ export const notebooksWidgetStatus = async (
     projectId: string,
     shortId: string,
     nodeId: string,
+    params?: NotebooksWidgetStatusParams,
     options?: RequestInit
 ): Promise<WidgetStatusApi> => {
-    return apiMutator<WidgetStatusApi>(getNotebooksWidgetStatusUrl(projectId, shortId, nodeId), {
+    return apiMutator<WidgetStatusApi>(getNotebooksWidgetStatusUrl(projectId, shortId, nodeId, params), {
         ...options,
         method: 'GET',
     })

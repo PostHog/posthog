@@ -503,7 +503,7 @@ class TestWidgetGeneration(SimpleTestCase):
     def test_rejects_removed_widget_tags(self, _name: str, tag_name: str) -> None:
         notebook = cast(
             Notebook,
-            SimpleNamespace(content=markdown_content(f'<{tag_name} nodeId="globe" prompt="Render a globe" />')),
+            Notebook(content=markdown_content(f'<{tag_name} nodeId="globe" prompt="Render a globe" />')),
         )
 
         with self.assertRaises(WidgetError) as error:
@@ -1588,7 +1588,18 @@ class TestWidgetData(APIBaseTest):
         assert response.status_code == 401
         assert not NotebookWidgetInstance.objects.for_team(self.team.id).filter(notebook=self.notebook).exists()
 
-    def test_generation_starts_before_the_widget_has_a_current_version(self) -> None:
+    @parameterized.expand([(False,), (True,)])
+    def test_generation_starts_before_the_widget_has_a_current_version(self, app_placement: bool) -> None:
+        node_id = "app-widget-design" if app_placement else self.NODE_ID
+        if app_placement:
+            self.notebook.content = markdown_content("# Analysis\n\nThe app is stored separately.")
+            self.notebook.app_draft = {
+                "presentation": "canvas",
+                "tabs": [{"id": "main", "title": "Main"}],
+                "blocks": [{"id": "app", "tab_id": "main", "kind": "widget", "node_id": node_id, "canvas_exports": []}],
+            }
+            self.notebook.save(update_fields=["content", "app_draft"])
+        original_content = self.notebook.content
         widget = GeneratedWidget.objects.for_team(self.team.id).create(
             team_id=self.team.id,
             name="Render a globe",
@@ -1598,7 +1609,7 @@ class TestWidgetData(APIBaseTest):
         NotebookWidgetInstance.objects.for_team(self.team.id).create(
             team_id=self.team.id,
             notebook=self.notebook,
-            node_id=self.NODE_ID,
+            node_id=node_id,
             widget=widget,
             created_by=self.user,
         )
@@ -1611,7 +1622,7 @@ class TestWidgetData(APIBaseTest):
         ):
             result = start_widget_generation(
                 notebook=self.notebook,
-                node_id=self.NODE_ID,
+                node_id=node_id,
                 prompt="Render a globe",
                 user_id=self.user.id,
                 inspection=WidgetInputInspection(resolved_inputs=[]),
@@ -1626,6 +1637,85 @@ class TestWidgetData(APIBaseTest):
         assert job.base_version is None
         assert job.operation == GeneratedWidgetVersion.Operation.INITIAL
         start_workflow.assert_called_once_with(str(job.id), self.team.id)
+        self.notebook.refresh_from_db()
+        assert self.notebook.content == original_content
+
+    def test_app_release_keeps_its_generated_version_after_a_design_edit(self) -> None:
+        self.NODE_ID = "app-widget-design"
+        instance = self._mapping(pinned=False)
+        original = instance.widget.current_version
+        assert original is not None
+        run = self._region_query_run("source", NotebookNodeRun.Status.DONE)
+        self.notebook.variables = [{"name": "region", "type": "string", "value": "All"}]
+        self.notebook.content = markdown_content(
+            f'<SQLV2 nodeId="source" code="SELECT {{region}} AS region" returnVariable="{self.INPUT_NAME}" runId="{run.id}" result={{{{}}}} />'
+        )
+        self.notebook.save(update_fields=["content", "variables"])
+        original_content = self.notebook.content
+        layout = {
+            "presentation": "canvas",
+            "tabs": [{"id": "main", "title": "Main"}],
+            "blocks": [
+                {
+                    "id": "app",
+                    "tab_id": "main",
+                    "kind": "widget",
+                    "node_id": self.NODE_ID,
+                    "canvas_exports": [{"slot": self.INPUT_NAME, "source_node_id": "source"}],
+                    "widget_version_id": str(uuid4()),
+                }
+            ],
+        }
+        state = CanvasGenerationState(
+            current_source_version_id=original.canvas_source_version_id,
+            artifact_url="https://example.com/published.html",
+            build_status="ready",
+            build_error=None,
+            build_hash="a" * 64,
+        )
+        url = f"/api/projects/{self.team.id}/notebooks/{self.notebook.short_id}/"
+        with (
+            patch(
+                "products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled",
+                return_value=True,
+            ),
+            patch("products.canvas.backend.facade.notebooks.get_canvas_generation_state", return_value=state),
+        ):
+            response = self.client.patch(
+                url, {"app_revision": 0, "app_draft": layout, "app_published": layout}, format="json"
+            )
+        assert response.status_code == 200, response.json()
+        self.notebook.refresh_from_db()
+        with patch(
+            "products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled",
+            return_value=True,
+        ):
+            release_response = self.client.get(f"{url}app_release/")
+        assert release_response.status_code == 200, release_response.json()
+        release = release_response.json()
+        assert release["layout"]["blocks"][0]["widget_version_id"] == str(original.id)
+        assert self.notebook.content == original_content
+
+        edited = GeneratedWidgetVersion.objects.for_team(self.team.id).create(
+            team=self.team,
+            widget=instance.widget,
+            canvas_source_version_id=uuid4(),
+            operation="improve",
+            input_contract=[{"slot": "other", "sourceName": "unrelated"}],
+        )
+        instance.widget.current_version = edited
+        instance.widget.save(update_fields=["current_version"])
+        [plan] = plan_viewer_queries(self.team.id, self.notebook.pk, self.notebook.app_revision, {})
+        assert plan.widget_slots == [
+            AppWidgetSlot(node_id=self.NODE_ID, version_id=original.id, slot=self.INPUT_NAME, run_id=run.id)
+        ]
+        with patch("products.canvas.backend.facade.notebooks.get_canvas_generation_state", return_value=state):
+            response = self.client.get(f"{url}widgets/{self.NODE_ID}/status/", {"version_id": str(original.id)})
+        assert response.status_code == 200, response.json()
+        assert response.json()["current_version_id"] == str(original.id)
+        assert response.json()["artifact_url"] == "https://example.com/published.html"
+        assert response.json()["active_job"] is None
+        assert self.client.get(f"{url}widgets/{self.NODE_ID}/status/", {"version_id": str(uuid4())}).status_code == 400
 
     def test_ambiguous_dispatch_failure_leaves_the_job_retryable(self) -> None:
         generation_id = uuid4()

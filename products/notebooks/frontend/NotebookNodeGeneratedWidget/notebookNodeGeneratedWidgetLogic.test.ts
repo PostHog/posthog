@@ -119,6 +119,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             String(MOCK_TEAM_ID),
             'notebook-1',
             'globe',
+            undefined,
             expect.objectContaining({ signal: expect.anything() })
         )
         expect(notebooksWidgetGenerate).not.toHaveBeenCalled()
@@ -262,7 +263,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
     it('times out a status request instead of leaving the widget loading forever', async () => {
         jest.useFakeTimers()
         jest.mocked(notebooksWidgetStatus).mockImplementation(
-            (_projectId, _shortId, _nodeId, options) =>
+            (_projectId, _shortId, _nodeId, _params, options) =>
                 new Promise((_resolve, reject) => {
                     options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true })
                 })
@@ -331,7 +332,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
     it('aborts outstanding widget requests when the node unmounts', async () => {
         let requestSignal: AbortSignal | undefined
         jest.mocked(notebooksWidgetStatus).mockImplementation(
-            (_projectId, _shortId, _nodeId, options) =>
+            (_projectId, _shortId, _nodeId, _params, options) =>
                 new Promise((_resolve, reject) => {
                     requestSignal = options?.signal ?? undefined
                     requestSignal?.addEventListener('abort', () => reject(requestSignal?.reason), { once: true })

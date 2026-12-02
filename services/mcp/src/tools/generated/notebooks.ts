@@ -553,13 +553,16 @@ const notebooksWidgetGenerate = (): ToolBase<
 
 const NotebooksWidgetStatusSchema = () => {
     const NotebooksWidgetStatusParams = orvalSchemas.NotebooksWidgetStatusParams()
+    const NotebooksWidgetStatusQueryParams = orvalSchemas.NotebooksWidgetStatusQueryParams()
     return z.preprocess(
         normalizeParamAliases({ short_id: ['notebook_id', 'notebookId', 'shortId', 'notebook_short_id'] }),
-        NotebooksWidgetStatusParams.omit({ project_id: true }).extend({
-            short_id: NotebooksWidgetStatusParams.shape['short_id'].describe(
-                "The notebook's short_id from its URL or notebooks-list, not its UUID id."
-            ),
-        })
+        NotebooksWidgetStatusParams.omit({ project_id: true })
+            .extend(NotebooksWidgetStatusQueryParams.shape)
+            .extend({
+                short_id: NotebooksWidgetStatusParams.shape['short_id'].describe(
+                    "The notebook's short_id from its URL or notebooks-list, not its UUID id."
+                ),
+            })
     )
 }
 
@@ -574,6 +577,9 @@ const notebooksWidgetStatus = (): ToolBase<
         const result = await context.api.request<Schemas.WidgetStatus>({
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/notebooks/${encodeURIComponent(String(params.short_id))}/widgets/${encodeURIComponent(String(params.node_id))}/status/`,
+            query: {
+                version_id: params.version_id,
+            },
         })
         const filtered = omitResponseFields(result, ['artifact_url']) as typeof result
         return withInformationalResponse(

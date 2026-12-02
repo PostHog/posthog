@@ -1,8 +1,11 @@
+import posthog from 'posthog-js'
+
 import { notebooksWidgetGenerate, notebooksWidgetStatus } from '../generated/api'
 import type { NotebookAppBlockApi } from '../generated/api.schemas'
 import { notebookNodeGeneratedWidgetLogic } from '../NotebookNodeGeneratedWidget/notebookNodeGeneratedWidgetLogic'
 import { NOTEBOOK_APP_MODEL } from '../NotebookNodeGeneratedWidget/widgetModels'
 import { canvasExportSources } from './notebookAppLayout'
+import { notebookAppWidgetLogic } from './notebookAppWidgetLogic'
 
 export async function improveNotebookCanvas(
     projectId: number,
@@ -25,22 +28,22 @@ export async function improveNotebookCanvas(
         return name
     })
     const project = String(projectId)
-    const widget = notebookNodeGeneratedWidgetLogic.findMounted({ projectId, notebookShortId: shortId, nodeId })
-    const status = widget?.values.status ?? (await notebooksWidgetStatus(project, shortId, nodeId))
+    const status = await notebooksWidgetStatus(project, shortId, nodeId)
     if (status.active_job) {
         throw new Error('Wait for the current widget edit to finish.')
-    }
-    if (!status.current_version_id) {
-        throw new Error('Generate the first version in the notebook before asking for changes.')
     }
     const updated = await notebooksWidgetGenerate(project, shortId, nodeId, {
         prompt,
         model: NOTEBOOK_APP_MODEL,
-        generation_operation: 'improve',
-        expected_current_version_id: status.current_version_id,
+        generation_operation: status.current_version_id ? 'improve' : 'initial',
+        expected_current_version_id: status.current_version_id ?? undefined,
         generation_id: generationId,
         dataframes: [...new Set(dataframes)],
     })
+    posthog.capture('notebook app generation requested', {
+        operation: status.current_version_id ? 'improve' : 'initial',
+    })
+    notebookAppWidgetLogic.findMounted({ project, shortId, nodeId })?.actions.loadStatusSuccess(updated)
     notebookNodeGeneratedWidgetLogic
         .findMounted({ projectId, notebookShortId: shortId, nodeId })
         ?.actions.statusReceived(updated)

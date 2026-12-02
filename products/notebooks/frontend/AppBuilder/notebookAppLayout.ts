@@ -64,6 +64,22 @@ export function emptyAppLayout(): NotebookAppLayoutApi {
     return { title: '', description: '', full_width: false, tabs: [{ id: 'overview', title: 'Overview' }], blocks: [] }
 }
 
+export function newCanvasAppLayout(): NotebookAppLayoutApi {
+    const layout = emptyAppLayout()
+    return {
+        ...layout,
+        presentation: 'canvas',
+        full_width: true,
+        blocks: [
+            newAppBlock('widget', layout.tabs[0].id, {
+                node_id: `app-widget-${uuid()}`,
+                display: 'output',
+                canvas_exports: [],
+            }),
+        ],
+    }
+}
+
 export function canvasExportSources(markdown: string, cells = appSourceCells(markdown)): NotebookFrameNodeSummary[] {
     const nativeSql = new Set(
         cells

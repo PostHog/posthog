@@ -12,10 +12,17 @@
         position: relative;
         background: var(--color-bg-primary);
 
+        .NotebookAppBuilder__canvas-content,
         .MarkdownNotebook__real-node-content {
             height: clamp(24rem, 74dvh, 64rem) !important;
+
+            > iframe {
+                flex: 1;
+                min-height: 0;
+            }
         }
 
+        &:fullscreen .NotebookAppBuilder__canvas-content,
         &:fullscreen .MarkdownNotebook__real-node-content {
             height: 100dvh !important;
         }
@@ -25,6 +32,7 @@
             flex-direction: column;
             overflow: auto;
 
+            .NotebookAppBuilder__canvas-content,
             .MarkdownNotebook__real-node-content {
                 height: calc(100dvh - 5rem) !important;
             }

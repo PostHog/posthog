@@ -10,7 +10,7 @@
                             "items": {
                                 "properties": {
                                     "canvas_exports": {
-                                        "description": "Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.",
+                                        "description": "Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.",
                                         "items": {
                                             "properties": {
                                                 "slot": {
@@ -59,8 +59,8 @@
                                         "type": "string"
                                     },
                                     "kind": {
-                                        "description": "Type of app component.\n\n* `cell` - Notebook cell\n* `text` - Text\n* `input` - Input\n* `divider` - Divider",
-                                        "enum": ["cell", "text", "input", "divider"],
+                                        "description": "Type of app component.\n\n* `cell` - Notebook cell\n* `widget` - App widget\n* `text` - Text\n* `input` - Input\n* `divider` - Divider",
+                                        "enum": ["cell", "widget", "text", "input", "divider"],
                                         "type": "string"
                                     },
                                     "max": {
@@ -75,7 +75,7 @@
                                     },
                                     "node_id": {
                                         "default": "",
-                                        "description": "Source notebook cell ID.",
+                                        "description": "Source notebook cell ID or app widget placement ID.",
                                         "maxLength": 160,
                                         "type": "string"
                                     },
@@ -171,6 +171,10 @@
                                         "default": "",
                                         "description": "Notebook variable controlled by an input.",
                                         "maxLength": 80,
+                                        "type": "string"
+                                    },
+                                    "widget_version_id": {
+                                        "description": "Generated version frozen in this app release. Assigned by the server on publication.",
                                         "type": "string"
                                     },
                                     "width": {
@@ -247,7 +251,7 @@
                             "items": {
                                 "properties": {
                                     "canvas_exports": {
-                                        "description": "Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.",
+                                        "description": "Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.",
                                         "items": {
                                             "properties": {
                                                 "slot": {
@@ -296,8 +300,8 @@
                                         "type": "string"
                                     },
                                     "kind": {
-                                        "description": "Type of app component.\n\n* `cell` - Notebook cell\n* `text` - Text\n* `input` - Input\n* `divider` - Divider",
-                                        "enum": ["cell", "text", "input", "divider"],
+                                        "description": "Type of app component.\n\n* `cell` - Notebook cell\n* `widget` - App widget\n* `text` - Text\n* `input` - Input\n* `divider` - Divider",
+                                        "enum": ["cell", "widget", "text", "input", "divider"],
                                         "type": "string"
                                     },
                                     "max": {
@@ -312,7 +316,7 @@
                                     },
                                     "node_id": {
                                         "default": "",
-                                        "description": "Source notebook cell ID.",
+                                        "description": "Source notebook cell ID or app widget placement ID.",
                                         "maxLength": 160,
                                         "type": "string"
                                     },
@@ -408,6 +412,10 @@
                                         "default": "",
                                         "description": "Notebook variable controlled by an input.",
                                         "maxLength": 80,
+                                        "type": "string"
+                                    },
+                                    "widget_version_id": {
+                                        "description": "Generated version frozen in this app release. Assigned by the server on publication.",
                                         "type": "string"
                                     },
                                     "width": {

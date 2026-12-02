@@ -11,9 +11,9 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast'
 
 import type { NotebookAppBlockApi, NotebookAppReleaseApi } from '../generated/api.schemas'
 import { WidgetFrameSessionContext } from '../NotebookNodeGeneratedWidget/widgetFrameSession'
-import { NotebookAppBlock } from './NotebookAppBlock'
 import { appSourceCells } from './notebookAppLayout'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
+import { NotebookAppWidget } from './NotebookAppWidget'
 import { PublishedNotebookAppControls } from './PublishedNotebookAppControls'
 import { viewerCanvasInputs, viewerWidgetSession } from './viewerWidgetFrames'
 
@@ -36,7 +36,7 @@ export function PublishedNotebookCanvas({
         resultsLoading: busy,
         refreshFailed: failed,
     } = useValues(logic)
-    const { changeInput, changeInputs, refresh, setAuto } = useActions(logic)
+    const { changeInput, refresh, setAuto } = useActions(logic)
     const cells = useMemo(() => appSourceCells(release.markdown), [release.markdown])
     const cell = cells.find(
         (item) => item.id === block.node_id && item.type === 'component' && item.tagName === 'Widget'
@@ -59,7 +59,7 @@ export function PublishedNotebookCanvas({
                 data-attr="notebook-app-builder"
                 data-legacy-controls={legacyControls || undefined}
             >
-                {!cell ? (
+                {!cell && block.kind !== 'widget' ? (
                     <LemonBanner type="warning">Choose a generated React widget for this canvas.</LemonBanner>
                 ) : waitingForFrames ? (
                     <div className="NotebookAppBuilder__canvas-loading" role="status">
@@ -91,13 +91,11 @@ export function PublishedNotebookCanvas({
                             refreshVersionBindings: refresh,
                         })}
                     >
-                        <NotebookAppBlock
-                            block={block}
-                            cell={cell}
-                            stale={false}
-                            variables={variables}
-                            canInteract={false}
-                            onInput={changeInputs}
+                        <NotebookAppWidget
+                            project={viewer.project}
+                            shortId={viewer.shortId}
+                            nodeId={block.node_id!}
+                            versionId={viewer.draft ? undefined : block.widget_version_id}
                         />
                     </WidgetFrameSessionContext.Provider>
                 )}

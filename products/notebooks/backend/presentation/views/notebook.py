@@ -1342,12 +1342,13 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         operation_id="notebooks_widget_status",
         responses={200: WidgetStatusSerializer, 404: WidgetErrorSerializer},
         parameters=[
+            WidgetSourceQuerySerializer,
             OpenApiParameter(
                 "node_id",
                 type=OpenApiTypes.STR,
                 location=OpenApiParameter.PATH,
                 description="Stable identifier of the generated widget node.",
-            )
+            ),
         ],
     )
     @action(
@@ -1361,8 +1362,12 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
             raise Http404()
         if self._current_user() is None:
             raise Http404()
+        query = WidgetSourceQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
         try:
-            result = get_widget_status(notebook=self.get_object(), node_id=node_id)
+            result = get_widget_status(
+                notebook=self.get_object(), node_id=node_id, version_id=query.validated_data.get("version_id")
+            )
         except WidgetError as error:
             return self._widget_error_response(error)
         return Response(WidgetStatusSerializer(result).data)

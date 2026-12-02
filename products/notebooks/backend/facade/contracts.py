@@ -37,6 +37,7 @@ class AppBlockSource:
     input_kind: str = ""
     table_columns: list[str] = field(default_factory=list)
     canvas_exports: list[AppCanvasExport] | None = None
+    widget_version_id: str = ""
     option_column: str = ""
     end_variable: str = ""
 

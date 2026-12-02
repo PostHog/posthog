@@ -958,7 +958,9 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                 }
                 try {
                     return await requestWithTimeout((signal) =>
-                        notebooksWidgetStatus(String(props.projectId), props.notebookShortId, props.nodeId, { signal })
+                        notebooksWidgetStatus(String(props.projectId), props.notebookShortId, props.nodeId, undefined, {
+                            signal,
+                        })
                     )
                 } catch {
                     return null
@@ -1402,9 +1404,15 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                     actions.statusRequestStarted()
                     try {
                         const refreshedStatus = await requestWithTimeout((signal) =>
-                            notebooksWidgetStatus(String(props.projectId), props.notebookShortId, props.nodeId, {
-                                signal,
-                            })
+                            notebooksWidgetStatus(
+                                String(props.projectId),
+                                props.notebookShortId,
+                                props.nodeId,
+                                undefined,
+                                {
+                                    signal,
+                                }
+                            )
                         )
                         if (isCurrentStatusRequest(requestId)) {
                             actions.statusReceived(refreshedStatus)
@@ -1454,9 +1462,15 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                     try {
                         const requestStatus = async (): Promise<WidgetStatusApi> =>
                             await requestWithTimeout((signal) =>
-                                notebooksWidgetStatus(String(props.projectId), props.notebookShortId, props.nodeId, {
-                                    signal,
-                                })
+                                notebooksWidgetStatus(
+                                    String(props.projectId),
+                                    props.notebookShortId,
+                                    props.nodeId,
+                                    undefined,
+                                    {
+                                        signal,
+                                    }
+                                )
                             )
                         let loadedStatus: WidgetStatusApi
                         try {

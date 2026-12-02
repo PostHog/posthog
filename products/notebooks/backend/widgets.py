@@ -17,6 +17,7 @@ from django.utils import timezone
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
 
+from products.notebooks.backend.app_widgets import notebook_app_widget_ids
 from products.notebooks.backend.models import (
     MAX_WIDGET_NODE_ID_LENGTH,
     GeneratedWidget,
@@ -298,7 +299,7 @@ def widget_node_ids(content: object) -> set[str]:
 def assert_widget_node_exists(notebook: Notebook, node_id: str) -> None:
     if len(node_id) > MAX_WIDGET_NODE_ID_LENGTH:
         raise WidgetError("This widget identifier is invalid.", "invalid_node_id")
-    if node_id in widget_node_ids(notebook.content):
+    if node_id in widget_node_ids(notebook.content) or node_id in notebook_app_widget_ids(notebook):
         return
     raise WidgetError("This generated widget is no longer in the notebook.", "node_not_found")
 
@@ -1371,7 +1372,7 @@ def _latest_job(instance: NotebookWidgetInstance) -> GeneratedWidgetGenerationJo
     return job
 
 
-def get_widget_status(*, notebook: Notebook, node_id: str) -> WidgetStatus:
+def get_widget_status(*, notebook: Notebook, node_id: str, version_id: UUID | None = None) -> WidgetStatus:
     from products.canvas.backend.facade import (  # noqa: PLC0415 — keeps Canvas build imports off notebook startup
         notebooks as canvas_facade,
     )
@@ -1403,7 +1404,7 @@ def get_widget_status(*, notebook: Notebook, node_id: str) -> WidgetStatus:
             failure_phase=None,
             build_hash=None,
         )
-    job = _latest_job(instance)
+    job = _latest_job(instance) if version_id is None else None
     if job is not None:
         _reconcile_stale_generation_job(job)
     active_job = (
@@ -1419,6 +1420,14 @@ def get_widget_status(*, notebook: Notebook, node_id: str) -> WidgetStatus:
         else None
     )
     current_version = instance.pinned_version or instance.widget.current_version
+    if version_id is not None:
+        current_version = (
+            GeneratedWidgetVersion.objects.for_team(notebook.team_id)
+            .filter(widget=instance.widget, id=version_id)
+            .first()
+        )
+        if current_version is None:
+            raise WidgetError("This app version is unavailable. Reload the app.", "version_not_found")
     if current_version is None:
         lifecycle = (
             "generating"

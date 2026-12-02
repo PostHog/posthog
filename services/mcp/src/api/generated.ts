@@ -80574,6 +80574,7 @@ export namespace Schemas {
 
     /**
      * * `cell` - Notebook cell
+     * * `widget` - App widget
      * * `text` - Text
      * * `input` - Input
      * * `divider` - Divider
@@ -80583,6 +80584,7 @@ export namespace Schemas {
 
     export const NotebookAppBlockKindEnum = {
       Cell: 'cell',
+      Widget: 'widget',
       Text: 'text',
       Input: 'input',
       Divider: 'divider',
@@ -80669,6 +80671,7 @@ export namespace Schemas {
       /** Type of app component.
        *
        * * `cell` - Notebook cell
+       * * `widget` - App widget
        * * `text` - Text
        * * `input` - Input
        * * `divider` - Divider */
@@ -80696,11 +80699,13 @@ export namespace Schemas {
          */
       height?: number;
       /**
-         * Source notebook cell ID.
+         * Source notebook cell ID or app widget placement ID.
          * @maxLength 160
          */
       node_id?: string;
-      /** Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data. */
+      /** Generated version frozen in this app release. Assigned by the server on publication. */
+      widget_version_id?: string;
+      /** Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data. */
       canvas_exports?: NotebookCanvasExport[];
       /**
          * Markdown for a text component.
@@ -156537,6 +156542,13 @@ export namespace Schemas {
     export type NotebooksWidgetSourceParams = {
     /**
      * Immutable widget version whose source should be returned.
+     */
+    version_id?: string;
+    };
+
+    export type NotebooksWidgetStatusParams = {
+    /**
+     * Immutable widget version to read. Defaults to the displayed version.
      */
     version_id?: string;
     };

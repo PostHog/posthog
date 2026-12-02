@@ -8,6 +8,10 @@
         "short_id": {
             "description": "The notebook's short_id from its URL or notebooks-list, not its UUID id.",
             "type": "string"
+        },
+        "version_id": {
+            "description": "Immutable widget version to read. Defaults to the displayed version.",
+            "type": "string"
         }
     },
     "required": ["node_id", "short_id"],

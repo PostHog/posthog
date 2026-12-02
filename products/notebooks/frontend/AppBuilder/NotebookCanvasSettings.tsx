@@ -82,19 +82,23 @@ export function NotebookCanvasSettings({
             }}
         >
             <summary className="cursor-pointer font-semibold">
-                {root ? 'Canvas data and widget' : 'Use an existing notebook widget'}
+                {root ? 'App data and controls' : 'Use an existing notebook widget'}
             </summary>
             <div className="flex items-center gap-2 flex-wrap mt-3">
-                <strong>Widget shown as the app</strong>
-                <LemonSelect
-                    size="small"
-                    aria-label="Widget shown as the app"
-                    placeholder="Choose a notebook widget"
-                    value={root?.node_id || undefined}
-                    options={widgets.map((cell) => ({ value: cell.id, label: appCellTitle(cell) }))}
-                    onChange={(id) => id && chooseCanvas(id)}
-                />
-                {root && (
+                {root?.kind !== 'widget' && (
+                    <>
+                        <strong>Widget shown as the app</strong>
+                        <LemonSelect
+                            size="small"
+                            aria-label="Widget shown as the app"
+                            placeholder="Choose a notebook widget"
+                            value={root?.node_id || undefined}
+                            options={widgets.map((cell) => ({ value: cell.id, label: appCellTitle(cell) }))}
+                            onChange={(id) => id && chooseCanvas(id)}
+                        />
+                    </>
+                )}
+                {root && root.kind !== 'widget' && (
                     <LemonButton size="small" onClick={() => onSource(root.node_id!)}>
                         Open widget in notebook
                     </LemonButton>
@@ -106,7 +110,7 @@ export function NotebookCanvasSettings({
                             LemonDialog.open({
                                 title: 'Switch to a grid of cards?',
                                 description:
-                                    'This removes the full-screen widget from the draft layout. Your notebook widget and input controls are kept. Add notebook cells as cards to build the grid.',
+                                    'This removes the app design from the draft layout and keeps your input controls. Add notebook cells as cards, or undo to restore the design.',
                                 primaryButton: {
                                     children: 'Switch to grid',
                                     onClick: () => onChange({ ...layout, presentation: 'grid', blocks: inputs }),

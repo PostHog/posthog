@@ -78,11 +78,11 @@ export function NotebookCanvasPrompt({
                             icon={<IconSparkles />}
                             loading={sending === 'widget'}
                             disabledReason={
-                                disabledReason || (!prompt.trim() ? 'Describe a change to the widget.' : undefined)
+                                disabledReason || (!prompt.trim() ? 'Describe your app or a design change.' : undefined)
                             }
                             onClick={() => void submit('widget')}
                         >
-                            Improve widget
+                            Generate or improve app
                         </LemonButton>
                     )}
                     <LemonButton
@@ -104,8 +104,7 @@ export function NotebookCanvasPrompt({
             </div>
             {improveWidget && (
                 <p className="text-secondary text-xs mt-1 mb-0">
-                    Improve widget creates a version from the current design using PostHog AI credits. Ask the notebook
-                    agent to change queries or variables.
+                    App design changes use PostHog AI credits. Ask the notebook agent to change queries or variables.
                 </p>
             )}
             {error && (

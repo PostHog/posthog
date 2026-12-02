@@ -259,7 +259,7 @@ class WidgetSourceSerializer(serializers.Serializer):
 class WidgetSourceQuerySerializer(serializers.Serializer):
     version_id = serializers.UUIDField(
         required=False,
-        help_text="Immutable widget version whose source should be returned. Defaults to the displayed version.",
+        help_text="Immutable widget version to read. Defaults to the displayed version.",
     )
 
 
