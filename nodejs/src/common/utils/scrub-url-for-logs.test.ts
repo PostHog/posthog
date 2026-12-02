@@ -241,6 +241,7 @@ describe('scrubUrlForLogs', () => {
             'https://example.com/cb?next=https://u:pw@example.org/x&page=2',
             'https://example.com/cb?next=https://example.org/x&page=2',
         ],
+        ['short_bearer_value', 'https://example.com/?h=Bearer%20fixture', 'https://example.com/?h=[REDACTED]'],
         ['none', null, ''],
         ['non_str', 42, '42'],
         ['not_a_url', 'plain text', 'plain text'],
@@ -487,6 +488,11 @@ describe('scrubUrlForLogs', () => {
             'quote_inside_a_password',
             'GET https://user:pa"ss@example.com/path done',
             'GET https://example.com/path done',
+        ],
+        [
+            'json_field_with_an_email_after_a_url_kept',
+            '{"url":"https://example.com","owner":"alice@example.org"}',
+            '{"url":"https://example.com","owner":"alice@example.org"}',
         ],
         [
             'letters_only_bearer_token_in_a_header',

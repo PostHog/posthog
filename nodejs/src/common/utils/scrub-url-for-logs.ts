@@ -275,9 +275,10 @@ const scrubUrl = (value: unknown, inText: boolean): string => {
     const queryStart = beforeFragment.indexOf('?')
     const head = queryStart < 0 ? beforeFragment : beforeFragment.slice(0, queryStart)
     const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1), inText)}`
+    const isToken = inText ? looksLikeTokenInUrl : (): boolean => true
     return (
-        redactSecretShapes(head, BEARER_TOKEN, looksLikeTokenInUrl) +
-        redactSecretShapes(`${query}${fragment}`, BEARER_TOKEN_IN_URL, looksLikeTokenInUrl)
+        redactSecretShapes(head, BEARER_TOKEN, isToken) +
+        redactSecretShapes(`${query}${fragment}`, BEARER_TOKEN_IN_URL, isToken)
     )
 }
 
@@ -324,8 +325,8 @@ const userInfoAcrossQuote = (text: string, start: number, end: number): number =
             return -1
         }
     }
-    let at = end
-    while (at < text.length && !/\s/.test(text[at]) && !AUTHORITY_END.test(text[at])) {
+    let at = end + 1
+    while (at < text.length && !/[\s",]/.test(text[at]) && !AUTHORITY_END.test(text[at])) {
         at++
     }
     return text[at] === '@' ? at : -1
