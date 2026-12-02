@@ -99,9 +99,8 @@ class MCPHarnessBreakdownQueryRunner(HarnessLabelQueryRunner[MCPHarnessBreakdown
     Powers the dashboard's harness tile and the `query-mcp-harness-breakdown` MCP
     tool from one path, so MCP clients see the same labelled, filtered data as the
     UI. The harness label is resolved server-side by `mcp_harness` (the single
-    source of truth) — the inner query resolves the token once per distinct set of
-    client properties, the outer buckets it, so the bucketing comparisons run against
-    a single column.
+    source of truth) — the inner query resolves the token once, the outer buckets
+    it, so the bucketing comparisons run against a single column.
     """
 
     query: MCPHarnessBreakdownQuery
