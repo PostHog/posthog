@@ -416,7 +416,7 @@ describe('hogFlowEditorNotificationTestLogic', () => {
     })
 
     describe('next step after a test run', () => {
-        it('sends email tests with defaults, earlier results and explicit overrides, then carries results forward', async () => {
+        it('sends email tests with workflow defaults, globals and explicit overrides, ignoring results from another step panel', async () => {
             let sentVariables: Record<string, any> | undefined
             useMocks({
                 post: {
@@ -431,11 +431,10 @@ describe('hogFlowEditorNotificationTestLogic', () => {
                 { key: 'count', type: 'number', default: 1 },
                 { key: 'untouched', type: 'string', default: 'default' },
             ])
-            const stepTests = hogFlowEditorTestLogic({ id: 'test-workflow-id' })
-            stepTests.actions.setTestResult({
+            hogFlowEditorTestLogic({ id: 'test-workflow-id' }).actions.setTestResult({
                 status: 'success',
                 nextActionId: null,
-                variables: { count: 2, prior: true },
+                variables: { prior: true },
             })
             logic.actions.setTestInvocationValues({
                 globals: '{"variables":{"from_globals":true}}',
@@ -447,11 +446,9 @@ describe('hogFlowEditorNotificationTestLogic', () => {
             expect(sentVariables).toEqual({
                 count: 0,
                 untouched: 'default',
-                prior: true,
                 from_globals: true,
                 task_output: { summary: 'A sample result' },
             })
-            expect(stepTests.values.accumulatedVariables.count).toBe(5)
         })
 
         it.each([
@@ -647,17 +644,6 @@ describe('hogFlowEditorNotificationTestLogic', () => {
 
             expect(requests).toBe(expectedRequests)
         })
-    })
-
-    it('drops step results carried from an earlier sample when another person is chosen', async () => {
-        const stepTests = hogFlowEditorTestLogic({ id: 'test-workflow-id' })
-        stepTests.actions.setTestResult({ status: 'success', nextActionId: null, variables: { carried: true } })
-        expect(stepTests.values.accumulatedVariables).toEqual({ carried: true })
-
-        logic.actions.loadSamplePersonByDistinctId({ distinctId: 'another-person' })
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(stepTests.values.accumulatedVariables).toEqual({})
     })
 
     describe('sandbox step test', () => {

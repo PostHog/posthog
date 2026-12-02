@@ -50,7 +50,7 @@ import {
     TeamType,
 } from '~/types'
 
-import { getHogFlowsInvocationsCreateUrl } from 'products/workflows/frontend/generated/api'
+import * as workflowsApi from 'products/workflows/frontend/generated/api'
 
 import { WorkflowLogicProps, workflowLogic } from '../../../workflowLogic'
 import type { TriggerAction } from '../../../workflowLogic'
@@ -1531,7 +1531,10 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
                     const globals = JSON.parse(testInvocation.globals)
                     // The generated invocation client returns void, so use its URL with the test response type.
                     const apiResponse = await apiMutator<HogflowTestResult>(
-                        getHogFlowsInvocationsCreateUrl(String(ApiConfig.getCurrentTeamId()), values.workflow.id),
+                        workflowsApi.getHogFlowsInvocationsCreateUrl(
+                            String(ApiConfig.getCurrentTeamId()),
+                            values.workflow.id
+                        ),
                         {
                             method: 'POST',
                             body: JSON.stringify({

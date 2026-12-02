@@ -19,21 +19,21 @@ import { apiMutator } from 'lib/api-orval-mutator'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { LiquidRenderer } from 'lib/utils/liquid'
-import { isEmail } from 'lib/utils/url'
 import { teamLogic } from 'scenes/teamLogic'
 import { userLogic } from 'scenes/userLogic'
 
 import { CyclotronJobInvocationGlobals, IntegrationType, UserType } from '~/types'
 
-import { personsList } from 'products/persons/frontend/generated/api'
+import * as personsApi from 'products/persons/frontend/generated/api'
 import type { PersonListRecordApi } from 'products/persons/frontend/generated/api.schemas'
-import { getHogFlowsInvocationsCreateUrl } from 'products/workflows/frontend/generated/api'
+import * as workflowsApi from 'products/workflows/frontend/generated/api'
 
 import {
     senderFrom,
     senderIntegrationFor,
 } from '../../../../frontend/src/scenes/hog-functions/email-templater/emailSenderFields'
 import { parseTestVariables, testVariablesError } from '../Workflows/hogflows/panel/testing/testVariables'
+import { isLiteralEmail } from '../Workflows/hogflows/steps/email/emailStepVariants'
 import { findTestSendSkipReason } from '../Workflows/hogflows/steps/testSendSkipReason'
 import { HogflowTestResult } from '../Workflows/hogflows/steps/types'
 import { createExampleEvent } from '../Workflows/hogflows/testEventFactory'
@@ -311,17 +311,14 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
                         return null
                     }
                     if (!values.currentTeamId) {
-                        throw new Error('Choose a project before selecting a person')
+                        return null
                     }
-                    const response = await personsList(String(values.currentTeamId), {
+                    const response = await personsApi.personsList(String(values.currentTeamId), {
                         distinct_id: distinctId,
                         limit: 1,
                     })
                     breakpoint()
-                    if (!response.results?.[0]) {
-                        throw new Error('Person not found. Choose another person.')
-                    }
-                    return response.results[0]
+                    return response.results?.[0] ?? null
                 },
             },
         ],
@@ -385,7 +382,7 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
 
                     // The generated invocation client returns void, so use its URL with the test response type.
                     return await apiMutator<HogflowTestResult>(
-                        getHogFlowsInvocationsCreateUrl(String(ApiConfig.getCurrentTeamId()), 'new'),
+                        workflowsApi.getHogFlowsInvocationsCreateUrl(String(ApiConfig.getCurrentTeamId()), 'new'),
                         {
                             method: 'POST',
                             body: JSON.stringify({
@@ -579,7 +576,7 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
                 if (!template.content.email.text && !template.content.email.html) {
                     return 'Add email content first'
                 }
-                if (!recipientEmail || !isEmail(recipientEmail)) {
+                if (!isLiteralEmail(recipientEmail)) {
                     return 'Enter a valid email address'
                 }
                 if (!senderIntegrationId) {

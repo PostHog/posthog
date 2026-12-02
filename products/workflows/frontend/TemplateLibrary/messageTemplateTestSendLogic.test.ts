@@ -202,6 +202,12 @@ describe('messageTemplateTestSendLogic', () => {
         expect(logic.values.previewEmail.error).toContain('too large')
     })
 
+    it('refuses a recipient that carries template syntax', () => {
+        logic.actions.setRecipientEmail('{{variables.secret}}@example.com')
+
+        expect(logic.values.sendDisabledReason).toContain('valid email')
+    })
+
     it.each(['', '   '])('treats cleared variables %j as no overrides', (variables) => {
         logic.actions.setVariables(variables)
         logic.actions.setRecipientEmail('tester@example.com')
@@ -250,7 +256,7 @@ describe('messageTemplateTestSendLogic', () => {
     it('blocks a send when a newly selected person could not be loaded', async () => {
         useMocks({ get: { '/api/environments/:team_id/persons/': { results: [] } } })
         await expectLogic(logic, () => logic.actions.setPreviewDistinctId('missing-id')).toDispatchActions([
-            'setPreviewDistinctIdFailure',
+            'setPreviewDistinctIdSuccess',
         ])
         expect(logic.values.sendDisabledReason).toContain('Choose a person')
         await expectLogic(logic, () => logic.actions.sendTestEmail()).toDispatchActions(['sendTestEmailFailure'])

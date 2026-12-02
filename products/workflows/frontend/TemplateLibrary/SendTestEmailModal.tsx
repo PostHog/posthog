@@ -30,6 +30,7 @@ export function SendTestEmailModal(props: MessageTemplateLogicProps & { isOpen: 
         previewPersonLoading,
         variables,
         variablesError,
+        previewVariablesError,
         previewEmail,
     } = useValues(logic)
     const {
@@ -120,10 +121,16 @@ export function SendTestEmailModal(props: MessageTemplateLogicProps & { isOpen: 
                 </div>
                 <div className="flex flex-col gap-1">
                     <LemonLabel>Test variables</LemonLabel>
-                    <WorkflowTestVariables value={variables} onChange={setVariables} />
+                    <WorkflowTestVariables
+                        value={variables}
+                        onChange={setVariables}
+                        description="Override variables for this test as a JSON object. These values are not saved to the template."
+                    />
                     {variablesError && <LemonBanner type="error">{variablesError}</LemonBanner>}
                 </div>
-                {!variablesError && <MessageTemplateTestPreview email={previewEmail} loading={previewPersonLoading} />}
+                {!previewVariablesError && (
+                    <MessageTemplateTestPreview email={previewEmail} loading={previewPersonLoading} />
+                )}
                 {testSendSkipReason ? (
                     <LemonBanner type="warning">{testSendSkipReason}</LemonBanner>
                 ) : testSendResult && testSendResult.status === 'error' ? (
