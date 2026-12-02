@@ -9,6 +9,7 @@ import { UNKNOWN_PANEL_SIZE, type PanelSpec } from '../core/panelSpec'
 import { areaSpec } from './viz/area/areaSpec'
 import { barSpec } from './viz/bar/barSpec'
 import { barListSpec } from './viz/barList/barListSpec'
+import { bigNumberSpec } from './viz/bigNumber/bigNumberSpec'
 import { boxPlotSpec } from './viz/boxPlot/boxPlotSpec'
 import { comboSpec } from './viz/combo/comboSpec'
 import { flameGraphSpec } from './viz/flameGraph/flameGraphSpec'
@@ -193,6 +194,7 @@ export function chartSpec(vizTypes: VizSpec[]): PanelSpec<ChartConfig, 'chart'> 
 /** Every built-in kind of chart, without components, so code outside the browser can validate a document. */
 export const BUILT_IN_VIZ_SPECS = [
     metricSpec,
+    bigNumberSpec,
     lineSpec,
     barSpec,
     areaSpec,

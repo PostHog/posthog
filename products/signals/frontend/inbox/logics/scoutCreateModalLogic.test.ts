@@ -40,6 +40,7 @@ const CREATED_SCOUT: SignalScoutCreateResponseApi = {
         description: 'Investigates recurring checkout failures.',
         scout_origin: 'custom',
         scout_role: 'specialist',
+        run_billing: 'billed',
         owners: [],
         enabled: false,
         status: 'paused_by_user',

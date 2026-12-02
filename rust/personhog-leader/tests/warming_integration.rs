@@ -17,8 +17,8 @@ use personhog_leader::cache::{
 use personhog_leader::follow::handler::FollowerHandler;
 use personhog_leader::follow::{FollowConfig, Follower, Unanswered};
 use personhog_leader::warming::{
-    end_offset, fill_source, follow_source, lookback_offset, warm_from_sources, FillConfig,
-    FillEnd, FillPace, WarmClientPools, WarmingConfig, MAX_FILL_OFFSETS_PER_SEC,
+    fill_source, lookback_offset, warm_from_sources, FillConfig, FillEnd, FillPace,
+    WarmClientPools, WarmingConfig, MAX_FILL_OFFSETS_PER_SEC,
 };
 use personhog_proto::personhog::types::v1::Person;
 use prost::Message as ProtoMessage;
@@ -300,6 +300,36 @@ async fn a_follower_holds_what_the_writer_has_not_applied_and_what_is_written_af
 }
 
 #[tokio::test]
+async fn every_followed_partition_is_read_through_one_consumer() {
+    let (cluster, producer) = create_mock_kafka().await;
+    let f = following("shared", &cluster, FOLLOW);
+    for partition in 0..NUM_PARTITIONS {
+        f.follower
+            .follow(partition, &f.config)
+            .await
+            .expect("follow");
+    }
+
+    for partition in 0..NUM_PARTITIONS {
+        let person = make_person(1, i64::from(partition) + 1);
+        produce_person_to_partition(&producer, partition as i32, &person).await;
+    }
+
+    for partition in 0..NUM_PARTITIONS {
+        let person_id = i64::from(partition) + 1;
+        eventually("each partition's record", || {
+            version_of(&f.cache, partition, person_id) == Some(1)
+        })
+        .await;
+        eventually("each partition to be current", || {
+            f.follower.is_current(partition)
+        })
+        .await;
+    }
+    assert_eq!(f.follower.consumers(), 1);
+}
+
+#[tokio::test]
 async fn a_current_partition_answers_with_what_its_cache_holds_and_nothing_else() {
     let (cluster, producer) = create_mock_kafka().await;
     let death = Person {
@@ -334,6 +364,7 @@ async fn a_follower_that_cannot_read_a_record_stops_answering() {
     produce_person_to_partition(&producer, 0, &make_person(1, 1)).await;
     let f = following("garbage", &cluster, FOLLOW);
     f.follower.follow(0, &f.config).await.expect("follow");
+    f.follower.follow(1, &f.config).await.expect("follow 1");
 
     produce_garbage_to_partition(&producer, 0).await;
 
@@ -342,6 +373,14 @@ async fn a_follower_that_cannot_read_a_record_stops_answering() {
     let read = f.follower.read(0, &person_key(1), 1);
     assert_eq!(read.map(|_| ()), Err(Unanswered::NotCurrent));
     eventually("the reader to stop", || !f.follower.is_following(0)).await;
+
+    // The partitions share a consumer, and the other one is still read through it.
+    produce_person_to_partition(&producer, 1, &make_person(1, 2)).await;
+    eventually("the other partition's record", || {
+        version_of(&f.cache, 1, 2) == Some(1)
+    })
+    .await;
+    assert!(f.follower.is_following(1));
 }
 
 #[tokio::test]
@@ -591,144 +630,236 @@ async fn a_build_that_waited_for_its_slot_is_built_under_the_config_live_by_then
     assert!(!f.cache.has_partition(1));
 }
 
-#[tokio::test]
-async fn the_end_offset_leaves_out_a_transaction_still_open() {
+/// A follower of a topic on the local broker, which has transactions.
+fn following_topic(pod: &str, topic: &common::TestTopic, partitions: u32) -> Following {
+    let warming = test_warming_config(pod, &topic.bootstrap_servers());
+    let pools = WarmClientPools::new(&warming.kafka, pod, &warming.writer_consumer_group);
+    let cache = Arc::new(PartitionedCache::new(1 << 20));
+    let config = ChangelogConfig {
+        topic: topic.topic.clone(),
+        partitions,
+        cluster: None,
+        epoch: 1,
+        writer_group: warming.writer_consumer_group.clone(),
+        retire_groups: Vec::new(),
+        draining: Vec::new(),
+    };
+    let follower = Arc::new(Follower::new(
+        FOLLOW,
+        warming,
+        Arc::new(pools),
+        Arc::clone(&cache),
+    ));
+    Following {
+        follower,
+        cache,
+        config,
+    }
+}
+
+async fn transactional_producer(topic: &common::TestTopic) -> FutureProducer {
     use rdkafka::producer::Producer;
 
-    let topic = common::owned_broker_topic(1).await;
     let producer: FutureProducer = ClientConfig::new()
         .set("bootstrap.servers", topic.bootstrap_servers())
-        .set("transactional.id", format!("end-offset-{}", topic.topic))
+        .set("transactional.id", format!("follow-{}", topic.topic))
         .create()
         .expect("transactional producer");
     let blocking = producer.clone();
-    tokio::task::spawn_blocking(move || {
-        blocking
-            .init_transactions(Duration::from_secs(10))
-            .and_then(|()| blocking.begin_transaction())
-    })
-    .await
-    .expect("join")
-    .expect("begin a transaction");
-    let payload = make_person(1, 1).encode_to_vec();
+    tokio::task::spawn_blocking(move || blocking.init_transactions(Duration::from_secs(10)))
+        .await
+        .expect("join")
+        .expect("init transactions");
+    producer
+}
+
+/// Produce the person to the partition in a transaction, and leave it open.
+async fn produce_in_an_open_transaction(
+    producer: &FutureProducer,
+    topic: &common::TestTopic,
+    partition: i32,
+    person: &Person,
+) {
+    use rdkafka::producer::Producer;
+
+    let blocking = producer.clone();
+    tokio::task::spawn_blocking(move || blocking.begin_transaction())
+        .await
+        .expect("join")
+        .expect("begin a transaction");
+    let payload = person.encode_to_vec();
+    let key = format!("{}:{}", person.team_id, person.id);
     producer
         .send(
             FutureRecord::to(&topic.topic)
-                .key("1:1")
-                .partition(0)
+                .key(&key)
+                .partition(partition)
                 .payload(&payload),
             Duration::from_secs(5),
         )
         .await
         .expect("produce inside the transaction");
-    let cfg = test_warming_config("end", &topic.bootstrap_servers());
-    let pools = WarmClientPools::new(&cfg.kafka, "end", &cfg.writer_consumer_group);
-    let source = WarmSource::live(&topic.topic, None, 0);
+}
 
-    let while_open = end_offset(&cfg, &pools, &source).await.expect("end");
-    tokio::task::spawn_blocking(move || producer.commit_transaction(Duration::from_secs(10)))
+async fn commit(producer: &FutureProducer) {
+    use rdkafka::producer::Producer;
+
+    let blocking = producer.clone();
+    tokio::task::spawn_blocking(move || blocking.commit_transaction(Duration::from_secs(10)))
         .await
         .expect("join")
         .expect("commit");
-    let committed = end_offset(&cfg, &pools, &source).await.expect("end");
-
-    // Once committed the end is past the record and the broker's control records.
-    assert_eq!(while_open, 0);
-    assert!(committed >= 2, "end after the commit was {committed}");
 }
 
 #[tokio::test]
-async fn following_delivers_later_records_and_outlasts_a_quiet_log() {
+async fn an_open_transaction_is_past_the_end_and_is_read_once_committed() {
+    let topic = common::owned_broker_topic(1).await;
+    let producer = transactional_producer(&topic).await;
+    produce_in_an_open_transaction(&producer, &topic, 0, &make_person(1, 1)).await;
+    let f = following_topic("open", &topic, 1);
+
+    // The end leaves the open transaction out, so the partition is current without it.
+    f.follower.follow(0, &f.config).await.expect("follow");
+    let while_open = version_of(&f.cache, 0, 1);
+    commit(&producer).await;
+
+    assert_eq!(while_open, None);
+    eventually("the committed record", || {
+        version_of(&f.cache, 0, 1) == Some(1)
+    })
+    .await;
+    common::delete_broker_topic(&topic.topic).await;
+}
+
+#[tokio::test]
+async fn a_quiet_partition_is_confirmed_past_its_commit_marker_while_another_is_busy() {
+    let topic = common::owned_broker_topic(2).await;
+    let producer = transactional_producer(&topic).await;
+    let f = following_topic("marker", &topic, 2);
+    f.follower.follow(0, &f.config).await.expect("follow 0");
+    f.follower.follow(1, &f.config).await.expect("follow 1");
+    // Partition 1 never goes quiet, so the consumer always has a record to deliver.
+    let busy_producer = common::create_kafka_producer_on(&topic.bootstrap_servers()).await;
+    let busy_topic = topic.topic.clone();
+    let busy = tokio::spawn(async move {
+        let payload = make_person(1, 2).encode_to_vec();
+        loop {
+            let record = FutureRecord::to(&busy_topic)
+                .key("1:2")
+                .partition(1)
+                .payload(&payload);
+            busy_producer
+                .send(record, Duration::from_secs(5))
+                .await
+                .expect("produce to the busy partition");
+        }
+    });
+    eventually("the busy partition's records", || {
+        version_of(&f.cache, 1, 2) == Some(1)
+    })
+    .await;
+
+    // The transaction's last offset in partition 0 is its commit marker, which is never delivered.
+    produce_in_an_open_transaction(&producer, &topic, 0, &make_person(1, 1)).await;
+    commit(&producer).await;
+    eventually("the committed record", || {
+        version_of(&f.cache, 0, 1) == Some(1)
+    })
+    .await;
+    let read_at = Instant::now();
+
+    eventually("an end asked for after the record was read", || {
+        f.follower
+            .confirmed_age(0)
+            .is_some_and(|age| age < read_at.elapsed())
+    })
+    .await;
+    busy.abort();
+    common::delete_broker_topic(&topic.topic).await;
+}
+
+#[tokio::test]
+async fn a_new_partition_is_confirmed_without_waiting_for_the_next_end_check() {
     let (cluster, producer) = create_mock_kafka().await;
     produce_person_to_partition(&producer, 0, &make_person(1, 1)).await;
-    let (mut cfg, pools) = warming_config_for("follow", &cluster);
-    // Shorter than the quiet stretch below: a quiet followed log must not count as stalled.
-    cfg.recv_timeout = Duration::from_millis(200);
-    let (records, mut delivered) = tokio::sync::mpsc::unbounded_channel();
-    let (positions, mut progress) = tokio::sync::mpsc::unbounded_channel();
-    let source = WarmSource::live(CHANGELOG_TOPIC, None, 0);
-    let following = tokio::spawn(async move {
-        follow_source(
-            &cfg,
-            &pools,
-            &source,
-            0,
-            |offset, person| records.send((offset, person.id)).unwrap_or(()),
-            |position| positions.send(position).unwrap_or(()),
-        )
+    // The next end check on the interval is far later than the follow may take.
+    let rare_end_checks = FollowConfig {
+        staleness_threshold: Duration::from_secs(30),
+        end_check_interval: Duration::from_secs(30),
+    };
+    let f = following("prompt", &cluster, rare_end_checks);
+
+    let followed = tokio::time::timeout(Duration::from_secs(5), f.follower.follow(0, &f.config))
         .await
-    });
-    let within = Duration::from_secs(10);
+        .expect("the follow must not wait for the interval");
 
-    let first = tokio::time::timeout(within, delivered.recv()).await;
-    assert_eq!(first.expect("first record in time"), Some((0, 1)));
-
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    produce_person_to_partition(&producer, 0, &make_person(1, 2)).await;
-    let second = tokio::time::timeout(within, delivered.recv()).await;
-    assert_eq!(second.expect("second record in time"), Some((1, 2)));
-
-    let reached_end = async { while progress.recv().await != Some(2) {} };
-    tokio::time::timeout(within, reached_end)
-        .await
-        .expect("position 2 in time");
-
-    following.abort();
-}
-
-#[derive(Debug, PartialEq)]
-enum Followed {
-    Record(i64),
-    Position(i64),
+    followed.expect("follow");
+    assert!(f.follower.is_current(0));
+    assert_eq!(version_of(&f.cache, 0, 1), Some(1));
 }
 
 #[tokio::test]
-async fn following_reports_its_position_after_every_record() {
-    const RECORDS: i64 = 10;
-    let (cluster, producer) = create_mock_kafka().await;
-    // All there before the reader starts, so it reads them without a quiet moment between.
-    for person_id in 1..=RECORDS {
-        produce_person_to_partition(&producer, 0, &make_person(1, person_id)).await;
-    }
-    let (cfg, pools) = warming_config_for("positions", &cluster);
-    let (events, mut seen) = tokio::sync::mpsc::unbounded_channel();
-    let positions = events.clone();
-    let source = WarmSource::live(CHANGELOG_TOPIC, None, 0);
-    let following = tokio::spawn(async move {
-        follow_source(
-            &cfg,
-            &pools,
-            &source,
-            0,
-            |offset, _person| events.send(Followed::Record(offset)).unwrap_or(()),
-            |position| positions.send(Followed::Position(position)).unwrap_or(()),
-        )
-        .await
-    });
-
-    let mut followed = Vec::new();
-    let through_the_last = async {
-        while followed.last() != Some(&Followed::Position(RECORDS)) {
-            followed.push(seen.recv().await.expect("the reader is running"));
-        }
+async fn a_slow_broker_does_not_make_another_brokers_partition_stale() {
+    let cluster = MockCluster::new(2).expect("two mock brokers");
+    cluster
+        .create_topic(CHANGELOG_TOPIC, 2, 1)
+        .expect("create the topic");
+    cluster
+        .partition_leader(CHANGELOG_TOPIC, 0, Some(1))
+        .expect("lead partition 0 from broker 1");
+    cluster
+        .partition_leader(CHANGELOG_TOPIC, 1, Some(2))
+        .expect("lead partition 1 from broker 2");
+    let stale_after_a_second = FollowConfig {
+        staleness_threshold: Duration::from_secs(1),
+        ..FOLLOW
     };
-    tokio::time::timeout(Duration::from_secs(10), through_the_last)
-        .await
-        .expect("the last position in time");
-    following.abort();
+    let f = following("slow-broker", &cluster, stale_after_a_second);
+    f.follower.follow(0, &f.config).await.expect("follow 0");
+    f.follower.follow(1, &f.config).await.expect("follow 1");
 
-    // A reader that reported only once the log went quiet would deliver records back to back.
-    for offset in 0..RECORDS {
-        let delivered = followed
-            .iter()
-            .position(|event| *event == Followed::Record(offset))
-            .expect("every record is delivered");
-        assert_eq!(
-            followed.get(delivered + 1),
-            Some(&Followed::Position(offset + 1)),
-            "after the record at offset {offset}: {followed:?}"
-        );
+    cluster
+        .broker_round_trip_time(2, Duration::from_secs(3))
+        .expect("slow broker 2 down");
+    eventually("the slow broker's partition to go stale", || {
+        !f.follower.is_current(1)
+    })
+    .await;
+
+    // Each partition is asked about on its own, so partition 0 goes on being confirmed.
+    let watched = Instant::now();
+    while watched.elapsed() < Duration::from_secs(2) {
+        assert!(f.follower.is_current(0));
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[tokio::test]
+async fn releasing_a_partition_leaves_the_others_followed_and_it_can_be_followed_again() {
+    let (cluster, producer) = create_mock_kafka().await;
+    let f = following("release", &cluster, FOLLOW);
+    f.follower.follow(0, &f.config).await.expect("follow 0");
+    f.follower.follow(1, &f.config).await.expect("follow 1");
+
+    f.follower.release(0);
+    produce_person_to_partition(&producer, 0, &make_person(1, 1)).await;
+    produce_person_to_partition(&producer, 1, &make_person(1, 2)).await;
+    eventually("the other partition's record", || {
+        version_of(&f.cache, 1, 2) == Some(1)
+    })
+    .await;
+    assert!(!f.cache.has_partition(0));
+
+    f.follower
+        .follow(0, &f.config)
+        .await
+        .expect("follow 0 again");
+    produce_person_to_partition(&producer, 0, &make_person(1, 3)).await;
+    eventually("a record written after it was followed again", || {
+        version_of(&f.cache, 0, 3) == Some(1)
+    })
+    .await;
+    assert_eq!(f.follower.consumers(), 1);
 }
 
 #[tokio::test]

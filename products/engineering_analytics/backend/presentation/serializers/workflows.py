@@ -453,7 +453,7 @@ class WorkflowHealthBucketSerializer(DataclassSerializer):
         dataclass = WorkflowHealthBucket
         extra_kwargs = {
             "bucket_start": {
-                "help_text": "Bucket start, aligned to the item's granularity (top of hour, midnight, or Monday)."
+                "help_text": "Bucket start as a UTC timestamp, aligned to the item's granularity in the project's timezone (top of hour, midnight, or Monday)."
             },
             "run_count": {"help_text": "Runs started in this bucket."},
             "completed": {"help_text": "Runs that completed in this bucket."},
@@ -554,7 +554,7 @@ class CostPerMergeBucketSerializer(DataclassSerializer):
         dataclass = CostPerMergeBucket
         extra_kwargs = {
             "bucket_start": {
-                "help_text": "Bucket start, aligned to cost_series_granularity (top of hour, midnight, or Monday)."
+                "help_text": "Bucket start as a UTC timestamp, aligned to cost_series_granularity in the project's timezone (top of hour, midnight, or Monday)."
             },
             "estimated_cost_usd": {
                 "help_text": "Estimated Depot CI cost (USD) of all runs started in this bucket. Null when nothing "
@@ -576,12 +576,13 @@ class TimeToGreenBucketSerializer(DataclassSerializer):
         dataclass = TimeToGreenBucket
         extra_kwargs = {
             "bucket_start": {
-                "help_text": "Bucket start, aligned to time_to_green_series_granularity (top of hour, midnight, or Monday)."
+                "help_text": "Bucket start as a UTC timestamp, aligned to time_to_green_series_granularity in the project's timezone (top of hour, midnight, or Monday)."
             },
             "p50_seconds": {
                 "help_text": "Median wall-clock seconds from a PR push round's first run start until every "
-                "workflow on that head SHA first completed benign, over rounds started in this bucket "
-                "(merge-queue gates and partially-attributed fork rounds excluded). Null when the bucket had "
+                "workflow on that head SHA first completed as success or neutral, over rounds started in this "
+                "bucket (merge-queue gates and partially-attributed fork rounds excluded). A workflow whose runs on "
+                "the push all skipped, or finished in seconds without failing, is left out. Null when the bucket had "
                 "no fully green round (a gap, not instant CI).",
                 "allow_null": True,
             },
@@ -593,7 +594,7 @@ class PassRateBucketSerializer(DataclassSerializer):
         dataclass = PassRateBucket
         extra_kwargs = {
             "bucket_start": {
-                "help_text": "Bucket start, aligned to success_rate_series_granularity (top of hour, midnight, or Monday)."
+                "help_text": "Bucket start as a UTC timestamp, aligned to success_rate_series_granularity in the project's timezone (top of hour, midnight, or Monday)."
             },
             "success_rate": {
                 "help_text": "Fraction (0-1) of conclusive runs started in this bucket that succeeded. "
@@ -609,7 +610,7 @@ class OpenToMergeBucketSerializer(DataclassSerializer):
         dataclass = OpenToMergeBucket
         extra_kwargs = {
             "bucket_start": {
-                "help_text": "Bucket start, aligned to open_to_merge_series_granularity (top of hour, midnight, or Monday)."
+                "help_text": "Bucket start as a UTC timestamp, aligned to open_to_merge_series_granularity in the project's timezone (top of hour, midnight, or Monday)."
             },
             "p50_seconds": {
                 "help_text": "Median merged_at - created_at seconds over PRs merged in this bucket, bots and "
@@ -624,7 +625,7 @@ class ReadyToMergeBucketSerializer(DataclassSerializer):
         dataclass = ReadyToMergeBucket
         extra_kwargs = {
             "bucket_start": {
-                "help_text": "Bucket start, aligned to ready_to_merge_series_granularity (top of hour, midnight, or Monday)."
+                "help_text": "Bucket start as a UTC timestamp, aligned to ready_to_merge_series_granularity in the project's timezone (top of hour, midnight, or Monday)."
             },
             "p50_seconds": {
                 "help_text": "Median per-PR ready_to_merge_seconds (merged_at minus the last observed "
@@ -640,7 +641,7 @@ class RevertShareBucketSerializer(DataclassSerializer):
         dataclass = RevertShareBucket
         extra_kwargs = {
             "bucket_start": {
-                "help_text": "Bucket start, aligned to revert_share_series_granularity (top of hour, midnight, or Monday). "
+                "help_text": "Bucket start as a UTC timestamp, aligned to revert_share_series_granularity in the project's timezone (top of hour, midnight, or Monday). "
                 "Keyed on the revert's own merge time."
             },
             "merged_pr_count": {"help_text": "PRs merged in this bucket, all authors and bots included."},

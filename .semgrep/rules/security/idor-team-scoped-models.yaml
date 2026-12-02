@@ -160,6 +160,7 @@ rules:
                               |CustomPropertyValue
                               |DAG
                               |TodayHighlights
+                              |TodayPlaces
                               |TodayPulsePins
                               |TodaySeasonalProgress
                               |UserInterfaceFragment
@@ -735,6 +736,7 @@ rules:
                         |CustomPropertyValue
                         |DAG
                         |TodayHighlights
+                        |TodayPlaces
                         |TodayPulsePins
                         |TodaySeasonalProgress
                         |UserInterfaceFragment
