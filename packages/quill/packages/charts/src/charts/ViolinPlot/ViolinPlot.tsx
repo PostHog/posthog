@@ -28,28 +28,23 @@ import { drawViolinHighlight, drawViolins, type PlacedViolin } from './draw-viol
 import type { ViolinPlotDatum, ViolinPlotSeries } from './types'
 import { ViolinPlotTooltip } from './ViolinPlotTooltip'
 
-/** The draw functions need the band and group scales to place each violin, and `ChartScales` has
- *  no typed way to carry them until #123088 item 19 replaces `_private`. */
+/** `ChartScales` has no typed slot for the d3 scales until #123088 item 19 replaces `_private`. */
 interface ViolinPlotPrivate {
     __violinPlot: { scales: BarScaleSet }
 }
 
-/** Meta attached to the inner adapter `Series` handed to the `Chart` base — carries the original
- *  observations indexed by x-position, plus any user-supplied meta. */
+/** `datums` holds the original observations by x index, and `user` the consumer's own meta. */
 export interface ViolinPlotAdaptedMeta<Meta = unknown> {
     datums: (ViolinPlotDatum | null)[]
     user?: Meta
 }
 
-/** Tooltip context handed to consumer-supplied `tooltip` callbacks. Same shape as
- *  `TooltipContext` with the `ViolinPlotAdaptedMeta` `Meta` parameter baked in. */
 export type ViolinPlotTooltipContext<Meta = unknown> = TooltipContext<ViolinPlotAdaptedMeta<Meta>>
 
-/** Chart-level config. The violins stand upright: the value axis is always vertical, so
- *  `axisOrientation` is not accepted. */
+/** The value axis is always vertical, so `axisOrientation` is not accepted. */
 export interface ViolinPlotConfig extends Omit<ChartConfig, 'axisOrientation'> {
     legend?: Omit<ChartLegendConfig, 'table'>
-    /** Draw one marker per observation over each violin. Defaults to true. */
+    /** One marker per observation. Defaults to true. */
     showPoints?: boolean
 }
 
@@ -59,8 +54,7 @@ export interface ViolinPlotProps<Meta = unknown> {
     /** Defaults to the nearest `ChartThemeProvider`, then the quill CSS vars. */
     theme?: ChartTheme
     config?: ViolinPlotConfig
-    /** Optional custom tooltip. Receives the adapter `TooltipContext`; consumers can read
-     *  the original datum back out via `entry.series.meta?.datums?.[ctx.dataIndex]`. */
+    /** Read the datum from `entry.series.meta?.datums?.[ctx.dataIndex]`. */
     tooltip?: (ctx: ViolinPlotTooltipContext<Meta>) => React.ReactNode
     className?: string
     dataAttr?: string
@@ -111,10 +105,7 @@ function ViolinPlotInner<Meta = unknown>({
     const { visibleSeries, legendProps } = useChartLegend(adaptedSeries, theme, config?.legend)
     const grouped = visibleSeries.filter((s) => !s.visibility?.excluded).length > 1
 
-    /** Synthetic series carrying the lowest and highest observation per violin so the y-domain spans
-     *  every value, not just the medians. Fed to `createBarScales` (as `stackedSeries`) for the d3
-     *  scale and to `Chart` (as `valueRangeSeries`) for tick sizing, so hidden series cannot affect
-     *  either calculation. */
+    /** The lowest and highest observation per violin, so that the axis spans every value and not only the medians. */
     const valueRangeSeries = useMemo<Series[]>(() => {
         const out: Series[] = []
         for (const s of visibleSeries) {

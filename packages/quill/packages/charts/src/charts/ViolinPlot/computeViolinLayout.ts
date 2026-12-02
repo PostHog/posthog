@@ -1,19 +1,18 @@
 import type { ViolinPlotDatum, ViolinPlotSeries, ViolinShape, ViolinSummary } from './types'
 
 const DENSITY_SAMPLES = 96
-/** Larger groups are thinned evenly to this many values, so the cost of one violin stays bounded. */
+/** Larger groups are thinned evenly, so that one violin's cost stays bounded. */
 const MAX_DENSITY_VALUES = 1000
 const MAX_DRAWN_POINTS = 500
-/** Kernel window, in bandwidths. The Gaussian weight beyond it is negligible. */
+/** In bandwidths. The Gaussian weight beyond it is negligible. */
 const KERNEL_REACH = 4
-/** How far the outline extends past the extreme values, in bandwidths, so that the tips taper. */
+/** In bandwidths, so that the tips taper. */
 const TAIL_BANDWIDTHS = 2
-/** The smallest bandwidth, as a share of the data range across every violin, so that a group of
- *  identical values still draws a visible bump. */
+/** Share of the data range, so that identical values still draw a visible bump. */
 const MIN_BANDWIDTH_RATIO = 0.02
 
 interface PreparedViolin {
-    /** Finite observations, ascending, in the space the density is estimated in (log10 on a log axis). */
+    /** Ascending, and in log10 on a log axis. */
     sorted: number[]
     summary: ViolinSummary
 }
@@ -60,8 +59,7 @@ function prepare(datum: ViolinPlotDatum, logScale: boolean): PreparedViolin | nu
     return prepared
 }
 
-/** On a log axis (`logScale`), values that are not positive are left out, as the chart leaves them
- *  out of the drawing, so the numbers match the median tick and mean marker. */
+/** On a log axis, leaves out values that are not positive, as the drawing does. */
 export function summarizeViolin(datum: ViolinPlotDatum, logScale = false): ViolinSummary | null {
     return prepare(datum, logScale)?.summary ?? null
 }
@@ -77,8 +75,7 @@ function thinEvenly<T>(values: readonly T[], limit: number): T[] {
     return out
 }
 
-/** Silverman's rule of thumb on the smaller of the standard deviation and the scaled
- *  interquartile range, so that a few outliers do not widen the whole violin. */
+/** Silverman's rule on the smaller of the deviation and the scaled IQR, so that outliers do not widen the violin. */
 function ruleOfThumbBandwidth(sorted: readonly number[]): number {
     const n = sorted.length
     const mean = sorted.reduce((total, value) => total + value, 0) / n
@@ -94,8 +91,7 @@ export interface DensityPoint {
     density: number
 }
 
-/** Gaussian kernel density of ascending `sorted` values, sampled evenly across `[lo, hi]`. Only the
- *  values within the kernel window of a sample contribute to it. */
+/** Only the values within the kernel window of a sample contribute to it. */
 export function densityProfile(
     sorted: readonly number[],
     lo: number,
@@ -123,12 +119,11 @@ export function densityProfile(
 export interface ComputeViolinShapeOptions {
     logScale?: boolean
     showPoints: boolean
-    /** Lower bound on the kernel bandwidth, in the space the density is estimated in. */
+    /** In log10 units on a log axis. */
     minBandwidth?: number
 }
 
-/** The violin's shape in data values. It depends only on the data, so the chart computes it once
- *  per data change and converts it to pixels while drawing. */
+/** In data values, so that a resize or a hover never recomputes it. */
 export function computeViolinShape(
     datum: ViolinPlotDatum,
     { logScale = false, showPoints, minBandwidth = 0 }: ComputeViolinShapeOptions
@@ -158,9 +153,7 @@ export function computeViolinShape(
     }
 }
 
-/** One shape per datum, keyed by series and indexed like `series.data`. The minimum bandwidth comes
- *  from the data range across every series, not from the axis, so that the shapes do not change
- *  when the chart resizes or a legend toggle moves the axis. */
+/** The minimum bandwidth comes from the data range, not the axis, so that the shapes stay the same when the axis moves. */
 export function computeViolinShapes(
     series: readonly ViolinPlotSeries[],
     logScale: boolean,

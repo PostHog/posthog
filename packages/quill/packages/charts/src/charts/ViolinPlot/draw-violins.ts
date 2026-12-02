@@ -1,11 +1,11 @@
 import type { BandSlot, ChartDimensions } from '../../core/types'
 import type { ViolinShape } from './types'
 
-/** Share of the slot half-width the widest part of a violin fills. */
+/** Of the slot half-width, at the violin's widest point. */
 const VIOLIN_WIDTH_RATIO = 0.95
-/** Total sideways spread of the observation markers, as a share of the slot width. */
+/** Of the slot width. */
 const POINT_SPREAD_RATIO = 0.16
-/** Half-length of the median tick, as a share of the slot width. */
+/** Of the slot width. */
 const MEDIAN_HALF_WIDTH_RATIO = 0.18
 const GOLDEN_RATIO_CONJUGATE = 0.6180339887498949
 const OUTLINE_WIDTH = 1
@@ -19,7 +19,7 @@ export interface PlacedViolin {
 }
 
 export interface DrawViolinsOptions {
-    /** Outline color, and the stroke of the mean marker. */
+    /** Also strokes the mean marker. */
     color: string
     fillColor: string
     medianColor: string
@@ -30,7 +30,7 @@ export interface DrawViolinsOptions {
 
 type ValueToPixel = (value: number) => number
 
-/** A stable offset in `[-0.5, 0.5)`, so that the markers do not move between repaints. */
+/** Deterministic, so that the markers do not move between repaints. */
 function jitterOf(index: number): number {
     return ((index * GOLDEN_RATIO_CONJUGATE) % 1) - 0.5
 }
@@ -56,8 +56,7 @@ function traceOutline(ctx: CanvasRenderingContext2D, shape: ViolinShape, slot: B
     ctx.closePath()
 }
 
-/** Draws the filled outlines, the observation markers, the median ticks, then the mean markers on top.
- *  The outline tails extend past the extreme values, so the drawing is clipped to the plot. */
+/** Clipped to the plot, because the outline tails extend past the extreme values. */
 export function drawViolins(
     ctx: CanvasRenderingContext2D,
     violins: PlacedViolin[],
@@ -124,7 +123,6 @@ export function drawViolins(
     ctx.restore()
 }
 
-/** Tints the violin under the cursor on the hover canvas. */
 export function drawViolinHighlight(
     ctx: CanvasRenderingContext2D,
     shape: ViolinShape,

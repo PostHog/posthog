@@ -26,14 +26,10 @@ function tooltipRows(summary: ViolinSummary): TooltipRow[] {
 
 export interface ViolinPlotTooltipProps<Meta = unknown> {
     ctx: TooltipContext<ViolinPlotAdaptedMeta<Meta>>
-    /** Optional consumer override — receives the original TooltipContext so the consumer can render
-     *  their own template while still reading the `ViolinPlotDatum` from the adapter meta. */
     userTooltip?: (ctx: TooltipContext<ViolinPlotAdaptedMeta<Meta>>) => React.ReactNode
-    /** The value axis is logarithmic: values that are not positive are left out of the statistics,
-     *  as they are left out of the drawing. */
+    /** Leaves values that are not positive out of the statistics, as the drawing does. */
     logScale?: boolean
-    /** Whether multiple series are being shown — drives whether each violin's series label is
-     *  printed in the header above its stats. */
+    /** Shows each series' label above its statistics. */
     grouped: boolean
     /** Formats each statistic. Defaults to `toLocaleString`. */
     valueFormatter?: (value: number, entry: TooltipContext['seriesData'][number]) => string

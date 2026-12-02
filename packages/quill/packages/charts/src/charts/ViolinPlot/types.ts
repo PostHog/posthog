@@ -1,10 +1,6 @@
-/** The raw observations behind one violin. The chart derives the shape, the median and the mean
- *  from them, so a consumer passes the values, not a summary.
- *
- *  The sorted values are cached against the datum object, so do not change `values` in place:
- *  pass a new datum (or a new array in a new datum) when the observations change. */
+/** Cached by object identity, so pass a new datum instead of changing `values` in place. */
 export interface ViolinPlotDatum {
-    /** Every observation in this group. Non-finite values are ignored. */
+    /** Non-finite values are ignored. */
     values: number[]
 }
 
@@ -29,7 +25,6 @@ export interface ViolinPlotSeries<Meta = unknown> {
     }
 }
 
-/** Summary statistics of one violin's observations, shown in the tooltip. */
 export interface ViolinSummary {
     count: number
     min: number

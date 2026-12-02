@@ -6,7 +6,7 @@ import { ViolinPlot } from './ViolinPlot'
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
-/** A small seeded generator, so every render and every snapshot draws the same observations. */
+/** Seeded, so that every snapshot draws the same observations. */
 function seededRandom(seed: number): () => number {
     let state = seed
     return () => {
@@ -17,7 +17,6 @@ function seededRandom(seed: number): () => number {
     }
 }
 
-/** Right-skewed observations around `median`, like a latency or a session duration. */
 function skewedValues(random: () => number, median: number, spread: number, count: number): number[] {
     return Array.from({ length: count }, () => {
         const normal = Math.sqrt(-2 * Math.log(Math.max(random(), 1e-9))) * Math.cos(2 * Math.PI * random())
