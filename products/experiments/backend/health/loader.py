@@ -245,7 +245,6 @@ def _health_context(
     reader_access: ExperimentHealthReaderAccess,
     user: User | None,
 ) -> HealthContext:
-    # The history reads v1 flag edits, and no check that runs on a rule reads it.
     flag_history = None if experiment.is_rule_linked else load_flag_history(experiment, reader_access=reader_access)
     context = load_health_context(
         experiment,

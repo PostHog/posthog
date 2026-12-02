@@ -162,8 +162,8 @@ class HealthCheck:
     rule: ExperimentHealthCheckRule | None = None
     # What the check read per variant, metric or flag change, under the same conditions as `read`.
     read_rows: Callable[[HealthContext], CheckRows] | None = None
-    # Whether the check runs on an experiment on a feature flag rule. Only a check that reads none of the flag's
-    # release conditions, variants, history or calls runs there, because a rule holds those in another format.
+    # Whether the check runs on an experiment on a feature flag rule: only when neither it nor a check it calls reads
+    # the flag's release conditions, variants, history or calls, which a rule holds in another format.
     runs_on_flag_rule: bool = False
 
 
@@ -410,7 +410,6 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "passed, and doesn't run while a warning says that the results can be biased."
         ),
         run=result_ready,
-        runs_on_flag_rule=True,
         read=result_ready_values,
     ),
     HealthCheck(
