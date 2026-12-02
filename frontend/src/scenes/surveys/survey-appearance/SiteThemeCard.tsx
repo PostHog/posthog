@@ -54,6 +54,19 @@ function readingCopy(siteSnapshot: SiteSnapshotApi | null, elapsedSeconds: numbe
     return siteSnapshot ? "Reading your site's colors" : 'Finding a recent visit'
 }
 
+function siteThemeOutcome(siteSnapshot: SiteSnapshotApi | null, gaveUp: boolean): SiteThemeOutcome | null {
+    if (siteSnapshot?.status === 'unavailable') {
+        return siteSnapshot.unavailable_reason ?? 'no_recording'
+    }
+    if (siteSnapshot?.site_style) {
+        return 'suggested'
+    }
+    if (gaveUp) {
+        return 'gave_up'
+    }
+    return siteSnapshot?.status === 'ready' ? 'unreadable' : null
+}
+
 function useElapsedSeconds(running: boolean): number {
     const [startedAt] = useState(Date.now)
     const [now, setNow] = useState(startedAt)
@@ -156,16 +169,7 @@ function LoadedSiteThemeCard({
         })
     )
 
-    const outcome: SiteThemeOutcome | null =
-        siteSnapshot?.status === 'unavailable'
-            ? (siteSnapshot.unavailable_reason ?? 'no_recording')
-            : siteSnapshot?.site_style
-              ? 'suggested'
-              : gaveUp
-                ? 'gave_up'
-                : siteSnapshot?.status === 'ready'
-                  ? 'unreadable'
-                  : null
+    const outcome = siteThemeOutcome(siteSnapshot, gaveUp)
     const elapsedSeconds = useElapsedSeconds(outcome === null)
     useEffect(() => {
         if (outcome) {
