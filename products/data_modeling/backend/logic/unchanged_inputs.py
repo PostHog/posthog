@@ -79,6 +79,14 @@ _VOLATILE_CALL = re.compile(
 )
 
 
+DATE_PARSING_WARNING = (
+    "This model reads dates from text. A date with no year takes its year from the day the model is built, "
+    "so the result can change when no source has changed."
+)
+_BEST_EFFORT_DATE_PARSER = re.compile(r"\bparseDateTime(?:64)?BestEffort\w*\(\s*(?:%\((\w+)\)s)?", re.IGNORECASE)
+_FOUR_DIGIT_YEAR = re.compile(r"\d{4}")
+
+
 @frozen
 class InputSnapshot:
     """What a model's query reads, as it was before a run read it."""
@@ -86,6 +94,9 @@ class InputSnapshot:
     definition: str
     sources: Mapping[str, str]
     captured_at: datetime
+    # Ways the model can change that the snapshot does not see. They do not stop a skip, and they
+    # are not stored: they describe the query, and a new snapshot states them again.
+    warnings: tuple[str, ...] = ()
 
     def to_stored(self) -> dict[str, object]:
         return {
@@ -140,6 +151,7 @@ class BuildReason(StrEnum):
     FEEDS_A_ROW_CONSUMER = "feeds_a_row_consumer"
     CHECK_FAILED = "check_failed"
     CHECK_OVERRAN = "check_overran"
+    OUTPUT_MISSING = "output_missing"
     ANOTHER_RUN_STARTED = "another_run_started"
 
 
@@ -178,6 +190,20 @@ def decide(*, current: InputSnapshot | Ineligible, last_run: LastRun | None) -> 
     if current.captured_at - recorded.captured_at > MAX_SNAPSHOT_AGE:
         return Verdict(build_reason=BuildReason.SNAPSHOT_TOO_OLD)
     return Verdict()
+
+
+def date_parsing_warning(printed_sql: str, values: Mapping[str, Any]) -> str | None:
+    """A warning when the query parses a date from text that can lack a year.
+
+    ClickHouse's best-effort parser fills in a missing year from the current date, so the same
+    text can parse to another date on a later day. HogQL prints every `toDateTime` of a string as
+    that parser, so a model that uses it stays eligible. A constant that names its year is exact.
+    """
+    for match in _BEST_EFFORT_DATE_PARSER.finditer(printed_sql):
+        constant = values.get(match.group(1)) if match.group(1) else None
+        if not (isinstance(constant, str) and _FOUR_DIGIT_YEAR.search(constant)):
+            return DATE_PARSING_WARNING
+    return None
 
 
 def volatile_function(printed_sql: str) -> str | None:
@@ -396,10 +422,12 @@ def capture_inputs(team: Team, saved_query: DataWarehouseSavedQuery, *, now: dat
     tokens = _source_tokens(team.pk, stored_tables)
     if isinstance(tokens, Ineligible):
         return tokens
+    date_parsing = date_parsing_warning(compiled.printed_sql, compiled.values)
     return InputSnapshot(
         definition=_definition_fingerprint(compiled, stored_tables, saved_query),
         sources=tokens,
         captured_at=now,
+        warnings=(date_parsing,) if date_parsing else (),
     )
 
 
