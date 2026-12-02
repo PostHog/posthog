@@ -4,6 +4,7 @@ import { parseJsonOrUndefined } from '@/core/json'
 import type { Runtime } from '@/core/runtime'
 
 import type { AccessKey } from './access-key'
+import type { Credentials } from './credentials'
 import { INGESTION_HOSTS } from './host'
 import { cloudIdentity, isCloudHost, openLoginCache, type LoginCache } from './identity'
 
@@ -13,6 +14,8 @@ const FLAGS_URL = new URL('/flags/?v=2', INGESTION_HOSTS.us)
 const FLAGS_TIMEOUT_MS = 1000
 // How long a flag change takes to reach the user.
 const FLAGS_CACHE_MS = 60 * 60 * 1000
+// A login that renews slower keeps renewing for the command, which goes on with the last flags.
+const RENEW_TIMEOUT_MS = 3000
 const RETRY_MS = 10 * 60 * 1000
 const FORGET_MS = 30 * 24 * 60 * 60 * 1000
 
@@ -47,8 +50,14 @@ interface Evaluation {
     complete: boolean
 }
 
+// The login the flags are for. Its stored key names the login for the cache, so cached flags need no renewal.
+export interface FlagsLogin {
+    found: Credentials
+    renewed(): Promise<Credentials>
+}
+
 interface State {
-    key: AccessKey
+    login: FlagsLogin
     token: string
     cache: LoginCache<Entry>
 }
@@ -62,7 +71,7 @@ export class FeatureFlags {
 
     constructor(
         private readonly runtime: Runtime,
-        private readonly loggedInKey: () => Promise<AccessKey | undefined>
+        private readonly loggedIn: () => Promise<FlagsLogin | undefined>
     ) {}
 
     // On a failure the last answer serves, so gated items it has no value for stay hidden.
@@ -85,7 +94,12 @@ export class FeatureFlags {
         }
         // One request for every key, so the answer has one age and one retry time.
         const all = [...new Set([...known, ...keys])].sort()
-        const evaluation = await evaluate(this.runtime, state.key, state.token, all)
+        const key = (await withTimeout(this.runtime, RENEW_TIMEOUT_MS, () => state.login.renewed()))?.key
+        const evaluation =
+            key &&
+            (await withTimeout(this.runtime, FLAGS_TIMEOUT_MS, (signal) =>
+                request(this.runtime, key, state.token, all, signal)
+            ))
         const next = {
             checkedAt: now,
             nextCheckAt: now + (evaluation?.complete ? FLAGS_CACHE_MS : RETRY_MS),
@@ -99,29 +113,32 @@ export class FeatureFlags {
     private load(): Promise<State | undefined> {
         this.state ??= (async () => {
             const token = this.runtime.telemetryToken
-            const key = token ? await this.loggedInKey() : undefined
-            if (!key || !token || !isCloudHost(key.host) || !key.identifiesPerson) {
+            if (!token) {
+                return undefined
+            }
+            const login = await this.loggedIn()
+            const key = login?.found.key
+            if (!login || !key || !isCloudHost(key.host) || !key.identifiesPerson) {
                 return undefined
             }
             const cache = await openLoginCache(this.runtime, FLAGS_FILE, EntrySchema, key)
-            return cache && { key, token, cache }
+            return cache && { login, token, cache }
         })()
         return this.state
     }
 }
 
-async function evaluate(
+async function withTimeout<T>(
     runtime: Runtime,
-    key: AccessKey,
-    token: string,
-    keys: string[]
-): Promise<Evaluation | undefined> {
+    ms: number,
+    run: (signal: AbortSignal) => Promise<T>
+): Promise<T | undefined> {
     const deadline = new AbortController()
-    const timeout = runtime.sleep(FLAGS_TIMEOUT_MS, deadline.signal).then(() => undefined)
+    const timeout = runtime.sleep(ms, deadline.signal).then(() => undefined)
     try {
-        return await Promise.race([request(runtime, key, token, keys, deadline.signal), timeout])
+        return await Promise.race([run(deadline.signal).catch(() => undefined), timeout])
     } finally {
-        // Ends the request that lost the race and the timer, so neither keeps hog running.
+        // Ends the timer, and a request that takes the signal, so neither keeps hog running.
         deadline.abort()
     }
 }
@@ -133,38 +150,34 @@ async function request(
     keys: string[],
     signal: AbortSignal
 ): Promise<Evaluation | undefined> {
-    try {
-        const identity = await cloudIdentity(runtime, key, signal)
-        if (!identity?.distinctId) {
-            return undefined
-        }
-        const response = await runtime.fetch(FLAGS_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            // What posthog-node sends for the MCP server, so both get the same answer.
-            body: JSON.stringify({
-                token,
-                distinct_id: identity.distinctId,
-                groups: { organization: identity.organization, project: identity.project },
-                flag_keys_to_evaluate: keys,
-                evaluation_runtime: 'server',
-                geoip_disable: true,
-            }),
-            signal,
-            skipRateLimit: true,
-        })
-        const answer = response.ok ? parseJsonOrUndefined(await response.text(), FlagsResponse) : undefined
-        if (!answer) {
-            return undefined
-        }
-        const evaluated = Object.entries(answer.flags).filter(([, { failed }]) => !failed)
-        return {
-            flags: Object.fromEntries(
-                evaluated.map(([flag, { enabled, variant }]) => [flag, enabled ? (variant ?? true) : false])
-            ),
-            complete: !answer.errorsWhileComputingFlags && evaluated.length === Object.keys(answer.flags).length,
-        }
-    } catch {
+    const identity = await cloudIdentity(runtime, key, signal)
+    if (!identity?.distinctId) {
         return undefined
+    }
+    const response = await runtime.fetch(FLAGS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        // What posthog-node sends for the MCP server, so both get the same answer.
+        body: JSON.stringify({
+            token,
+            distinct_id: identity.distinctId,
+            groups: { organization: identity.organization, project: identity.project },
+            flag_keys_to_evaluate: keys,
+            evaluation_runtime: 'server',
+            geoip_disable: true,
+        }),
+        signal,
+        skipRateLimit: true,
+    })
+    const answer = response.ok ? parseJsonOrUndefined(await response.text(), FlagsResponse) : undefined
+    if (!answer) {
+        return undefined
+    }
+    const evaluated = Object.entries(answer.flags).filter(([, { failed }]) => !failed)
+    return {
+        flags: Object.fromEntries(
+            evaluated.map(([flag, { enabled, variant }]) => [flag, enabled ? (variant ?? true) : false])
+        ),
+        complete: !answer.errorsWhileComputingFlags && evaluated.length === Object.keys(answer.flags).length,
     }
 }
