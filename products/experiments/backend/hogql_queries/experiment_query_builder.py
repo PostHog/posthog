@@ -63,9 +63,13 @@ from products.experiments.backend.hogql_queries.exposure_query_logic import (
     resolve_filter_test_accounts,
 )
 from products.experiments.backend.hogql_queries.metric_source_precompute import (
+    aggregate_metric_events_dedup_in_order,
     spread_metric_events_reads_across_replicas,
 )
-from products.experiments.backend.hogql_queries.precompute_policy import precompute_person_resolution_enabled
+from products.experiments.backend.hogql_queries.precompute_policy import (
+    metric_events_in_order_dedup_enabled,
+    precompute_person_resolution_enabled,
+)
 
 
 def resolve_exposure_config_for_builder(
@@ -182,7 +186,7 @@ class ExperimentQueryBuilder:
         cuped_config: CupedQueryConfig | None = None,
         activation_config: ExperimentEventExposureConfig | ActionsNode | None = None,
         feature_flag_rule_id: str | None = None,
-    ):
+    ) -> None:
         self.team = team
         self.metric = metric
         self.only_count_matured_users = only_count_matured_users
@@ -216,6 +220,7 @@ class ExperimentQueryBuilder:
             only_count_matured_users=self.only_count_matured_users,
             cuped_config=self.cuped_config,
             resolve_precomputed_persons=precompute_person_resolution_enabled(team),
+            in_order_metric_events_dedup=metric_events_in_order_dedup_enabled(team),
             activation_config=self.activation_config,
             read_exposure_copies=metric is None or not metric_reads_flag_call(team, metric),
             feature_flag_rule_id=feature_flag_rule_id,
@@ -267,6 +272,8 @@ class ExperimentQueryBuilder:
                 )
 
         query = spread_metric_events_reads_across_replicas(query)
+        if self.context.precomputed_metric_events_aggregate_in_order():
+            query = aggregate_metric_events_dedup_in_order(query)
         query.limit = ast.Constant(value=self.QUERY_RESULT_LIMIT)
         return query
 
