@@ -247,6 +247,15 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
         assert moment_search.call_count == 3
         assert ExportedAsset.objects.count() == 1
 
+    @patch("products.surveys.backend.site_snapshot.COLD_SNAPSHOTS_PER_TEAM_PER_HOUR", 1)
+    @patch("products.exports.backend.facade.api.async_connect", new_callable=AsyncMock)
+    def test_a_spent_budget_still_serves_the_cached_site_wide_snapshot(self, _async_connect: AsyncMock) -> None:
+        site_wide = get_site_snapshot(self.team, self._survey(None), SnapshotDevice.DESKTOP, self.user)
+
+        targeted = get_site_snapshot(self.team, self._survey({"url": "nowhere"}), SnapshotDevice.DESKTOP, self.user)
+
+        assert (targeted.status, targeted.exported_asset_id) == (SnapshotStatus.RENDERING, site_wide.exported_asset_id)
+
     @patch("products.exports.backend.facade.api.async_connect", new_callable=AsyncMock)
     def test_a_target_page_replaces_the_fallback_once_visited(self, _async_connect: AsyncMock) -> None:
         checkout = "https://example.com/checkout"

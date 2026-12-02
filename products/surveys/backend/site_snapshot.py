@@ -291,7 +291,11 @@ def _recording_was_deleted(team: Team, session_id: str) -> bool:
         """,
         placeholders={
             "session_id": ast.Constant(value=session_id),
-            "recordings_since": ast.Constant(value=timezone.now() - WIDE_SNAPSHOT_WINDOW - LONGEST_RECORDING),
+            # A cached snapshot can outlive its render by SNAPSHOT_WINDOW, and its recording can be as old as the
+            # widest search, so the check reaches back over both.
+            "recordings_since": ast.Constant(
+                value=timezone.now() - SNAPSHOT_WINDOW - WIDE_SNAPSHOT_WINDOW - LONGEST_RECORDING
+            ),
         },
     )
     with tags_context(product=Product.SURVEYS, feature=Feature.QUERY):
@@ -415,10 +419,14 @@ def get_site_snapshot(
     target = target or UrlTarget.of(survey)
     if target.url:
         snapshot = _pages_snapshot(team, target, (SNAPSHOT_WINDOW,), device, user, user_access_control)
-        if snapshot.unavailable_reason != SnapshotUnavailableReason.NO_RECORDING:
+        if snapshot.unavailable_reason not in (
+            SnapshotUnavailableReason.NO_RECORDING,
+            SnapshotUnavailableReason.RATE_LIMITED,
+        ):
             return snapshot
     # A site's colors rarely differ between its pages, so any page, or an older visit, beats no suggestion. The
-    # site-wide snapshot has its own cache key, so URL targets without a visit share one search and one render.
+    # site-wide snapshot has its own cache key, so URL targets without a visit share one search and one render, and
+    # a cached one still serves them after the team's cold budget is spent.
     return _pages_snapshot(team, EVERY_PAGE, (SNAPSHOT_WINDOW, WIDE_SNAPSHOT_WINDOW), device, user, user_access_control)
 
 
