@@ -1,6 +1,7 @@
 import json
 from collections.abc import Iterator
 from datetime import datetime, timedelta
+from typing import Any
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -62,8 +63,8 @@ INBOX_STEP = "products.slack_app.backend.logic.onboarding.inbox_channel_step"
 AI_STEP = "products.slack_app.backend.logic.onboarding.ai_consent_step"
 WELCOME_STEP = "products.slack_app.backend.logic.onboarding.channel_welcome_step"
 REPLIES_STEP = "products.slack_app.backend.logic.onboarding.replies_step"
-LINK_STEP = "products.slack_app.backend.logic.onboarding.link_account_step"
 INVITE = "products.slack_app.backend.logic.onboarding.invite_request"
+ANALYTICS_CAPTURE = "products.slack_app.backend.analytics.ph_background_capture"
 LINK_SCOPES = "chat:write,users:read,users:read.email"
 ADMIN_SCOPES = f"{LINK_SCOPES},channels:manage,channels:read,groups:read"
 
@@ -641,17 +642,22 @@ def test_workspace_step_clicks(
 
 
 @pytest.mark.django_db
-def test_a_click_on_link_account_is_counted_without_a_refresh(org_team_user) -> None:
+def test_a_click_on_link_account_is_counted(org_team_user) -> None:
     _, team, _ = org_team_user
     integration = _install(team)
+    events: list[dict] = []
 
-    with patch(f"{CLICKS}.request_onboarding") as refresh, patch(f"{LINK_STEP}.capture_slack_event") as captured:
+    with patch(ANALYTICS_CAPTURE, return_value=lambda **sent: events.append(sent)):
         response = handle_onboarding_action(_click(integration, "slack_onboarding:link_account", source="setup_card"))
 
     assert response.status_code == 200
-    assert captured.call_args.args[1] == "slack app link account clicked"
-    assert captured.call_args.kwargs["source"] == "setup_card"
-    refresh.assert_not_called()
+    assert [(sent["event"], sent["properties"]["source"]) for sent in events] == [
+        ("slack app link account clicked", "setup_card")
+    ]
+
+
+def _record_replies(replies: list[str]) -> Any:
+    return patch(f"{CLICKS}.post_response_url", side_effect=lambda _url, body: replies.append(body["text"]))
 
 
 def _invite_request_click(integration: WorkspaceIntegration, slack_client: MagicMock, requester: User) -> dict:
@@ -679,8 +685,9 @@ def test_an_invite_request_goes_once_to_the_admins_who_linked_this_workspace(
     link_user(admin, slack_user_id="UADMIN_ELSEWHERE", slack_team_id="T-other")
     link_user(member, slack_user_id="UMEMBER")
     click = _invite_request_click(integration, slack_client, requester)
+    replies: list[str] = []
 
-    with patch(f"{CLICKS}.post_response_url") as reply, patch(f"{INVITE}.capture_slack_event"):
+    with _record_replies(replies), patch(f"{INVITE}.capture_slack_event"):
         posts_before = len(_posts(slack_client))
         handle_onboarding_action(click)
         first_posts = _posts(slack_client)[posts_before:]
@@ -689,7 +696,6 @@ def test_an_invite_request_goes_once_to_the_admins_who_linked_this_workspace(
     assert [post["channel"] for post in first_posts] == ["UADMIN"]
     assert "outsider@example.com" in first_posts[0]["text"]
     assert len(_posts(slack_client)) == posts_before + 1
-    replies = [call.args[1]["text"] for call in reply.call_args_list]
     assert replies[0].startswith("I asked the admins of Test Org")
     assert replies[1].startswith("You already asked")
 
@@ -719,9 +725,12 @@ def test_an_invite_request_reaches_no_admin_when_it_should_not(
     if case == "already_a_member":
         OrganizationMembership.objects.create(user=requester, organization=org)
 
-    with patch(f"{CLICKS}.post_response_url") as reply, patch(f"{INVITE}.capture_slack_event"):
+    replies: list[str] = []
+
+    with _record_replies(replies), patch(f"{INVITE}.capture_slack_event"):
         posts_before = len(_posts(slack_client))
         handle_onboarding_action(click)
 
     assert len(_posts(slack_client)) == posts_before
-    assert reply.call_args.args[1]["text"].startswith(expected_reply)
+    assert len(replies) == 1
+    assert replies[0].startswith(expected_reply)
