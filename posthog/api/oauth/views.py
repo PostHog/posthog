@@ -43,10 +43,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from posthog.api import (
-    agent_registration as agent_registration_api,
-    id_jag,
-)
+from posthog.api import id_jag
 from posthog.api.oauth.cimd import (
     CIMD_THROTTLE_CLASSES,
     CIMDFetchError,
@@ -2561,6 +2558,10 @@ class OAuthTokenView(TokenView):
             request.POST = post  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
 
         grant_type = request.POST.get("grant_type", "unknown")
+
+        # Settings name this module as the OAuth validator, so nearly every module reaches it. A module-level import
+        # would put agent registration and its claim page in all of those import chains.
+        from posthog.api import agent_registration as agent_registration_api
 
         if (agent_response := agent_registration_api.token_endpoint_response(request, self)) is not None:
             return agent_response

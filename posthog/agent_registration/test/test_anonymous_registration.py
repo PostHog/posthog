@@ -1,6 +1,6 @@
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
@@ -214,6 +214,22 @@ class TestAnonymousAgentRegistration(AgentRegistrationTestCase):
         self.assertEqual(self.poll(registered).json()["error"], poll_error)
         team = Team.objects.get(api_token=registered["project"]["api_token"])
         self.assertFalse(OrganizationMembership.objects.filter(organization_id=team.organization_id).exists())
+
+    def test_claim_page_sends_a_signed_out_person_to_log_in(self) -> None:
+        registered = self.register()
+        attempt = self.start_claim(registered)
+        claim_link = urlparse(attempt["verification_uri"])
+        self.client.logout()
+
+        opened = self.client.get(f"{claim_link.path}?{claim_link.query}")
+        submitted = self.submit_claim_page(attempt, attempt["user_code"])
+
+        self.assertEqual(opened.status_code, status.HTTP_302_FOUND)
+        login_redirect = urlparse(opened["Location"])
+        self.assertEqual(login_redirect.path, settings.LOGIN_URL)
+        self.assertEqual(parse_qs(login_redirect.query)["next"], [f"{claim_link.path}?{claim_link.query}"])
+        self.assertEqual(submitted.status_code, status.HTTP_302_FOUND)
+        self.assertEqual(self.poll(registered).json()["error"], "authorization_pending")
 
     @parameterized.expand(
         [

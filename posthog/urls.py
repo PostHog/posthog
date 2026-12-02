@@ -466,6 +466,6 @@ urlpatterns = [
     # the SPA handles the code→token exchange client-side, so it must load without auth.
     re_path(r"^oauth/callback", home),
     opt_slash_path("device", device_approval_page),
-    opt_slash_path("agent/claim", AgentClaimPageView.as_view()),
+    opt_slash_path("agent/claim", login_required(AgentClaimPageView.as_view())),
     re_path(r"^.*", home_with_region_redirect),
 ]

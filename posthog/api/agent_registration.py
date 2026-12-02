@@ -4,7 +4,6 @@ import ipaddress
 from typing import Any, cast
 
 from django.conf import settings
-from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBase, JsonResponse
 from django.shortcuts import render
 from django.utils import timezone
@@ -403,7 +402,7 @@ def token_endpoint_response(request: HttpRequest, view: View) -> JsonResponse | 
     return None
 
 
-class AgentClaimPageView(LoginRequiredMixin, View):
+class AgentClaimPageView(View):
     """The page where a person claims a project an agent created. A signed-out person goes through login or
     signup and comes back here, because the login redirect keeps this URL in `next`."""
 
