@@ -788,7 +788,9 @@ class ReplayScannerViewSet(
                 "query_extended": bool(drafted.query_additions),
                 # Why proposed narrowing was not kept, so a prompt that keeps proposing dead filters shows up.
                 "narrowing_refusal": drafted.narrowing_refusal,
-                "has_experiment_targeting": drafted.scanner_type == ScannerType.EXPERIMENT,
+                # Either store, so the rate a goal maps to an experiment stays comparable across the flag.
+                "has_experiment_targeting": drafted.scanner_type == ScannerType.EXPERIMENT or drafted.scope is not None,
+                "drafted_scope_kind": (drafted.scope or {}).get("kind"),
                 "experiment_picked": experiment_id is not None,
                 "sampling_rate": drafted.sampling_rate,
                 "model": drafted.model,
@@ -814,6 +816,7 @@ class ReplayScannerViewSet(
                     "credit_limit": drafted.credit_limit,
                     "free_only": drafted.free_only,
                     "estimated_monthly_observations": drafted.estimated_monthly_observations,
+                    "scope": drafted.scope,
                 }
             ).data
         )

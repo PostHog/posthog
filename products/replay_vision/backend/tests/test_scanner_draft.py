@@ -38,6 +38,7 @@ from products.replay_vision.backend.scanner_draft import (
     _business_context,
     _CandidateEvent,
     _draft_query,
+    _drafted_targeting,
     _events_for_goal,
     _existing_scanners,
     _ExistingScanner,
@@ -517,6 +518,7 @@ class TestDraftScannerEndpoint(_VisionAPITestCase):
             "sampling_rate": 1.0,
             "model": "gemini-3-flash-preview",
             "estimated_monthly_observations": 300,
+            "scope": None,
             **expected_spend,
         }
 
@@ -1375,7 +1377,7 @@ class TestFinalizeExperiments:
     _EXPERIMENT = _MatchedExperiment(name="AI creation flow", experiment_id=11, variants=("control", "test"))
     _OTHER = _MatchedExperiment(name="Pricing page test", experiment_id=12, variants=("control", "cheaper"))
 
-    def _finalize(self, pinned=None, **overrides):
+    def _finalize(self, pinned=None, scope_enabled=False, **overrides):
         return _finalize(
             _draft(**overrides),
             allowed_pages=[],
@@ -1383,6 +1385,7 @@ class TestFinalizeExperiments:
             team_id=1,
             allowed_experiments=[self._EXPERIMENT, self._OTHER],
             pinned_experiment=pinned,
+            scope_enabled=scope_enabled,
         )
 
     @parameterized.expand(
@@ -1439,6 +1442,142 @@ class TestFinalizeExperiments:
         assert draft.scanner_type == "experiment"
         assert draft.scanner_config["experiment_id"] == 11
         assert draft.scanner_config["variants"] == variants
+
+
+class TestFinalizeExperimentsUnderScope:
+    _EXPERIMENT = _MatchedExperiment(name="AI creation flow", experiment_id=11, variants=("control", "test"))
+
+    def _finalize(self, pinned=None, pinned_variants=None, **overrides):
+        return _finalize(
+            _draft(**overrides),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[self._EXPERIMENT],
+            pinned_experiment=pinned,
+            pinned_variants=pinned_variants,
+            scope_enabled=True,
+        )
+
+    @parameterized.expand(
+        [
+            ("monitor", "monitor", {}),
+            ("classifier", "classifier", {"tags": ["Browsing", "Purchasing"], "multi_label": False}),
+            ("scorer", "scorer", {"scale_min": 1, "scale_max": 5, "scale_label": "Effort"}),
+            ("summarizer", "summarizer", {"length": "medium"}),
+            # Not an answer format: it named a sweep, which the scope now names instead.
+            ("experiment", "summarizer", {}),
+        ]
+    )
+    def test_a_grounded_experiment_keeps_the_answer_format_and_moves_to_a_scope(self, scanner_type, expected, config):
+        # The create API refuses the experiment type with the flag on, so a draft that still picked
+        # it would open the wizard on a scanner the save rejects.
+        draft = self._finalize(scanner_type=scanner_type, filter_experiment="AI creation flow", **config)
+
+        assert draft.scanner_type == expected
+        assert "experiment_id" not in draft.scanner_config
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["control", "test"],
+            "variants_source": "all_at_creation",
+        }
+
+    def test_a_variant_the_model_guessed_is_not_a_persons_choice(self):
+        # `user` means someone picked the subset, and the launch receiver never extends such a
+        # list. Labelling the model's guess that way would freeze the scan on one variant forever.
+        draft = self._finalize(filter_experiment="AI creation flow", filter_experiment_variant="test")
+
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["test"],
+            "variants_source": "all_at_creation",
+        }
+
+    def test_a_variant_a_person_pinned_stays_theirs(self):
+        draft = self._finalize(pinned=self._EXPERIMENT, pinned_variants=("test",))
+
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["test"],
+            "variants_source": "user",
+        }
+
+    def test_a_pinned_experiment_with_no_picked_variant_watches_every_variant(self):
+        draft = self._finalize(pinned=self._EXPERIMENT, pinned_variants=())
+
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["control", "test"],
+            "variants_source": "all_at_creation",
+        }
+
+    @parameterized.expand(
+        [
+            # A variant key comes from the flag's JSONB filters, where nothing bounds its length.
+            ("key_too_long", ("control", "x" * 401)),
+            ("too_many_variants", tuple(f"v{i}" for i in range(129))),
+        ]
+    )
+    def test_a_scope_the_api_would_refuse_widens_to_every_session(self, _name, variants):
+        # Opening the wizard on a scanner the save rejects is worse than watching every session and
+        # still asking the goal's question.
+        experiment = _MatchedExperiment(name="Wide", experiment_id=13, variants=variants)
+        draft = _finalize(
+            _draft(filter_experiment="Wide"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[experiment],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is None
+
+    def test_a_variant_the_flag_repeats_is_watched_once(self):
+        # Nothing makes a flag's variant keys unique, and the API refuses a repeat, so a duplicate
+        # would open the wizard on a scope the save rejects.
+        experiment = _MatchedExperiment(name="Dupes", experiment_id=14, variants=("control", "test", "control"))
+        draft = _finalize(
+            _draft(filter_experiment="Dupes"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[experiment],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is not None
+        assert draft.scope["variants"] == ["control", "test"]
+
+    def test_costing_reads_the_experiment_off_the_scope(self):
+        # The budget is solved against the sessions the scanner will watch. Reading targeting from
+        # `scanner_config`, which no longer carries it under the flag, would size the scanner
+        # against every session the filters match.
+        draft = self._finalize(filter_experiment="AI creation flow")
+
+        assert _drafted_targeting(draft) == {"experiment_id": 11, "variants": ["control", "test"]}
+
+    def test_no_grounded_experiment_leaves_the_draft_without_a_scope(self):
+        draft = self._finalize(scanner_type="monitor", filter_experiment="Some other test")
+
+        assert draft.scanner_type == "monitor"
+        assert draft.scope is None
+
+    def test_an_experiment_with_no_variants_widens_rather_than_drafting_a_refused_scope(self):
+        draft = _finalize(
+            _draft(filter_experiment="Variantless"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[_MatchedExperiment(name="Variantless", experiment_id=12, variants=())],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is None
 
 
 class TestFinalize:

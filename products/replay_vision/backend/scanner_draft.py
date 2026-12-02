@@ -81,6 +81,14 @@ from products.replay_vision.backend.queries.scanner_volume_estimate import (
 from products.replay_vision.backend.queries.visited_paths import VisitedPath, fetch_visited_paths
 from products.replay_vision.backend.scanner_config import scanner_config_error
 from products.replay_vision.backend.scanner_query import NarrowingRefusal, combines_with_and, narrow_chosen_query
+from products.replay_vision.backend.scope.experiment import (
+    MAX_SCOPE_VARIANTS,
+    MAX_VARIANT_KEY_LENGTH,
+    ExperimentScope,
+    ExperimentScopeSettings,
+    VariantsSource,
+)
+from products.replay_vision.backend.scope.flag import scope_api_enabled
 from products.replay_vision.backend.tags import slugify_tag
 
 from ee.hogai.utils.feature_flags import is_core_memory_disabled
@@ -309,6 +317,9 @@ class ScannerDraft:
     free_only: bool = False
     query_additions: dict[str, Any] | None = None
     narrowing_refusal: str | None = None
+    # The experiment the draft watches, as a `scope`. Only set with `vision-scanner-scope` on; a
+    # draft for an unflagged team still carries its experiment in the experiment type's config.
+    scope: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1408,11 +1419,16 @@ def _finalize(
     allowed_experiments: Sequence[_MatchedExperiment] = (),
     pinned_experiment: _MatchedExperiment | None = None,
     pinned_variants: Sequence[str] | None = None,
+    scope_enabled: bool = False,
 ) -> ScannerDraft:
     """Normalize the model output; costing is applied by the caller.
 
     `pinned_variants` are the variants of `pinned_experiment` the user picked, or empty for every
     variant. When it is set, the model's variant is ignored.
+
+    `scope_enabled` makes a drafted experiment a `scope` on an answer-format scanner, rather than
+    the experiment type. It mirrors what the create API accepts, so the wizard never opens on a
+    shape the save would refuse.
     """
     name = parsed.name.strip()[:_MAX_NAME_LENGTH]
     if not name or not parsed.prompt.strip():
@@ -1459,7 +1475,18 @@ def _finalize(
         }
     else:
         targeting = _grounded_targeting(experiment_name, parsed.filter_experiment_variant, allowed=experiments)
-    scanner_type, scanner_config = _typed_config(parsed, targeting)
+    scanner_type, scanner_config = _typed_config(parsed, targeting, scope_enabled=scope_enabled)
+    watched = next((e for e in experiments if e.experiment_id == (targeting or {}).get("experiment_id")), None)
+    scope = (
+        _drafted_scope(
+            targeting,
+            every_variant=watched.variants if watched else (),
+            # Only the pinned path carries a person's choice. The model's own variant does not.
+            someone_picked=bool(pinned_experiment is not None and pinned_variants),
+        )
+        if scope_enabled
+        else None
+    )
     # Dropping a dead event narrows only while another filter still holds the scan down. Alone it
     # inverts, leaving a query that matches every session rather than none, so the event goes back.
     revived_dead_events = (
@@ -1549,6 +1576,7 @@ def _finalize(
         rationale=parsed.rationale.strip()[:_MAX_RATIONALE_LENGTH],
         query=query,
         model=parsed.model,
+        scope=scope,
     )
 
 
@@ -1650,17 +1678,32 @@ def _normalized_config(parsed: _LlmDraft) -> dict[str, Any]:
     return scanner_config
 
 
-def _typed_config(parsed: _LlmDraft, targeting: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
-    """The scanner type and config for the draft.
+def _answer_format(parsed: _LlmDraft) -> _LlmDraft:
+    """The draft with a real answer format, so a scope carries the question the model meant to ask.
 
-    A draft that watches an experiment becomes the experiment type whatever type the model picked,
-    because only that type scopes the scan to the experiment's participants and tells the scanner
-    what the experiment changes. The drafted prompt becomes its focus. An experiment type with no
-    experiment that survived grounding falls back to the summarizer it is built on.
+    `experiment` is not an answer format. It named a sweep, which a scope now names instead, so a
+    draft that picked it falls back to the summarizer it was built on.
     """
-    if targeting is None:
-        if parsed.scanner_type == "experiment":
-            parsed = parsed.model_copy(update={"scanner_type": "summarizer"})
+    if parsed.scanner_type == "experiment":
+        return parsed.model_copy(update={"scanner_type": "summarizer"})
+    return parsed
+
+
+def _typed_config(
+    parsed: _LlmDraft,
+    targeting: dict[str, Any] | None,
+    *,
+    scope_enabled: bool,
+) -> tuple[str, dict[str, Any]]:
+    """The scanner type and config for the draft, without the scope.
+
+    With the flag on, an experiment is a scope rather than a type, so the draft keeps the answer
+    format the model picked and `_drafted_scope` carries the experiment. Flag off, a draft that
+    watches an experiment becomes the experiment type whatever type the model picked, because only
+    that type scopes the scan to the experiment's participants.
+    """
+    if targeting is None or scope_enabled:
+        parsed = _answer_format(parsed)
         return parsed.scanner_type, _normalized_config(parsed)
     summary = _normalized_config(parsed.model_copy(update={"scanner_type": "summarizer"}))
     variant = targeting.get("variant")
@@ -1673,6 +1716,51 @@ def _typed_config(parsed: _LlmDraft, targeting: dict[str, Any] | None) -> tuple[
     if error := scanner_config_error(ScannerType.EXPERIMENT, scanner_config):
         raise DraftError("config_invalid", error)
     return ScannerType.EXPERIMENT.value, scanner_config
+
+
+def _drafted_targeting(draft: ScannerDraft) -> dict[str, Any] | None:
+    """The experiment the draft watches, from whichever store it used.
+
+    With the flag on the experiment lives in `scope`, so costing has to read it there or it sizes
+    the budget against every session the filters match rather than the experiment's participants.
+    """
+    if draft.scope is not None:
+        return {"experiment_id": draft.scope["experiment_id"], "variants": draft.scope.get("variants")}
+    return parse_experiment_config(draft.scanner_config).experiment_scope()
+
+
+def _drafted_scope(
+    targeting: dict[str, Any] | None,
+    *,
+    every_variant: Sequence[str],
+    someone_picked: bool,
+) -> dict[str, Any] | None:
+    """The `scope` the draft watches, or None when it watches every session.
+
+    `variants` is always explicit, because the API refuses a scope that names none.
+
+    `someone_picked` says a person chose the variants, which is the only thing `user` means: the
+    launch receiver never extends such a list. A variant the model guessed is not a person's
+    choice, so it stays `all_at_creation` and the receiver may add variants the experiment gains.
+    """
+    if targeting is None:
+        return None
+    variant = targeting.get("variant")
+    picked = list(targeting.get("variants") or ([variant] if variant else []))
+    # The flag's JSONB does not make variant keys unique, and the API refuses a repeat, so a
+    # duplicate is dropped rather than widening the scan. `picked` is already unique.
+    variants = picked or list(dict.fromkeys(every_variant))
+    # The create API caps a scope's variant list, while a variant key comes from the flag's JSONB
+    # filters, where nothing bounds its length or count. A scope past either cap is refused on save,
+    # so the draft widens to every session instead of opening the wizard on an unsavable scanner.
+    if not variants or len(variants) > MAX_SCOPE_VARIANTS or any(len(v) > MAX_VARIANT_KEY_LENGTH for v in variants):
+        return None
+    settings = ExperimentScopeSettings(
+        experiment_id=targeting["experiment_id"],
+        variants=variants,
+        variants_source=(VariantsSource.USER if someone_picked else VariantsSource.ALL_AT_CREATION).value,
+    )
+    return ExperimentScope(settings).as_stored()
 
 
 def _closing(item: Callable[[], _T]) -> Callable[[], _T]:
@@ -1877,6 +1965,7 @@ def draft_scanner_from_goal(
         allowed_experiments=() if chosen_query is not None else matches.experiments,
         pinned_experiment=pinned_experiment,
         pinned_variants=pinned_variants,
+        scope_enabled=scope_api_enabled(team, user),
     )
     # The cap is the stated budget, so a mis-estimate stops the scanner at the credits the user
     # agreed to rather than overspending. Kept even when costing fails, so the guardrail survives.
@@ -1895,7 +1984,7 @@ def draft_scanner_from_goal(
             # Targeting survives the page fallback: the goal named the experiment, so a population
             # that ignores it answers a different question, and unlike an event filter it cannot be
             # the dead part — the exposure read is resolved from the experiment itself.
-            experiment_targeting=parse_experiment_config(draft.scanner_config).experiment_scope(),
+            experiment_targeting=_drafted_targeting(draft),
             monthly_credit_budget=monthly_credit_budget,
             credits_per_observation=observation_credits_for_model(draft.model or ScannerModel.GEMINI_3_FLASH_PREVIEW),
         )
@@ -1909,7 +1998,7 @@ def draft_scanner_from_goal(
                 user=user,
                 query=apply_experiment_targeting(
                     RecordingsQuery.model_validate(query),
-                    parse_experiment_config(draft.scanner_config).experiment_scope(),
+                    _drafted_targeting(draft),
                 ),
             )
 
