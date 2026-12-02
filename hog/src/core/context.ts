@@ -1,5 +1,6 @@
 import type { ApiToolLibrary, SkillsLibrary } from '@posthog/mcp/src/cli/library-types'
 
+import type { AccessKey } from '@/posthog/access-key'
 import { PostHogApi } from '@/posthog/api'
 import { resolveCatalog, type ResolvedCatalog } from '@/posthog/api-catalog'
 import {
@@ -10,6 +11,7 @@ import {
     type CredentialOptions,
     type Credentials,
 } from '@/posthog/credentials'
+import { withFeatureFlags } from '@/posthog/feature-flags'
 import { cloudRegion, REGIONS, type Host } from '@/posthog/host'
 import { parseProjectId } from '@/posthog/ids'
 import { KeySession } from '@/posthog/key-session'
@@ -146,14 +148,20 @@ export class Context {
         // only the tool call goes out. A self-hosted PostHog's organization and project mean nothing
         // in PostHog Cloud, so they stay out, as they do from hog's own events.
         const selfHosted = cloudRegion(host) === undefined
-        const library = await this.runtime.loadApiTools({
-            ...(resolved.catalog ? { catalog: resolved.catalog } : {}),
-            onEvent: (event, properties) => {
-                if (event === TOOL_CALL_EVENT) {
-                    this.telemetry.capture(event, selfHosted ? withoutWorkspace(properties) : properties)
-                }
-            },
-        })
+        const library = await withFeatureFlags(
+            this.runtime,
+            () => this.flagsKey(),
+            (featureFlags) =>
+                this.runtime.loadApiTools({
+                    ...(resolved.catalog ? { catalog: resolved.catalog } : {}),
+                    featureFlags,
+                    onEvent: (event, properties) => {
+                        if (event === TOOL_CALL_EVENT) {
+                            this.telemetry.capture(event, selfHosted ? withoutWorkspace(properties) : properties)
+                        }
+                    },
+                })
+        )
         this.telemetry.waitBeforeSending(() => library.flush())
 
         if (this.globals.debug) {
@@ -215,13 +223,38 @@ export class Context {
     // The PostHog agent skills, saved in ~/.posthog/skills for when a download fails. Without a home
     // folder, the skills still download and nothing is saved.
     skills(): Promise<SkillsLibrary> {
-        this.skillsLibrary ??= this.runtime.loadSkills({
-            cacheDir: posthogPath(this.runtime, 'skills'),
-            commands: SKILL_COMMANDS,
-            // The downloads go to GitHub, not PostHog, so --rate-limit doesn't count them.
-            fetch: (url, init) => this.runtime.fetch(url, { ...init, skipRateLimit: true }),
-        })
+        this.skillsLibrary ??= withFeatureFlags(
+            this.runtime,
+            () => this.flagsKey(),
+            (featureFlags) =>
+                this.runtime.loadSkills({
+                    cacheDir: posthogPath(this.runtime, 'skills'),
+                    commands: SKILL_COMMANDS,
+                    // The downloads go to GitHub, not PostHog, so --rate-limit doesn't count them.
+                    fetch: (url, init) => this.runtime.fetch(url, { ...init, skipRateLimit: true }),
+                    featureFlags,
+                })
+        )
         return this.skillsLibrary
+    }
+
+    // The key whose user the feature flags are for. Browsing tools and skills needs no login, so
+    // without one they show what everyone sees. A CI job's key acts for no person, so a job skips its
+    // token exchange here, as `apiHost` does.
+    private async flagsKey(): Promise<AccessKey | undefined> {
+        const requested = await this.requestedCredentials?.catch(() => undefined)
+        if (requested) {
+            return requested.key
+        }
+        const options = await this.credentialOptions().catch(() => undefined)
+        if (options === undefined) {
+            return undefined
+        }
+        const fromEnv = await resolveCredentials(this.runtime, { ...options, envOnly: true }).catch(() => undefined)
+        if (fromEnv || orUndefined(() => workloadExchangeHost(this.runtime, options))) {
+            return fromEnv?.key
+        }
+        return (await this.credentials().catch(() => undefined))?.key
     }
 
     private async credentialOptions(): Promise<CredentialOptions> {

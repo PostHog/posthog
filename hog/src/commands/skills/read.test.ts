@@ -69,6 +69,7 @@ function fakeSkills(answer: SkillReadResult | SkillsError = READ, found = FOUND)
             options.push(given)
 
             return {
+                featureFlagKeys: () => ['skill-gate'],
                 read: async (request) => {
                     calls.push(request)
 
@@ -129,6 +130,30 @@ describe('hog skills read and search', () => {
         expect(skills.calls).toEqual([])
     })
 
+    test('a PostHog Cloud login gets the skills its feature flags turn on', async () => {
+        const skills = fakeSkills()
+
+        const result = await runHog(['skills', 'search', 'replay'], {
+            env: {
+                CLAUDECODE: '1',
+                HOG_PERSONAL_API_KEY: 'phx_test',
+                HOG_PROJECT_ID: '7',
+                HOG_HOST: 'https://us.posthog.com',
+            },
+            telemetryToken: 'phc_test',
+            skills: skills.library,
+            respond: (url) =>
+                url === 'https://us.i.posthog.com/flags/?v=2'
+                    ? { status: 200, body: { flags: { 'skill-gate': { enabled: true } } } }
+                    : url === 'https://us.posthog.com/api/users/@me/'
+                      ? { status: 200, body: { distinct_id: 'user-1' } }
+                      : { status: 404, body: {} },
+        })
+
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
+        expect(skills.options.at(-1)?.featureFlags).toEqual({ 'skill-gate': true })
+    })
+
     test('a person reads the skill text without logging in, and the skills cache in ~/.posthog/skills', async () => {
         const skills = fakeSkills()
 
@@ -142,6 +167,7 @@ describe('hog skills read and search', () => {
                 cacheDir: '/home/test/.posthog/skills',
                 commands: SKILL_COMMANDS,
                 fetch: expect.any(Function),
+                featureFlags: {},
             },
         ])
     })

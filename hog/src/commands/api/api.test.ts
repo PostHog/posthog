@@ -58,6 +58,7 @@ function fakeLibrary(scopes: string[], options: FakeLibraryOptions = {}): FakeLi
     return {
         calls,
         tools: () => TOOLS,
+        featureFlagKeys: () => [],
         catalog: () => ({ source: 'bundled', build: null, tools: 0, dropped: [], rejected: null }),
         search: async (query) => ({
             names: TOOLS.filter((t) => t.name.includes(query)).map((t) => t.name),
@@ -898,4 +899,111 @@ describe('hog api tool catalog', () => {
             expect(savedEntry(result.files)?.catalog).toEqual(catalog(['flag-list']))
         })
     })
+})
+
+describe('hog api feature flags', () => {
+    const CLOUD_KEY = { HOG_PERSONAL_API_KEY: 'phx_test', HOG_PROJECT_ID: '7', HOG_HOST: 'https://us.posthog.com' }
+    const FLAGS_URL = 'https://us.i.posthog.com/flags/?v=2'
+    const GATED = tool('gated-tool', 'Data warehouse', ['warehouse_table:read'], 'read')
+
+    // Shows the gated tool when its flag is on, as the MCP library does.
+    const gatedLibrary = (options: ApiToolLibraryOptions): ApiToolLibrary => {
+        const tools = options.featureFlags?.['gated-flag'] === true ? [...TOOLS, GATED] : TOOLS
+        return { ...fakeLibrary([]), tools: () => tools, featureFlagKeys: () => ['gated-flag'] }
+    }
+
+    type FlagsAnswer = { status: number; body: unknown; delayMs?: number }
+    const flagsOn = (on: boolean): FlagsAnswer => ({ status: 200, body: { flags: { 'gated-flag': { enabled: on } } } })
+
+    const posthog =
+        (flags: FlagsAnswer) =>
+        (url: string): FlagsAnswer => {
+            if (url === FLAGS_URL) {
+                return flags
+            }
+            if (url === 'https://us.posthog.com/api/users/@me/') {
+                return { status: 200, body: { distinct_id: 'user-1', organization: { id: 'org-1' } } }
+            }
+            if (url === 'https://us.posthog.com/api/projects/7/') {
+                return { status: 200, body: { organization: 'org-1', uuid: 'project-1' } }
+            }
+            return { status: 404, body: {} }
+        }
+
+    const info = (
+        flags: FlagsAnswer,
+        options: { files?: Record<string, string>; now?: number } = {}
+    ): Promise<HogRun> =>
+        runHog(['api', 'info', 'gated-tool', '--no-telemetry'], {
+            env: { ...CLOUD_KEY, CLAUDECODE: '1' },
+            telemetryToken: 'phc_test',
+            apiTools: gatedLibrary,
+            respond: posthog(flags),
+            ...options,
+        })
+
+    // A hidden tool is one hog has never heard of.
+    const shown = (result: HogRun): boolean => {
+        if (result.exitCode !== EXIT_SUCCESS) {
+            expect(result.error().code).toBe('unknown_tool')
+        }
+        return result.exitCode === EXIT_SUCCESS
+    }
+
+    const flagsRequests = (result: HogRun): unknown[] =>
+        result.requests.filter((request) => request.url === FLAGS_URL).map((request) => request.body)
+
+    test.each([
+        ['shows', 'on', true],
+        ['hides', 'off', false],
+    ])(
+        '%s a gated tool when its flag is %s for the user, asked with the identity the MCP server uses',
+        async (_name, _state, on) => {
+            const result = await info(flagsOn(on))
+
+            expect(shown(result)).toBe(on)
+            expect(flagsRequests(result)).toEqual([
+                {
+                    token: 'phc_test',
+                    distinct_id: 'user-1',
+                    groups: { organization: 'org-1', project: 'project-1' },
+                    flag_keys_to_evaluate: ['gated-flag'],
+                    evaluation_runtime: 'server',
+                    geoip_disable: true,
+                },
+            ])
+        }
+    )
+
+    test('keeps the flags for an hour, then asks again', async () => {
+        const first = await info(flagsOn(true))
+
+        const withinTheHour = await info(flagsOn(false), { files: first.files, now: Date.UTC(2026, 0, 1, 0, 59) })
+        const afterTheHour = await info(flagsOn(false), { files: first.files, now: Date.UTC(2026, 0, 1, 1, 0) })
+
+        expect(shown(withinTheHour)).toBe(true)
+        expect(flagsRequests(withinTheHour)).toHaveLength(0)
+        expect(shown(afterTheHour)).toBe(false)
+        expect(flagsRequests(afterTheHour)).toHaveLength(1)
+    })
+
+    test.each([
+        ['fails', { status: 500, body: {} }],
+        ['hangs', { ...flagsOn(true), delayMs: 60_000 }],
+    ])(
+        'when the flags request %s, the command waits at most a second, keeps the last flags, and waits 10 minutes to ask again',
+        async (_name, failure) => {
+            const neverEvaluated = await info(failure)
+            const first = await info(flagsOn(true))
+            const stale = await info(failure, { files: first.files, now: Date.UTC(2026, 0, 1, 2) })
+            const retryWindow = await info(failure, { files: stale.files, now: Date.UTC(2026, 0, 1, 2, 5) })
+
+            expect(shown(neverEvaluated)).toBe(false)
+            expect(neverEvaluated.elapsedMs).toBeLessThanOrEqual(1000)
+            expect(shown(stale)).toBe(true)
+            expect(stale.elapsedMs).toBeLessThanOrEqual(1000)
+            expect(shown(retryWindow)).toBe(true)
+            expect(flagsRequests(retryWindow)).toHaveLength(0)
+        }
+    )
 })

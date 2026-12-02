@@ -40,6 +40,17 @@ describe('CLI tool library', () => {
         }
     })
 
+    it.each([
+        { flags: { 'warehouse-multi-destination': true }, shown: true },
+        { flags: { 'warehouse-multi-destination': false }, shown: false },
+        { flags: undefined, shown: false },
+    ])('shows a tool behind a feature flag only when the flag is on: $flags', ({ flags, shown }) => {
+        const gated = createApiToolLibrary(flags ? { featureFlags: flags } : {})
+
+        expect(gated.tools().some((tool) => tool.name === 'external-data-destinations-connect-link')).toBe(shown)
+        expect(gated.featureFlagKeys()).toContain('warehouse-multi-destination')
+    })
+
     it('lists the scopes a key is missing for a tool', () => {
         expect(library.missingScopes(['feature_flag:read'], ['feature_flag:read', 'insight:write'])).toEqual([
             'insight:write',

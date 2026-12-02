@@ -18,8 +18,15 @@ import { PRODUCT_SKILL_ARCHIVE_URL } from '@/skills/skill-catalog'
 
 const MIB = 1024 * 1024
 
-function skillFile(name: string, description: string, body: string, audience?: string, consumers?: string): Uint8Array {
-    const limit = consumers ? `  consumers: ${consumers}\n` : ''
+function skillFile(
+    name: string,
+    description: string,
+    body: string,
+    audience?: string,
+    consumers?: string,
+    featureFlag?: string
+): Uint8Array {
+    const limit = `${consumers ? `  consumers: ${consumers}\n` : ''}${featureFlag ? `  feature_flag: ${featureFlag}\n` : ''}`
     const metadata = audience ? `metadata:\n  audience: ${audience}\n${limit}` : ''
     return strToU8(`---\nname: ${name}\ndescription: ${description}\n${metadata}---\n\n${body}`)
 }
@@ -191,6 +198,39 @@ describe('CLI skills library', () => {
             'instrument-integration',
         ])
         expect(instrument.ok && instrument.value.skills).toEqual(['posthog:instrument-integration'])
+    })
+
+    it.each([
+        {
+            flags: { 'beta-gate': true },
+            served: ['funnels', 'retention', 'audit', 'beta-install', 'instrument-integration'],
+        },
+        { flags: { 'beta-gate': false }, served: ['funnels', 'audit', 'instrument-integration'] },
+        { flags: undefined, served: ['funnels', 'audit', 'instrument-integration'] },
+    ])('serves a skill behind a feature flag only when the flag is on: $flags', async ({ flags, served }) => {
+        const release = unzipSync(contextMill())
+        release['omnibus-beta-install.zip'] = zipSync({
+            'SKILL.md': skillFile('omnibus-beta-install', 'A beta.', '# Beta', 'customer', undefined, 'beta-gate'),
+        })
+        const product = zipSync({
+            ...unzipSync(productSkills()),
+            'retention/SKILL.md': skillFile(
+                'retention',
+                'Retention.',
+                '# Retention',
+                'customer',
+                undefined,
+                'beta-gate'
+            ),
+        })
+        const library = createSkillsLibrary({
+            fetch: fakeFetch({ [PRODUCT_SKILL_ARCHIVE_URL]: product, [CONTEXT_MILL_URL]: zipSync(release) }).fetch,
+            ...(flags ? { featureFlags: flags } : {}),
+        })
+
+        const listing = await library.catalog()
+
+        expect(listing.ok && listing.value.skills.map(({ name }) => name)).toEqual(served)
     })
 
     it('uses the network copy when the download works, even with an older copy cached', async () => {

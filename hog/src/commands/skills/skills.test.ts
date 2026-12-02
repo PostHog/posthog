@@ -46,6 +46,7 @@ function fakeSkills(installed: string[] = [], assets = ASSETS): FakeSkills {
     }
 
     const library: SkillsLibrary = {
+        featureFlagKeys: () => [],
         read: async () => ({ ok: false, error: { code: 'usage', message: 'not used' } }),
         search: async () => ({ ok: false, error: { code: 'usage', message: 'not used' } }),
         instrumentSkills: async () => ({ ok: true, value: { skills: [], assets: ASSETS } }),
