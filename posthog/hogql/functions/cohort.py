@@ -18,8 +18,6 @@ from posthog.schema_enums import InlineCohortCalculation
 if TYPE_CHECKING:
     from posthog.models import Team
 
-    from products.cohorts.backend.models.cohort import Cohort
-
 INLINE_COHORT_THRESHOLD_SECONDS = 10
 
 
@@ -105,9 +103,9 @@ def inline_cohort_query(
     if mode != InlineCohortCalculation.ALWAYS and not _is_cohort_fast_enough_to_inline(cohort_id):
         return None
 
-    cohort = Cohort.objects.get(id=cohort_id, team__project_id=context.project_id)
-    if not _nested_cohorts_readable(cohort, context):
+    if not _nested_cohorts_readable(cohort_id, context):
         return None
+    cohort = Cohort.objects.get(id=cohort_id, team__project_id=context.project_id)
     query = HogQLCohortQuery(cohort=cohort, team=context.team).get_query()
     if not read_flag_calls_from_union:
         return query
@@ -117,27 +115,15 @@ def inline_cohort_query(
     return read_flag_calls_in_inline_cohort(query, context)
 
 
-def _nested_cohorts_readable(cohort: "Cohort", context: HogQLContext) -> bool:
-    """Whether the user can read every cohort that inlining expands into its filters, at any depth. The membership
-    guard can't drop the rows of an expanded cohort. A static cohort is never expanded, so the guard covers it."""
-    from products.cohorts.backend.models.cohort import Cohort
-    from products.cohorts.backend.models.util import get_nested_cohort_ids
+def _nested_cohorts_readable(cohort_id: int, context: HogQLContext) -> bool:
+    """Whether the user can read every cohort that inlining expands into its filters. The membership guard can't drop
+    the rows of an expanded cohort."""
+    from products.cohorts.backend.facade.api import cohort_ids_expanded_inline
 
     if not readable_cohorts(context).restricts:
         return True
-    seen = {cohort.pk}
-    pending = get_nested_cohort_ids(cohort) - seen
-    while pending:
-        seen |= pending
-        expanded = [
-            nested
-            for nested in Cohort.objects.filter(pk__in=pending, team__project_id=context.project_id)
-            if not nested.is_static
-        ]
-        if not all(can_read_cohort(context, nested.pk) for nested in expanded):
-            return False
-        pending = set().union(*(get_nested_cohort_ids(nested) for nested in expanded)) - seen
-    return True
+    expanded = cohort_ids_expanded_inline(project_id=context.project_id, cohort_id=cohort_id)
+    return all(can_read_cohort(context, nested_id) for nested_id in expanded)
 
 
 def cohort_subquery(cohort_id, is_static, version: Optional[int] = None) -> ast.Expr:
@@ -169,40 +155,38 @@ def find_cohort(arg: ast.Constant, context: HogQLContext) -> CohortReference:
     A name matches only the cohorts the user may read, unless none of them matches. Notices are left out for a
     cohort the user can't read, because they name it or give its ID.
     """
-    from products.cohorts.backend.models.cohort import Cohort
+    from products.cohorts.backend.facade.api import cohort_query_refs_named, get_cohort_query_ref
 
-    cohorts = Cohort.objects.filter(team__project_id=context.project_id, deleted=False)
     if isinstance(arg.value, (int, float)) and not isinstance(arg.value, bool):
-        row = cohorts.filter(id=int(arg.value)).values_list("id", "is_static", "version", "name").first()
-        if row is None:
+        ref = get_cohort_query_ref(project_id=context.project_id, cohort_id=int(arg.value))
+        if ref is None:
             raise QueryError(f"Could not find cohort with ID {arg.value}", node=arg)
-        cohort_id, is_static, version, name = row
-        if can_read_cohort(context, cohort_id):
+        if can_read_cohort(context, ref.id):
             context.add_notice(
                 start=arg.start,
                 end=arg.end,
-                message=f"Cohort #{cohort_id} can also be specified as {escape_clickhouse_string(name)}",
-                fix=escape_clickhouse_string(name),
+                message=f"Cohort #{ref.id} can also be specified as {escape_clickhouse_string(ref.name)}",
+                fix=escape_clickhouse_string(ref.name),
             )
-        return CohortReference(id=cohort_id, is_static=is_static, version=version)
+        return CohortReference(id=ref.id, is_static=ref.is_static, version=ref.version)
 
     if isinstance(arg.value, str):
-        rows = list(cohorts.filter(name=arg.value).values_list("id", "is_static", "version"))
-        readable = [row for row in rows if can_read_cohort(context, row[0])]
+        refs = cohort_query_refs_named(project_id=context.project_id, name=arg.value)
+        readable = [ref for ref in refs if can_read_cohort(context, ref.id)]
         if len(readable) > 1:
             raise QueryError(f"Found multiple cohorts with name '{arg.value}'", node=arg)
-        if not rows:
+        if not refs:
             raise QueryError(f"Could not find a cohort with the name '{arg.value}'", node=arg)
         if readable:
             context.add_notice(
                 start=arg.start,
                 end=arg.end,
-                message=f"Searching for cohort by name. Replace with numeric ID {readable[0][0]} to protect against renaming.",
-                fix=str(readable[0][0]),
+                message=f"Searching for cohort by name. Replace with numeric ID {readable[0].id} to protect against renaming.",
+                fix=str(readable[0].id),
             )
         # Any hidden match is fine, because the membership guard drops every row of a cohort the user can't read.
-        cohort_id, is_static, version = (readable or rows)[0]
-        return CohortReference(id=cohort_id, is_static=is_static, version=version)
+        ref = (readable or refs)[0]
+        return CohortReference(id=ref.id, is_static=ref.is_static, version=ref.version)
 
     raise QueryError("cohort() takes exactly one string or integer argument", node=arg)
 
