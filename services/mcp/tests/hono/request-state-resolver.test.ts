@@ -207,6 +207,7 @@ import type { RedisLike } from '@/hono/cache/RedisCache'
 import {
     MCP_CURSOR_EXEC_MODE_FLAG,
     MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_FEATURE_FLAGS_LAUNCH_FLAG,
     MCP_SELF_DRIVING_NUDGE_FLAG,
     MCP_SERVED_SKILLS_LIST_FLAG,
 } from '@/hono/constants'
@@ -793,6 +794,7 @@ describe('RequestStateResolver MCP client contexts', () => {
         MCP_INTENT_PROMPT_FLAG,
         MCP_CURSOR_EXEC_MODE_FLAG,
         MCP_SERVED_SKILLS_LIST_FLAG,
+        MCP_FEATURE_FLAGS_LAUNCH_FLAG,
         'flag-only-a-served-skill-names',
     ])('evaluates %s even though no generated tool declares it', async (flag) => {
         const servedSkillFlags = vi

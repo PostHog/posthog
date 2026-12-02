@@ -42,6 +42,7 @@ import type { RedisLike } from './cache/RedisCache'
 import {
     MCP_CURSOR_EXEC_MODE_FLAG,
     MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_FEATURE_FLAGS_LAUNCH_FLAG,
     MCP_INBOX_FIRST_FLAG,
     MCP_SELF_DRIVING_NUDGE_FLAG,
     MCP_SERVED_SKILLS_LIST_FLAG,
@@ -302,6 +303,7 @@ export class RequestStateResolver {
                 MCP_INBOX_FIRST_FLAG,
                 MCP_SELF_DRIVING_NUDGE_FLAG,
                 MCP_TIME_SERIES_CHARTS_FLAG,
+                MCP_FEATURE_FLAGS_LAUNCH_FLAG,
                 ...GUIDANCE_RULE_FLAGS,
             ]),
         ]
