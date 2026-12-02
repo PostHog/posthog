@@ -40,6 +40,8 @@ const CLOUDS = [
 
 const NO_EVENTS = 'PostHog project {project_id} has no events yet.'
 const FIRST_EVENT = 'PostHog project {project_id} received its first event, so event queries can return rows.'
+const DATA_CHECK_UNAVAILABLE =
+    'PostHog could not check whether project {project_id} has received data. Call get-started again in a minute.'
 const HOG_FALLBACK =
     'If hog cannot be installed, for example because the environment blocks package installs, add PostHog by hand. {by_hand}'
 const REGION_NOTE =
@@ -114,12 +116,13 @@ async function organizationHasData(context: Context): Promise<boolean> {
     return !projects?.length || projects.some(hasData)
 }
 
-async function projectHasData(context: Context, project: CachedProject): Promise<boolean> {
+async function projectHasData(context: Context, project: CachedProject): Promise<boolean | undefined> {
     if (project.ingested_event) {
         return true
     }
     const projects = await context.stateManager.getOrFetchOrgDataFreshness().catch(() => undefined)
-    return projects?.some((entry) => entry.team_id === project.id && hasData(entry)) ?? false
+    const entry = projects?.find(({ team_id }) => team_id === project.id)
+    return entry ? hasData(entry) : undefined
 }
 
 function hasData({ freshness }: OrgDataFreshness[number]): boolean {
@@ -161,7 +164,11 @@ async function getStartedText(context: Context, state: ResolvedState): Promise<s
     // The steps carry the project token, so the read goes to the API, which checks that the user still has access.
     const project = await context.stateManager.fetchProject()
     const projectId = String(project.id)
-    if (await projectHasData(context, project)) {
+    const receivedData = await projectHasData(context, project)
+    if (receivedData === undefined) {
+        return formatPrompt(DATA_CHECK_UNAVAILABLE, { project_id: projectId })
+    }
+    if (receivedData) {
         return formatPrompt(FIRST_EVENT, { project_id: projectId })
     }
     const { mcpVendorClient } = getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext)

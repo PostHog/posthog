@@ -1150,9 +1150,23 @@ describe('ToolExecutor', () => {
             {
                 caller: 'Claude Code on a project that only has LLM analytics or error tracking data',
                 vendorClient: 'ClaudeCode',
-                projectFreshness: 'live',
+                orgFreshness: [{ team_id: 7, freshness: 'live' }],
                 includes: ['received its first event'],
                 excludes: ['hog setup'],
+            },
+            {
+                caller: 'Claude Code when the data freshness read fails',
+                vendorClient: 'ClaudeCode',
+                orgFreshness: null,
+                includes: ['PostHog could not check whether project 7 has received data'],
+                excludes: ['has no events yet', 'hog setup', 'phc_example'],
+            },
+            {
+                caller: 'Claude Code on a project that the data freshness answer leaves out',
+                vendorClient: 'ClaudeCode',
+                orgFreshness: [{ team_id: 8, freshness: 'never' }],
+                includes: ['PostHog could not check whether project 7 has received data'],
+                excludes: ['has no events yet', 'hog setup', 'phc_example'],
             },
             {
                 caller: 'a member who lost access to the project since it was cached',
@@ -1177,7 +1191,7 @@ describe('ToolExecutor', () => {
                 apiHost,
                 projectName,
                 ingestedEvent,
-                projectFreshness,
+                orgFreshness,
                 liveReadFails,
                 variant,
                 includes,
@@ -1210,9 +1224,10 @@ describe('ToolExecutor', () => {
                                 }
                                 return project
                             },
-                            getOrFetchOrgDataFreshness: async () => [
-                                { team_id: 7, freshness: projectFreshness ?? 'never' },
-                            ],
+                            getOrFetchOrgDataFreshness: async () =>
+                                orgFreshness === null
+                                    ? undefined
+                                    : (orgFreshness ?? [{ team_id: 7, freshness: 'never' }]),
                             getOrFetchIntegrationKinds: async () => [],
                         },
                     } as any,
