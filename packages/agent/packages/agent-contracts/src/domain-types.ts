@@ -840,6 +840,11 @@ export interface SignalReport {
   channel_id?: string | null;
   /** A product the team doesn't use that would have given this report better evidence. Set on the detail response only; null in list responses. */
   source_suggestion?: SignalReportSourceSuggestion | null;
+  /**
+   * Position under `sort=recommended`, null for every other sort. Lower keys rank first, so rows
+   * from several list requests merge into the order one request would give.
+   */
+  inbox_merge_key?: number | null;
 }
 
 /** Products a report can suggest turning on. Mirrors `SuggestedSourceProduct` in the signals backend. */
@@ -1270,6 +1275,11 @@ export interface SignalReportsQueryParams {
    * `created_at`, `updated_at`, `id`. Example: `status,-total_weight`.
    */
   ordering?: string;
+  /**
+   * A server sort preset. `recommended` orders by the caller's stored personal ranking, then by
+   * priority. The server ignores it when `ordering` is set.
+   */
+  sort?: "recommended";
   /** Comma-separated source products — only returns reports with signals from these sources. */
   source_product?: string;
   /** Comma-separated PostHog user UUIDs — only returns reports with these suggested reviewers. */

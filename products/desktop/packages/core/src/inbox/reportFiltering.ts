@@ -3,6 +3,7 @@ import type {
   SignalReportOrderingField,
   SignalReportPriority,
   SignalReportStatus,
+  SignalReportsQueryParams,
 } from "@posthog/shared/types";
 
 export const INBOX_PIPELINE_STATUSES = [
@@ -99,6 +100,36 @@ export function buildStatusFilterParam(statuses: SignalReportStatus[]): string {
 }
 
 /**
+ * The sorts the inbox offers. `recommended` is a server preset, not an
+ * `ordering` field, so it is sent as `sort` and merged by `inbox_merge_key`.
+ */
+export type InboxReportSortField =
+  | "recommended"
+  | Extract<
+      SignalReportOrderingField,
+      "priority" | "created_at" | "total_weight"
+    >;
+
+/**
+ * The sort params for a report list request. `recommended` goes out as `sort`
+ * with no `ordering`, because the server ignores the preset when `ordering` is
+ * set. `groupByStatus: false` picks the archive ordering for the other fields.
+ */
+export function buildSignalReportListSortParams(
+  field: InboxReportSortField | SignalReportOrderingField,
+  direction: "asc" | "desc",
+  options?: { groupByStatus?: boolean },
+): Pick<SignalReportsQueryParams, "ordering" | "sort"> {
+  if (field === "recommended") return { sort: "recommended" };
+  return {
+    ordering:
+      (options?.groupByStatus ?? true)
+        ? buildSignalReportListOrdering(field, direction)
+        : buildArchiveListOrdering(field, direction),
+  };
+}
+
+/**
  * Comma-separated `ordering` for the signal report list API:
  * 1. Status rank (ready first – semantic server-side rank, always applied)
  * 2. Toolbar-selected field (priority, total_weight, created_at, etc.)
@@ -148,16 +179,28 @@ function reportPriorityRank(report: SignalReport): number {
   return report.priority ? PRIORITY_RANK[report.priority] : 5;
 }
 
+function inboxMergeKey(report: SignalReport): number {
+  return report.inbox_merge_key ?? Number.POSITIVE_INFINITY;
+}
+
 export function sortInboxReports(
   reports: SignalReport[],
-  field: Extract<
-    SignalReportOrderingField,
-    "priority" | "created_at" | "total_weight"
-  >,
+  field: InboxReportSortField,
   direction: "asc" | "desc",
 ): SignalReport[] {
   const directionMultiplier = direction === "asc" ? 1 : -1;
   return [...reports].sort((left, right) => {
+    if (field === "recommended") {
+      // Rows from separate status requests carry keys from one ranking, so the
+      // key alone gives the server's order. Ties follow the server's
+      // `-updated_at` tiebreak.
+      const keyOrder = inboxMergeKey(left) - inboxMergeKey(right);
+      if (keyOrder !== 0 && !Number.isNaN(keyOrder)) return keyOrder;
+      return (
+        right.updated_at.localeCompare(left.updated_at) ||
+        left.id.localeCompare(right.id)
+      );
+    }
     let primary = 0;
     if (field === "priority") {
       primary = reportPriorityRank(left) - reportPriorityRank(right);
