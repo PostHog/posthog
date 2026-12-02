@@ -22,6 +22,11 @@ DELTAS_DIR = ".depot/mirror-deltas"
 RECORD_COMMAND = "python3 tools/hogli-commands/hogli_commands/depot_mirrors.py --record"
 # Depot resolves both `./.github/actions/<name>` and `./.depot/actions/<name>` from .depot/actions/<name>.
 LOCAL_ACTION_USE = re.compile(r"""uses:\s*['"]?\./\.(?:github|depot)/actions/([A-Za-z0-9_-][A-Za-z0-9_.-]*)""")
+# A delta compares the copies with every action ref masked, so a bump of a pin that a delta line contains
+# leaves the delta unchanged. The same-version check in `mirror_violations` still sees the refs.
+ACTION_PIN = re.compile(
+    r"""(?P<prefix>uses:\s*['"]?(?P<action>[\w.-]+/[\w.-]+)[^@\s'"]*@)(?P<ref>[^\s'"#]+)(?P<quote>['"]?)(?:[ \t]+#[ \t]*v?\d[\w.-]*)?"""
+)
 
 
 def mirror_names(root: Path) -> set[str]:
@@ -72,12 +77,25 @@ def _mirror_delta(texts: dict[str, str], name: str) -> str:
     lines: list[str] = []
     for path in sorted(relative_paths):
         lines += _anchored_diff(
-            texts.get(canonical_dir + path, "").split("\n"),
-            texts.get(mirror_dir + path, "").split("\n"),
+            _mask_pins(texts.get(canonical_dir + path, "")).split("\n"),
+            _mask_pins(texts.get(mirror_dir + path, "")).split("\n"),
             canonical_dir + path,
             mirror_dir + path,
         )
     return "".join(f"{line}\n" for line in lines)
+
+
+def _mask_pins(text: str) -> str:
+    return ACTION_PIN.sub(r"\g<prefix><pin>\g<quote>", text)
+
+
+def _mismatched_pins(texts: dict[str, str], canonical: str, mirror: str) -> list[str]:
+    refs: dict[str, set[str]] = {}
+    for path, text in texts.items():
+        if path.startswith((canonical, mirror)):
+            for pin in ACTION_PIN.finditer(text):
+                refs.setdefault(pin["action"], set()).add(pin["ref"])
+    return sorted(action for action, action_refs in refs.items() if len(action_refs) > 1)
 
 
 def mirror_violations(root: Path) -> list[str]:
@@ -102,6 +120,10 @@ def mirror_violations(root: Path) -> list[str]:
                 f"{mirror} differs from {canonical} {delta}. Make the change in both copies, "
                 f"or run `{RECORD_COMMAND} {name}` to record an intended delta."
             )
+        violations += [
+            f"{action} has more than one pin across {canonical} and {mirror}. Pin every use of it to the same version."
+            for action in _mismatched_pins(texts, canonical, mirror)
+        ]
     return violations
 
 

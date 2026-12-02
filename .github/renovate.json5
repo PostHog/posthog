@@ -113,6 +113,35 @@
       matchStrings: ['"(?<depName>node|pnpm)": "(?<currentValue>\\d+\\.\\d+\\.\\d+)"'],
       datasourceTemplate: "{{#if (equals depName 'node')}}node-version{{else}}npm{{/if}}",
     },
+    // The next three managers give each image and script pin the dependency name of the workflow pin it repeats,
+    // so that Renovate updates every copy of a toolchain in one PR.
+    // The images use the docker datasource, so that Renovate also moves a digest that a Dockerfile pins
+    {
+      customType: 'regex',
+      description: 'Update the golang images in the same PR as the Go version that the workflows pin',
+      managerFilePatterns: ['/(^|/)Dockerfile[^/]*$/'],
+      matchStrings: ['golang:(?<currentValue>\\d+\\.\\d+\\.\\d+(?:-[a-z0-9.]+)?)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?'],
+      depNameTemplate: 'go',
+      packageNameTemplate: 'golang',
+      datasourceTemplate: 'docker',
+    },
+    {
+      customType: 'regex',
+      description: 'Update the uv images in the same PR as the uv version that the workflows pin',
+      managerFilePatterns: ['/(^|/)Dockerfile[^/]*$/', '/^products/tasks/backend/logic/services/modal_sandbox\\.py$/'],
+      matchStrings: ['ghcr\\.io/astral-sh/uv:(?<currentValue>\\d+\\.\\d+\\.\\d+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?'],
+      depNameTemplate: 'astral-sh/uv',
+      packageNameTemplate: 'ghcr.io/astral-sh/uv',
+      datasourceTemplate: 'docker',
+    },
+    {
+      customType: 'regex',
+      description: 'Update the uv that the cloud scenario host installs in the same PR as the uv version that the workflows pin',
+      managerFilePatterns: ['/^nodejs/tests/scenarios/cloud/host-bootstrap\\.sh$/'],
+      matchStrings: ['UV_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)'],
+      depNameTemplate: 'astral-sh/uv',
+      datasourceTemplate: 'github-releases',
+    },
   ],
   customDatasources: {
     'chrome-for-testing': {
@@ -659,6 +688,8 @@
         '@biomejs/biome',
         // A new release can change a mobile release build
         'eas-cli',
+        // Must match the bun that flox ships, which Renovate cannot update
+        'bun',
         // Must match `requires-python` in `pyproject.toml`
         'python',
         // Must match `rust-version` in the crates and `hog/worker/rust-toolchain.toml`
@@ -666,11 +697,38 @@
       ],
       enabled: false,
     },
-    // A Go minor release is a new language version. Raise this limit to take one
     {
-      matchManagers: ['github-actions'],
+      matchManagers: ['github-actions', 'custom.regex'],
       matchDepNames: ['go'],
-      allowedVersions: '<1.27',
+      // A Go minor release is a new language version. Change the minor version in this pattern to take one.
+      // A range does not work here: Renovate checks it with npm semver, which reads the `-bookworm` in an image tag as a prerelease
+      allowedVersions: '/^1\\.26\\./',
+    },
+    // The sandbox agent builder stays on its own Go minor version
+    {
+      matchFileNames: ['products/tasks/backend/sandbox/images/Dockerfile.sandbox-base'],
+      matchDepNames: ['go'],
+      allowedVersions: '/^1\\.27\\./',
+    },
+    {
+      matchManagers: ['github-actions', 'custom.regex'],
+      matchDepNames: ['go', 'astral-sh/uv'],
+      // Renovate gets no release dates for the images: GHCR publishes none, and Docker Hub refuses anonymous requests
+      // for tag pages after the tenth, which golang has more than. The other copies skip the release age too,
+      // so that all of them reach the PR in the same week
+      minimumReleaseAge: null,
+      // An image gets a digest only where its Dockerfile already pins one
+      pinDigests: false,
+    },
+    // The Go and uv copies open in their own PR, apart from the actions in `ci non-major`, because the images build production code
+    {
+      matchManagers: ['github-actions', 'custom.regex'],
+      matchDepNames: ['go', 'astral-sh/uv'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'toolchain',
+      dependencyDashboardApproval: false,
+      // Shares the window of the CI group, because one run has time for both
+      schedule: ['* 12-23 * * 2'],
     },
     // The sandbox images and the Modal slim image rebuild only when this pin changes,
     // so skip the dashboard approval and the weekly schedule, and open the PR as soon as nodesource ships a release
