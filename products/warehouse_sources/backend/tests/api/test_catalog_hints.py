@@ -176,6 +176,16 @@ class TestCatalogHintsEndpoint(APIBaseTest):
         assert "descriptions[2]" in result["body"]["detail"]
         assert self._stored() == []
 
+    def test_a_malformed_batch_names_every_bad_hint(self) -> None:
+        valid = {"table_name": "public.orders", "description": "Orders."}
+
+        result = self._post([valid, {"table_name": "public.orders"}, {**valid, "description": "x" * 501}])
+
+        assert result["status"] == status.HTTP_400_BAD_REQUEST
+        assert "descriptions[1]: description: This field is required." in result["body"]["detail"]
+        assert "descriptions[2]: description: " in result["body"]["detail"]
+        assert self._stored() == []
+
     def test_a_schema_qualified_name_is_stored_under_the_stored_table_name(self) -> None:
         hint = {"table_name": "public.customers", "description": "People who pay."}
 
