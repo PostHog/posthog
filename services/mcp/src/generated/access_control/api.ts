@@ -325,7 +325,7 @@ export const OrganizationsProjectsAccessControlMemberRulesUpdateBody = () => zod
     .describe('A rule for one organization member.')
 
 /**
- * List members and their project and product permissions. Excludes service accounts. For the project and for each resource type, the response gives the member's own rule and the level that is enforced. It also says where the enforced level comes from: the member's rule, a role's rule, the project default, or full access as an organization admin. Pass `member_id` for one member.
+ * List members and their project and product permissions. Excludes service accounts. Includes assigned permissions, effective access levels, and inherited access.
  */
 export const organizationsProjectsAccessControlMembersRetrievePathIdMin = -2147483648
 export const organizationsProjectsAccessControlMembersRetrievePathIdMax = 2147483647
@@ -344,7 +344,7 @@ export const OrganizationsProjectsAccessControlMembersRetrieveParams = () => zod
 })
 
 export const OrganizationsProjectsAccessControlMembersRetrieveQueryParams = () => zod.object({
-    member_id: zod.string().optional().describe('Narrow the list to one organization membership id.'),
+    member_id: zod.string().optional().describe('Filter by organization membership ID.'),
 })
 
 /**
@@ -520,7 +520,7 @@ export const OrganizationsProjectsAccessControlRolesRetrieveQueryParams = () => 
 })
 
 /**
- * List service accounts and their project and product permissions. Pass `member_id` for one service account's organization membership.
+ * List service accounts and their project and product permissions. Includes assigned permissions, effective access levels, and inherited access.
  */
 export const organizationsProjectsAccessControlServiceAccountsRetrievePathIdMin = -2147483648
 export const organizationsProjectsAccessControlServiceAccountsRetrievePathIdMax = 2147483647
@@ -539,8 +539,5 @@ export const OrganizationsProjectsAccessControlServiceAccountsRetrieveParams = (
 })
 
 export const OrganizationsProjectsAccessControlServiceAccountsRetrieveQueryParams = () => zod.object({
-    member_id: zod
-        .string()
-        .optional()
-        .describe("Narrow the list to one service account's organization membership id, not its user UUID."),
+    member_id: zod.string().optional().describe('Filter by organization membership ID.'),
 })

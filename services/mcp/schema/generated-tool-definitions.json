@@ -142,7 +142,7 @@
         "feature_entitlement": "access_control"
     },
     "access-control-members-list": {
-        "description": "For every active human organization member, the access enforced in the project: to the project itself and to each tool (dashboards, insights, feature flags, and so on). Per entry, `access_level` is the member's own stored rule (null when none), `effective_access_level` is what is enforced, and `inherited_access` says where that level comes from when it is not the member's own rule: `source_subject` is `role` or `default`, and `source` is `org_admin` when the member is an organization admin with full access to everything. Pass `member_id` (an `organization_membership_id`, from this tool or org-members-list) for one member. The checking-member-access skill explains how the levels combine.",
+        "description": "List members and their project and product permissions. Excludes service accounts. Includes assigned permissions, effective access levels, and inherited access.",
         "category": "Access control",
         "feature": "access_control",
         "summary": "Resolve human member access in the project",
@@ -237,7 +237,7 @@
         "feature_entitlement": "role_based_access"
     },
     "access-control-service-accounts-list": {
-        "description": "Resolve active service accounts' access to the project and each product. Each entry includes stored rules, effective levels, and inherited access. Pass member_id to resolve one account, using its organization_membership_id from this response, not its user UUID. Uses the same visibility rules as the human member access list.",
+        "description": "List service accounts and their project and product permissions. Includes assigned permissions, effective access levels, and inherited access.",
         "category": "Access control",
         "feature": "access_control",
         "summary": "Resolve service account access in the project",

@@ -315,17 +315,15 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
         return Response(AccessControlRolesResponseSerializer(payload).data)
 
     @extend_schema(
-        description="List members and their project and product permissions. Excludes service accounts. For the project and for each resource type, "
-        "the response gives the member's own rule and the level that is enforced. It also says where the enforced "
-        "level comes from: the member's rule, a role's rule, the project default, or full access as an organization admin. Pass "
-        "`member_id` for one member.",
+        description="List members and their project and product permissions. Excludes service accounts. "
+        "Includes assigned permissions, effective access levels, and inherited access.",
         parameters=[
             OpenApiParameter(
                 name="member_id",
                 type=OpenApiTypes.UUID,
                 location=OpenApiParameter.QUERY,
                 required=False,
-                description="Narrow the list to one organization membership id.",
+                description="Filter by organization membership ID.",
             )
         ],
         responses={200: AccessControlMembersResponseSerializer},
@@ -337,14 +335,14 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
 
     @extend_schema(
         description="List service accounts and their project and product permissions. "
-        "Pass `member_id` for one service account's organization membership.",
+        "Includes assigned permissions, effective access levels, and inherited access.",
         parameters=[
             OpenApiParameter(
                 name="member_id",
                 type=OpenApiTypes.UUID,
                 location=OpenApiParameter.QUERY,
                 required=False,
-                description="Narrow the list to one service account's organization membership id, not its user UUID.",
+                description="Filter by organization membership ID.",
             )
         ],
         responses={200: AccessControlServiceAccountsResponseSerializer},

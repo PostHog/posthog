@@ -220,12 +220,12 @@ class _AccessControlSettingsResponseSerializer(serializers.Serializer):
 
 class AccessControlMembersResponseSerializer(_AccessControlSettingsResponseSerializer):
     results = AccessControlMemberAccessSerializer(
-        many=True, help_text="One entry per active human organization member."
+        many=True, help_text="One entry per member. Excludes service accounts."
     )
 
 
 class AccessControlServiceAccountsResponseSerializer(_AccessControlSettingsResponseSerializer):
-    results = AccessControlMemberAccessSerializer(many=True, help_text="One entry per active service account.")
+    results = AccessControlMemberAccessSerializer(many=True, help_text="One entry per service account.")
 
 
 class AccessControlRolesResponseSerializer(_AccessControlSettingsResponseSerializer):

@@ -326,7 +326,7 @@ export const getOrganizationsProjectsAccessControlMembersRetrieveUrl = (
 }
 
 /**
- * List members and their project and product permissions. Excludes service accounts. For the project and for each resource type, the response gives the member's own rule and the level that is enforced. It also says where the enforced level comes from: the member's rule, a role's rule, the project default, or full access as an organization admin. Pass `member_id` for one member.
+ * List members and their project and product permissions. Excludes service accounts. Includes assigned permissions, effective access levels, and inherited access.
  */
 export const organizationsProjectsAccessControlMembersRetrieve = async (
     organizationId: string,
@@ -502,7 +502,7 @@ export const getOrganizationsProjectsAccessControlServiceAccountsRetrieveUrl = (
 }
 
 /**
- * List service accounts and their project and product permissions. Pass `member_id` for one service account's organization membership.
+ * List service accounts and their project and product permissions. Includes assigned permissions, effective access levels, and inherited access.
  */
 export const organizationsProjectsAccessControlServiceAccountsRetrieve = async (
     organizationId: string,

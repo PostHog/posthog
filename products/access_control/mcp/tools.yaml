@@ -253,18 +253,11 @@ tools:
         list: true
         title: Resolve human member access in the project
         description: >
-            For every active human organization member, the access enforced in the project: to the project itself and to
-            each tool (dashboards, insights, feature flags, and so on). Per entry, `access_level` is the member's own
-            stored rule (null when none), `effective_access_level` is what is enforced, and `inherited_access` says
-            where that level comes from when it is not the member's own rule: `source_subject` is `role` or `default`,
-            and `source` is `org_admin` when the member is an organization admin with full access to everything. Pass
-            `member_id` (an `organization_membership_id`, from this tool or org-members-list) for one member. The
-            checking-member-access skill explains how the levels combine.
+            List members and their project and product permissions. Excludes service accounts.
+            Includes assigned permissions, effective access levels, and inherited access.
         agent_note: >
-            For a question about one object, for example a dashboard or a table, call
-            access-control-member-objects-list; for a person or event property, access-control-member-properties-list.
-            Rules a role sets on objects or properties are only on the role-objects and role-properties tools. Level
-            bounds per tool are on access-control-defaults-get.
+            For object or property permissions, use access-control-member-objects-list or
+            access-control-member-properties-list.
         param_overrides:
             id:
                 description: |
@@ -273,7 +266,7 @@ tools:
                 fallback: projectId
             member_id:
                 description: |
-                    Optional. Narrow the result to one member, by organization membership id.
+                    Filter by organization membership ID.
         feature_entitlement: access_control
         response:
             exclude:
@@ -432,15 +425,11 @@ tools:
         list: true
         title: Resolve service account access in the project
         description: >
-            Resolve active service accounts' access to the project and each product. Each entry includes stored rules,
-            effective levels, and inherited access. Pass member_id to resolve one account, using its
-            organization_membership_id from this response, not its user UUID. Uses the same visibility rules as the
-            human member access list.
+            List service accounts and their project and product permissions.
+            Includes assigned permissions, effective access levels, and inherited access.
         agent_note: >
-            For a question about one object, for example a dashboard or a table, call
-            access-control-member-objects-list; for a person or event property, access-control-member-properties-list.
-            Rules a role sets on objects or properties are only on the role-objects and role-properties tools. Level
-            bounds per tool are on access-control-defaults-get.
+            For object or property permissions, use access-control-member-objects-list or
+            access-control-member-properties-list.
         param_overrides:
             id:
                 description: |
@@ -449,7 +438,7 @@ tools:
                 fallback: projectId
             member_id:
                 description: |
-                    Optional. Narrow the result to one service account, by organization membership id.
+                    Filter by organization membership ID.
         feature_entitlement: access_control
         response:
             exclude:
