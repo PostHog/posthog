@@ -101,7 +101,7 @@ Run the application:
 - `posthog-app start <service>...` also starts the named services. `posthog-app start --all` starts all of them. `posthog-app status` shows what runs. The services are:
   - `capture`: the Rust capture service at `http://localhost:3000` (for example `POST /i/v0/e/`).
   - `flags`: the Rust feature flags service at `http://localhost:3001` (for example `POST /flags?v=2`).
-  - `ingestion`: the Node ingestion consumer. It moves events from Kafka to ClickHouse.
+  - `ingestion`: the Rust ingestion consumers, the Node ingestion processors they feed, and the PersonHog services that persons are written through (with etcd). It moves events from Kafka to ClickHouse. Start it together with `web` and `worker`, not after them: they read the person write path when they start.
   - `plugins`: the Node server with the CDP API at `http://localhost:6738`.
   - `worker`: the Celery worker and scheduler.
   - `kafka`: a Redpanda broker at `localhost:9092`. `capture`, `ingestion` and `plugins` start it.
