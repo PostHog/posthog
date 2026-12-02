@@ -25,8 +25,8 @@ import type { AEOPromptImportResultApi } from 'products/web_analytics/frontend/g
 import type { AEOSetupJobApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
 import { contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
-import { contentAutopilotSetupLogic, onboardingEngines } from './contentAutopilotSetupLogic'
-import { keywordLines } from './keywordsReport'
+import { ONBOARDING_ENGINES, contentAutopilotSetupLogic } from './contentAutopilotSetupLogic'
+import { KEYWORD_MAX_LENGTH, keywordLines, keywordsAddedMessage } from './keywordsReport'
 
 const PROMPTS_LIMIT = 200
 
@@ -50,6 +50,13 @@ export const withNewKeywords = (rows: ReviewKeyword[], keywords: string[]): Revi
     return [...rows, ...keywords.filter((keyword) => !known.has(keyword)).map((keyword) => ({ keyword, id: null }))]
 }
 
+/**
+ * The engines setup offers, plus any other engine the project still runs, so the step can turn it off and the
+ * estimate prices what actually runs.
+ */
+export const reviewEngines = (engines: AEOEngineSettingApi[]): AEOEngineSettingApi[] =>
+    engines.filter(({ engine, enabled, available }) => ONBOARDING_ENGINES.includes(engine) || (enabled && available))
+
 const withActive = (prompts: AEOPromptApi[] | null, promptId: string, active: boolean): AEOPromptApi[] | null =>
     prompts && prompts.map((prompt) => (prompt.id === promptId ? { ...prompt, active } : prompt))
 
@@ -68,13 +75,17 @@ export interface aiVisibilitySetupReviewLogicValues {
     setupContext: AEOSetupContextApi | null // contentAutopilotSetupLogic
     currentTeamIdStrict: number | string // teamLogic
     activePromptCount: number
+    addKeywordsDisabledReason: string | undefined
+    draftKeywords: string[]
     engines: AEOEngineSettingApi[]
     enginesUpdating: Record<string, boolean>
+    keywordDraft: string
     keywordRows: ReviewKeyword[]
     keywordsFailed: boolean
     keywordsUpdating: Record<string, boolean>
     loadedKeywords: AEOKeywordApi[] | null
     loadedKeywordsLoading: boolean
+    newDraftKeywords: string[]
     prompts: AEOPromptApi[] | null
     promptsFailed: boolean
     promptsLoading: boolean
@@ -93,11 +104,15 @@ export interface aiVisibilitySetupReviewLogicActions {
     setJob: (job: AEOSetupJobApi | null) => {
         job: AEOSetupJobApi | null
     } // contentAutopilotSetupLogic
-    addKeywords: (text: string) => {
-        text: string
-    }
-    addKeywordsDone: (keywords: string[]) => {
+    addKeywords: (keywords: string[]) => {
         keywords: string[]
+    }
+    addKeywordsDone: (
+        keywords: string[],
+        saved: string[]
+    ) => {
+        keywords: string[]
+        saved: string[]
     }
     loadKeywords: () => any
     loadKeywordsFailure: (
@@ -135,6 +150,9 @@ export interface aiVisibilitySetupReviewLogicActions {
     ) => {
         engine: string
         frequency: CheckFrequencyEnumApi
+    }
+    setKeywordDraft: (text: string) => {
+        text: string
     }
     toggleEngine: (
         engine: string,
@@ -179,6 +197,13 @@ export interface aiVisibilitySetupReviewLogicActions {
 export interface aiVisibilitySetupReviewLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         engines: (setupContext: AEOSetupContextApi | null) => AEOEngineSettingApi[]
+        draftKeywords: (keywordDraft: any) => string[]
+        newDraftKeywords: (draftKeywords: any, keywordRows: ReviewKeyword[]) => string[]
+        addKeywordsDisabledReason: (
+            draftKeywords: any,
+            newDraftKeywords: any,
+            keywordsUpdating: Record<string, boolean>
+        ) => string | undefined
         activePromptCount: (prompts: AEOPromptApi[] | null) => number
     }
 }
@@ -207,8 +232,10 @@ export const aiVisibilitySetupReviewLogic = kea<aiVisibilitySetupReviewLogicType
         togglePromptFailure: (promptId: string, active: boolean) => ({ promptId, active }),
         toggleKeyword: (keyword: ReviewKeyword, on: boolean) => ({ keyword, on }),
         toggleKeywordDone: (keyword: string) => ({ keyword }),
-        addKeywords: (text: string) => ({ text }),
-        addKeywordsDone: (keywords: string[]) => ({ keywords }),
+        setKeywordDraft: (text: string) => ({ text }),
+        addKeywords: (keywords: string[]) => ({ keywords }),
+        // `saved` lists the keywords the server stored. The rest come off the list, and the draft stays for a retry.
+        addKeywordsDone: (keywords: string[], saved: string[]) => ({ keywords, saved }),
         toggleEngine: (engine: string, enabled: boolean) => ({ engine, enabled }),
         setEngineFrequency: (engine: string, frequency: CheckFrequencyEnumApi) => ({ engine, frequency }),
         toggleEngineDone: (engine: string) => ({ engine }),
@@ -239,7 +266,18 @@ export const aiVisibilitySetupReviewLogic = kea<aiVisibilitySetupReviewLogicType
             [] as ReviewKeyword[],
             {
                 loadKeywordsSuccess: (state, { loadedKeywords }) => mergeKeywordRows(state, loadedKeywords),
-                addKeywords: (state, { text }) => withNewKeywords(state, keywordLines(text)),
+                addKeywords: (state, { keywords }) => withNewKeywords(state, keywords),
+                addKeywordsDone: (state, { keywords, saved }) =>
+                    state.filter(
+                        ({ keyword, id }) => id !== null || !keywords.includes(keyword) || saved.includes(keyword)
+                    ),
+            },
+        ],
+        keywordDraft: [
+            '',
+            {
+                setKeywordDraft: (_, { text }) => text,
+                addKeywordsDone: (state, { keywords, saved }) => (saved.length === keywords.length ? '' : state),
             },
         ],
         promptsUpdating: [
@@ -255,9 +293,9 @@ export const aiVisibilitySetupReviewLogic = kea<aiVisibilitySetupReviewLogicType
             {
                 toggleKeyword: (state, { keyword }) => ({ ...state, [keyword.keyword]: true }),
                 toggleKeywordDone: (state, { keyword }) => without(state, keyword),
-                addKeywords: (state, { text }) => ({
+                addKeywords: (state, { keywords }) => ({
                     ...state,
-                    ...Object.fromEntries(keywordLines(text).map((keyword) => [keyword, true])),
+                    ...Object.fromEntries(keywords.map((keyword) => [keyword, true])),
                 }),
                 addKeywordsDone: (state, { keywords }) =>
                     keywords.reduce((rest, keyword) => without(rest, keyword), state),
@@ -276,7 +314,28 @@ export const aiVisibilitySetupReviewLogic = kea<aiVisibilitySetupReviewLogicType
         engines: [
             (s) => [s.setupContext],
             (context: AEOSetupContextApi | null): AEOEngineSettingApi[] =>
-                context ? onboardingEngines(context.engines) : [],
+                context ? reviewEngines(context.engines) : [],
+        ],
+        draftKeywords: [(s) => [s.keywordDraft], (draft: string): string[] => keywordLines(draft)],
+        newDraftKeywords: [
+            (s) => [s.draftKeywords, s.keywordRows],
+            (typed: string[], rows: ReviewKeyword[]): string[] => {
+                const known = new Set(rows.map(({ keyword }) => keyword))
+                return typed.filter((keyword) => !known.has(keyword))
+            },
+        ],
+        addKeywordsDisabledReason: [
+            (s) => [s.draftKeywords, s.newDraftKeywords, s.keywordsUpdating],
+            (typed: string[], fresh: string[], updating: Record<string, boolean>): string | undefined =>
+                typed.length === 0
+                    ? 'Type a keyword'
+                    : typed.some((keyword) => updating[keyword])
+                      ? 'Saving…'
+                      : typed.some((keyword) => keyword.length > KEYWORD_MAX_LENGTH)
+                        ? `Keywords can be up to ${KEYWORD_MAX_LENGTH} characters`
+                        : fresh.length === 0
+                          ? 'Already in the list'
+                          : undefined,
         ],
         activePromptCount: [
             (s) => [s.prompts],
@@ -319,17 +378,23 @@ export const aiVisibilitySetupReviewLogic = kea<aiVisibilitySetupReviewLogicType
             // The restart dialog reads the keyword count from the context.
             actions.loadSetupContext()
         },
-        addKeywords: async ({ text }) => {
-            const keywords = keywordLines(text)
+        addKeywords: async ({ keywords }) => {
+            let saved: string[] = []
             try {
-                await aeoKeywordsCreate(String(values.currentTeamIdStrict), { keywords })
+                const result = await aeoKeywordsCreate(String(values.currentTeamIdStrict), { keywords })
                 // pinned: analytics event name, renaming it breaks dashboards
-                posthog.capture('web analytics ai visibility setup review keywords added', { count: keywords.length })
+                posthog.capture('web analytics ai visibility setup review keywords added', { count: result.created })
+                if (result.skipped) {
+                    // The response counts what it skipped without naming it, so the reload puts back what was stored.
+                    lemonToast.warning(keywordsAddedMessage(result))
+                } else {
+                    saved = keywords
+                }
             } catch (error) {
                 const detail = error instanceof ApiError && error.status === 400 ? error.detail : null
                 lemonToast.error(detail || "Couldn't add the keywords. Try again.")
             }
-            actions.addKeywordsDone(keywords)
+            actions.addKeywordsDone(keywords, saved)
             actions.loadKeywords()
             actions.loadSetupContext()
         },

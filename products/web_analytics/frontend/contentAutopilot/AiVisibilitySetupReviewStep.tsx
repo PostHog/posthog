@@ -1,38 +1,31 @@
 import { useActions, useValues } from 'kea'
 
 import { IconInfo, IconPlus } from '@posthog/icons'
-import {
-    Button,
-    Heading,
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-    Skeleton,
-    Switch,
-    Text,
-    Tooltip,
-    TooltipContent,
-    TooltipTrigger,
-} from '@posthog/quill'
-
-import type { CheckFrequencyEnumApi } from 'products/web_analytics/frontend/generated/api.schemas'
+import { Button, Heading, Skeleton, Switch, Text, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
 import { AiVisibilityBanner } from './AiVisibilityBanner'
+import { FREQUENCY_TOOLTIP, NO_SEARCH_NOTE } from './AiVisibilityEnginesSetting'
+import { AiVisibilityEnginesTable } from './AiVisibilityEnginesTable'
 import { AiVisibilitySetupCostPanel } from './AiVisibilitySetupCostPanel'
 import { AiVisibilitySetupKeywordAddForm } from './AiVisibilitySetupKeywordAddForm'
 import { aiVisibilitySetupReviewLogic } from './aiVisibilitySetupReviewLogic'
 import { AiVisibilitySetupRunPanel } from './AiVisibilitySetupRunPanel'
 import { AiVisibilitySetupWizardFooter } from './AiVisibilitySetupWizardFooter'
-import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
 import { contentAutopilotSetupLogic } from './contentAutopilotSetupLogic'
-import { FREQUENCY_OPTIONS, frequencyLabel } from './engineFrequency'
-import { engineLabel } from './utils'
+import { FREQUENCY_OPTIONS } from './engineFrequency'
+import { unavailableEngineReason } from './utils'
 
-const SectionHeading = ({ title, info }: { title: string; info: string }): JSX.Element => (
+const SectionHeading = ({
+    title,
+    info,
+    level = 'h4',
+}: {
+    title: string
+    info: string
+    level?: 'h3' | 'h4'
+}): JSX.Element => (
     <div className="flex items-center gap-1">
-        <Heading size="sm" render={<h4 className="m-0" />}>
+        <Heading size="sm" render={level === 'h3' ? <h3 className="m-0" /> : <h4 className="m-0" />}>
             {title}
         </Heading>
         <Tooltip>
@@ -59,13 +52,13 @@ export const AiVisibilitySetupReviewStep = ({ onStartAgain }: { onStartAgain: ()
     } = useValues(aiVisibilitySetupReviewLogic)
     const { togglePrompt, toggleKeyword, toggleEngine, setEngineFrequency, openAddPrompts, loadPrompts, loadKeywords } =
         useActions(aiVisibilitySetupReviewLogic)
-    const { setupContext, restarting, runInProgress, jobRunning, job } = useValues(contentAutopilotSetupLogic)
+    const { restarting, runInProgress, jobRunning, job } = useValues(contentAutopilotSetupLogic)
     const stepPending = (name: string): boolean =>
         jobRunning && !!job && job.steps.some((step) => step.step === name && step.status !== 'done')
     const settingUp = stepPending('prompts')
     const pickingKeywords = stepPending('keywords')
     const { setWizardStep } = useActions(contentAutopilotSetupLogic)
-    const costEngines = (setupContext?.engines ?? [])
+    const costEngines = engines
         .filter((engine) => engine.enabled && engine.available)
         .map(({ engine, frequency }) => ({ engine, frequency }))
     const keywordsOn = keywordRows.filter((row) => row.id !== null).length
@@ -74,15 +67,11 @@ export const AiVisibilitySetupReviewStep = ({ onStartAgain }: { onStartAgain: ()
         <div data-attr="ai-visibility-setup-review">
             <div className="flex flex-col items-start gap-6 lg:flex-row">
                 <div className="flex w-full min-w-0 flex-1 flex-col gap-6">
-                    <div>
-                        <Heading size="sm" render={<h3 className="m-0" />}>
-                            Review what PostHog set up
-                        </Heading>
-                        <Text size="sm" variant="muted" render={<p className="m-0 mt-1" />}>
-                            Turn off anything you don't want to track. Each engine that's on answers every prompt that's
-                            on, on its schedule, and the keywords are counted in every answer.
-                        </Text>
-                    </div>
+                    <SectionHeading
+                        level="h3"
+                        title="Review what PostHog set up"
+                        info="Turn off anything you don't want to track. Each engine that's on answers every prompt that's on, on its schedule, and the keywords are counted in every answer."
+                    />
 
                     <AiVisibilitySetupRunPanel />
 
@@ -91,63 +80,20 @@ export const AiVisibilitySetupReviewStep = ({ onStartAgain }: { onStartAgain: ()
                             title="Engines"
                             info="More engines, and how many web searches each one runs per answer, are in settings."
                         />
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            {engines.map((setting) => (
-                                <div
-                                    key={setting.engine}
-                                    className="flex items-center gap-3 rounded-md border px-3 py-2"
-                                    data-attr="ai-visibility-setup-review-engine"
-                                >
-                                    <span className="flex-1">
-                                        <ContentAutopilotEngineLabel engine={setting.engine} />
-                                    </span>
-                                    <Select<CheckFrequencyEnumApi>
-                                        value={setting.frequency}
-                                        onValueChange={(frequency) =>
-                                            frequency && setEngineFrequency(setting.engine, frequency)
-                                        }
-                                    >
-                                        <SelectTrigger
-                                            size="sm"
-                                            aria-label={`How often ${engineLabel(setting.engine)} checks`}
-                                            disabledReason={
-                                                !setting.enabled
-                                                    ? 'Turn the engine on to choose how often'
-                                                    : enginesUpdating[setting.engine]
-                                                      ? 'Saving…'
-                                                      : undefined
-                                            }
-                                            data-attr="ai-visibility-setup-review-engine-frequency"
-                                        >
-                                            <SelectValue>
-                                                {(value: CheckFrequencyEnumApi | null) =>
-                                                    value && frequencyLabel(value)
-                                                }
-                                            </SelectValue>
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                            {FREQUENCY_OPTIONS.map((option) => (
-                                                <SelectItem key={option.value} value={option.value}>
-                                                    {option.label}
-                                                </SelectItem>
-                                            ))}
-                                        </SelectContent>
-                                    </Select>
-                                    <Switch
-                                        checked={setting.enabled}
-                                        onCheckedChange={(enabled) => toggleEngine(setting.engine, enabled)}
-                                        disabledReason={
-                                            !setting.available
-                                                ? `${engineLabel(setting.engine)} isn't available yet`
-                                                : enginesUpdating[setting.engine]
-                                                  ? 'Saving…'
-                                                  : undefined
-                                        }
-                                        aria-label={`Check prompts on ${engineLabel(setting.engine)}`}
-                                    />
-                                </div>
-                            ))}
-                        </div>
+                        <AiVisibilityEnginesTable
+                            engines={engines}
+                            loading={false}
+                            frequencyOptions={FREQUENCY_OPTIONS}
+                            frequencyTooltip={FREQUENCY_TOOLTIP}
+                            noSearchNote={NO_SEARCH_NOTE}
+                            disabledReason={(setting) =>
+                                unavailableEngineReason(setting) ??
+                                (enginesUpdating[setting.engine] ? 'Saving…' : undefined)
+                            }
+                            onChange={(engine, { enabled, frequency }) =>
+                                frequency ? setEngineFrequency(engine, frequency) : toggleEngine(engine, !!enabled)
+                            }
+                        />
                     </section>
 
                     <section className="flex flex-col gap-2" data-attr="ai-visibility-setup-review-prompts">
@@ -220,22 +166,32 @@ export const AiVisibilitySetupReviewStep = ({ onStartAgain }: { onStartAgain: ()
                         {loadedKeywords ? (
                             keywordRows.length > 0 ? (
                                 <>
-                                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                    <ul className="m-0 flex list-none flex-wrap gap-2 p-0">
                                         {keywordRows.map((row) => (
-                                            <div key={row.keyword} className="rounded-md border px-3 py-2">
-                                                <Switch
-                                                    checked={row.id !== null}
-                                                    onCheckedChange={(on) => toggleKeyword(row, on)}
-                                                    disabledReason={
-                                                        keywordsUpdating[row.keyword] ? 'Saving…' : undefined
-                                                    }
-                                                    data-attr="ai-visibility-setup-review-keyword"
-                                                >
-                                                    {row.keyword}
-                                                </Switch>
-                                            </div>
+                                            <li key={row.keyword}>
+                                                <label className="flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1">
+                                                    <Switch
+                                                        size="sm"
+                                                        checked={row.id !== null}
+                                                        onCheckedChange={(on) => toggleKeyword(row, on)}
+                                                        disabledReason={
+                                                            keywordsUpdating[row.keyword] ? 'Saving…' : undefined
+                                                        }
+                                                        data-attr="ai-visibility-setup-review-keyword"
+                                                    />
+                                                    <span
+                                                        className={
+                                                            row.id !== null
+                                                                ? 'whitespace-nowrap'
+                                                                : 'whitespace-nowrap text-muted-foreground'
+                                                        }
+                                                    >
+                                                        {row.keyword}
+                                                    </span>
+                                                </label>
+                                            </li>
                                         ))}
-                                    </div>
+                                    </ul>
                                     <AiVisibilitySetupKeywordAddForm />
                                 </>
                             ) : pickingKeywords ? (
