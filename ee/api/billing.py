@@ -156,6 +156,12 @@ def translate_managed_by_provider_refusal() -> Iterator[None]:
         raise BillingManagedByProviderError(message if isinstance(message, str) and message else None) from error
 
 
+def _plan_change_status(body: object) -> int:
+    """202 when billing accepted a plan change it hasn't applied yet. The client polls billing until it shows."""
+    pending = isinstance(body, dict) and body.get("status") == "pending"
+    return status.HTTP_202_ACCEPTED if pending else status.HTTP_200_OK
+
+
 def _raise_spending_limit_error(error: BillingServiceResponseError, update: dict[str, Any]) -> NoReturn:
     match error.status_code, error.body:
         case 400, {"type": "validation_error", "attr": str(field)}:
@@ -1084,7 +1090,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         data = {key: value for key, value in serializer.validated_data.items() if key != "organization_id"}
         with translate_managed_by_provider_refusal():
             res = billing_manager.activate_subscription(organization, data)
-        return Response(res, status=status.HTTP_200_OK)
+        return Response(res, status=_plan_change_status(res))
 
     @extend_schema_serializer(component_name="BillingDeactivateRequest")
     class DeactivateSerializer(serializers.Serializer):
@@ -1136,7 +1142,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         organization = self._get_org_required()
         billing_manager = self.get_billing_manager()
         res = billing_manager.switch_plan(organization, request.data)
-        return Response(res, status=status.HTTP_200_OK)
+        return Response(res, status=_plan_change_status(res))
 
     @action(
         methods=["GET"],

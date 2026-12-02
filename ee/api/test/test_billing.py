@@ -20,7 +20,7 @@ import jwt
 from asgiref.sync import async_to_sync
 from dateutil.relativedelta import relativedelta
 from parameterized import parameterized
-from requests import Response, get
+from requests import JSONDecodeError, Response, get
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 
@@ -60,7 +60,7 @@ from ee.api.billing import (
 )
 from ee.api.organization_billing import OrganizationBillingViewSet
 from ee.api.test.base import APILicensedTest
-from ee.billing.billing_manager import BillingManager, BillingServiceResponseError
+from ee.billing.billing_manager import BillingManager, BillingServiceResponseError, PlanChangeInProgress
 from ee.billing.billing_types import USAGE_TYPE_OPTIONS, BillingPeriod, CustomerInfo, CustomerProduct, UsageType
 from ee.billing.exports import _release_export_stream_slot, _take_export_stream_slot
 from ee.billing.grants import (
@@ -1257,6 +1257,98 @@ class TestActivateBillingAPI(APILicensedTest):
         self.assertEqual(response.status_code, expected_status)
         self.assertEqual(response.json()["code"], expected_code)
         self.assertNotIn("duplicate key", response.content.decode())
+
+    @parameterized.expand(
+        [
+            ("activate_applied", "/api/billing/activate", 200, {"success": True, "products": ["boost"]}, 200),
+            (
+                "activate_pending",
+                "/api/billing/activate",
+                202,
+                {"success": True, "status": "pending", "products": ["boost"]},
+                202,
+            ),
+            (
+                "switch_plan_applied",
+                "/api/billing/subscription/switch-plan",
+                200,
+                {"status": "invoice_pending", "subscription": {}},
+                200,
+            ),
+            (
+                "switch_plan_pending",
+                "/api/billing/subscription/switch-plan",
+                202,
+                {"status": "pending", "subscription": {}},
+                202,
+            ),
+        ]
+    )
+    @patch("ee.billing.billing_manager.BillingManager.get_billing")
+    @patch("ee.billing.billing_manager.http_session.post")
+    def test_plan_change_passes_billing_status_through(
+        self,
+        _name: str,
+        url: str,
+        upstream_status: int,
+        upstream_body: dict[str, object],
+        expected_status: int,
+        mock_post: MagicMock,
+        mock_get_billing: MagicMock,
+    ) -> None:
+        mock_post.return_value = MagicMock(status_code=upstream_status, json=lambda: dict(upstream_body))
+
+        response = self.client.post(
+            url,
+            {"organization_id": str(self.organization.id), "products": "boost:boost-20250124"},
+            content_type="application/json",
+        )
+
+        assert response.status_code == expected_status
+        assert response.json() == upstream_body
+        assert mock_get_billing.call_count == (1 if "switch-plan" in url else 0)
+
+    @parameterized.expand(
+        [
+            ("activate", "/api/billing/activate", "error"),
+            ("switch_plan", "/api/billing/subscription/switch-plan", "detail"),
+        ]
+    )
+    @patch("ee.billing.billing_manager.BillingManager.get_billing")
+    @patch("ee.billing.billing_manager.http_session.post")
+    def test_plan_change_in_progress_reaches_the_caller_as_a_conflict(
+        self, _name: str, url: str, message_field: str, mock_post: MagicMock, mock_get_billing: MagicMock
+    ) -> None:
+        message = "Your previous plan change is still being processed. Try again in a minute."
+        mock_post.return_value = MagicMock(status_code=409, json=lambda: {"success": False, message_field: message})
+
+        response = self.client.post(
+            url,
+            {"organization_id": str(self.organization.id), "products": "boost:boost-20250124"},
+            content_type="application/json",
+        )
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert response.json()["code"] == "plan_change_in_progress"
+        assert response.json()["detail"] == message
+        mock_get_billing.assert_not_called()
+
+    @parameterized.expand(["/api/billing/activate", "/api/billing/subscription/switch-plan"])
+    @patch("ee.billing.billing_manager.BillingManager.get_billing")
+    @patch("ee.billing.billing_manager.http_session.post")
+    def test_plan_change_conflict_without_a_message_uses_our_own(
+        self, url: str, mock_post: MagicMock, _mock_get_billing: MagicMock
+    ) -> None:
+        mock_post.return_value = MagicMock(status_code=409, json=MagicMock(side_effect=JSONDecodeError("", "", 0)))
+
+        response = self.client.post(
+            url,
+            {"organization_id": str(self.organization.id), "products": "boost:boost-20250124"},
+            content_type="application/json",
+        )
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert response.json()["detail"] == PlanChangeInProgress.default_detail
 
     def test_activate_get_returns_405(self):
         url = "/api/billing/activate"

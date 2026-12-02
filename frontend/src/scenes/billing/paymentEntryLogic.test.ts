@@ -197,6 +197,63 @@ describe('paymentEntryLogic', () => {
         })
     })
 
+    describe('a plan change billing has not applied yet', () => {
+        beforeEach(async () => {
+            await seedBilling({ customer_id: 'cus_test', subscription_level: 'paid' })
+        })
+
+        it('finishes the flow and waits for the activated products to show', async () => {
+            useMocks({
+                post: {
+                    '/api/organizations/:organization_id/billing/activate': () => [
+                        202,
+                        { success: true, status: 'pending', products: ['boost'] },
+                    ],
+                },
+            })
+            const waitForPlanChange = jest
+                .spyOn(billingLogic.actions, 'waitForPlanChange')
+                .mockImplementation(() => undefined as any)
+            const pushSpy = jest.spyOn(router.actions, 'push')
+            logic = paymentEntryLogic()
+            logic.mount()
+
+            await expectLogic(logic, () =>
+                logic.actions.upgradeProducts('boost:boost-20250124', '/project/1/replay/home')
+            ).toFinishAllListeners()
+
+            expect(waitForPlanChange).toHaveBeenCalledWith(['boost'])
+            expect(pushSpy).toHaveBeenCalledWith(
+                '/project/1/replay/home',
+                expect.objectContaining({ upgraded: 'true', products: 'boost:boost-20250124' })
+            )
+            expect(toastErrorSpy).not.toHaveBeenCalled()
+        })
+
+        it('shows the message from billing when an earlier plan change is still processing', async () => {
+            const message = 'Your previous plan change is still being processed. Try again in a minute.'
+            useMocks({
+                post: {
+                    '/api/organizations/:organization_id/billing/activate': () => [
+                        409,
+                        { type: 'invalid_request', code: 'plan_change_in_progress', detail: message },
+                    ],
+                },
+            })
+            const captureException = jest.spyOn(posthog, 'captureException').mockImplementation(() => undefined)
+            logic = paymentEntryLogic()
+            logic.mount()
+
+            await expectLogic(logic, () =>
+                logic.actions.upgradeProducts('boost:boost-20250124', null)
+            ).toFinishAllListeners()
+
+            expect(toastErrorSpy).toHaveBeenCalledWith(message)
+            expect(captureException).not.toHaveBeenCalled()
+            expect(logic.values.isLoading).toBe(false)
+        })
+    })
+
     describe('startPaymentEntryFlow — new customer (no customer_id)', () => {
         it('authorizes the initiating organization after the current organization changes', async () => {
             await seedBilling({ subscription_level: 'free' })

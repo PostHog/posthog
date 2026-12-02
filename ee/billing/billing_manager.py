@@ -404,6 +404,38 @@ def _raise_for_organization_error(res: requests.Response, *, map_not_found: bool
     raise BillingQueryRejected()
 
 
+class PlanChangeInProgress(APIException):
+    """Billing hasn't finished an earlier plan change for this organization, so it refused a new one."""
+
+    status_code = status.HTTP_409_CONFLICT
+    default_code = "plan_change_in_progress"
+    default_detail = "Your previous plan change is still being processed. Try again in a minute."
+
+
+def _raise_for_plan_change_in_progress(res: requests.Response, message_field: str) -> None:
+    """Pass billing's 409 on a plan change to the caller with billing's sentence for it.
+
+    Neither plan-change endpoint returns 409 for anything else, so the caller can wait and retry.
+    """
+    if res.status_code != status.HTTP_409_CONFLICT:
+        return
+    try:
+        body: object = res.json()
+    except JSONDecodeError:
+        body = None
+    message = body.get(message_field) if isinstance(body, dict) else None
+    raise PlanChangeInProgress(message if isinstance(message, str) and message.strip() else None)
+
+
+def _plan_change_body(res: requests.Response) -> dict[str, Any]:
+    """Billing's body for a plan change. A 202 means billing accepted the change but hasn't applied it yet."""
+    body = res.json()
+    if res.status_code == status.HTTP_202_ACCEPTED and isinstance(body, dict):
+        # The view answers 202 from this field, so it can't depend on billing repeating it.
+        body["status"] = "pending"
+    return body
+
+
 class BillingServiceResponseError(Exception):
     """Billing answered with a status code the caller does not accept, other than 429,
     which raises BillingServiceRateLimited."""
@@ -749,9 +781,10 @@ class BillingManager:
             json=data,
         )
 
-        handle_billing_service_error(res)
+        _raise_for_plan_change_in_progress(res, "error")
+        handle_billing_service_error(res, valid_codes=(200, 201, 202, 404, 401))
 
-        return res.json()
+        return _plan_change_body(res)
 
     def deactivate_products(self, organization: Organization, products: str) -> None:
         res = http_session.post(
@@ -1528,11 +1561,12 @@ class BillingManager:
             json=data,
         )
 
-        handle_billing_service_error(res)
+        _raise_for_plan_change_in_progress(res, "detail")
+        handle_billing_service_error(res, valid_codes=(200, 201, 202, 404, 401))
         # A full status carries `computed_at`, so a status queued before the plan switch can't roll it back.
         self.get_billing(organization)
 
-        return res.json()
+        return _plan_change_body(res)
 
     def apply_startup_program(self, organization: Organization, data: dict[str, Any]) -> dict[str, Any]:
         res = http_session.post(

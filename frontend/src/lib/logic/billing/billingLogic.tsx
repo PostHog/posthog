@@ -178,6 +178,25 @@ const buildUnpaidInvoiceAlert = (invoices: OpenInvoices, portalUrl: string | und
     }
 }
 
+export const PLAN_CHANGE_POLL_INTERVAL_MS = 2000
+export const PLAN_CHANGE_POLL_ATTEMPTS = 15
+
+export const isPendingPlanChange = (response: unknown): boolean =>
+    typeof response === 'object' && response !== null && (response as { status?: unknown }).status === 'pending'
+
+export const showsSubscribedProducts = (billing: BillingType | null, productKeys: string[]): boolean => {
+    const subscribed = new Set(
+        (billing?.products ?? [])
+            .flatMap((product): (BillingProductV2Type | BillingProductV2AddonType)[] => [
+                product,
+                ...(product.addons ?? []),
+            ])
+            .filter((product) => product.subscribed)
+            .map((product) => product.type)
+    )
+    return productKeys.every((key) => subscribed.has(key))
+}
+
 export type SwitchPlanPayload = {
     from_product_key: string
     from_plan_key: string
@@ -638,6 +657,9 @@ export interface billingLogicActions {
     setSwitchPlanLoading: (productKey: string | null) => {
         productKey: string | null
     }
+    waitForPlanChange: (productKeys: string[]) => {
+        productKeys: string[]
+    }
     setUnsubscribeError: (error: UnsubscribeError | null) => {
         error: UnsubscribeError | null
     }
@@ -869,6 +891,7 @@ export const billingLogic = kea<billingLogicType>([
         setRegisteredCustomLimitKeys: (keys: string[]) => ({ keys }),
         scrollToProduct: (productType: string) => ({ productType }),
         setSwitchPlanLoading: (productKey: string | null) => ({ productKey }),
+        waitForPlanChange: (productKeys: string[]) => ({ productKeys }),
     }),
     connect(() => ({
         values: [
@@ -1127,10 +1150,16 @@ export const billingLogic = kea<billingLogicType>([
                 },
                 switchFlatrateSubscriptionPlan: async (data: SwitchPlanPayload, breakpoint) => {
                     try {
-                        await billingOrganizationSubscriptionSwitchPlanCreate(
+                        const response = await billingOrganizationSubscriptionSwitchPlanCreate(
                             billingOrganizationId(values.currentOrganization),
                             data
                         )
+
+                        if (isPendingPlanChange(response)) {
+                            actions.setSwitchPlanLoading(null)
+                            actions.waitForPlanChange([data.to_product_key])
+                            return values.billing as BillingType
+                        }
 
                         const productDisplayName = capitalizeFirstLetter(data.to_product_key)
                         lemonToast.success(`You're now on ${productDisplayName}`)
@@ -1144,7 +1173,10 @@ export const billingLogic = kea<billingLogicType>([
 
                         return values.billing as BillingType
                     } catch (error: any) {
-                        posthog.captureException(error)
+                        // A 409 is billing still applying an earlier change, and its message says to wait.
+                        if (error?.status !== 409) {
+                            posthog.captureException(error)
+                        }
                         lemonToast.error(
                             (error && error.detail) ||
                                 'There was an error switching your plan. Please try again or contact support.'
@@ -1743,7 +1775,21 @@ export const billingLogic = kea<billingLogicType>([
             }),
         },
     })),
-    listeners(({ actions, values, cache }) => ({
+    listeners(({ actions, asyncActions, values, cache }) => ({
+        waitForPlanChange: async ({ productKeys }, breakpoint) => {
+            lemonToast.info('Your plan change is processing. This page updates once it applies.')
+            for (let attempt = 0; attempt < PLAN_CHANGE_POLL_ATTEMPTS; attempt++) {
+                await breakpoint(PLAN_CHANGE_POLL_INTERVAL_MS)
+                await asyncActions.loadBilling()
+                if (showsSubscribedProducts(values.billing, productKeys)) {
+                    lemonToast.success('Your plan change has been applied')
+                    break
+                }
+            }
+            // The organization's available features change with the plan.
+            actions.loadUser()
+            actions.loadCurrentOrganization()
+        },
         loadCurrentOrganizationSuccess: ({ currentOrganization }) => {
             // Each of these loads ran once and returned early while the organization was still loading.
             if (!currentOrganization?.id) {

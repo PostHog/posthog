@@ -12,6 +12,8 @@ import { apiStatusLogic } from 'lib/logic/apiStatusLogic'
 import {
     BillingAPIErrorCodes,
     GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY,
+    PLAN_CHANGE_POLL_ATTEMPTS,
+    PLAN_CHANGE_POLL_INTERVAL_MS,
     billingLogic,
 } from 'lib/logic/billing/billingLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -21,6 +23,7 @@ import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { billingJson } from '~/mocks/fixtures/_billing'
+import { makeBillingWithPlatformAddons } from '~/mocks/fixtures/_billing_platform_addons'
 import preflightJson from '~/mocks/fixtures/_preflight.json'
 import { useMocks } from '~/mocks/jest'
 import { ProductKey } from '~/queries/schema/schema-general'
@@ -1165,6 +1168,106 @@ describe('billingLogic', () => {
 
             expect(billingLogic.values.billingAlert).toBeNull()
             expect(invoiceRequests).toBe(requests)
+        })
+    })
+
+    describe('a plan switch billing has not applied yet', () => {
+        const SWITCH_TO_SCALE = {
+            from_product_key: 'boost',
+            from_plan_key: 'boost-20250124',
+            to_product_key: 'scale',
+            to_plan_key: 'scale-20250124',
+        }
+        let billingReads: number
+        let toastInfoSpy: jest.SpyInstance
+        let toastSuccessSpy: jest.SpyInstance
+        let toastErrorSpy: jest.SpyInstance
+
+        const answerSwitchWith = (answer: [number, unknown]): void => {
+            useMocks({
+                post: { '/api/organizations/:organization_id/billing/subscription/switch-plan/': () => answer },
+            })
+        }
+
+        beforeEach(async () => {
+            billingState = makeBillingWithPlatformAddons(billingJson, 'trial-used')
+            useMocks({
+                get: {
+                    '/api/organizations/:organization_id/billing/': () => {
+                        billingReads++
+                        return [200, billingState]
+                    },
+                },
+            })
+            toastInfoSpy = jest.spyOn(lemonToast, 'info').mockImplementation(() => ({ id: 'x' }) as any)
+            toastSuccessSpy = jest.spyOn(lemonToast, 'success').mockImplementation(() => ({ id: 'x' }) as any)
+            toastErrorSpy = jest.spyOn(lemonToast, 'error').mockImplementation(() => ({ id: 'x' }) as any)
+            billingLogic.mount()
+            // Reading `billing` the first time starts the lazy loader's own load, so let it finish first.
+            expect(billingLogic.values.billing).toBeNull()
+            await new Promise((resolve) => setTimeout(resolve, 0))
+            await expectLogic(billingLogic).toFinishAllListeners()
+            billingReads = 0
+        })
+
+        afterEach(() => {
+            jest.useRealTimers()
+            jest.restoreAllMocks()
+        })
+
+        it('shows the change as processing and reloads billing until the new plan shows', async () => {
+            answerSwitchWith([202, { status: 'pending' }])
+            jest.useFakeTimers()
+
+            await expectLogic(billingLogic, () =>
+                billingLogic.actions.switchFlatrateSubscriptionPlan(SWITCH_TO_SCALE)
+            ).toDispatchActions(['waitForPlanChange', 'switchFlatrateSubscriptionPlanSuccess'])
+            expect(toastInfoSpy).toHaveBeenCalledWith(
+                'Your plan change is processing. This page updates once it applies.'
+            )
+            expect(toastErrorSpy).not.toHaveBeenCalled()
+            expect(billingLogic.values.switchPlanLoading).toBeNull()
+
+            await jest.advanceTimersByTimeAsync(PLAN_CHANGE_POLL_INTERVAL_MS)
+            expect(billingReads).toBe(1)
+            expect(toastSuccessSpy).not.toHaveBeenCalled()
+
+            billingState = makeBillingWithPlatformAddons(billingJson, 'on-scale')
+            await jest.advanceTimersByTimeAsync(PLAN_CHANGE_POLL_INTERVAL_MS)
+            expect(billingReads).toBe(2)
+            expect(billingLogic.values.currentPlatformAddon?.type).toBe('scale')
+            expect(toastSuccessSpy).toHaveBeenCalledWith('Your plan change has been applied')
+
+            await jest.advanceTimersByTimeAsync(PLAN_CHANGE_POLL_INTERVAL_MS * 5)
+            expect(billingReads).toBe(2)
+        })
+
+        it('stops reloading billing after the last attempt when the plan never shows', async () => {
+            answerSwitchWith([202, { status: 'pending' }])
+            jest.useFakeTimers()
+
+            await expectLogic(billingLogic, () =>
+                billingLogic.actions.switchFlatrateSubscriptionPlan(SWITCH_TO_SCALE)
+            ).toDispatchActions(['waitForPlanChange'])
+            await jest.advanceTimersByTimeAsync(PLAN_CHANGE_POLL_INTERVAL_MS * (PLAN_CHANGE_POLL_ATTEMPTS + 5))
+
+            expect(billingReads).toBe(PLAN_CHANGE_POLL_ATTEMPTS)
+            expect(toastSuccessSpy).not.toHaveBeenCalled()
+        })
+
+        it('shows the message from billing when an earlier plan change is still processing', async () => {
+            const message = 'Your previous plan change is still being processed. Try again in a minute.'
+            answerSwitchWith([409, { type: 'invalid_request', code: 'plan_change_in_progress', detail: message }])
+            const captureException = jest.spyOn(posthog, 'captureException').mockImplementation(() => undefined)
+
+            await expectLogic(billingLogic, () =>
+                billingLogic.actions.switchFlatrateSubscriptionPlan(SWITCH_TO_SCALE)
+            ).toFinishAllListeners()
+
+            expect(toastErrorSpy).toHaveBeenCalledWith(message)
+            expect(captureException).not.toHaveBeenCalled()
+            expect(toastInfoSpy).not.toHaveBeenCalled()
+            expect(billingReads).toBe(0)
         })
     })
 })
