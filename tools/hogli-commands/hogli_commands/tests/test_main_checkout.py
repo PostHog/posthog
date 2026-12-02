@@ -73,24 +73,29 @@ def test_refresh_leaves_a_checkout_with_pending_work_alone(
 
 
 @pytest.mark.parametrize(
-    "changed_file, expected",
-    [("app.py", Outcome.REFRESHED), ("uv.lock", Outcome.REFRESHED_WITH_INSTALL)],
-    ids=["code_only", "lockfile_changed"],
+    "changed_file, install_works, expected, moves",
+    [
+        ("app.py", True, Outcome.REFRESHED, True),
+        ("uv.lock", True, Outcome.REFRESHED_WITH_INSTALL, True),
+        ("uv.lock", False, Outcome.INSTALL_FAILED, False),
+    ],
+    ids=["code_only", "lockfile_changed", "install_failed"],
 )
 def test_refresh_fast_forwards_and_installs_only_when_a_lockfile_changed(
-    checkouts: tuple[Path, Path], changed_file: str, expected: Outcome
+    checkouts: tuple[Path, Path], changed_file: str, install_works: bool, expected: Outcome, moves: bool
 ) -> None:
     main, other = checkouts
     _commit(other, changed_file, "v2")
     _git(other, "push", "-q", "origin", "master")
+    head_before = _git(main, "rev-parse", "HEAD")
     installs: list[Path] = []
 
-    state, outcome = refresh(main, cwds=set(), install=lambda root: installs.append(root) or True)
+    state, outcome = refresh(main, cwds=set(), install=lambda root: installs.append(root) or install_works)
 
     assert outcome == expected
     assert state.behind_commits == 1
-    assert _git(main, "rev-parse", "HEAD") == _git(other, "rev-parse", "HEAD")
-    assert installs == ([main] if expected == Outcome.REFRESHED_WITH_INSTALL else [])
+    assert _git(main, "rev-parse", "HEAD") == (_git(other, "rev-parse", "HEAD") if moves else head_before)
+    assert installs == ([] if changed_file == "app.py" else [main])
 
 
 def test_refresh_waits_for_a_process_in_the_checkout_but_not_for_one_in_a_nested_worktree(

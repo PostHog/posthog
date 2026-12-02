@@ -231,7 +231,12 @@ def refresh(
     lockfiles_changed = _git(root, "diff", "--quiet", before, "HEAD", "--", *LOCKFILES)
     if lockfiles_changed is None or lockfiles_changed.returncode == 0:
         return state, Outcome.REFRESHED
-    return state, Outcome.REFRESHED_WITH_INSTALL if install(root) else Outcome.INSTALL_FAILED
+    if install(root):
+        return state, Outcome.REFRESHED_WITH_INSTALL
+    # Worktrees borrow when the lockfile text matches, not when the install matches it. New
+    # lockfiles over old dependencies would hand every new worktree the wrong packages.
+    _git(root, "reset", "--keep", "--quiet", before)
+    return state, Outcome.INSTALL_FAILED
 
 
 def track(state: CheckoutState, outcome: Outcome) -> None:
