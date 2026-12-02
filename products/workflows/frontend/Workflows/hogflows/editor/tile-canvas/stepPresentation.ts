@@ -53,7 +53,7 @@ export type StepPresentation =
     | { kind: 'ticket-message'; message?: string; isNote: boolean }
     | { kind: 'ticket-update'; status?: string; priority?: string; tags: string[] }
     | { kind: 'person'; properties: [key: string, value: string][] }
-    | { kind: 'branch'; split: 'condition' | 'random'; key?: string; paths: BranchPath[] }
+    | { kind: 'branch'; split: 'condition' | 'random' | 'ab'; key?: string; paths: BranchPath[] }
     | { kind: 'wait'; wait: WaitPresentation }
     | { kind: 'window'; window: TimeWindowPresentation }
     | { kind: 'fields' }
@@ -103,7 +103,7 @@ function conditionalSplit(action: ActionOf<'conditional_branch'>): StepPresentat
 function abTestSplit(action: ActionOf<'ab_test'>): StepPresentation {
     return {
         kind: 'branch',
-        split: 'random',
+        split: 'ab',
         paths: (action.config.arms ?? []).map((arm, index) => ({
             name: abTestArmLabel(action, index),
             rule:

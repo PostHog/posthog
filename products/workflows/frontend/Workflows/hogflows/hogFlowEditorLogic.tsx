@@ -49,7 +49,9 @@ export function computeInsertEdges(
     edges: HogFlow['edges'],
     newActionId: string,
     branchEdges: number,
-    edgesToReplace: HogFlow['edges']
+    edgesToReplace: HogFlow['edges'],
+    // An A/B test routes every run down an arm, so it has no fall-through edge.
+    withContinueEdge = true
 ): HogFlow['edges'] | null {
     const edgeIdsToReplace = new Set(edgesToReplace.map(getEdgeId))
     const matchingEdges = edges.filter((edge) => edgeIdsToReplace.has(getEdgeId(edge)))
@@ -67,12 +69,9 @@ export function computeInsertEdges(
             type: 'branch' as const,
             from: newActionId,
         })),
-        {
-            ...matchingEdges[0],
-            index: undefined,
-            type: 'continue' as const,
-            from: newActionId,
-        },
+        ...(withContinueEdge
+            ? [{ ...matchingEdges[0], index: undefined, type: 'continue' as const, from: newActionId }]
+            : []),
     ]
 }
 
@@ -2883,7 +2882,8 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                         values.workflow.edges,
                         newAction.id,
                         branchEdges,
-                        edgesToBeReplaced
+                        edgesToBeReplaced,
+                        newAction.type !== 'ab_test'
                     )
 
                     if (!newEdges) {
