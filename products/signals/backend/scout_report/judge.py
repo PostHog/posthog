@@ -38,6 +38,7 @@ from products.signals.backend.scout_report.persistence import ScoutReportSignal
 from products.signals.backend.temporal.llm import LLMRefusalError
 from products.signals.backend.temporal.metrics import increment_scout_report_safety_refusal
 from products.signals.backend.temporal.report_safety_judge import (
+    SAFETY_REFUSAL_EXPLANATION,
     SafetyJudgeResponse,
     judge_report_safety,
     report_content_signal,
@@ -72,9 +73,6 @@ def resolve_authored_report_status(*, safe: bool, actionability: ActionabilityCh
             return SignalReport.Status.SUPPRESSED
         case _:
             raise ValueError(f"unhandled actionability choice: {actionability}")
-
-
-SAFETY_REFUSAL_EXPLANATION = "The safety model refused to assess this content, so it is treated as unsafe."
 
 
 async def _judge_safety_fail_closed(
