@@ -6,6 +6,7 @@ reads ClickHouse once per day of edits and stores what it read in `--data` after
 """
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,12 @@ class Command(BaseCommand):
             default=1,
             help="Count the exposure of one in this many distinct ids, for a team too large for a full scan",
         )
+        parser.add_argument(
+            "--flag-key",
+            action="append",
+            dest="flag_keys",
+            help="Read only the windows of this flag. Repeat it for more flags",
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         team = Team.objects.filter(pk=options["team_id"]).first()
@@ -61,6 +68,11 @@ class Command(BaseCommand):
         histories = {history.flag_id: settle(history) for history in flag_histories(team.pk, start)}
         excluded = owned_flag_ids(team.pk, histories)
         candidates = find_candidates(histories.values(), start, end, parameters, excluded)
+        if options["flag_keys"]:
+            keys = set(options["flag_keys"])
+            candidates = replace(
+                candidates, windows=tuple(window for window in candidates.windows if window.edit.flag_key in keys)
+            )
         self.stdout.write(
             f"{len(candidates.windows)} windows, "
             f"{sum(1 for window in candidates.windows if window.rollback is not None)} rollbacks, "
