@@ -5,7 +5,7 @@ from collections import ChainMap, UserDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple, NoReturn
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import SplitResult, urlparse, urlsplit
 
 from django.http import QueryDict
 from django.test import SimpleTestCase
@@ -35,6 +35,20 @@ class _UrlWithMaskedRepr(NamedTuple):
 
     def __repr__(self) -> str:
         return f"_UrlWithMaskedRepr({self.user}:***)"
+
+
+class _Link(NamedTuple):
+    target: SplitResult
+
+
+class _MaskedDict(dict):
+    def __repr__(self) -> str:
+        return "<masked dict>"
+
+
+class _MaskedUserDict(UserDict):
+    def __repr__(self) -> str:
+        return "<masked user dict>"
 
 
 class _ClientWithUrlInStr:
@@ -128,11 +142,6 @@ class TestScrubLogEvent(SimpleTestCase):
             ),
             ("named_tuple", _Result(200, "https://user:pw@example.com/a"), [200, "https://example.com/a"]),
             ("unreadable_mapping", _UnreadableMapping(page=2), REDACTED),
-            (
-                "httpx_headers",
-                httpx.Headers({"Proxy-Authorization": "Basic ZmFrZTpmYWtl", "Accept": "text/plain"}),
-                {"proxy-authorization": REDACTED, "accept": "text/plain"},
-            ),
             ("credential_with_a_failing_type", {"token": _FailingType()}, {"token": REDACTED}),
             ("url_key", {urlsplit("https://user:pw@example.com/a"): 1}, {"https://example.com/a": 1}),
             ("bytes_key", {b"Authorization": b"Basic ZmFrZTpmYWtl"}, {"b'Authorization'": REDACTED}),
@@ -163,9 +172,7 @@ class TestScrubLogEvent(SimpleTestCase):
             ),
             (
                 "tuple_key",
-                ChainMap(
-                    {("team", 2): "https://user:pw@example.com/a", ("next", urlsplit("https://u:p@example.com/b")): 1}
-                ),
+                {("team", 2): "https://user:pw@example.com/a", ("next", urlsplit("https://u:p@example.com/b")): 1},
                 {"('team', 2)": "https://example.com/a", "('next', 'https://example.com/b')": 1},
             ),
         ]
@@ -178,12 +185,49 @@ class TestScrubLogEvent(SimpleTestCase):
 
         assert (repr(_walked(value)), str(_walked(value))) == (repr(value), str(value))
 
-    def test_keeps_the_repr_of_a_tuple_subclass_on_the_console(self) -> None:
-        event = scrub_log_event(None, "info", {"event": "connect", "field": _UrlWithMaskedRepr("fake-user", "fake-pw")})
+    @parameterized.expand(
+        [
+            (
+                "tuple_subclass",
+                _UrlWithMaskedRepr("fake-user", "fake-pw"),
+                "_UrlWithMaskedRepr(fake-user:***)",
+                "fake-pw",
+            ),
+            ("dict_subclass", _MaskedDict(cookie="fake-cookie"), "<masked dict>", "fake-cookie"),
+            (
+                "parse_result_inside",
+                _Link(urlsplit("https://user:pw@example.com/a")),
+                "_Link(target=SplitResult(scheme='https', netloc='example.com', path='/a', query='', fragment=''))",
+                "user:pw",
+            ),
+        ]
+    )
+    def test_keeps_a_subclass_repr_on_the_console(self, _name: str, value: object, shown: str, hidden: str) -> None:
+        event = scrub_log_event(None, "info", {"event": "connect", "field": value})
 
         line = structlog.dev.ConsoleRenderer(colors=False)(None, "info", event)
 
-        assert ("field=_UrlWithMaskedRepr(fake-user:***)" in line, "fake-pw" in line) == (True, False)
+        assert (f"field={shown}" in line, hidden in line) == (True, False)
+
+    @parameterized.expand(
+        [
+            (
+                "httpx_headers",
+                httpx.Headers({"Proxy-Authorization": "Basic ZmFrZTpmYWtl", "Accept": "text/plain"}),
+                "Headers({'proxy-authorization': '[REDACTED]', 'accept': 'text/plain'})",
+            ),
+            ("user_dict", _MaskedUserDict(cookie="fake-cookie"), "<masked user dict>"),
+            (
+                "chain_map",
+                ChainMap({"next": "https://user:pw@example.com/a"}),
+                "ChainMap({'next': 'https://example.com/a'})",
+            ),
+        ]
+    )
+    def test_renders_a_custom_mapping_as_its_own_repr(self, _name: str, value: object, expected: str) -> None:
+        line = structlog.processors.JSONRenderer()(None, "info", scrub_log_event(None, "info", {"field": value}))
+
+        assert json.loads(line) == {"field": expected}
 
     def test_scrubs_each_rendering_of_an_object(self) -> None:
         walked = _walked(_ClientWithUrlInStr("https://user:pw@example.com/a"))
