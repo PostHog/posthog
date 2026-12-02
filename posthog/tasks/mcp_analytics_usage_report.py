@@ -1,6 +1,9 @@
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from django.conf import settings
+from django.core.cache import cache
 
 import structlog
 import posthoganalytics
@@ -40,6 +43,8 @@ MCP_ANALYTICS_USAGE_EVENT = "mcp analytics usage"
 MCP_ANALYTICS_USAGE_FAILURE_EVENT = "mcp analytics usage report failure"
 DISABLE_FLAG = "mcp-analytics-disable-usage-reports"
 CELERY_TASK_ID = "posthog.tasks.mcp_analytics_usage_report.send_mcp_analytics_usage_reports"
+# Outlives redelivery and retries of one run. Past it, only the internal-project lookup guards a rerun.
+DISPATCH_CLAIM_TIMEOUT_SECONDS = int(timedelta(days=1).total_seconds())
 
 TOOL_CALL_EVENT = "$mcp_tool_call"
 COUNTED_EVENTS = [TOOL_CALL_EVENT, "$mcp_tools_list", "$mcp_missing_capability", "$mcp_initialize"]
@@ -55,7 +60,7 @@ def _property_reader(use_new: bool) -> PropertyReader:
     return read
 
 
-def _execute(query: str, params: dict[str, Any], name: str) -> list[tuple]:
+def _execute(query: str, params: dict[str, Any], name: str, team_id: int | None = None) -> list[tuple]:
     with tags_context(
         product=Product.MCP_ANALYTICS,
         feature=Feature.USAGE_REPORT,
@@ -64,7 +69,9 @@ def _execute(query: str, params: dict[str, Any], name: str) -> list[tuple]:
         name=name,
         workload=Workload.OFFLINE.value,
     ):
-        return sync_execute(query, params, workload=Workload.OFFLINE, settings=CH_AI_OBSERVABILITY_SETTINGS)
+        return sync_execute(
+            query, params, workload=Workload.OFFLINE, team_id=team_id, settings=CH_AI_OBSERVABILITY_SETTINGS
+        )
 
 
 def _effective_tool_expr(prop: PropertyReader) -> str:
@@ -89,8 +96,8 @@ def _count_columns(prop: PropertyReader) -> dict[str, str]:
         "mcp_tool_call_intent_from_context_count": f"countIf({is_tool_call} AND {prop('$mcp_intent_source')} = 'context_parameter')",
         "mcp_tool_call_intent_inferred_count": f"countIf({is_tool_call} AND {prop('$mcp_intent_source')} = 'inferred')",
         "mcp_tool_call_with_session_count": f"countIf({is_tool_call} AND {session} != '')",
-        # Both MCP SDKs set distinct_id to the identified user, else the session ID, else 'anonymous'.
-        "mcp_tool_call_identified_count": f"countIf({is_tool_call} AND distinct_id != 'anonymous' AND distinct_id != {session})",
+        # Both MCP SDKs set distinct_id to the identified user, else a session ID, else 'anonymous'.
+        "mcp_tool_call_identified_count": f"countIf({is_tool_call} AND distinct_id != 'anonymous' AND distinct_id != {session} AND distinct_id != {prop('$mcp_session_id')})",
         "mcp_tool_call_with_conversation_count": f"countIf({is_tool_call} AND {prop('$mcp_conversation_id')} != '')",
         "mcp_tool_call_with_client_count": f"countIf({is_tool_call} AND {prop('$mcp_client_name')} != '')",
         "mcp_tool_call_with_parameters_count": f"countIf({is_tool_call} AND {prop('$mcp_parameters')} != '')",
@@ -213,6 +220,7 @@ def get_organizations_already_reported(period_start: datetime, internal_team_id:
             "period_start": period_start,
         },
         "Get organizations already reported",
+        team_id=internal_team_id,
     )
     return {row[0] for row in rows}
 
@@ -303,7 +311,8 @@ def send_mcp_analytics_usage_reports(
     at: str | None = None,
     organization_ids: list[str] | None = None,
 ) -> None:
-    if posthoganalytics.feature_enabled(DISABLE_FLAG, "internal_billing_events"):
+    # get_ph_client builds its own client, which ignores the opt-out apps.py sets on the module client.
+    if settings.OPT_OUT_CAPTURE or posthoganalytics.feature_enabled(DISABLE_FLAG, "internal_billing_events"):
         logger.warning("MCP analytics usage reports are disabled", at=at)
         return
 
@@ -349,13 +358,21 @@ def send_mcp_analytics_usage_reports(
     report_timestamp = (period.start + REPORT_STAMP_OFFSET).isoformat()
     triggered_by = "manual" if (at or organization_ids) else "scheduled"
     total_orgs_sent = 0
+    failed_org_ids: list[str] = []
 
     for org_id, report in org_reports.items():
+        # The lookup above sees no EU emissions and none still being ingested, so a redelivered or retried run
+        # would queue them again. The claim stops that in both regions.
+        claim_key = f"mcp-analytics-usage-report:{period.start.date().isoformat()}:{org_id}"
+        if not cache.add(claim_key, "1", timeout=DISPATCH_CLAIM_TIMEOUT_SECONDS):
+            continue
         report["triggered_by"] = triggered_by
         try:
             capture_mcp_analytics_report.delay(organization_id=org_id, report_dict=report, at_date=report_timestamp)
             total_orgs_sent += 1
         except Exception as err:
+            cache.delete(claim_key)
+            failed_org_ids.append(org_id)
             logger.exception(
                 "[MCP Usage Error] Failed to queue MCP analytics report for organization",
                 organization_id=org_id,
@@ -367,3 +384,6 @@ def send_mcp_analytics_usage_reports(
         f"Queued {total_orgs_sent}/{len(org_reports)} MCP analytics usage reports",
         region=get_instance_region(),
     )
+    if failed_org_ids:
+        # autoretry_for reruns the task, and the claims limit the rerun to these organizations.
+        raise RuntimeError(f"Failed to queue MCP analytics usage reports for {len(failed_org_ids)} organizations")

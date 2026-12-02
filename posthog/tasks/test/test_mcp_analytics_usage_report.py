@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 from django.core.cache import cache
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 
@@ -88,6 +88,13 @@ class TestMCPAnalyticsUsageReport(APIBaseTest, ClickhouseTestMixin, ClickhouseDe
                 "$lib_version": "0.3.0",
             },
         )
+        # MCP session fallback: distinct_id is the SDK's session ID, so this caller is anonymous too.
+        self._event(
+            self.team,
+            "$mcp_tool_call",
+            "m1",
+            {"$mcp_tool_name": "search", "$mcp_session_id": "m1", "$mcp_server_name": "docs"},
+        )
         # Exec mode: the inner tool is "search", so the team still has two distinct tools, not three.
         self._event(
             self.team,
@@ -126,7 +133,7 @@ class TestMCPAnalyticsUsageReport(APIBaseTest, ClickhouseTestMixin, ClickhouseDe
             "organization_name": self.organization.name,
             **period,
             "teams": [self.team.id, team_b.id],
-            "mcp_tool_call_count": 4,
+            "mcp_tool_call_count": 5,
             "mcp_tool_call_with_intent_count": 2,
             "mcp_tool_call_intent_from_context_count": 1,
             "mcp_tool_call_intent_inferred_count": 1,
@@ -142,10 +149,10 @@ class TestMCPAnalyticsUsageReport(APIBaseTest, ClickhouseTestMixin, ClickhouseDe
             "mcp_initialize_count": 1,
             "mcp_distinct_tools_called": 3,
             "mcp_distinct_servers": 2,
-            "mcp_distinct_users": 4,
+            "mcp_distinct_users": 5,
             "mcp_distinct_sessions": 3,
             "mcp_client_breakdown": {"claude-code": 2, "cursor": 1},
-            "mcp_server_breakdown": {"docs": 4},
+            "mcp_server_breakdown": {"docs": 5},
             "mcp_protocol_version_breakdown": {"2025-06-18": 1},
             "mcp_lib_breakdown": {"posthog-node-mcp": 2, "posthog-python-mcp": 1},
             "mcp_lib_version_breakdown": {"posthog-node-mcp@1.2.0": 2, "posthog-python-mcp@0.3.0": 1},
@@ -200,7 +207,9 @@ class TestMCPAnalyticsUsageReport(APIBaseTest, ClickhouseTestMixin, ClickhouseDe
 
 @time_machine.travel("2022-01-10T00:01:00Z", tick=False)
 class TestMCPAnalyticsUsageReportTaskWiring(SimpleTestCase):
-    @parameterized.expand([("kill_switch", True, False), ("dry_run", False, True)])
+    @parameterized.expand(
+        [("kill_switch", True, False, False), ("dry_run", False, True, False), ("capture_opt_out", False, False, True)]
+    )
     @patch(f"{MODULE}.internal_reporting_team_id", return_value=None)
     @patch(f"{MODULE}.capture_mcp_analytics_report")
     @patch(f"{MODULE}._get_all_mcp_analytics_reports", return_value={"org": {"organization_id": "org"}})
@@ -210,6 +219,7 @@ class TestMCPAnalyticsUsageReportTaskWiring(SimpleTestCase):
         _name: str,
         disabled: bool,
         dry_run: bool,
+        opt_out: bool,
         mock_feature_enabled: MagicMock,
         _mock_get_reports: MagicMock,
         mock_capture_report: MagicMock,
@@ -219,9 +229,32 @@ class TestMCPAnalyticsUsageReportTaskWiring(SimpleTestCase):
             disabled and key == "mcp-analytics-disable-usage-reports"
         )
 
-        send_mcp_analytics_usage_reports(dry_run=dry_run)
+        with override_settings(OPT_OUT_CAPTURE=opt_out):
+            send_mcp_analytics_usage_reports(dry_run=dry_run)
 
         mock_capture_report.delay.assert_not_called()
+
+    @patch(f"{MODULE}.internal_reporting_team_id", return_value=None)
+    @patch(f"{MODULE}.capture_mcp_analytics_report")
+    @patch(f"{MODULE}._get_all_mcp_analytics_reports")
+    @patch("posthoganalytics.feature_enabled", return_value=False)
+    def test_rerun_queues_only_organizations_not_yet_queued(
+        self,
+        _mock_feature_enabled: MagicMock,
+        mock_get_reports: MagicMock,
+        mock_capture_report: MagicMock,
+        _mock_internal_team_id: MagicMock,
+    ) -> None:
+        org_a, org_b = str(uuid4()), str(uuid4())
+        mock_get_reports.side_effect = lambda period: {org_a: {}, org_b: {}}
+        mock_capture_report.delay.side_effect = [None, Exception("broker down"), None]
+
+        with pytest.raises(RuntimeError, match="1 organizations"):
+            send_mcp_analytics_usage_reports(at="2022-01-06")
+        send_mcp_analytics_usage_reports(at="2022-01-06")
+
+        queued = [call.kwargs["organization_id"] for call in mock_capture_report.delay.call_args_list]
+        assert queued == [org_a, org_b, org_b]
 
     @patch(f"{MODULE}.capture_event", side_effect=[Exception("capture down"), None])
     @patch(f"{MODULE}.get_ph_client")
