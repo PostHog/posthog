@@ -1,6 +1,8 @@
 import { join } from 'node:path'
 
 import type { Context } from '@/core/context'
+import { HogError } from '@/core/errors'
+import { isTransient } from '@/posthog/api'
 
 import { AGENTS_FILE, blockStage } from './agents-md'
 import { productLabel, type ProductId } from './products'
@@ -46,7 +48,7 @@ async function doneSteps(run: SetupRun): Promise<DoneStep[]> {
 }
 
 // The count covers the last day at most, so a folder connected long ago doesn't scan every event
-// since. A count that fails, such as without query:read, gives the reason instead of a count.
+// since. A failure that can't pass, such as a missing query:read, leaves the summary without a count.
 // The count is optional, so a slow query can't hold up `hog setup`.
 const SUMMARY_QUERY_TIMEOUT_MS = 5_000
 
@@ -60,7 +62,8 @@ async function recentEvents(run: SetupRun): Promise<EventsContext | undefined> {
     const events = eventsContext(Math.max(state.startedAt, run.ctx.runtime.now() - SUMMARY_EVENTS_WINDOW_MS))
     return countEvents(run, events, SUMMARY_QUERY_TIMEOUT_MS).then(
         (count) => countedEvents(events, count),
-        (error: unknown) => failedEvents(events, error instanceof Error ? error.message : String(error))
+        (error: unknown) =>
+            error instanceof HogError && isTransient(error) ? failedEvents(events, error.message) : events
     )
 }
 
@@ -69,8 +72,8 @@ const READ_PROXY = 'hog skills read instrument-reverse-proxy'
 const CONNECTED =
     'PostHog is set up in this folder. The PostHog section in `AGENTS.md` lists the commands for later PostHog work.'
 const NO_EVENTS = "PostHog hasn't received any events yet. Run the app and use it, then run `hog setup` to check again."
-const eventsCheckFailed = (reason: string): string =>
-    `hog couldn't check whether PostHog has received events: ${reason} This doesn't mean no events arrived. Run \`${SETUP_COMMAND}\` to check again.`
+const eventsCheckFailed = (error: string): string =>
+    `hog couldn't check whether PostHog has received events: ${error} This doesn't mean no events arrived. Run \`${SETUP_COMMAND}\` to check again.`
 const SUGGEST_PROXY = `If the app uses posthog-js and its \`api_host\` is still a PostHog host, also tell the user, without commands, that a reverse proxy sends PostHog's browser requests through the app's own domain, so events, feature flags, and surveys keep loading where requests to PostHog's domains are blocked, and that you can set one up. Don't set one up unless they ask: it can need a DNS change and an organization admin. If they ask, run \`${READ_PROXY}\` and follow it.`
 const FOLLOW_UPS = `When the user asks for something the message offers, use \`context\`: a product's \`command\` in \`context.products\`, \`hog skills add <name...>\` with names from \`context.skills\`, \`context.mcp.command\` for the MCP server, and \`${SETUP_COMMAND}\` to check for events again.`
 
@@ -142,7 +145,7 @@ function eventsMessage(events: EventsContext | undefined): string {
         case 'none':
             return "PostHog hasn't received any events from the app yet. Start the app and click around a few pages, then tell me and I'll check again."
         case 'failed':
-            return `I couldn't check whether PostHog has received events from the app: ${events.reason} Tell me when you want me to check again.`
+            return `I couldn't check whether PostHog has received events from the app: ${events.error} Tell me when you want me to check again.`
         default:
             return ''
     }
@@ -155,7 +158,7 @@ function finishedForAgent(run: SetupRun): boolean {
 
 function doneInstructions(events: EventsContext | undefined): string {
     const eventsNote =
-        events?.status === 'none' ? NO_EVENTS : events?.status === 'failed' ? eventsCheckFailed(events.reason) : ''
+        events?.status === 'none' ? NO_EVENTS : events?.status === 'failed' ? eventsCheckFailed(events.error) : ''
     return [CONNECTED, eventsNote].filter(Boolean).join(' ')
 }
 

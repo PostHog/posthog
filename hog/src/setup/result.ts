@@ -38,11 +38,10 @@ export interface DoneStep {
     summary: string
 }
 
-// `none` means PostHog answered a count with zero. `failed` means no count got an answer, so it says
-// nothing about whether events arrived.
+// `failed` says nothing about whether events arrived.
 export type EventsContext = { since: string; query: string } & (
     | { count: number; status: 'found' | 'none' }
-    | { count: null; status: 'failed'; reason: string }
+    | { count: null; status: 'failed'; error: string }
     | { count: null; status: 'not_checked' }
 )
 

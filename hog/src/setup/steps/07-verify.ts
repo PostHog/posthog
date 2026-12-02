@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { HogError } from '@/core/errors'
+import { isTransient } from '@/posthog/api'
 import { runHogQL } from '@/posthog/query'
 
 import type { EventsContext } from '../result'
@@ -24,8 +25,8 @@ export function countedEvents({ since, query }: EventsContext, count: number): E
     return { since, count, query, status: count > 0 ? 'found' : 'none' }
 }
 
-export function failedEvents({ since, query }: EventsContext, reason: string): EventsContext {
-    return { since, count: null, query, status: 'failed', reason }
+export function failedEvents({ since, query }: EventsContext, error: string): EventsContext {
+    return { since, count: null, query, status: 'failed', error }
 }
 
 export async function countEvents(run: SetupRun, events: EventsContext, timeoutMs?: number): Promise<number> {
@@ -39,8 +40,7 @@ const WAIT_MS = 30_000
 const POLL_MS = 5_000
 const MIN_QUERY_MS = 1_000
 
-// A query that times out at the deadline, or can't reach PostHog, doesn't stop setup. Only a query
-// that answered can say no events arrived.
+// A later failed count keeps an earlier answer, because only an answer can say no events arrived.
 async function waitForEvents(run: SetupRun, events: EventsContext): Promise<EventsContext> {
     const { runtime } = run.ctx
     const deadline = runtime.now() + WAIT_MS
@@ -52,7 +52,7 @@ async function waitForEvents(run: SetupRun, events: EventsContext): Promise<Even
         try {
             answered = countedEvents(events, await countEvents(run, events, timeoutMs))
         } catch (error) {
-            if (!(error instanceof HogError) || error.code !== 'network_error') {
+            if (!(error instanceof HogError) || !isTransient(error)) {
                 throw error
             }
 
