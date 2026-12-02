@@ -251,7 +251,17 @@ def _cohort_pre_restore(context: RestoreContext, cohort: Any) -> None:
     )
     from posthog.permissions import request_subject  # noqa: PLC0415
 
-    validate_cohort_restorable(cohort, request_subject(context.request) if context.request is not None else None)
+    request = context.request
+    # The undo request restores its cohorts one at a time in ref order, so a cohort that an earlier one includes can still be deleted here.
+    batch_items = getattr(request, "data", {}).get("items", []) if request is not None else []
+    restored_with_it = frozenset(
+        int(item["ref"])
+        for item in batch_items
+        if item.get("type") == "cohort" and str(item.get("ref", "")).isdigit() and str(item["ref"]) != context.ref
+    )
+    validate_cohort_restorable(
+        cohort, request_subject(request) if request is not None else None, restored_with_it=restored_with_it
+    )
 
 
 def _action_post_delete(context: DeletionContext, action: Any) -> None:

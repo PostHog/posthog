@@ -3716,6 +3716,7 @@ email@example.org,
             ("create", "create", False, None),
             ("create_from_legacy_groups", "create_groups", False, None),
             ("update_adds_reference", "update", False, None),
+            ("update_drops_a_criterion_beside_a_stored_reference", "update_keeping_reference", False, None),
             ("delete_that_adds_reference", "delete", False, None),
             ("static_cohort_turned_dynamic", "reactivate_static", False, None),
             ("restore", "restore", False, None),
@@ -3764,6 +3765,19 @@ email@example.org,
             response = self.client.post(cohorts_url, data={"name": "cohort A", "groups": groups}, format="json")
         elif save == "update":
             cohort_a = Cohort.objects.create(team=self.team, name="cohort A", created_by=self.user)
+            response = self.client.patch(f"{cohorts_url}/{cohort_a.pk}", data={"filters": filters}, format="json")
+        elif save == "update_keeping_reference":
+            email_criterion = {"type": "person", "key": "email", "value": "x@example.com", "operator": "exact"}
+            stored = {
+                "properties": {
+                    "type": "OR",
+                    "values": [
+                        {"type": "AND", "values": [{"type": "cohort", "key": "id", "value": private.pk}]},
+                        {"type": "AND", "values": [email_criterion]},
+                    ],
+                }
+            }
+            cohort_a = Cohort.objects.create(team=self.team, name="cohort A", filters=stored, created_by=self.user)
             response = self.client.patch(f"{cohorts_url}/{cohort_a.pk}", data={"filters": filters}, format="json")
         elif save == "delete":
             cohort_a = Cohort.objects.create(team=self.team, name="cohort A", created_by=self.user)

@@ -1626,7 +1626,13 @@ def _viewable_cohort_ids(cohorts: list[Cohort], subject: Optional[Subject]) -> s
 
 
 def _validate_referenced_cohorts(
-    team: Team, referenced_ids: list[Any], subject: Optional[Subject], *, restoring: bool, check_view: bool
+    team: Team,
+    referenced_ids: list[Any],
+    subject: Optional[Subject],
+    *,
+    restoring: bool,
+    check_view: bool,
+    restored_with_it: frozenset[int] = frozenset(),
 ) -> None:
     # The lookup includes deleted cohorts so that the error can name the cohort.
     cohorts_by_id = Cohort.objects.filter(team__project_id=team.project_id).in_bulk(
@@ -1650,7 +1656,7 @@ def _validate_referenced_cohorts(
                 else f"You don't have access to cohort with id {cohort.pk}. Choose another cohort or remove this criterion."
             )
             raise ValidationError(detail=detail, code="cohort_access_denied")
-        if cohort.deleted:
+        if cohort.deleted and cohort.pk not in restored_with_it:
             # When check_view is set, the loop has already raised for a cohort the subject can't view.
             named = cohort.name and (check_view or _viewable_cohort_ids([cohort], subject))
             label = f"'{cohort.name}' (ID {cohort.pk})" if named else f"with id {cohort.pk}"
@@ -1662,11 +1668,14 @@ def _validate_referenced_cohorts(
             raise ValidationError(detail=detail, code="cohort_does_not_exist")
 
 
-def validate_cohort_restorable(cohort: Cohort, subject: Optional[Subject]) -> None:
+def validate_cohort_restorable(
+    cohort: Cohort, subject: Optional[Subject], restored_with_it: frozenset[int] = frozenset()
+) -> None:
     """Refuse to restore a cohort whose criteria include a cohort that is missing, deleted, or hidden from the subject.
 
     Undoing a delete from the project tree restores the cohort without the cohort API, so it calls this.
     It applies the rules that the cohort API applies to a restore.
+    A cohort in `restored_with_it` is deleted now but the same undo request restores it, so it does not count as deleted.
     """
     # Static criteria run once, when the cohort is created, so a restore does not calculate them.
     if cohort.is_static:
@@ -1674,7 +1683,14 @@ def validate_cohort_restorable(cohort: Cohort, subject: Optional[Subject]) -> No
     filters = _effective_filters(cohort.filters, cohort.groups)
     if not filters:
         return
-    _validate_referenced_cohorts(cohort.team, _referenced_cohort_ids(filters), subject, restoring=True, check_view=True)
+    _validate_referenced_cohorts(
+        cohort.team,
+        _referenced_cohort_ids(filters),
+        subject,
+        restoring=True,
+        check_view=True,
+        restored_with_it=restored_with_it,
+    )
 
 
 class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializer):
@@ -2317,7 +2333,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             instance is not None
             and not restoring
             and not reactivating
-            and _criteria_key(effective) == self._stored_criteria_key(team)
+            and _criteria_key(effective) == self._stored_criteria_key()
         )
         # The delete call sends the whole cohort, criteria included. Checking it would block
         # deleting a cohort that includes a deleted cohort. A delete that changes the criteria
@@ -2333,13 +2349,13 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             check_view=not criteria_unchanged,
         )
 
-    def _stored_criteria_key(self, team: Team) -> str:
+    def _stored_criteria_key(self) -> str:
         # Incoming criteria pass through validate_filters, which turns a legacy string cohort ID
         # into an int. The stored criteria go through the same model, so that a save that resends
-        # them compares equal.
+        # them compares equal. No team context is passed, so validation skips the bytecode that the key drops.
         stored = _coerce_stored_filter_values(self._effective_filters_after_update({}))
         try:
-            stored = CohortFilters.model_validate(stored, context={"team": team}).model_dump(exclude_none=True)
+            stored = CohortFilters.model_validate(stored).model_dump(exclude_none=True)
         except PydanticValidationError:
             pass
         return _criteria_key(stored)

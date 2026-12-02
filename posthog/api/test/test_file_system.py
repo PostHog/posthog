@@ -855,6 +855,39 @@ class TestFileSystemDeletion(APIBaseTest):
             )
         assert Cohort.objects.get(pk=cohort.pk).deleted is (expected_status != 200)
 
+    def test_undo_delete_restores_a_cohort_together_with_the_cohort_it_includes(self) -> None:
+        # The outer cohort has the lower id, so a batch restores it before the cohort it includes.
+        cohort = Cohort.objects.create(team=self.team, name="Outer cohort", created_by=self.user)
+        included = Cohort.objects.create(
+            team=self.team,
+            name="Included cohort",
+            groups=[{"properties": [{"key": "email", "value": "x@example.com", "type": "person"}]}],
+            created_by=self.user,
+        )
+        assert cohort.pk < included.pk
+        Cohort.objects.filter(pk=cohort.pk).update(
+            filters={
+                "properties": {
+                    "type": "AND",
+                    "values": [{"type": "AND", "values": [{"type": "cohort", "key": "id", "value": included.pk}]}],
+                }
+            }
+        )
+        for item in (cohort, included):
+            file_entry = FileSystem.objects.get(team=self.team, type="cohort", ref=str(item.pk))
+            delete_response = self.client.delete(f"/api/environments/{self.team.id}/file_system/{file_entry.id}/")
+            assert delete_response.status_code == status.HTTP_200_OK
+
+        undo_response = self.client.post(
+            f"/api/environments/{self.team.id}/file_system/undo_delete/",
+            {"items": [{"type": "cohort", "ref": str(item.pk)} for item in (cohort, included)]},
+            format="json",
+        )
+
+        assert undo_response.status_code == status.HTTP_200_OK, undo_response.json()
+        assert Cohort.objects.get(pk=included.pk).deleted is False
+        assert Cohort.objects.get(pk=cohort.pk).deleted is False
+
     def test_undo_delete_restores_original_path(self) -> None:
         flag = FeatureFlag(team=self.team, key="undo-path-flag", created_by=self.user)
         flag._create_in_folder = "Restored/Flags"
