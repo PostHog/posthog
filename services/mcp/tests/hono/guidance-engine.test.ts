@@ -445,7 +445,19 @@ describe('GuidanceEngine', () => {
 
     describe('the cohorts-create messaging experiment', () => {
         const messagingRule = GUIDANCE_RULES.find((r) => r.id === 'cohorts-create-messaging')!
-        const cohortsCreate: GuidanceCall = { toolName: 'cohorts-create', args: { name: 'Churned' }, isError: false }
+        const personFilters = {
+            properties: {
+                type: 'OR',
+                values: [
+                    { type: 'AND', values: [{ key: 'plan', type: 'person', operator: 'exact', value: ['free'] }] },
+                ],
+            },
+        }
+        const cohortsCreate: GuidanceCall = {
+            toolName: 'cohorts-create',
+            args: { name: 'Churned', filters: personFilters },
+            isError: false,
+        }
         const behavioralFilters = {
             properties: {
                 type: 'OR',
@@ -606,6 +618,35 @@ describe('GuidanceEngine', () => {
                 'a behavioral cohort whose filters are spelled another way',
                 [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
                 { ...cohortsCreate, args: { name: 'Active', Filters: behavioralFilters } },
+            ],
+            [
+                'a dynamic cohort with no filters, which a batch audience reads as everyone',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                { ...cohortsCreate, args: { name: 'Everyone' } },
+            ],
+            [
+                'a dynamic cohort that excludes test accounts, which a batch audience drops',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                { ...cohortsCreate, args: { name: 'Real', filters: { ...personFilters, filterTestAccounts: true } } },
+            ],
+            [
+                'a behavioral leaf that also carries an empty values list',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                {
+                    ...cohortsCreate,
+                    args: {
+                        name: 'Active',
+                        filters: {
+                            properties: {
+                                type: 'OR',
+                                values: [
+                                    { key: 'plan', type: 'person', value: ['free'] },
+                                    { key: '$pageview', type: 'behavioral', value: 'performed_event', values: [] },
+                                ],
+                            },
+                        },
+                    },
+                },
             ],
             [
                 'a dynamic cohort defined by a query',

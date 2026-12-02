@@ -3,20 +3,26 @@ import { areaFlag } from 'products/workflows/mcp/messagingPlacements'
 import type { GuidanceCall } from '../engine'
 import type { GuidanceRule } from '../rule-schema'
 
-const LEAF_TYPES_A_BATCH_AUDIENCE_REJECTS = new Set(['behavioral', 'cohort'])
 const COHORTS_CREATE_FIELDS = new Set(['name', 'description', 'filters', 'query', 'is_static', 'cohort_type'])
+const GROUP_TYPES = new Set(['AND', 'OR'])
 
-function hasLeafABatchAudienceRejects(node: unknown): boolean {
-    if (Array.isArray(node)) {
-        return node.some(hasLeafABatchAudienceRejects)
-    }
-    if (typeof node !== 'object' || node === null) {
-        return false
+function personPropertyLeafCount(node: unknown): number | null {
+    if (typeof node !== 'object' || node === null || Array.isArray(node)) {
+        return null
     }
     const { type, values } = node as { type?: unknown; values?: unknown }
-    return Array.isArray(values)
-        ? hasLeafABatchAudienceRejects(values)
-        : typeof type === 'string' && LEAF_TYPES_A_BATCH_AUDIENCE_REJECTS.has(type)
+    if (typeof type === 'string' && GROUP_TYPES.has(type) && Array.isArray(values)) {
+        let count = 0
+        for (const child of values) {
+            const childCount = personPropertyLeafCount(child)
+            if (childCount === null) {
+                return null
+            }
+            count += childCount
+        }
+        return count
+    }
+    return type === 'person' ? 1 : null
 }
 
 function batchAudienceAccepts({ args }: GuidanceCall): boolean {
@@ -26,8 +32,14 @@ function batchAudienceAccepts({ args }: GuidanceCall): boolean {
     if (args.is_static === true) {
         return true
     }
-    const filters = args.filters as { properties?: unknown } | undefined
-    return args.query === undefined && !hasLeafABatchAudienceRejects(filters?.properties)
+    const filters = args.filters
+    if (args.query !== undefined || typeof filters !== 'object' || filters === null) {
+        return false
+    }
+    if (Object.keys(filters).some((key) => key !== 'properties')) {
+        return false
+    }
+    return (personPropertyLeafCount((filters as { properties?: unknown }).properties) ?? 0) > 0
 }
 
 const rules: GuidanceRule[] = [

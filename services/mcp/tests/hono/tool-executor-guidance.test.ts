@@ -182,6 +182,10 @@ describe('ToolExecutor guidance notices', () => {
 
     describe('the cohorts-create messaging experiment', () => {
         type CohortCall = { result: SqlResult; properties: Record<string, unknown> | undefined }
+        const cohort = {
+            name: 'Churned',
+            filters: { properties: { type: 'OR', values: [{ key: 'plan', type: 'person', value: ['free'] }] } },
+        }
 
         async function callCohortsCreate(
             mode: string,
@@ -190,7 +194,10 @@ describe('ToolExecutor guidance notices', () => {
             exposures: string[] = []
         ): Promise<CohortCall> {
             const tools = [
-                makeTool('cohorts-create', () => ({ id: 7, name: 'Churned' })),
+                {
+                    ...makeTool('cohorts-create', () => ({ id: 7, name: 'Churned' })),
+                    schema: z.object({ name: z.string(), filters: z.record(z.string(), z.unknown()) }),
+                },
                 makeTool('broadcasts-create', () => ({})),
             ]
             vi.spyOn(catalog, 'getToolByName').mockImplementation((name) => {
@@ -212,8 +219,8 @@ describe('ToolExecutor guidance notices', () => {
             })
             const result = (await executor.handleToolCall(
                 mode === 'exec'
-                    ? { name: 'exec', arguments: { command: 'call cohorts-create {}' } }
-                    : { name: 'cohorts-create', arguments: {} },
+                    ? { name: 'exec', arguments: { command: `call cohorts-create ${JSON.stringify(cohort)}` } }
+                    : { name: 'cohorts-create', arguments: cohort },
                 state
             )) as SqlResult
             await new Promise((resolve) => setImmediate(resolve))
