@@ -5162,6 +5162,8 @@ class TrinoPrinter(PostgresPrinter):
         if self._reads_stored_column(container):
             return item_type
         values: Sequence[ast.Expr] | None = None
+        if isinstance(container, ast.Call) and container.name.lower() == "mapfromarrays" and len(container.args) == 2:
+            return self._read_item_type(container.args[1], item_type)
         if isinstance(container, ast.Call) and container.name.lower() == "grouparray" and len(container.args) == 1:
             argument_type = self._resolve_type(container.args[0])
             item_type = replace(argument_type, nullable=False) if argument_type is not None else None

@@ -453,6 +453,15 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("map('a', toNullable(1))['b']", "SELECT element_at(map(ARRAY['a'], ARRAY[1]), 'b')"),
         ("map('a', created_at)['b']", "SELECT element_at(map(ARRAY['a'], ARRAY[\"users\".\"created_at\"]), 'b')"),
         ("map('a', now() - created_at)['b']", "SELECT element_at(map(ARRAY['a'], ARRAY[(now() - "),
+        (
+            "mapFromArrays(['a'], [1])['b']",
+            "IF(__hogql_map_read[1] IS NULL OR __hogql_map_read[2] IS NULL, NULL, TINYINT '0'))",
+        ),
+        (
+            "mapFromArrays(['a'], groupArray(id))['b']",
+            "IF(__hogql_map_read[1] IS NULL OR __hogql_map_read[2] IS NULL, NULL, TINYINT '0'))",
+        ),
+        ("mapFromArrays(['a'], [toNullable(1)])['b']", "SELECT element_at(map("),
         ("[today() - toDate(created_at)][1]", "SELECT element_at(ARRAY[(CURRENT_DATE - "),
         ("[if(id > 0, now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[CASE WHEN"),
         ("[greatest(now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[greatest("),
