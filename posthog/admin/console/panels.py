@@ -100,14 +100,10 @@ class Gate:
     from_owner: bool = False
 
     @staticmethod
-    def group(*names: str) -> "Gate":
-        """Lets in the members of any one of the groups."""
-        if not names:
-            raise ValueError("Gate.group() needs at least one group name")
-        listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+    def group(name: str) -> "Gate":
         return Gate(
-            label=f"members of the {listed} group",
-            check=lambda request: request.user.groups.filter(name__in=names).exists(),
+            label=f"members of the {name} group",
+            check=lambda request: request.user.groups.filter(name=name).exists(),
         )
 
     @staticmethod
