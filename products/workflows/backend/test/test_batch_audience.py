@@ -7,6 +7,7 @@ from django.test import override_settings
 from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
+from posthog.models.team.team import Team
 from posthog.redis import get_client as get_redis_client
 
 from products.cohorts.backend.models.backfill import CohortBackfillKind, CohortBackfillTrigger
@@ -158,6 +159,12 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
             ("declared_as_static", _NEGATED_GROUPS, {"reference_type": "static-cohort"}),
             ("read_by_a_calculated_cohort", _NEGATED_GROUPS, {"nested": True}),
             ("deleted", _NEGATED_GROUPS, {"deleted": True}),
+            ("deleted_and_read_by_a_calculated_cohort", _NEGATED_GROUPS, {"deleted": True, "nested": True}),
+            (
+                "in_another_environment_read_by_a_calculated_cohort",
+                _NEGATED_GROUPS,
+                {"other_environment": True, "nested": True},
+            ),
             (
                 "flag_condition_beside_a_negated_one",
                 [{"type": "AND", "values": [{**_FREE, "negation": True}, _BETA_FLAG]}],
@@ -168,7 +175,11 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
     def test_a_dynamic_cohort_is_refused_until_it_has_calculated(self, _name, cohort_groups, options=None):
         options = options or {}
         cohort = Cohort.objects.create(
-            team=self.team,
+            team=(
+                Team.objects.create(organization=self.organization, project=self.project)
+                if options.get("other_environment")
+                else self.team
+            ),
             name="Plans",
             filters={
                 "properties": {"type": "OR", "values": cohort_groups},

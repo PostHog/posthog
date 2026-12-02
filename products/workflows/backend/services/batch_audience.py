@@ -178,9 +178,11 @@ def get_batch_audience_person_ids_snapshot(
     reject_unusable_audience_conditions(team, filters)
     with unevaluable_filters_as_validation_errors():
         audience_filters = with_person_test_account_filters(team, filters)
-        # Before the expansion, which reads each cohort's calculation state again and could see a later one.
+        # On both sides of the expansion, which reads each cohort's state again: a calculation finishing in between
+        # passes a check after it, and a static cohort turning dynamic passes a check before it.
         reject_uncalculated_cohorts(team.project_id, audience_filters)
         cleaned_filter = replace_proxy_properties(team, audience_filters)
+        reject_uncalculated_cohorts(team.project_id, audience_filters)
         reject_excluded_cohort_without_members(team.project_id, cleaned_filter)
         select_query = _build_audience_person_query(team, cleaned_filter, dedupe_key=dedupe_key, limit=limit)
 
