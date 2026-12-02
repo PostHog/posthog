@@ -570,8 +570,8 @@ class RedshiftClient(PostgreSQLClient):
 
         # The traced cursor from `self.connection.cursor()` records the query text, which holds the customer's
         # AWS keys. A cursor built directly is not traced. The span below records no query text and no error
-        # message, because libpq adds the query line to the message of an error with a position. The error is
-        # re-raised without that line, as callers and the activity span record its message.
+        # message, because libpq adds the query line to the message of an error with a position. Such an error
+        # is re-raised with a message built from its diag fields, as callers and the activity span record it.
         async with self.connection.transaction():
             async with psycopg.AsyncCursor(self.connection) as cursor:
                 try:
@@ -593,8 +593,13 @@ class RedshiftClient(PostgreSQLClient):
                             await cursor.execute(copy_query)
                         except BaseException as err:
                             span.set_status(trace.StatusCode.ERROR, type(err).__name__)
-                            if isinstance(err, psycopg.Error) and err.args:
-                                err.args = (str(err.args[0]).split("\nLINE ", 1)[0], *err.args[1:])
+                            if isinstance(err, psycopg.Error) and err.diag.statement_position:
+                                parts = [
+                                    err.diag.message_primary,
+                                    err.diag.message_detail and f"DETAIL:  {err.diag.message_detail}",
+                                    err.diag.message_hint and f"HINT:  {err.diag.message_hint}",
+                                ]
+                                err.args = ("\n".join(part for part in parts if part), *err.args[1:])
                             raise
                 except psycopg.errors.InternalError_ as err:
                     msg_detail = err.diag.message_detail
