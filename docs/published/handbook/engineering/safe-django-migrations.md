@@ -398,7 +398,9 @@ This gives you a clean Python API without the risk of renaming the database colu
 
 ## Adding NOT NULL Columns
 
-**Problem:** Adding a `NOT NULL` column without a default (or with a volatile default like `uuid4()` or `now()`) requires rewriting the entire table. This locks the table and can cause deployment timeouts.
+**Problem:** Adding a `NOT NULL` column without a default requires rewriting the entire table. This locks the table and can cause deployment timeouts.
+
+A Python `default=` does not rewrite the table, even a callable one. Django calls the callable once, adds the column with that value as a constant `DEFAULT`, and then drops the default. Postgres 11 and later store a constant default without touching the rows. The cost is that every existing row gets the same value: one `uuid4()`, or the time the migration ran for `timezone.now`. With `unique=True` the migration fails on any table with two or more rows. The dropped default also breaks inserts during the deploy: pods still on the old release leave the new column out of their `INSERT`s, Postgres fills it with NULL, and the NOT NULL constraint rejects the row. A constant `db_default=` stays on the column and avoids this, so the migration risk analyzer scores only that form as safe. A `db_default=` that is a volatile database function such as `RandomUUID()` is different: Postgres evaluates it for each row and rewrites the table.
 
 ### Why This Is Dangerous
 
@@ -1008,7 +1010,7 @@ With `atomic=False`, each operation in the migration runs in its own transaction
 - If a migration fails midway, earlier operations have already committed and won't roll back
 - Always verify schema consistency after failed runs
 
-**For large data backfills:** If you genuinely need `atomic=False` for long-running operations (not just CONCURRENTLY), ensure idempotency with `IF NOT EXISTS`, `WHERE NOT EXISTS`, or consider using async migrations instead.
+**For large data backfills:** If you genuinely need `atomic=False` for long-running operations (not just CONCURRENTLY), ensure idempotency with `IF NOT EXISTS`, `WHERE NOT EXISTS`, or run the backfill as a management command after deploy instead.
 
 ### 3. Use IF EXISTS / IF NOT EXISTS for Idempotency
 

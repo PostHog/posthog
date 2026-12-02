@@ -6,15 +6,13 @@ import { Badge, Collapsible, CollapsibleContent, CollapsibleTrigger } from '@pos
 export function OngoingRecordingsGroup({
     count,
     holdsActive,
-    defaultOpen = false,
     children,
 }: {
     count: number
     holdsActive: boolean
-    defaultOpen?: boolean
     children: ReactNode
 }): JSX.Element | null {
-    // null follows the selection. A click pins a choice until the selection next moves into the group
+    // null is open. A click pins a choice until the selection next moves into the group
     const [choice, setChoice] = useState<boolean | null>(null)
     const [wasHoldingActive, setWasHoldingActive] = useState(holdsActive)
     if (holdsActive !== wasHoldingActive) {
@@ -26,7 +24,7 @@ export function OngoingRecordingsGroup({
     if (count === 0) {
         return null
     }
-    const expanded = choice ?? (holdsActive || defaultOpen)
+    const expanded = choice ?? true
 
     return (
         <Collapsible
@@ -43,7 +41,7 @@ export function OngoingRecordingsGroup({
                 </span>
                 <span className="grow" />
             </CollapsibleTrigger>
-            <CollapsibleContent>{children}</CollapsibleContent>
+            <CollapsibleContent className="p-0">{children}</CollapsibleContent>
         </Collapsible>
     )
 }

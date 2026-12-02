@@ -432,6 +432,38 @@ export interface CopyFlagsDependencyRequirementsResponseApi {
     reason: string
 }
 
+export interface DeleteFlagInProjectsRequestApi {
+    /** Key of the feature flag to delete */
+    feature_flag_key: string
+    /**
+     * IDs of the projects to delete the flag from. All of them must belong to this organization.
+     * @minItems 1
+     * @maxItems 50
+     */
+    project_ids: number[]
+}
+
+export interface DeletedFlagInProjectApi {
+    /** Project the flag was deleted from */
+    project_id: number
+    /** ID of the deleted feature flag */
+    flag_id: number
+}
+
+export interface FailedFlagDeleteInProjectApi {
+    /** Project where the flag was not deleted */
+    project_id: number
+    /** Why the flag was not deleted from this project */
+    error_message: string
+}
+
+export interface DeleteFlagInProjectsResponseApi {
+    /** Projects the flag was deleted from */
+    deleted: DeletedFlagInProjectApi[]
+    /** Projects where the flag was not deleted */
+    failed: FailedFlagDeleteInProjectApi[]
+}
+
 export interface OrganizationFeatureFlagRowApi {
     /** ID of the representative feature flag for this key */
     id: number
@@ -515,6 +547,17 @@ export interface FeatureFlagRequestUsageResponseApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -558,6 +601,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -578,6 +626,11 @@ export interface FeatureFlagExperimentSetMetadataApi {
     name: string
     /** Whether the experiment is currently running (started and not yet stopped). A running experiment blocks deletion of the linked flag. */
     is_running: boolean
+    /**
+     * The experiment rule of the flag that this experiment runs on, for a flag with rules. A rule runs one experiment.
+     * @nullable
+     */
+    feature_flag_rule_id: string | null
 }
 
 /**
@@ -706,7 +759,7 @@ export interface FeatureFlagApi {
     _create_in_folder?: string
     /** Check if any team gates session recording on this flag, by linked flag or trigger group. */
     readonly is_used_in_replay_settings: boolean
-    /** Whether this flag can back an experiment: multivariate with 2 to 20 variants. */
+    /** Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag with rules, an experiment rule with 2 to 20 variants. */
     readonly is_eligible_for_experiment: boolean
 }
 
@@ -2774,7 +2827,7 @@ export type FeatureFlagsListParams = {
      */
     deleted?: FeatureFlagsListDeleted
     /**
-     * When 'true', only return flags that can back an experiment: multivariate with 2-20 variants. Any other value is ignored.
+     * When 'true', only return flags that can back an experiment: multivariate with 2-20 variants, or, for a flag with rules, an experiment rule with 2-20 variants. Any other value is ignored.
      */
     eligible_for_experiment?: FeatureFlagsListEligibleForExperiment
     /**

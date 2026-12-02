@@ -1,6 +1,7 @@
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType
 
 ENDPOINTS = (
+    "CouponCodes",
     "Coupons",
     "CreditNotes",
     "CreditUnits",
@@ -8,13 +9,16 @@ ENDPOINTS = (
     "Disputes",
     "Einvoices",
     "Events",
+    "Features",
     "Invoices",
+    "ItemFamilies",
     "ItemPrices",
     "Items",
     "Meters",
     "Orders",
     "PaymentSchedules",
     "PaymentSources",
+    "PromotionalCredits",
     "Subscriptions",
     "Transactions",
     "Usages",
@@ -26,19 +30,22 @@ INCREMENTAL_ENDPOINTS = (
     "Einvoices",
     "Events",
     "Invoices",
+    "ItemFamilies",
     "ItemPrices",
     "Items",
     "Orders",
     "PaymentSchedules",
     "PaymentSources",
+    "PromotionalCredits",
     "Subscriptions",
     "Transactions",
     "Usages",
 )
 
 # Usages are read through `/subscriptions/{id}/usages`, so their `id` is only documented as unique
-# per subscription.
+# per subscription. Coupon codes have no `id`; the code itself is unique and redeemable only once.
 PRIMARY_KEYS: dict[str, list[str]] = {
+    "CouponCodes": ["code"],
     "Usages": ["subscription_id", "id"],
 }
 
@@ -83,6 +90,14 @@ INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
             "field_type": IncrementalFieldType.Integer,
         },
     ],
+    "ItemFamilies": [
+        {
+            "label": "updated_at",
+            "type": IncrementalFieldType.DateTime,
+            "field": "updated_at",
+            "field_type": IncrementalFieldType.Integer,
+        },
+    ],
     "ItemPrices": [
         {
             "label": "updated_at",
@@ -120,6 +135,14 @@ INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
             "label": "updated_at",
             "type": IncrementalFieldType.DateTime,
             "field": "updated_at",
+            "field_type": IncrementalFieldType.Integer,
+        },
+    ],
+    "PromotionalCredits": [
+        {
+            "label": "created_at",
+            "type": IncrementalFieldType.DateTime,
+            "field": "created_at",
             "field_type": IncrementalFieldType.Integer,
         },
     ],

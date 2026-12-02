@@ -55,6 +55,7 @@ import {
     recommendationsShownState,
     recommendationsSource,
     resolved,
+    searchConsoleMissing,
     sectionRecommendations,
     serverDataGaps,
     sumImpact,
@@ -99,6 +100,8 @@ export interface recommendationsLogicValues {
     sources: MarketingAnalyticsRecommendationsSource[]
     dataGaps: RecommendationDataGap[]
     serverDataGaps: ServerDataGap[]
+    searchConsoleMissing: boolean
+    dataGapCount: number
     conversionSource: MarketingAnalyticsRecommendationsConversionSource | null
     setupEnabled: boolean
     featureFlags: FeatureFlagsSet
@@ -326,8 +329,20 @@ export const recommendationsLogic = kea<recommendationsLogicType>([
         ],
         dataGaps: [
             (s) => [s.selectedSources],
-            (selectedSources: ExternalDataSource[]): RecommendationDataGap[] =>
-                selectedSources.flatMap(recommendationDataGaps),
+            (selectedSources: ExternalDataSource[]): RecommendationDataGap[] => recommendationDataGaps(selectedSources),
+        ],
+        searchConsoleMissing: [
+            (s) => [s.selectedSources, s.connectedSourceTypes],
+            (selectedSources: ExternalDataSource[], connectedSourceTypes: string[]): boolean =>
+                searchConsoleMissing(selectedSources, connectedSourceTypes),
+        ],
+        dataGapCount: [
+            (s) => [s.dataGaps, s.serverDataGaps, s.searchConsoleMissing],
+            (
+                dataGaps: RecommendationDataGap[],
+                serverDataGaps: ServerDataGap[],
+                searchConsoleMissing: boolean
+            ): number => dataGaps.length + serverDataGaps.length + (searchConsoleMissing ? 1 : 0),
         ],
         utmAuditEnabled: [
             (s) => [s.featureFlags],

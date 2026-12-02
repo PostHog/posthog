@@ -1,8 +1,10 @@
 from typing import Any
 
-from posthog.test.base import BaseTest
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
+
+from posthog.models import Team, User
 
 from products.product_analytics.backend.presentation.insight_write_validation import (
     InsightWriteRejection,
@@ -12,7 +14,12 @@ from products.product_analytics.backend.presentation.insight_write_validation im
 PAGEVIEW_SERIES = [{"kind": "EventsNode", "event": "$pageview"}]
 
 
-class TestInsightWriteValidation(BaseTest):
+@override_settings(PERSON_ON_EVENTS_V2_OVERRIDE=True, CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
+class TestInsightWriteValidation(SimpleTestCase):
+    def setUp(self) -> None:
+        self.team = Team(id=1)
+        self.user = User(id=1)
+
     def _find(self, *, query: dict[str, Any] | None = None) -> InsightWriteRejection | None:
         return find_insight_write_rejection(query=query, team=self.team, user=self.user)
 

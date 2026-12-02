@@ -219,8 +219,6 @@ def _timing_context(
     step_number: int | None,
 ) -> CITimingContext:
     run = query_workflow_run(curated=curated, run_id=run_id, ci_engine=ci_engine)
-    if run is None:
-        raise ValueError("The source holds no such run.")
     freshness = curated.ci_data_freshness()
     identity = CITimingIdentity.WORKFLOW_ID if run.workflow_id is not None else CITimingIdentity.WORKFLOW_NAME
     if curated.jobs_source() is None:
