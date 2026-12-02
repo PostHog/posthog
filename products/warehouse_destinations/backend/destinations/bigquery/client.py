@@ -1,17 +1,48 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import TracebackType
-from typing import Self
+from typing import IO, Literal, Self
 
 import structlog
+from google.api_core.exceptions import BadRequest
 from google.cloud import bigquery
+from google.cloud.bigquery.table import RowIterator
 
 from posthog.credentials_service.callers import CredentialsCaller
 
 from ...core.table import TableReference
-from ...facade.destinations.bigquery import BigQueryForbidden, BigQueryNotFound, DatasetReference
-from .sdk import await_client_call, call_sdk
+from ...facade.contracts import WriteDisposition
+from ...facade.destinations.bigquery import (
+    BigQueryError,
+    BigQueryForbidden,
+    BigQueryLoadResult,
+    BigQueryNotFound,
+    BigQueryRow,
+    BigQueryScalarParameter,
+    DatasetReference,
+)
+from .jobs import BigQueryJobRunner, ParquetLoad, Query, TableCopy
+from .sdk import await_client_call, call_sdk, has_reason
 from .table import BigQueryTable
+
+FileFormat = Literal["Parquet"]
+
+
+class BigQueryIncompatibleSchemaError(BigQueryError):
+    """Raised when the destination table schema is incompatible with the schema of the file we are trying to load."""
+
+    def __init__(self, err_msg: str) -> None:
+        super().__init__(
+            f"The data being loaded into the destination table is incompatible with the schema of the destination table: {err_msg}"
+        )
+
+
+def _get_incompatible_load_field(err: BadRequest) -> str | None:
+    if not has_reason(err, "invalidQuery") or "Required field" not in str(err):
+        return None
+
+    fields = str(err.message).partition("Required field")[2].split()
+    return fields[0] if fields else "unknown"
 
 
 class BigQueryClient:
@@ -25,6 +56,7 @@ class BigQueryClient:
         self._client = client
         self.logger = structlog.get_logger(__name__).bind(project_id=client.project)
         self.external_logger = structlog.get_logger("EXTERNAL").bind(project_id=client.project)
+        self._jobs = BigQueryJobRunner(client, self.logger, self.external_logger)
 
     @classmethod
     async def create_from_integration(cls, *, team_id: int, integration_id: int, caller: CredentialsCaller) -> Self:
@@ -104,6 +136,23 @@ class BigQueryClient:
         remote.labels = {**(remote.labels or {}), **labels}
         await call_sdk(self._client.update_table, remote, ["labels"])
 
+    async def _table_for_job(self, table: BigQueryTable | TableReference) -> BigQueryTable:
+        if isinstance(table, BigQueryTable) and table.location is not None:
+            return table
+        return await self.get_table(table)
+
+    async def copy_table(
+        self,
+        source: BigQueryTable | TableReference,
+        destination: BigQueryTable | TableReference,
+        *,
+        write_disposition: WriteDisposition,
+    ) -> None:
+        job = TableCopy(
+            source=await self._table_for_job(source), destination=destination, write_disposition=write_disposition
+        )
+        await await_client_call(self._jobs.run(job, allow_replay=True))
+
     @asynccontextmanager
     async def manage_table(
         self,
@@ -127,7 +176,100 @@ class BigQueryClient:
                         managed_table.fully_qualified_name,
                     )
 
+    async def execute_query(
+        self,
+        query: str,
+        start_query_timeout: float = 15 * 60,
+        poll_interval: float = 0.5,
+        *,
+        allow_replay: bool = False,
+        table: BigQueryTable | TableReference | None = None,
+        parameters: tuple[BigQueryScalarParameter, ...] = (),
+    ) -> None:
+        """Wait for the statement to finish without downloading result rows."""
+        job = Query(
+            sql=query,
+            start_query_timeout=start_query_timeout,
+            poll_interval=poll_interval,
+            max_results=0,
+            parameters=parameters,
+            location=(await self._table_for_job(table)).location if table is not None else None,
+        )
+        await await_client_call(self._jobs.run(job, allow_replay=allow_replay))
+
+    async def read_query(
+        self,
+        query: str,
+        start_query_timeout: float = 15 * 60,
+        poll_interval: float = 0.5,
+        *,
+        allow_replay: bool = False,
+    ) -> AsyncIterator[BigQueryRow]:
+        """Wait for the query to finish. Consume the returned rows inside the client context."""
+        job = Query(sql=query, start_query_timeout=start_query_timeout, poll_interval=poll_interval, max_results=None)
+        rows = await await_client_call(self._jobs.run(job, allow_replay=allow_replay))
+        return self._iterate_rows(rows)
+
+    @staticmethod
+    async def _iterate_rows(rows: RowIterator) -> AsyncIterator[BigQueryRow]:
+        if rows.total_rows == 0:
+            return
+        pages = iter(rows.pages)
+
+        def read_page() -> list[BigQueryRow] | None:
+            page = next(pages, None)
+            return None if page is None else [dict(row.items()) for row in page]
+
+        while (page := await call_sdk(read_page)) is not None:
+            for row in page:
+                yield row
+
     async def test_permissions(self, table: BigQueryTable | TableReference, permissions: list[str]) -> bool:
         """Check that IAM grants every requested permission on the table. A missing table has no grants."""
         response = await call_sdk(self._client.test_iam_permissions, table.fully_qualified_name, permissions)
         return set(permissions).issubset(response.get("permissions", ()))
+
+    async def load_file(
+        self,
+        file: IO[bytes],
+        format: FileFormat,
+        table: BigQueryTable | TableReference,
+        poll_interval: float = 1.0,
+        *,
+        write_disposition: WriteDisposition = "append",
+        infer_schema: bool = False,
+    ) -> BigQueryLoadResult:
+        """Load into an existing table. A reference always uses the schema in the Parquet file."""
+        if format != "Parquet":
+            raise ValueError(f"Unsupported file format '{format}'")
+
+        schema = table.fields if isinstance(table, BigQueryTable) and not infer_schema else None
+        destination = await self._table_for_job(table)
+        self.logger.info("Creating BigQuery load job", format=format, table_id=table.name)
+        job = ParquetLoad(
+            file=file,
+            destination=destination,
+            write_disposition=write_disposition,
+            poll_interval=poll_interval,
+            schema=schema,
+        )
+        self.logger.info("Waiting for BigQuery load job", format=format, table_id=table.name)
+
+        async def run_load_job() -> BigQueryLoadResult:
+            try:
+                return await self._jobs.run(job, allow_replay=True)
+            except BadRequest as err:
+                field_name = _get_incompatible_load_field(err)
+                if field_name is None:
+                    raise
+
+                self.external_logger.warning(
+                    "BigQuery load job failed as a nullable field ('%s') is REQUIRED in the destination table."
+                    " Consider updating your table's schema so that the field is not REQUIRED.",
+                    field_name,
+                    error_code=err.code,
+                    exc_info=err,
+                )
+                raise BigQueryIncompatibleSchemaError(repr(field_name)) from err
+
+        return await await_client_call(run_load_job())
