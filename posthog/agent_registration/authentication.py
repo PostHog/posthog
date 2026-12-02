@@ -9,7 +9,7 @@ from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
 
 from posthog.agent_registration import tokens
-from posthog.agent_registration.registration import registration_enabled
+from posthog.agent_registration.availability import registration_enabled
 from posthog.models.activity_logging.utils import ActivityCredentialMixin, DeclaredCredentialType
 from posthog.models.agent_registration import AgentRegistration
 from posthog.synthetic_user import SyntheticUser

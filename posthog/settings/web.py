@@ -1416,6 +1416,11 @@ AGENT_ANONYMOUS_REGISTRATION_ENABLED: bool = get_from_env(
 AGENT_REGISTRATION_SIGNING_KEYS: list[str] = get_list(
     get_from_env("AGENT_REGISTRATION_SIGNING_KEYS", "dev-agent-registration-signing-key" if (TEST or DEBUG) else "")
 )
+# Keys the hash of each registering address, so the cap on live registrations per address works without storing
+# the address. Comma-separated `new,old` for rotation: the first key hashes, and every key matches.
+AGENT_REGISTRATION_IP_HASH_KEYS: list[str] = get_list(
+    get_from_env("AGENT_REGISTRATION_IP_HASH_KEYS", "dev-agent-registration-ip-hash-key" if (TEST or DEBUG) else "")
+)
 AGENT_REGISTRATION_TTL_SECONDS: int = get_from_env("AGENT_REGISTRATION_TTL_SECONDS", 60 * 60 * 24 * 7, type_cast=int)
 AGENT_REGISTRATION_ACCESS_TOKEN_TTL_SECONDS: int = get_from_env(
     "AGENT_REGISTRATION_ACCESS_TOKEN_TTL_SECONDS", 60 * 15, type_cast=int

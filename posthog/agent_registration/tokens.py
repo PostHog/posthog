@@ -77,9 +77,17 @@ def _signing_keys() -> list[str]:
     return keys
 
 
-def signing_configured() -> bool:
+def _ip_hash_keys() -> list[str]:
+    keys = [key for key in settings.AGENT_REGISTRATION_IP_HASH_KEYS if key]
+    if not keys:
+        raise SigningNotConfiguredError("Agent registration address hashing is not configured on this server")
+    return keys
+
+
+def keys_configured() -> bool:
     try:
         _signing_keys()
+        _ip_hash_keys()
     except SigningNotConfiguredError:
         return False
     return True
@@ -219,11 +227,10 @@ def hash_secret(value: str) -> str:
     return hash_key_value(value)
 
 
-def ip_address_hash(ip_address: str) -> str | None:
-    """A keyed hash of the registering address. Without the key, nobody can turn the hash back into an address."""
-    if not ip_address:
-        return None
-    return hmac.new(_signing_keys()[0].encode(), ip_address.encode(), hashlib.sha256).hexdigest()
+def client_address_hashes(client_address: str) -> list[str]:
+    """Keyed hashes of a client address, one for each key, newest first. Without a key, nobody can turn a hash back
+    into an address."""
+    return [hmac.new(key.encode(), client_address.encode(), hashlib.sha256).hexdigest() for key in _ip_hash_keys()]
 
 
 def secret_matches(value: str, stored_hash: str | None) -> bool:

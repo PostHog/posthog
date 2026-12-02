@@ -2,16 +2,19 @@ from datetime import datetime
 
 from django.db import models
 
+from posthog.models.workload_trust_policy import WORKLOAD_TRUST_POLICY_DENIED_SCOPES
 from posthog.schema_enums import ProductKey
-from posthog.scopes.exposure import UNPRIVILEGED_SCOPES
+from posthog.scopes.exposure import RISKY_SCOPE_WARNINGS, UNPRIVILEGED_SCOPES
 
 PRE_CLAIM_SCOPES: tuple[str, ...] = ("project:read",)
 
-# The person's account isn't part of the project, so a token that acts as them must not read or change it.
-ACCOUNT_SCOPES: frozenset[str] = frozenset({"user:read", "user:write"})
-# After the claim the agent works in the project with the person's access. The token is scoped to the project,
-# so organization endpoints refuse it.
-POST_CLAIM_SCOPES: tuple[str, ...] = tuple(sorted(UNPRIVILEGED_SCOPES - ACCOUNT_SCOPES))
+# After the claim the agent acts as the person in the project. The claim page asks for no scope by name, so the
+# agent gets no scope that the consent screen warns about, such as reading the person's account, and no scope whose
+# effects outlive the agent's access, such as minting a credential or sending data to another service. The token
+# is scoped to the project, so organization endpoints refuse it.
+POST_CLAIM_SCOPES: tuple[str, ...] = tuple(
+    sorted(UNPRIVILEGED_SCOPES - set(RISKY_SCOPE_WARNINGS) - WORKLOAD_TRUST_POLICY_DENIED_SCOPES)
+)
 
 # Products an unclaimed project may turn on. Every other product needs a claim, because it sends data or messages
 # out of PostHog (destinations, webhooks, workflows, batch exports), records people's screens (session replay), or

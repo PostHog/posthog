@@ -24,6 +24,8 @@ from posthog.hogql import ast
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.agent_registration import tokens
+from posthog.agent_registration.authentication import AgentRegistrationAuthentication
+from posthog.agent_registration.availability import registration_enabled
 from posthog.agent_registration.capabilities import (
     ENABLEMENT_RECIPES,
     POST_CLAIM_SCOPES,
@@ -126,10 +128,6 @@ class ClaimedTokens:
     identity_assertion: tokens.IdentityAssertion
 
 
-def registration_enabled() -> bool:
-    return settings.AGENT_ANONYMOUS_REGISTRATION_ENABLED and tokens.signing_configured()
-
-
 def _require_enabled() -> None:
     if not registration_enabled():
         raise AgentAuthError(
@@ -153,12 +151,14 @@ def _check_region(requested_region: str | None) -> None:
         )
 
 
-def _check_unclaimed_cap(ip_hash: str | None) -> None:
-    if ip_hash is None:
-        return
+def _check_unclaimed_cap(address_hashes: list[str]) -> None:
     live = (
         AgentRegistration.objects.unscoped()
-        .filter(created_ip_hash=ip_hash, status=AgentRegistration.Status.UNCLAIMED, expires_at__gt=timezone.now())
+        .filter(
+            created_ip_hash__in=address_hashes,
+            status=AgentRegistration.Status.UNCLAIMED,
+            expires_at__gt=timezone.now(),
+        )
         .count()
     )
     if live >= settings.AGENT_REGISTRATION_MAX_UNCLAIMED_PER_IP:
@@ -170,7 +170,7 @@ def _check_unclaimed_cap(ip_hash: str | None) -> None:
 
 
 def register_anonymous(
-    *, products: list[ProductKey], operator_accepted_terms: bool, region: str | None, ip_address: str
+    *, products: list[ProductKey], operator_accepted_terms: bool, region: str | None, client_address: str
 ) -> NewRegistration:
     _require_enabled()
     if not operator_accepted_terms:
@@ -180,23 +180,29 @@ def register_anonymous(
             f"policy ({PRIVACY_POLICY_URL}) for the operator of this agent.",
         )
     _check_region(region)
-    ip_hash = tokens.ip_address_hash(ip_address)
-    _check_unclaimed_cap(ip_hash)
+    address_hashes = tokens.client_address_hashes(client_address)
+    _check_unclaimed_cap(address_hashes)
     now = timezone.now()
     expires_at = now + timedelta(seconds=settings.AGENT_REGISTRATION_TTL_SECONDS)
     claim_token = tokens.new_claim_token()
     with transaction.atomic():
         organization, _, team = Organization.objects.bootstrap(
-            None, name="Agent project", usage=unclaimed_usage(now, expires_at), default_anonymize_ips=True
+            None,
+            name="Agent project",
+            usage=unclaimed_usage(now, expires_at),
+            default_anonymize_ips=True,
+            # No person has agreed to let PostHog train AI models on this project's data.
+            is_ai_training_opted_in=False,
         )
         registration = AgentRegistration.objects.for_team(team.id, canonical=True).create(
             team=team,
             organization=organization,
             expires_at=expires_at,
-            created_ip_hash=ip_hash,
+            created_ip_hash=address_hashes[0],
             operator_terms_accepted_at=now,
             claim_token_hash=tokens.hash_secret(claim_token),
         )
+        AgentRegistrationAuthentication.record_activity_actor(None, registration.registration_id)
         outcomes = _turn_on_products(team, products)
     _record_product_intents(
         registration, [outcome.product for outcome in outcomes if not requires_claim(outcome.product)]
@@ -552,7 +558,12 @@ def poll_claim(claim_token: str) -> ClaimedTokens:
 
         if registration.status == AgentRegistration.Status.UNCLAIMED:
             attempt_expires_at = registration.claim_attempt_expires_at
-            if attempt_expires_at is None or attempt_expires_at <= now or registration.expires_at <= now:
+            if (
+                attempt_expires_at is None
+                or attempt_expires_at <= now
+                or registration.expires_at <= now
+                or registration.claim_attempt_failures >= MAX_USER_CODE_FAILURES
+            ):
                 raise AgentAuthError(
                     "expired_token", "No claim is in progress. Start one at the claim endpoint and show the new code."
                 )

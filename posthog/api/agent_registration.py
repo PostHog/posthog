@@ -1,5 +1,6 @@
 """HTTP entrypoints for the auth.md `anonymous` identity type. The logic lives in `posthog.agent_registration`."""
 
+import ipaddress
 from typing import Any, cast
 
 from django.conf import settings
@@ -21,6 +22,7 @@ from rest_framework.views import APIView
 
 from posthog.agent_registration import tokens
 from posthog.agent_registration.authentication import AgentRegistrationAuthentication, AgentRegistrationPrincipal
+from posthog.agent_registration.availability import registration_enabled
 from posthog.agent_registration.capabilities import POST_CLAIM_SCOPES, PRE_CLAIM_SCOPES, capability_list
 from posthog.agent_registration.registration import (
     CLAIM_POLL_INTERVAL_SECONDS,
@@ -34,7 +36,6 @@ from posthog.agent_registration.registration import (
     exchange_identity_assertion,
     poll_claim,
     register_anonymous,
-    registration_enabled,
     registration_for_claim_attempt,
     registration_status,
     start_claim,
@@ -47,9 +48,44 @@ from posthog.models.agent_registration import AgentRegistration
 from posthog.models.user import User
 from posthog.rate_limit import IPThrottle
 from posthog.schema_enums import ProductKey
-from posthog.utils import get_ip_address
+from posthog.utils import get_trusted_client_ip
 
 logger = structlog.get_logger(__name__)
+
+# A response that carries a token or a user code must not be cached (RFC 6749 section 5.1, RFC 8628 section 3.2).
+NO_STORE_HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+
+
+def client_address(request: HttpRequest) -> str | None:
+    """The address that the registration limits count against.
+
+    A forwarded address counts only when every hop is a trusted proxy, so a caller can't pick its own bucket. An
+    IPv6 client counts as its /64 network, because one subscriber usually holds a whole /64.
+    """
+    try:
+        address = ipaddress.ip_address(get_trusted_client_ip(request) or request.META.get("REMOTE_ADDR") or "")
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.IPv6Network((address, 64), strict=False))
+    return str(address)
+
+
+class AgentClientAddressThrottle(IPThrottle):
+    def get_cache_key(self, request: Request, view: APIView) -> str:
+        return self.cache_format % {"scope": self.scope, "ident": client_address(request) or "unknown"}
+
+
+class AgentRegistrationStatusThrottle(SimpleRateThrottle):
+    scope = "agent_registration_status"
+    rate = "30/minute"
+
+    def get_cache_key(self, request: Request, view: APIView) -> str:
+        # Keyed on the registration, because the agent can mint a new access token whenever it wants one.
+        principal = cast(AgentRegistrationPrincipal, request.user)
+        return self.cache_format % {"scope": self.scope, "ident": principal.registration.id}
 
 
 class AgentAuthErrorSerializer(serializers.Serializer):
@@ -100,6 +136,7 @@ class AgentRegistrationViewSet(viewsets.ViewSet):
 
     authentication_classes = [AgentRegistrationAuthentication]
     permission_classes = [IsAuthenticated]
+    throttle_classes = [AgentRegistrationStatusThrottle]
 
     @extend_schema(responses={200: AgentRegistrationStatusSerializer})
     @action(methods=["GET"], detail=False)
@@ -162,7 +199,7 @@ class AgentClaimStartResponseSerializer(serializers.Serializer):
     claim_attempt = AgentClaimAttemptSerializer(help_text="What to show the person, and how to poll.")
 
 
-class AgentClaimThrottle(IPThrottle):
+class AgentClaimThrottle(AgentClientAddressThrottle):
     scope = "agent_registration_claim"
     rate = "20/hour"
 
@@ -204,11 +241,12 @@ class AgentClaimViewSet(viewsets.ViewSet):
                         "interval": CLAIM_POLL_INTERVAL_SECONDS,
                     },
                 }
-            ).data
+            ).data,
+            headers=NO_STORE_HEADERS,
         )
 
 
-class AgentRegistrationIPThrottle(IPThrottle):
+class AgentRegistrationIPThrottle(AgentClientAddressThrottle):
     scope = "agent_registration"
     rate = "5/hour"
 
@@ -224,8 +262,13 @@ class AgentRegistrationGlobalThrottle(SimpleRateThrottle):
 
 
 def _no_store(body: dict[str, Any], http_status: int = status.HTTP_200_OK) -> JsonResponse:
-    # RFC 6749 section 5.1: a response that carries a token must not be cached.
-    return JsonResponse(body, status=http_status, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+    return JsonResponse(body, status=http_status, headers=NO_STORE_HEADERS)
+
+
+def _invalid_registration_request(description: str) -> JsonResponse:
+    return JsonResponse(
+        {"error": "invalid_request", "error_description": description}, status=status.HTTP_400_BAD_REQUEST
+    )
 
 
 class AnonymousRegistrationSerializer(serializers.Serializer):
@@ -254,6 +297,8 @@ class AnonymousRegistrationSerializer(serializers.Serializer):
 def handle_anonymous_registration(request: HttpRequest, view: View) -> JsonResponse:
     """The identity endpoint for `{"type": "anonymous"}`. PostHog advertises its token endpoint as the identity
     endpoint, so the token view hands this request over."""
+    if request.headers.get("Origin"):
+        return _invalid_registration_request("Agents register from their own process, not from a web page.")
     drf_request = cast(Request, request)
     for throttle_class in (AgentRegistrationIPThrottle, AgentRegistrationGlobalThrottle):
         throttle = throttle_class()
@@ -267,16 +312,16 @@ def handle_anonymous_registration(request: HttpRequest, view: View) -> JsonRespo
             )
     serializer = AnonymousRegistrationSerializer(data=request.POST)
     if not serializer.is_valid():
-        first_error = next(iter(serializer.errors.values()))[0]
-        return JsonResponse(
-            {"error": "invalid_request", "error_description": str(first_error)}, status=status.HTTP_400_BAD_REQUEST
-        )
+        return _invalid_registration_request(str(next(iter(serializer.errors.values()))[0]))
+    address = client_address(request)
+    if address is None:
+        return _invalid_registration_request("PostHog couldn't read the address this request came from.")
     try:
         registered = register_anonymous(
             products=serializer.validated_data.get("products", []),
             operator_accepted_terms=serializer.validated_data["terms_accepted"],
             region=serializer.validated_data.get("region"),
-            ip_address=get_ip_address(request),
+            client_address=address,
         )
     except AgentAuthError as e:
         return JsonResponse(e.body(), status=e.http_status)

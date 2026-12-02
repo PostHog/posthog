@@ -18,9 +18,10 @@ from rest_framework.test import APIClient
 from posthog.agent_registration import tokens
 from posthog.agent_registration.authentication import AgentRegistrationAuthentication
 from posthog.agent_registration.capabilities import PRE_CLAIM_SCOPES, UNCLAIMED_DAILY_LIMITS
-from posthog.api.agent_registration import AgentRegistrationIPThrottle
+from posthog.api.agent_registration import AgentRegistrationIPThrottle, AgentRegistrationStatusThrottle
 from posthog.api.id_jag import JWT_BEARER_GRANT_TYPE
 from posthog.models import Organization, OrganizationMembership, Team
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.agent_registration import AgentRegistration
 from posthog.models.oauth import OAuthAccessToken
 from posthog.models.product_intent.product_intent import ProductIntent
@@ -38,12 +39,13 @@ class AgentRegistrationTestCase(APIBaseTest):
         super().setUp()
         self.agent = APIClient()
 
-    def post_registration(self, remote_addr: str = "127.0.0.1", **fields: Any) -> "_MonkeyPatchedResponse":
+    def post_registration(self, meta: dict[str, str] | None = None, **fields: Any) -> "_MonkeyPatchedResponse":
         body = {"type": "anonymous", "terms_accepted": True, **fields}
-        return self.agent.post("/oauth/token/", body, format="json", REMOTE_ADDR=remote_addr)
+        environ: dict[str, Any] = {"REMOTE_ADDR": "127.0.0.1", **(meta or {})}
+        return self.agent.post("/oauth/token/", body, format="json", **environ)
 
-    def register(self, remote_addr: str = "127.0.0.1", **fields: Any) -> dict:
-        response = self.post_registration(remote_addr, **fields)
+    def register(self, meta: dict[str, str] | None = None, **fields: Any) -> dict:
+        response = self.post_registration(meta, **fields)
         assert response.status_code == status.HTTP_201_CREATED, response.content
         return response.json()
 
@@ -63,6 +65,7 @@ class AgentRegistrationTestCase(APIBaseTest):
         body = {"claim_token": registered["claim_token"], **({"email": email} if email else {})}
         response = self.agent.post("/oauth/agent-claim/", body, format="json")
         assert response.status_code == status.HTTP_200_OK, response.content
+        assert response.headers["Cache-Control"] == "no-store"
         return response.json()["claim_attempt"]
 
     def poll(self, registered: dict) -> "_MonkeyPatchedResponse":
@@ -92,8 +95,9 @@ class TestAnonymousAgentRegistration(AgentRegistrationTestCase):
         self.assertNotEqual(registration.claim_token_hash, registered["claim_token"])
         self.assertIsNotNone(registration.operator_terms_accepted_at)
         self.assertFalse(OrganizationMembership.objects.filter(organization_id=team.organization_id).exists())
-        usage = Organization.objects.get(pk=team.organization_id).usage or {}
-        self.assertEqual(usage["events"]["limit"], UNCLAIMED_DAILY_LIMITS["events"])
+        organization = Organization.objects.get(pk=team.organization_id)
+        self.assertEqual((organization.usage or {})["events"]["limit"], UNCLAIMED_DAILY_LIMITS["events"])
+        self.assertFalse(organization.is_ai_training_opted_in)
         self.assertTrue(team.anonymize_ips)
         self.assertTrue(team.autocapture_exceptions_opt_in)
         self.assertFalse(team.session_recording_opt_in)
@@ -109,17 +113,23 @@ class TestAnonymousAgentRegistration(AgentRegistrationTestCase):
             set(ProductIntent.objects.filter(team=team).values_list("product_type", flat=True)),
             {"product_analytics", "error_tracking"},
         )
+        team_change = ActivityLog.objects.get(team_id=team.id, scope="Team", activity="updated")
+        self.assertEqual(
+            (team_change.credential_type, team_change.credential_id),
+            ("agent_registration", registered["registration_id"]),
+        )
 
     @parameterized.expand(
         [
-            ("terms_not_accepted", {"terms_accepted": False}, "terms_not_accepted"),
-            ("another_region", {"region": "eu"}, "region_mismatch"),
-            ("unknown_product", {"products": "not_a_product"}, "invalid_request"),
+            ("terms_not_accepted", {"terms_accepted": False}, {}, "terms_not_accepted"),
+            ("another_region", {"region": "eu"}, {}, "region_mismatch"),
+            ("unknown_product", {"products": "not_a_product"}, {}, "invalid_request"),
+            ("from_a_web_page", {}, {"HTTP_ORIGIN": "https://example.com"}, "invalid_request"),
         ]
     )
     @override_settings(CLOUD_DEPLOYMENT="US")
-    def test_registration_refuses(self, _name: str, fields: dict[str, Any], error: str) -> None:
-        response = self.post_registration(**fields)
+    def test_registration_refuses(self, _name: str, fields: dict[str, Any], meta: dict[str, str], error: str) -> None:
+        response = self.post_registration(meta, **fields)
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
         self.assertEqual(response.json()["error"], error)
@@ -155,6 +165,10 @@ class TestAnonymousAgentRegistration(AgentRegistrationTestCase):
             token_client.get(f"/api/projects/{self.team.id}/", HTTP_AUTHORIZATION=token_auth).status_code, 403
         )
         self.assertEqual(token_client.get("/api/users/@me/", HTTP_AUTHORIZATION=token_auth).status_code, 403)
+        settings_change = token_client.patch(
+            f"/api/projects/{team.id}/", {"name": "Renamed"}, format="json", HTTP_AUTHORIZATION=token_auth
+        )
+        self.assertEqual(settings_change.status_code, 403, settings_change.content)
 
         revoked = self.agent.get("/api/agent_registration/status/", HTTP_AUTHORIZATION=f"Bearer {pre_claim_token}")
         self.assertEqual(revoked.status_code, status.HTTP_401_UNAUTHORIZED)
@@ -165,12 +179,20 @@ class TestAnonymousAgentRegistration(AgentRegistrationTestCase):
 
     @parameterized.expand(
         [
-            ("too_many_wrong_codes", None, True, "Too many wrong codes"),
-            ("another_person_named", "someone-else@example.com", True, "Log in with that account"),
-            ("terms_not_accepted", None, False, "Accept the terms"),
+            ("too_many_wrong_codes", None, True, "Too many wrong codes", "expired_token"),
+            (
+                "another_person_named",
+                "someone-else@example.com",
+                True,
+                "Log in with that account",
+                "authorization_pending",
+            ),
+            ("terms_not_accepted", None, False, "Accept the terms", "authorization_pending"),
         ]
     )
-    def test_claim_page_refuses(self, name: str, email: str | None, terms_accepted: bool, message: str) -> None:
+    def test_claim_page_refuses(
+        self, name: str, email: str | None, terms_accepted: bool, message: str, poll_error: str
+    ) -> None:
         registered = self.register()
         attempt = self.start_claim(registered, email=email)
         wrong_code = f"{(int(attempt['user_code']) + 1) % 10**tokens.USER_CODE_DIGITS:06d}"
@@ -180,7 +202,8 @@ class TestAnonymousAgentRegistration(AgentRegistrationTestCase):
 
         response = self.submit_claim_page(attempt, attempt["user_code"], terms_accepted=terms_accepted)
 
-        self.assertContains(response, message, status_code=response.status_code)
+        self.assertContains(response, message, status_code=status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self.poll(registered).json()["error"], poll_error)
         team = Team.objects.get(api_token=registered["project"]["api_token"])
         self.assertFalse(OrganizationMembership.objects.filter(organization_id=team.organization_id).exists())
 
@@ -215,11 +238,38 @@ class TestAnonymousAgentRegistration(AgentRegistrationTestCase):
 
     @parameterized.expand(
         [
-            ("per_ip", "1/hour", 100, 100, "127.0.0.1", "rate_limited"),
-            ("per_ip_other_address", "1/hour", 100, 100, "10.0.0.2", None),
-            ("global", "100/hour", 1, 100, "10.0.0.2", "rate_limited"),
-            ("unclaimed_per_ip", "100/hour", 100, 1, "127.0.0.1", "too_many_unclaimed_projects"),
-            ("unclaimed_other_address", "100/hour", 100, 1, "10.0.0.2", None),
+            ("per_ip", "1/hour", 100, 100, {}, {}, "rate_limited"),
+            ("per_ip_other_address", "1/hour", 100, 100, {}, {"REMOTE_ADDR": "10.0.0.2"}, None),
+            (
+                "per_ip_untrusted_forwarded_address",
+                "1/hour",
+                100,
+                100,
+                {},
+                {"HTTP_X_FORWARDED_FOR": "10.0.0.2"},
+                "rate_limited",
+            ),
+            (
+                "per_ip_same_ipv6_network",
+                "1/hour",
+                100,
+                100,
+                {"REMOTE_ADDR": "2001:db8::1"},
+                {"REMOTE_ADDR": "2001:db8::2"},
+                "rate_limited",
+            ),
+            ("global", "100/hour", 1, 100, {}, {"REMOTE_ADDR": "10.0.0.2"}, "rate_limited"),
+            ("unclaimed_per_ip", "100/hour", 100, 1, {}, {}, "too_many_unclaimed_projects"),
+            ("unclaimed_other_address", "100/hour", 100, 1, {}, {"REMOTE_ADDR": "10.0.0.2"}, None),
+            (
+                "unclaimed_untrusted_forwarded_address",
+                "100/hour",
+                100,
+                1,
+                {},
+                {"HTTP_X_FORWARDED_FOR": "10.0.0.2"},
+                "too_many_unclaimed_projects",
+            ),
         ]
     )
     def test_registration_is_limited(
@@ -228,7 +278,8 @@ class TestAnonymousAgentRegistration(AgentRegistrationTestCase):
         ip_rate: str,
         global_limit: int,
         max_unclaimed: int,
-        second_address: str,
+        first: dict[str, str],
+        second: dict[str, str],
         error: str | None,
     ) -> None:
         with (
@@ -238,8 +289,8 @@ class TestAnonymousAgentRegistration(AgentRegistrationTestCase):
                 AGENT_REGISTRATION_MAX_UNCLAIMED_PER_IP=max_unclaimed,
             ),
         ):
-            self.register()
-            response = self.post_registration(remote_addr=second_address)
+            self.register(first)
+            response = self.post_registration(second)
 
         if error is None:
             self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
@@ -270,8 +321,21 @@ class TestAnonymousAgentRegistration(AgentRegistrationTestCase):
 
 
 class TestAnonymousAgentRegistrationDisabled(AgentRegistrationTestCase):
-    def test_token_endpoint_ignores_registrations_while_the_flag_is_off(self) -> None:
-        response = self.post_registration()
+    @parameterized.expand(
+        [
+            ("flag_off", {}),
+            (
+                "no_oidc_signing_key",
+                {
+                    "AGENT_ANONYMOUS_REGISTRATION_ENABLED": True,
+                    "OAUTH2_PROVIDER": {**settings.OAUTH2_PROVIDER, "OIDC_RSA_PRIVATE_KEY": ""},
+                },
+            ),
+        ]
+    )
+    def test_token_endpoint_ignores_registrations_while_disabled(self, _name: str, overrides: dict[str, Any]) -> None:
+        with override_settings(**overrides):
+            response = self.post_registration()
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertFalse(AgentRegistration.objects.unscoped().exists())
@@ -303,3 +367,17 @@ class TestAgentRegistrationStatus(ClickhouseTestMixin, AgentRegistrationTestCase
             self.agent.get(f"/api/projects/{team.id}/", HTTP_AUTHORIZATION=auth).status_code,
             status.HTTP_401_UNAUTHORIZED,
         )
+
+    def test_status_is_limited_per_registration_across_access_tokens(self) -> None:
+        registered = self.register()
+
+        with patch.object(AgentRegistrationStatusThrottle, "rate", "1/minute"):
+            first = self.agent.get(
+                "/api/agent_registration/status/", HTTP_AUTHORIZATION=f"Bearer {self.pre_claim_token(registered)}"
+            )
+            with_a_new_token = self.agent.get(
+                "/api/agent_registration/status/", HTTP_AUTHORIZATION=f"Bearer {self.pre_claim_token(registered)}"
+            )
+
+        self.assertEqual(first.status_code, status.HTTP_200_OK, first.content)
+        self.assertEqual(with_a_new_token.status_code, status.HTTP_429_TOO_MANY_REQUESTS)

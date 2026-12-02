@@ -7,7 +7,7 @@ so they are built here rather than separately.
 from oauth2_provider.models import AbstractApplication
 
 from posthog.agent_registration import (
-    registration as agent_registration,
+    availability as agent_registration_availability,
     tokens as agent_registration_tokens,
 )
 from posthog.api import id_jag
@@ -59,7 +59,11 @@ def _shared_metadata(base_url: str) -> Document:
         "response_modes_supported": ["query"],
         "grant_types_supported": [
             *SUPPORTED_GRANT_TYPES,
-            *([agent_registration_tokens.CLAIM_GRANT_TYPE] if agent_registration.registration_enabled() else []),
+            *(
+                [agent_registration_tokens.CLAIM_GRANT_TYPE]
+                if agent_registration_availability.registration_enabled()
+                else []
+            ),
         ],
         "token_endpoint_auth_methods_supported": SUPPORTED_TOKEN_ENDPOINT_AUTH_METHODS,
         # The `enforce_supported_code_challenge_method` constraint rejects `plain`.
@@ -90,7 +94,7 @@ def _agent_auth_metadata(base_url: str) -> Document:
             "assertion_types_supported": ["urn:ietf:params:oauth:token-type:id-jag"],
         },
     }
-    if agent_registration.registration_enabled():
+    if agent_registration_availability.registration_enabled():
         agent_auth["identity_types_supported"] = ["identity_assertion", "anonymous"]
         agent_auth["claim_endpoint"] = f"{base_url}/oauth/agent-claim/"
     return agent_auth
