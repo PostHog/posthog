@@ -16,6 +16,7 @@ import {
 } from '@posthog/quill'
 
 import type { Dashboard } from '../dashboard/document/dashboardTypes'
+import type { FilterSpec } from '../filters/filterSpec'
 import { type ImportReport, tileCounts } from './core/importReport'
 import { ImportReportSummary } from './ImportReportSummary'
 import { importDashboard } from './service/importDashboard'
@@ -38,8 +39,11 @@ export function ImportDashboardDialog({
     open,
     onClose,
     onOpenBoard,
+    filterKinds,
 }: {
     open: boolean
+    /** The filter kinds the host's boards can hold, so an exported board using them opens. */
+    filterKinds?: FilterSpec[]
     onClose: () => void
     onOpenBoard: (dashboard: Dashboard) => void
 }): JSX.Element {
@@ -75,7 +79,7 @@ export function ImportDashboardDialog({
             }
         )
     }
-    const result = useMemo(() => (text.trim() ? importDashboard(text) : null), [text])
+    const result = useMemo(() => (text.trim() ? importDashboard(text, filterKinds) : null), [text, filterKinds])
     // The report updates on every keystroke, so each outcome is sent once per time the dialog opens.
     const captured = useRef(new Set<string>())
     useEffect(() => {

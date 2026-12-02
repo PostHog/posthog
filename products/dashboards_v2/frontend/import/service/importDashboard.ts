@@ -2,6 +2,7 @@ import { type DashboardDocument, isSectionPanel } from '../../dashboard/document
 import { loadDashboard, saveDashboard } from '../../dashboard/document/sharedPanels'
 import { allTiles } from '../../dashboard/document/tileTree'
 import { isDashboardDocument, validateDashboard } from '../../dashboard/document/validateDashboard'
+import type { FilterSpec } from '../../filters/filterSpec'
 import { TIME_FILTER_SPEC } from '../../filters/time/timeFilterSpec'
 import { variableFilterSpec } from '../../filters/variable/variableFilterSpec'
 import { DEFAULT_PANELS } from '../../panels/defaultPanels'
@@ -41,13 +42,16 @@ function saveProblem(result: ImportResult): string | null {
  * Reads a pasted or uploaded export and converts it with the importer for its source. Text before the JSON, such as
  * a line copied along with it, is skipped.
  */
-export function importDashboard(text: string): ImportResult | { error: string } {
+export function importDashboard(
+    text: string,
+    filters: FilterSpec[] = [TIME_FILTER_SPEC, variableFilterSpec()]
+): ImportResult | { error: string } {
     const result = convert(text)
     if ('error' in result) {
         return result
     }
     // A tile the query batch endpoint rejects fails every other tile's query in the same batch, so it can't open.
-    const [problem] = validateDashboard(result.dashboard, DEFAULT_PANELS, [TIME_FILTER_SPEC, variableFilterSpec()])
+    const [problem] = validateDashboard(result.dashboard, DEFAULT_PANELS, filters)
     if (problem) {
         return { error: `This board can't be opened: ${problem.path}: ${problem.message}` }
     }
