@@ -19,7 +19,7 @@ from .generator import (
     regenerate_mprocs_shell,
 )
 from .registry import create_mprocs_registry
-from .resolver import IntentResolver, load_intent_map
+from .resolver import IntentResolver, ResolvedEnvironment, load_intent_map
 
 
 def _create_resolver() -> IntentResolver:
@@ -27,6 +27,16 @@ def _create_resolver() -> IntentResolver:
     intent_map = load_intent_map()
     registry = create_mprocs_registry()
     return IntentResolver(intent_map, registry)
+
+
+def _warn_unknown_exclusions(resolved: ResolvedEnvironment) -> None:
+    """Say which saved exclusions name no process, so a renamed process does not start unnoticed."""
+    for unit in resolved.unknown_excluded_units:
+        click.echo(
+            f"Warning: excluded unit '{unit}' does not exist and was ignored. "
+            "Run 'hogli dev:setup' to review your exclusions.",
+            err=True,
+        )
 
 
 @click.command(name="dev:generate", help="Regenerate mprocs config from saved settings")
@@ -88,6 +98,7 @@ def dev_generate(
     except ValueError as e:
         click.echo(f"Error: {e}", err=True)
         raise SystemExit(1)
+    _warn_unknown_exclusions(resolved)
 
     # Generate mprocs config
     registry = create_mprocs_registry()
@@ -130,6 +141,7 @@ def dev_explain(intents: tuple[str, ...]) -> None:
         except ValueError as e:
             click.echo(f"Error: {e}", err=True)
             raise SystemExit(1)
+        _warn_unknown_exclusions(resolved)
     else:
         # Use saved config
         output_path = get_generated_mprocs_path()
@@ -154,6 +166,7 @@ def dev_explain(intents: tuple[str, ...]) -> None:
         except ValueError as e:
             click.echo(f"Error: {e}", err=True)
             raise SystemExit(1)
+        _warn_unknown_exclusions(resolved)
 
     click.echo(resolver.explain_resolution(resolved))
 
@@ -195,6 +208,7 @@ def dev_list_units(intents: tuple[str, ...]) -> None:
     except ValueError as e:
         click.echo(f"Error: {e}", err=True)
         raise SystemExit(1)
+    _warn_unknown_exclusions(resolved)
 
     for unit in sorted(resolved.units):
         proc_config = registry.get_process_config(unit)
@@ -279,6 +293,7 @@ def dev_apply(
     except ValueError as e:
         click.echo(f"Error: {e}", err=True)
         raise SystemExit(1)
+    _warn_unknown_exclusions(resolved)
 
     generator = MprocsGenerator(registry)
     output_path.parent.mkdir(parents=True, exist_ok=True)
