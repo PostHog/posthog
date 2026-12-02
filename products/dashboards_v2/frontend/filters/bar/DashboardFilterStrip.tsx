@@ -106,18 +106,17 @@ function ViewFilterPicker({
                 Filter
             </PopoverTrigger>
             <PopoverContent align="start" className="DashboardFilterStrip__picker gap-0">
-                <div className="DashboardFilterStrip__picker-heading">
-                    <strong>Add a filter</strong>
-                    <span>Only you will see this filter. It won’t be saved.</span>
-                </div>
                 {searchKinds.map(({ type, Picker }) =>
                     Picker ? (
                         <Picker key={type} filters={existing} onPick={choose} onClose={() => setOpen(false)} />
                     ) : null
                 )}
                 {searchKinds.length === 0 && (
-                    <span className="DashboardFilterStrip__picker-heading">No more filters to add.</span>
+                    <span className="DashboardFilterStrip__picker-note">No more filters to add.</span>
                 )}
+                <span className="DashboardFilterStrip__picker-note">
+                    Only you see this filter. It isn't saved to the dashboard.
+                </span>
             </PopoverContent>
         </Popover>
     )

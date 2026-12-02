@@ -17,30 +17,29 @@
     max-height: 18rem;
 }
 
-.FieldSearch__name {
-    display: grid;
-    min-width: 0;
+/* The quill row wraps its content in a span that sizes to the text, so the key can't reach the right edge without this. */
+.FieldSearch__list [data-slot='autocomplete-item'] > span {
+    width: 100%;
 }
 
 .FieldSearch__label {
+    flex-shrink: 0;
+    min-width: 0;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .FieldSearch__key {
+    flex: 1 1 0;
+    min-width: 0;
     overflow: hidden;
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     line-height: var(--text-xs--line-height);
     color: var(--muted-foreground);
+    text-align: right;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-
-.FieldSearch__detail {
-    flex-shrink: 0;
-    margin-left: auto;
-    font-size: var(--text-xs);
-    color: var(--muted-foreground);
 }

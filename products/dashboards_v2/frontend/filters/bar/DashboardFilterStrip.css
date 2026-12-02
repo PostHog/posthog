@@ -15,24 +15,19 @@
 }
 
 .DashboardFilterStrip__picker.DashboardFilterStrip__picker {
-    width: min(24rem, calc(100vw - 2rem));
+    width: min(22rem, calc(100vw - 2rem));
     padding: 0;
-}
-
-.DashboardFilterStrip__picker-heading {
-    display: grid;
-    gap: 0.125rem;
-    padding: 0.75rem 0.75rem 0.5rem;
-    font-size: var(--text-sm);
-}
-
-.DashboardFilterStrip__picker-heading > span {
-    font-size: var(--text-xs);
-    color: var(--muted-foreground);
 }
 
 .DashboardFilterStrip__picker .FieldSearch {
     box-sizing: border-box;
     width: 100%;
-    padding: 0.75rem;
+    padding: 0.5rem;
+}
+
+.DashboardFilterStrip__picker-note {
+    padding: 0.5rem 0.75rem;
+    font-size: var(--text-xs);
+    color: var(--muted-foreground);
+    border-top: 1px solid var(--border);
 }

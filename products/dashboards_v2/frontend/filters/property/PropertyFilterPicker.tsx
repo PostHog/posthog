@@ -15,8 +15,8 @@ import {
 
 const PROPERTY_TYPES = [
     { value: 'all', label: 'All' },
-    { value: 'event', label: 'Event properties' },
-    { value: 'person', label: 'Person properties' },
+    { value: 'event', label: 'Event' },
+    { value: 'person', label: 'Person' },
 ] as const
 
 export type PropertySearch = {
@@ -40,17 +40,7 @@ export function PropertyFilterPicker({
                     const config = filter.config as Partial<PropertyFilterConfig> | null
                     return config?.key === key && config?.source === source
                 })
-                return alreadyAdded
-                    ? []
-                    : [
-                          {
-                              id: `${source}:${key}`,
-                              key,
-                              label,
-                              source,
-                              detail: source === 'event' ? 'Event property' : 'Person property',
-                          },
-                      ]
+                return alreadyAdded ? [] : [{ id: `${source}:${key}`, key, label, source }]
             }),
         [filters, search]
     )
@@ -59,6 +49,7 @@ export function PropertyFilterPicker({
             load={load}
             placeholder="Search properties"
             filterOption={({ source }) => sourceFilter === 'all' || source === sourceFilter}
+            groupOf={({ source }) => (source === 'person' ? 'Person properties' : 'Event properties')}
             controls={
                 <ToggleGroup
                     aria-label="Property type"
