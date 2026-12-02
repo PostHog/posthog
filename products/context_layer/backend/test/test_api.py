@@ -428,7 +428,9 @@ class TestContextLayerAPI(APIBaseTest):
         [
             ("page_write", "AGENTS.md"),
             ("page_write", "areas/CLAUDE.md"),
+            ("page_write", "areas/AGENTS.override.md"),
             ("commit_bundle", "AGENTS.md"),
+            ("commit_bundle", "areas/CLAUDE.local.md"),
             ("commit_bundle", "areas/café/agents.md"),
         ]
     )

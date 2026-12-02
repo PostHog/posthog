@@ -158,22 +158,25 @@ class TestMCPGatewayToolPoliciesAPI(APIBaseTest):
     @parameterized.expand(
         [
             (
-                f"{entry_point}_{caller}_{legacy_state}_{own_row or 'no_own_row'}",
+                f"{entry_point}_{caller}_{legacy_state}_{own_row or 'no_own_row'}_{owner_row or 'no_owner_row'}",
                 entry_point,
                 caller == "owner",
                 legacy_state,
                 own_row,
+                owner_row,
                 expected,
             )
             for entry_point in ("policy_context", "facade", "facade_unlinked", "policies_view")
-            for caller, legacy_state, own_row, expected in (
-                ("owner", "approved", None, "approved"),
-                ("teammate", "approved", None, "needs_approval"),
-                ("teammate", "do_not_use", None, "do_not_use"),
-                ("teammate", "do_not_use", "approved", "do_not_use"),
+            for caller, legacy_state, own_row, owner_row, expected in (
+                ("owner", "approved", None, None, "approved"),
+                ("teammate", "approved", None, None, "needs_approval"),
+                ("teammate", "do_not_use", None, None, "do_not_use"),
+                ("teammate", "do_not_use", "approved", None, "do_not_use"),
+                ("teammate", "do_not_use", None, "approved", "needs_approval"),
+                ("teammate", "approved", None, "do_not_use", "do_not_use"),
             )
             # Unlinked installations never read scope rows.
-            if not (entry_point == "facade_unlinked" and own_row)
+            if not (entry_point == "facade_unlinked" and (own_row or owner_row))
         ]
     )
     def test_shared_installation_teammates_keep_owner_restrictions_but_not_approvals(
@@ -183,6 +186,7 @@ class TestMCPGatewayToolPoliciesAPI(APIBaseTest):
         caller_is_owner: bool,
         legacy_state: str,
         own_row: str | None,
+        owner_row: str | None,
         expected: str,
     ) -> None:
         server, installation = self._server_with_tool("shared", legacy_state=legacy_state)
@@ -191,15 +195,16 @@ class TestMCPGatewayToolPoliciesAPI(APIBaseTest):
         caller = (
             self.user if caller_is_owner else User.objects.create_and_join(self.organization, "mate@example.com", None)
         )
-        if own_row is not None:
-            MCPToolPolicy.objects.for_team(self.team.id).create(
-                team=self.team,
-                gateway_server=server,
-                tool_name="search_items",
-                scope_type="member",
-                scope_user=caller,
-                state=own_row,
-            )
+        for scope_user, state in ((caller, own_row), (self.user, owner_row)):
+            if state is not None:
+                MCPToolPolicy.objects.for_team(self.team.id).create(
+                    team=self.team,
+                    gateway_server=server,
+                    tool_name="search_items",
+                    scope_type="member",
+                    scope_user=scope_user,
+                    state=state,
+                )
 
         if entry_point == "policy_context":
             state = (

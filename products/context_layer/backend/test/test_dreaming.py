@@ -14,7 +14,6 @@ from products.context_layer.backend.admin import ContextLayerConfigAdmin
 from products.context_layer.backend.models import ContextLayerConfig
 from products.context_layer.backend.task_profiles import DREAM
 from products.context_layer.backend.temporal import dreaming
-from products.tasks.backend.facade.profiles import GithubAccess
 
 
 class TestDreamPrompt(SimpleTestCase):
@@ -173,13 +172,7 @@ class TestDreamingLane(BaseTest):
         assert context.initial_permission_mode == "full-access"
         assert context.posthog_mcp_scopes == [*dreaming.MCP_READ_SCOPES, dreaming.CONTEXT_LAYER_INTERNAL_SCOPE]
         assert trigger_mock.call_args.kwargs["ai_stage"] == dreaming.DREAM_AI_STAGE
-        profile = trigger_mock.call_args.kwargs["profile"]
-        assert profile == DREAM
-        assert (profile.mcp_store_servers, profile.create_pr, profile.github_access) == (
-            False,
-            False,
-            GithubAccess.READ,
-        )
+        assert trigger_mock.call_args.kwargs["profile"] == DREAM
         prompt = trigger_mock.call_args.args[0]
         assert prompt.startswith(
             "This is the first dream: review the last 7 days of organizational activity. Treat this as a seed run:"

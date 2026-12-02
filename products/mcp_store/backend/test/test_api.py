@@ -1206,6 +1206,7 @@ class TestMCPGatewayWriteScopeAPI(APIBaseTest):
             for scope, tool_kind, expected in (
                 ("project:read", "read_only", True),
                 ("project:read", "writing", False),
+                ("project:read", "writing_marked_read_only", False),
                 ("project:read project:write", "writing", True),
             )
         ]
@@ -1219,8 +1220,9 @@ class TestMCPGatewayWriteScopeAPI(APIBaseTest):
         installation.sensitive_configuration = {"api_key": "sk-test"}
         installation.save(update_fields=["sensitive_configuration"])
         tool.approval_state = "approved"
-        tool.annotations = {"readOnlyHint": True} if tool_kind == "read_only" else {}
-        tool.save(update_fields=["approval_state", "annotations"])
+        tool.tool_name = "search" if tool_kind == "read_only" else "create_issue"
+        tool.annotations = {} if tool_kind == "writing" else {"readOnlyHint": True}
+        tool.save(update_fields=["approval_state", "tool_name", "annotations"])
         upstream_response = MagicMock(status_code=200, headers={"content-type": "application/json"})
         upstream_response.content = b'{"jsonrpc":"2.0","id":1,"result":{}}'
         mock_client_cls.return_value.send.return_value = upstream_response
@@ -1229,11 +1231,16 @@ class TestMCPGatewayWriteScopeAPI(APIBaseTest):
 
         with ALLOW_URL:
             if route == "call_tool":
-                client.post(f"{base}/call_tool/", {"tool_name": "search", "arguments": {}}, format="json")
+                client.post(f"{base}/call_tool/", {"tool_name": tool.tool_name, "arguments": {}}, format="json")
             else:
                 client.post(
                     f"{base}/proxy/",
-                    {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search", "arguments": {}}},
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": tool.tool_name, "arguments": {}},
+                    },
                     format="json",
                 )
 

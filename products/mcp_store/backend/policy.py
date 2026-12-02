@@ -338,6 +338,13 @@ class PolicyContext:
                 raw_legacy[row["tool_name"]] = row["approval_state"]
         owner_id = installation.user_id if installation is not None else installation_owner_id
         caller_owns_installation = caller.user_id is not None and owner_id == caller.user_id
+        if raw_legacy and not caller_owns_installation and owner_id is not None:
+            # A teammate follows the owner's current choice, and the owner's scope rows outrank their legacy rows.
+            raw_legacy.update(
+                MCPToolPolicy.objects.for_team(canonical_team_id, canonical=True)
+                .filter(scope_type="member", scope_user_id=owner_id, gateway_server_id=gateway_server_id)
+                .values_list("tool_name", "state")
+            )
         caller_legacy = {
             tool_name: legacy_state_for_caller(state, caller_owns_installation=caller_owns_installation)
             for tool_name, state in raw_legacy.items()

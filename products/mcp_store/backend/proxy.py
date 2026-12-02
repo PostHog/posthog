@@ -21,7 +21,7 @@ from ee.hogai.utils.asgi import SyncIterableToAsync
 from .borrowed_credential import BORROWED_POSTHOG_CREDENTIAL_DETAIL, BorrowedCredentialRefused, is_posthog_connection
 from .models import MCPAuditEvent, MCPGatewayServer, MCPServerInstallation, MCPServerInstallationTool
 from .oauth import TokenRefreshError, TokenRefreshRejectedError, is_token_expiring, refresh_installation_token
-from .policy import GatewayCaller, PolicyContext, legacy_state_for_caller
+from .policy import GatewayCaller, PolicyContext, is_read_only_connector_tool, legacy_state_for_caller
 from .url_policy import resolve_mcp_url_policy, trust_environment_proxy
 
 logger = structlog.get_logger(__name__)
@@ -257,14 +257,23 @@ READ_ONLY_TOKEN_DETAIL = (
 
 
 def is_read_only_tool(tool: MCPServerInstallationTool) -> bool:
-    return (tool.annotations or {}).get("readOnlyHint") is True
+    return is_read_only_connector_tool(tool.tool_name, tool.annotations)
 
 
 def _is_tools_call(item: Any) -> bool:
     return isinstance(item, dict) and item.get("method") == "tools/call"
 
 
-_CONTENT_READ_METHODS = frozenset({"resources/read", "prompts/get"})
+_CONTENT_READ_METHODS = frozenset(
+    {
+        "completion/complete",
+        "prompts/get",
+        "prompts/list",
+        "resources/list",
+        "resources/read",
+        "resources/templates/list",
+    }
+)
 
 
 def _content_reads(data: dict[str, Any] | list[Any]) -> list[dict[str, Any]]:
@@ -280,7 +289,7 @@ def _content_read_params(item: dict[str, Any]) -> dict[str, Any]:
 def _content_read_label(item: dict[str, Any]) -> str:
     params = _content_read_params(item)
     target = params.get("uri") if item["method"] == "resources/read" else params.get("name")
-    return f"{item['method']} {target}"[:200]
+    return (f"{item['method']} {target}" if target is not None else item["method"])[:200]
 
 
 def _borrower_may_read(item: dict[str, Any]) -> bool:
@@ -654,16 +663,16 @@ def proxy_mcp_request(
             installation=installation,
         )
 
-    content_reads = _content_reads(data)
-    refused_reads = [
-        item for item in content_reads if refusal_detail is not None or (borrowed and not _borrower_may_read(item))
+    read_verdicts = [
+        (item, refusal_detail is not None or (borrowed and not _borrower_may_read(item)))
+        for item in _content_reads(data)
     ]
     enforcement_response: HttpResponse | None = None
     if refusal_detail is not None:
         # The tool policy is skipped because resolving an unregistered tool lists tools upstream with the
         # owner's credential. The audit trail still keeps each attempted call, as blocked.
         audit_entries = [(tool_name, "blocked") for tool_name in sorted(_requested_tool_names(data))]
-    elif refused_reads:
+    elif any(refused for _, refused in read_verdicts):
         message = "Only the person who connected this server can read its resources and prompts"
         refusal = (
             [
@@ -684,8 +693,8 @@ def proxy_mcp_request(
             may_run_write_tools=may_run_write_tools,
         )
     audit_entries += [
-        (_content_read_label(item), "blocked" if item in refused_reads or enforcement_response else "auto")
-        for item in content_reads
+        (_content_read_label(item), "blocked" if refused or enforcement_response else "auto")
+        for item, refused in read_verdicts
     ]
     if gateway_server is not None and caller is not None and audit_entries:
         _write_audit_events(

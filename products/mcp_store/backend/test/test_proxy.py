@@ -1221,6 +1221,7 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
                 {"method": "resources/read", "params": {"uri": "ui://widget/main.html"}},
                 "auto",
             ),
+            ("teammate_resource_list", False, {"method": "resources/list", "params": {}}, "blocked"),
             ("owner_prompt", True, {"method": "prompts/get", "params": {"name": "summary"}}, "auto"),
         ]
     )
@@ -1240,9 +1241,10 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
 
         self.client.post(self._proxy_url(installation.id), data={"jsonrpc": "2.0", "id": 1, **rpc}, format="json")
 
-        target = rpc["params"].get("uri") or rpc["params"]["name"]
+        target = rpc["params"].get("uri") or rpc["params"].get("name")
+        label = f"{rpc['method']} {target}" if target else rpc["method"]
         audited = list(MCPAuditEvent.objects.for_team(self.team.id).values_list("tool_name", "decision"))
-        assert (mock_client.send.called, audited) == (decision == "auto", [(f"{rpc['method']} {target}", decision)])
+        assert (mock_client.send.called, audited) == (decision == "auto", [(label, decision)])
 
     def test_proxy_rejects_get_and_other_http_methods(self):
         installation = self._create_installation(self.team, self.user)

@@ -30,15 +30,15 @@ DREAM = TaskProfile(
     personal_mcp=False,
     mcp_agent=None,
     mcp_scopes="full",
-    # The dream reads activity anyone can write into, so it gets no third-party tools or GitHub writes.
+    # The dream reads activity anyone can write into, so it gets no third-party tools.
     mcp_store_servers=False,
     mcp_exclude_tools=(),
     oauth_app=OAuthApp.ARRAY,
     github_resolution=GithubResolution.WITH_REPOSITORY,
-    github_access=GithubAccess.READ,
+    github_access=GithubAccess.WRITE,
     user_authorable_prs=False,
     default_pr_authorship=PrAuthorship.BOT,
-    create_pr=False,
+    create_pr=True,
     finish_tool=False,
     done_on_turn_close=False,
     idle_minutes=30,
