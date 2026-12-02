@@ -855,7 +855,10 @@ class TestFileSystemDeletion(APIBaseTest):
             )
         assert Cohort.objects.get(pk=cohort.pk).deleted is (expected_status != 200)
 
-    def test_undo_delete_restores_a_cohort_together_with_the_cohort_it_includes(self) -> None:
+    @parameterized.expand([("exact_type", "cohort"), ("padded_type", " cohort ")])
+    def test_undo_delete_restores_a_cohort_together_with_the_cohort_it_includes(
+        self, _name: str, included_type: str
+    ) -> None:
         # The outer cohort has the lower id, so a batch restores it before the cohort it includes.
         cohort = Cohort.objects.create(team=self.team, name="Outer cohort", created_by=self.user)
         included = Cohort.objects.create(
@@ -880,7 +883,7 @@ class TestFileSystemDeletion(APIBaseTest):
 
         undo_response = self.client.post(
             f"/api/environments/{self.team.id}/file_system/undo_delete/",
-            {"items": [{"type": "cohort", "ref": str(item.pk)} for item in (cohort, included)]},
+            {"items": [{"type": "cohort", "ref": str(cohort.pk)}, {"type": included_type, "ref": str(included.pk)}]},
             format="json",
         )
 

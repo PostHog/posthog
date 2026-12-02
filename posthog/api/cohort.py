@@ -610,8 +610,9 @@ def _canonical_criteria(node: Any) -> Any:
         return [_canonical_criteria(item) for item in node]
     if not isinstance(node, dict):
         return node
+    # A criterion's value is a literal, so a key inside it is part of the criteria even when it shares a computed key's name.
     canonical = {
-        key: _canonical_criteria(value)
+        key: value if key == "value" else _canonical_criteria(value)
         for key, value in node.items()
         if key not in _COMPUTED_FILTER_KEYS and not (key in _FALSE_MEANS_ABSENT_KEYS and value is False)
     }

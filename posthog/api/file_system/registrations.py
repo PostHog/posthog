@@ -257,7 +257,11 @@ def _cohort_pre_restore(context: RestoreContext, cohort: Any) -> None:
         validate_cohort_restorable(cohort, None, restored_with_it=frozenset())
         return
     # The undo request restores its cohorts one at a time in ref order, so a cohort that an earlier one includes can still be deleted here.
-    refs = (safe_int(item.get("ref")) for item in request.data.get("items", []) if item.get("type") == "cohort")
+    refs = (
+        safe_int(item.get("ref"))
+        for item in request.data.get("items", [])
+        if str(item.get("type", "")).strip() == "cohort"
+    )
     restored_with_it = frozenset(ref for ref in refs if ref is not None)
     validate_cohort_restorable(cohort, request_subject(request), restored_with_it=restored_with_it)
 
