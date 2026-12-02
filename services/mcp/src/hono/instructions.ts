@@ -3,6 +3,7 @@ import type { Tool as McpTool } from '@modelcontextprotocol/sdk/types.js'
 
 import { hasScope } from '@/lib/api'
 import { isPostHogCodeConsumer } from '@/lib/client-detection'
+import { INBOX_LIST_TOOL } from '@/lib/constants'
 import { isCustomerFacingSurface } from '@/lib/event-source'
 import { nameExecRead, type QueryToolInfo } from '@/lib/instructions'
 import {
@@ -63,7 +64,6 @@ const NOTEBOOK_RUN_TOOL = 'notebooks-run'
 const DOCS_SEARCH_TOOL = 'docs-search'
 const BUSINESS_KNOWLEDGE_SEARCH_TOOL = 'business-knowledge-documents-search'
 const BUSINESS_KNOWLEDGE_REPO_SEARCH_TOOL = 'business-knowledge-repositories-search'
-const INBOX_LIST_TOOL = 'inbox-reports-list'
 const INBOX_FIRST_TOOLS = [INBOX_LIST_TOOL, 'inbox-reports-retrieve']
 const INBOX_CLAIM_TOOL = 'inbox-reports-claim'
 // `true` is the flag without variants. With variants, `line` is the one that shows the line.
