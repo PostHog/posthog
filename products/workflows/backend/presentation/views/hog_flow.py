@@ -166,6 +166,7 @@ from products.tasks.backend.facade.workflow_tasks import (
 )
 from products.workflows.backend.facade.ab_tests import (
     AB_TEST_ACTION_TYPE,
+    AB_TEST_DEFAULT_GOAL_WINDOW,
     ab_tests_enabled,
     refuse_ab_test_go_live,
     validate_ab_test_flow,
@@ -2023,7 +2024,7 @@ class HogFlowActionSerializer(serializers.Serializer):
             "ab_test: {arms: [{key: 'control', weight}, {key, weight, holdout?}], metric: 'conversion' | "
             "'clicks', goal?}. Splits people between control and one challenger, and each person keeps their arm. "
             "goal: the test's own conversion goal, same shape as the workflow's conversion (events, filters, "
-            "window); required when metric is 'conversion'. "
+            "window); required when metric is 'conversion'. Its window defaults to '7d'. "
             "Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm "
             "that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. "
             "Needs an event, cohort or persons batch trigger. "
@@ -2519,6 +2520,8 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if not goal.is_valid():
                     raise serializers.ValidationError({"config": {"goal": goal.errors}})
                 data["config"]["goal"] = goal.validated_data
+                if not data["config"]["goal"].get("window"):
+                    data["config"]["goal"]["window"] = AB_TEST_DEFAULT_GOAL_WINDOW
                 _compile_conversion(data["config"]["goal"], self.context, strict)
             return data
 

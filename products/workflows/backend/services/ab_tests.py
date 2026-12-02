@@ -12,6 +12,8 @@ AB_TEST_ACTION_TYPE: Final = "ab_test"
 AB_TESTS_FLAG: Final = "workflows-ab-tests"
 AB_TEST_ARM_COUNT: Final = 2
 AB_TEST_CONTROL_KEY: Final = "control"
+# A test judged on the workflow's 90 day default would take months, so its goal window is shorter.
+AB_TEST_DEFAULT_GOAL_WINDOW: Final = "7d"
 
 
 def ab_tests_enabled(team: Team) -> bool:

@@ -100,7 +100,7 @@ class TestABTestSteps(APIBaseTest):
             assert response.status_code == 400
             assert error in str(response.json())
 
-    def test_saving_compiles_the_goal_and_drops_client_bytecode(self):
+    def test_saving_compiles_the_goal_drops_client_bytecode_and_fills_the_window(self):
         goal = {
             "events": [
                 {
@@ -118,6 +118,7 @@ class TestABTestSteps(APIBaseTest):
         stored = HogFlow.objects.get(id=response.json()["id"]).actions[1]["config"]["goal"]
         bytecode = stored["events"][0]["filters"]["bytecode"]
         assert bytecode and "client" not in bytecode
+        assert stored["window"] == "7d"
 
     @parameterized.expand([("unchanged", False, 200), ("changed", True, 400)])
     def test_with_the_flag_off_only_a_stored_step_saves_unchanged(self, _name: str, change: bool, expected: int):
