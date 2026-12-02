@@ -160,6 +160,7 @@ rules:
                               |CustomPropertyValue
                               |DAG
                               |TodayHighlights
+                              |TodayPlaces
                               |TodayPulsePins
                               |TodaySeasonalProgress
                               |UserInterfaceFragment
@@ -735,6 +736,7 @@ rules:
                         |CustomPropertyValue
                         |DAG
                         |TodayHighlights
+                        |TodayPlaces
                         |TodayPulsePins
                         |TodaySeasonalProgress
                         |UserInterfaceFragment
@@ -1556,6 +1558,7 @@ rules:
                               |Plugin
                               |Project
                               |ProxyRecord
+                              |ReplayVisionAdmissionBudget
                               |ReplayVisionOrgAdmissionBudget
                               |Role
                               |RoleExternalReference
@@ -1646,6 +1649,7 @@ rules:
                         |Plugin
                         |Project
                         |ProxyRecord
+                        |ReplayVisionAdmissionBudget
                         |ReplayVisionOrgAdmissionBudget
                         |Role
                         |RoleExternalReference

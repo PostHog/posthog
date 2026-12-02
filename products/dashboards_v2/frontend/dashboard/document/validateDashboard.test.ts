@@ -1,5 +1,6 @@
 import { propertyFilterSpec } from '../../filters/property/propertyFilterSpec'
 import { selectFilterSpec } from '../../filters/select/selectFilterSpec'
+import { TIME_FILTER_SPEC } from '../../filters/time/timeFilterSpec'
 import { kitchenSinkContents } from '../../fixtures/custom/kitchenSinkContents'
 import { kitchenSinkDashboard } from '../../fixtures/kitchenSinkDashboard'
 import { BUILT_IN_VIZ_SPECS, chartSpec } from '../../panels/chart/chartSpec'
@@ -16,7 +17,7 @@ const SPECS = [
     definePanelSpec(markdownSpec),
     definePanelSpec(customSpec([kitchenSinkContents])),
 ]
-const FILTER_SPECS = [selectFilterSpec([]), propertyFilterSpec([])]
+const FILTER_SPECS = [selectFilterSpec([]), propertyFilterSpec([]), TIME_FILTER_SPEC]
 const withTiles = (tiles: unknown[]): unknown => ({
     version: 2,
     title: 'Test',
@@ -46,7 +47,7 @@ describe('validateDashboard', () => {
     })
 
     test.each<{ name: string; document: unknown; expected: DashboardProblem[] }>([
-        ...['javascript:alert(1)', '//example.com/phish'].map((href) => ({
+        ...['javascript:alert(1)', '//example.com/phish', '/\t/example.com/phish'].map((href) => ({
             name: `a link tab to ${href}`,
             document: {
                 version: 2,
@@ -262,7 +263,7 @@ describe('validateDashboard', () => {
             expected: [
                 {
                     path: 'filters[0].type',
-                    message: 'Unknown filter type "country-map". Known types: select, property',
+                    message: 'Unknown filter type "country-map". Known types: select, property, time',
                 },
                 { path: 'filters[1].config.options', message: expect.any(String) },
             ],
@@ -291,7 +292,7 @@ describe('validateDashboard', () => {
             expected: [
                 {
                     path: 'tabs[0].tiles[0].panel.config.filterOverrides.values[0].type',
-                    message: 'Unknown filter type "country-map". Known types: select, property',
+                    message: 'Unknown filter type "country-map". Known types: select, property, time',
                 },
                 { path: 'tabs[0].tiles[0].panel.config.filterOverrides.values[1].value', message: expect.any(String) },
             ],
@@ -309,8 +310,21 @@ describe('validateDashboard', () => {
         },
         {
             name: 'a time range the picker cannot read',
-            document: { ...(withTiles([]) as object), time: { from: 'now-7days', to: 'now' } },
-            expected: [{ path: 'time.from', message: expect.any(String) }],
+            document: {
+                ...(withTiles([]) as object),
+                filters: [{ id: 'time', type: 'time', config: { default: { from: 'now-7days', to: 'now' } } }],
+            },
+            expected: [{ path: 'filters[0].config.default.from', message: expect.any(String) }],
+        },
+        {
+            name: 'a locked filter whose saved value its kind cannot read',
+            document: {
+                ...(withTiles([]) as object),
+                filters: [
+                    { id: 'time', type: 'time', config: {}, locked: true, value: { from: 'yesterday', to: 'now' } },
+                ],
+            },
+            expected: [{ path: 'filters[0].value.from', message: expect.any(String) }],
         },
         {
             name: 'a grid tab whose tiles are not a list, by the field and not the tab',

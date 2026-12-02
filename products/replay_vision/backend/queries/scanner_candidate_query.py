@@ -24,10 +24,10 @@ from posthog.session_recordings.queries.sub_queries.group_key_resolver import (
     GROUP_KEY_RESOLUTION_QUERY_TYPE,
 )
 
+from products.replay_vision.backend.facade.contracts import MAX_SESSION_ID_LENGTH
 from products.replay_vision.backend.models.replay_scanner import SETTLE_INTERVAL
 from products.replay_vision.backend.session_limits import (
     MAX_ACTIVE_SECONDS_FOR_VIDEO_SCANNER_S,
-    MAX_SESSION_ID_LENGTH,
     MIN_ACTIVE_SECONDS_FOR_VIDEO_SCANNER_S,
     MIN_SESSION_DURATION_FOR_VIDEO_SCANNER_S,
 )

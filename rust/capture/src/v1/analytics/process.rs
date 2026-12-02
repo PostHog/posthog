@@ -4191,7 +4191,6 @@ mod tests {
             let data: serde_json::Value = serde_json::from_str(&captured.data).unwrap();
             assert_eq!(data["properties"], serde_json::json!({"custom": 1}));
             assert_eq!(captured.options.unwrap()["session_id"], "sess-1");
-            assert_eq!(record.headers.legacy_property_splice, None);
         }
     }
 
