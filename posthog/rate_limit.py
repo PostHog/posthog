@@ -1243,9 +1243,7 @@ class ExportCreateSustainedRateThrottle(_TeamBucketRateThrottle):
     rate = "600/hour"
 
 
-# A credential with only a dashboard or insight read scope can render images of them. It gets its
-# own bucket per user instead of the project's export budget, so that it cannot spend that budget
-# and lock out the project's other exports.
+# Per user, so a read-only credential cannot spend the project's export budget.
 class _ExportImageReadCreateRateThrottle(_UserBucketRateThrottle):
     bucket_per_api_key = False
 

@@ -622,8 +622,7 @@ class ExportSourceScopePermission(APIScopePermission):
 
 
 class ExportCreateAccessPermission(AccessControlPermission):
-    # AccessControlPermission reads the access level from the request's scopes, and a dashboard or
-    # insight image needs only a read scope, which maps to viewer. Creating any export needs editor.
+    # A read scope maps to viewer access, and creating any export needs editor.
     def has_permission(self, request: Request, view: object) -> bool:
         if getattr(view, "action", None) != "create":
             return True
@@ -653,7 +652,7 @@ class ExportedAssetViewSet(
 
     request_dependent_scope_actions = frozenset({"create", "retrieve", "content"})
 
-    def dangerously_get_required_scopes(self, request: Request, view) -> list[str] | None:
+    def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
         if self.action in ("retrieve", "content"):
             return self._required_scopes_for_stored_asset(request)
         if self.action != "create":
