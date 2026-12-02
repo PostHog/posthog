@@ -838,13 +838,13 @@ class TestHogFlowTemplateAPI(APIBaseTest):
         assert template_id in template_ids
 
 
-def test_every_global_template_email_step_declares_its_templating() -> None:
+def test_every_global_template_email_step_uses_liquid() -> None:
     clear_template_cache()
-    undeclared = [
+    not_liquid = [
         f"{template['id']}: {action['id']}"
         for template in load_global_templates()
         for action in template["actions"]
-        if action.get("type") == "function_email" and not action["config"]["inputs"]["email"].get("templating")
+        if action.get("type") == "function_email" and action["config"]["inputs"]["email"].get("templating") != "liquid"
     ]
 
-    assert undeclared == []
+    assert not_liquid == []

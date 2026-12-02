@@ -173,6 +173,11 @@ class TestSandboxEmailActionValidation(SimpleTestCase):
                 {"subject": "Status: \\{{person.properties.plan}}"},
                 "Invalid template in 'to.email':",
             ),
+            (
+                "escaped_hog_braces_next_to_an_unavailable_variable",
+                {"to": {"email": "a@example.com"}, "subject": "Status: \\{{person.properties.plan}} {record.email}"},
+                "Invalid template:",
+            ),
         ]
     )
     def test_rejects_a_hog_template_the_step_cannot_render(

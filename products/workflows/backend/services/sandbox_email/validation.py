@@ -15,6 +15,7 @@ from products.cdp.backend.validation import (
 from products.workflows.backend.models.hog_flow.hog_flow import SANDBOX_EMAIL_ACTION_TYPE
 
 _ACTION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_LIQUID_PLACEHOLDER = re.compile(r"(?<!\\)\{\{")
 
 _CONFIG_KEYS = frozenset({"message_category_id", "message_category_type", "inputs"})
 _INPUT_KEYS = frozenset({"email"})
@@ -154,7 +155,7 @@ def _compile(value: dict[str, Any], *, is_dwh_source: bool) -> dict[str, Any]:
 
 def _template_error(value: dict[str, Any], error: Exception, *, is_dwh_source: bool) -> str:
     failing = [(path, text) for path, text in _string_fields(value) if not _compiles(text, is_dwh_source=is_dwh_source)]
-    if not failing or any("{{" not in text for _, text in failing):
+    if not failing or any(not _LIQUID_PLACEHOLDER.search(text) for _, text in failing):
         return f"Invalid template: {error}"
     listed = ", ".join(f"'{path}'" for path, _ in failing)
     return (
