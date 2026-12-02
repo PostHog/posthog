@@ -1235,6 +1235,8 @@ class TransactionalEmailTeamSustainedThrottle(ProjectSecretApiKeyTeamRateThrottl
 # LEGACY_SCOPE_FALLBACKS lets a `hog_flow` key satisfy these scopes too.
 TRANSACTIONAL_EMAIL_SEND_SCOPE = "transactional_email:write"
 TRANSACTIONAL_PUSH_SEND_SCOPE = "messaging:write"
+# `messaging` only sends, so making a push template sendable is a workflow edit.
+PUSH_MAKE_TRANSACTIONAL_SCOPE = "hog_flow:write"
 TRANSACTIONAL_EMAIL_STATUS_SCOPE = "transactional_email:read"
 
 
@@ -1646,7 +1648,8 @@ class MessageTemplatesViewSet(
 
     serializer_class = MessageTemplateSerializer
 
-    # Each kind of template needs the scope that sends it, so a key for one channel can't open the other.
+    # An email template needs the email send scope and a push template needs `hog_flow:write`, so a key for
+    # email can't open push.
     request_dependent_scope_actions = frozenset({"make_transactional"})
 
     def dangerously_get_required_scopes(self, request: Any, view: Any) -> list[str] | None:
@@ -1655,9 +1658,9 @@ class MessageTemplatesViewSet(
         # Scopes are checked before project membership, so this can't depend on the template. The action checks
         # the scope of the template's own type.
         if scopes_caller_lacks(request, [TRANSACTIONAL_EMAIL_SEND_SCOPE]) and not scopes_caller_lacks(
-            request, [TRANSACTIONAL_PUSH_SEND_SCOPE]
+            request, [PUSH_MAKE_TRANSACTIONAL_SCOPE]
         ):
-            return [TRANSACTIONAL_PUSH_SEND_SCOPE]
+            return [PUSH_MAKE_TRANSACTIONAL_SCOPE]
         return [TRANSACTIONAL_EMAIL_SEND_SCOPE]
 
     def _require_send_scope(self, scope: str) -> None:
@@ -1924,8 +1927,8 @@ class MessageTemplatesViewSet(
             "template. This creates the workflow that sends it, "
             "with its own metrics, run history and versions. This can't be undone: the template stays transactional. "
             "Transactional sends ignore marketing opt-outs. Calling it again on a transactional template changes "
-            "nothing. Needs the scope that sends the template: `transactional_email:write` for an email template, "
-            "`messaging:write` for a push template. A key with `hog_flow:write` also works, but that scope "
+            "nothing. An email template needs `transactional_email:write`, and a push template needs "
+            "`hog_flow:write`. A key with `hog_flow:write` also works for an email template, but that scope "
             "reaches the rest of Workflows too. Without `hog_flow:read`, "
             "the response leaves out `content` and `draft_content`."
         ),
@@ -1940,7 +1943,7 @@ class MessageTemplatesViewSet(
     def make_transactional(self, request: Any, *args: Any, **kwargs: Any) -> Response:
         template = self.get_object()
         self._require_send_scope(
-            TRANSACTIONAL_PUSH_SEND_SCOPE if template.type == "push" else TRANSACTIONAL_EMAIL_SEND_SCOPE
+            PUSH_MAKE_TRANSACTIONAL_SCOPE if template.type == "push" else TRANSACTIONAL_EMAIL_SEND_SCOPE
         )
         expected_type = request.validated_data.get("expected_type")
         if expected_type and template.type != expected_type:

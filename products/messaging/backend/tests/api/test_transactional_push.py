@@ -179,13 +179,13 @@ class TestTransactionalPushTemplates(APIBaseTest):
     @parameterized.expand(
         [
             ("email_scope", ["transactional_email:write"], False, True),
-            ("push_scope", ["messaging:write"], True, False),
-            ("both_scopes", ["transactional_email:write", "messaging:write"], True, True),
+            ("push_send_scope", ["messaging:write"], False, False),
+            ("email_and_push_send_scopes", ["transactional_email:write", "messaging:write"], False, True),
             ("workflow_scope", ["hog_flow:write"], True, True),
             ("workflow_read_scope", ["hog_flow:read"], False, False),
         ]
     )
-    def test_each_kind_of_template_needs_its_own_send_scope_to_become_sendable(
+    def test_each_kind_of_template_needs_its_own_scope_to_become_sendable(
         self, _flag, _name, scopes, converts_push, converts_email
     ):
         sender = Integration.objects.create(
@@ -260,8 +260,8 @@ class TestTransactionalPushTemplates(APIBaseTest):
     @parameterized.expand(
         [
             ("email_scope", ["transactional_email:write"]),
-            ("push_scope", ["messaging:write"]),
-            ("both_scopes", ["transactional_email:write", "messaging:write"]),
+            ("workflow_scope", ["hog_flow:write"]),
+            ("email_and_workflow_scopes", ["transactional_email:write", "hog_flow:write"]),
             ("workflow_read_scope", ["hog_flow:read"]),
         ]
     )
@@ -285,8 +285,8 @@ class TestTransactionalPushTemplates(APIBaseTest):
         assert {answer.status_code for answer in answers} == {status.HTTP_403_FORBIDDEN}
         assert len({json.dumps(answer.json()) for answer in answers}) == 1, [answer.json() for answer in answers]
 
-    @parameterized.expand([("email_scope", "transactional_email:write"), ("push_scope", "messaging:write")])
-    def test_either_send_scope_gets_404_for_an_unknown_template(self, _flag, _name, scope):
+    @parameterized.expand([("email_scope", "transactional_email:write"), ("workflow_scope", "hog_flow:write")])
+    def test_either_scope_gets_404_for_an_unknown_template(self, _flag, _name, scope):
         response = self._pak_client([scope]).post(
             f"{self.templates_url}{uuid4()}/make_transactional/", {}, format="json"
         )
@@ -342,7 +342,7 @@ class TestTransactionalPushTemplates(APIBaseTest):
 
         assert push_digest(template) == "6c63aea3fe3b7ee9216ca71246fa54610aa7b7b110242ecb8d9d96271528cd26"
 
-    def test_a_workload_token_without_the_templates_scope_gets_its_policy_link(self, _flag):
+    def test_a_workload_token_cannot_make_a_push_template_sendable(self, _flag):
         def authenticate(authenticator: Any, request: Any) -> Any:
             authenticator.scopes = ["transactional_email:write"]
             authenticator.organization_id = str(self.organization.id)
@@ -355,8 +355,10 @@ class TestTransactionalPushTemplates(APIBaseTest):
                 f"{self.templates_url}{self._template().id}/make_transactional/", {}, format="json"
             )
 
+        # A trust policy can't grant `hog_flow:write`, so no policy link would help.
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
-        assert response.json()["extra"]["missing_scopes"] == ["messaging:write"], response.json()
+        assert "extra" not in response.json(), response.json()
+        assert "hog_flow:write" in response.json()["detail"], response.json()
 
     def test_a_transactional_template_cannot_change_between_email_and_push(self, _flag):
         template = self._template()
