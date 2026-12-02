@@ -655,6 +655,9 @@ function DailyReportLimitRow(): JSX.Element {
     )
 }
 
+/** The one inactivity window the API accepts. 0 turns the setting off. */
+const INACTIVE_REPORT_CLOSE_DAYS = 14
+
 function InactiveReportsRow(): JSX.Element {
     const { autoCloseInactiveReports, teamConfigUpdating } = useValues(signalTeamConfigLogic)
     const { patchTeamConfig } = useActions(signalTeamConfigLogic)
@@ -662,13 +665,17 @@ function InactiveReportsRow(): JSX.Element {
     return (
         <AutonomySettingRow
             title="Close inactive reports"
-            description="Dismiss reports that had no activity for 14 days and close their open PRs. A new signal, an agent update, a view, or PR activity keeps a report open. You can restore a dismissed report."
+            description={`Dismiss reports that had no activity for ${INACTIVE_REPORT_CLOSE_DAYS} days and close their open PRs, unless a person claimed the work. A new signal, an agent update, a view, or PR activity keeps a report open. You can restore a dismissed report.`}
             control={
                 <LemonSwitch
                     checked={autoCloseInactiveReports}
                     loading={teamConfigUpdating}
-                    onChange={(enabled) => patchTeamConfig({ auto_close_inactive_reports: enabled })}
-                    aria-label="Close reports that had no activity for 14 days"
+                    onChange={(enabled) =>
+                        patchTeamConfig({
+                            auto_close_inactive_reports_after_days: enabled ? INACTIVE_REPORT_CLOSE_DAYS : 0,
+                        })
+                    }
+                    aria-label={`Close reports that had no activity for ${INACTIVE_REPORT_CLOSE_DAYS} days`}
                     data-attr="signals-auto-close-inactive-reports"
                 />
             }

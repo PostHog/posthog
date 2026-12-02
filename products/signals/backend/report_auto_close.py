@@ -1,4 +1,4 @@
-"""Close inbox reports that had no activity for two weeks, together with their open pull requests.
+"""Close inbox reports that had no activity for a project's window, together with their open pull requests.
 
 A report stays in the inbox until somebody dismisses or resolves it, so reports and draft pull
 requests that nobody will return to pile up. The sweep moves such a report to SUPPRESSED with the
@@ -15,6 +15,7 @@ Activity is read from what already records it, so no write path has to remember 
 
 import time
 import random
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -28,11 +29,21 @@ from prometheus_client import Counter
 from posthog.exceptions_capture import capture_exception
 
 from products.signals.backend.artefact_schemas import DISMISSAL_REASON_INACTIVE, Dismissal
-from products.signals.backend.models import ArtefactAttribution, SignalReport, SignalReportAction, SignalReportArtefact
+from products.signals.backend.models import (
+    ArtefactAttribution,
+    SignalReport,
+    SignalReportAction,
+    SignalReportArtefact,
+    SignalTeamConfig,
+)
 
 logger = structlog.get_logger(__name__)
 
-REPORT_INACTIVITY_WINDOW = timedelta(days=14)
+DEFAULT_INACTIVITY_DAYS = 14
+# The windows a project can choose. The stored value is a number of days, so a new window needs
+# an entry here and no schema change.
+SUPPORTED_INACTIVITY_DAYS = (DEFAULT_INACTIVITY_DAYS,)
+AUTO_CLOSE_OFF = 0
 
 # A project created from this instant has the sweep on until its team turns it off. An older
 # project holds reports and pull requests that were inactive before the sweep existed, and closing
@@ -51,24 +62,60 @@ INACTIVE_REPORTS_CLOSED = Counter(
     "signals_inactive_reports_closed_total",
     "Inbox reports the inactivity sweep closed.",
 )
+# A run that stops at a bound leaves reports for the next run. A count that keeps growing means
+# the backlog arrives faster than the runs clear it, and the bound or the schedule needs to change.
+SWEEP_RUNS_STOPPED_AT_BOUND = Counter(
+    "signals_inactive_reports_sweep_stopped_at_bound_total",
+    "Inactivity sweep runs that stopped at a bound before they reached every project.",
+    labelnames=["bound"],
+)
 
 
-def auto_close_enabled(choice: bool | None, team_created_at: datetime) -> bool:
-    """Whether the sweep covers a project, from its stored choice and its creation time."""
-    if choice is not None:
-        return choice
-    return team_created_at >= AUTO_CLOSE_DEFAULT_ON_FROM
+def auto_close_after_days(stored: int | None, team_created_at: datetime) -> int:
+    """Days without activity before the sweep closes a project's reports. `AUTO_CLOSE_OFF` means never.
+
+    A project that never chose gets the default window when it was created after the cutoff.
+    """
+    if stored is not None:
+        return stored
+    return DEFAULT_INACTIVITY_DAYS if team_created_at >= AUTO_CLOSE_DEFAULT_ON_FROM else AUTO_CLOSE_OFF
 
 
-def _covered_by_sweep() -> Q:
-    """`auto_close_enabled` as a filter on reports. A project with no config row never chose."""
-    return Q(team__signal_team_config__auto_close_inactive_reports=True) | Q(
-        team__signal_team_config__auto_close_inactive_reports__isnull=True,
+def inactivity_days_for_team(team_id: int) -> int:
+    """The window to name in a message about a report the sweep closed.
+
+    The project can turn the sweep off after the close, and the message still needs a number.
+    """
+    stored = (
+        SignalTeamConfig.objects.filter(team_id=team_id)
+        .values_list("auto_close_inactive_reports_after_days", flat=True)
+        .first()
+    )
+    return stored or DEFAULT_INACTIVITY_DAYS
+
+
+def _covered_by_sweep(days: int) -> Q:
+    """`auto_close_after_days(...) == days` as a filter on reports. A project with no config row never chose."""
+    chose = Q(team__signal_team_config__auto_close_inactive_reports_after_days=days)
+    if days != DEFAULT_INACTIVITY_DAYS:
+        return chose
+    return chose | Q(
+        team__signal_team_config__auto_close_inactive_reports_after_days__isnull=True,
         team__created_at__gte=AUTO_CLOSE_DEFAULT_ON_FROM,
     )
 
 
-def _inactive_reports(cutoff: datetime) -> QuerySet[SignalReport]:
+def _windows_in_use() -> set[int]:
+    chosen = (
+        SignalTeamConfig.objects.filter(auto_close_inactive_reports_after_days__gt=AUTO_CLOSE_OFF)
+        .values_list("auto_close_inactive_reports_after_days", flat=True)
+        .distinct()
+    )
+    return {DEFAULT_INACTIVITY_DAYS, *(days for days in chosen if days)}
+
+
+def _inactive_reports(days: int, now: datetime) -> QuerySet[SignalReport]:
+    cutoff = now - timedelta(days=days)
     recent_work = SignalReportArtefact.objects.filter(
         # An edit to an existing entry changes only `updated_at`.
         Q(created_at__gte=cutoff) | Q(updated_at__gte=cutoff),
@@ -82,7 +129,7 @@ def _inactive_reports(cutoff: datetime) -> QuerySet[SignalReport]:
         report_id=OuterRef("pk"), pull_request__updated_at__gte=cutoff
     )
     return SignalReport.objects.filter(
-        _covered_by_sweep(),
+        _covered_by_sweep(days),
         ~Exists(recent_work),
         ~Exists(recent_attention),
         ~Exists(recent_pull_request_event),
@@ -93,14 +140,14 @@ def _inactive_reports(cutoff: datetime) -> QuerySet[SignalReport]:
     )
 
 
-def _close_inactive_report(team_id: int, report_id: UUID, *, cutoff: datetime) -> bool:
+def _close_inactive_report(team_id: int, report_id: UUID, *, days: int, now: datetime) -> bool:
     with transaction.atomic():
         # The conditions are read again under the lock, because a signal, a note, a dismissal, or
-        # the team turning the setting off can land between the listing and this write. FOR NO KEY
+        # the team changing the setting can land between the listing and this write. FOR NO KEY
         # UPDATE, because an artefact insert holds KEY SHARE on its report and FOR UPDATE would wait
         # behind it. Only the report row is locked, because the setting sits behind an outer join.
         report = (
-            _inactive_reports(cutoff)
+            _inactive_reports(days, now)
             .filter(team_id=team_id, id=report_id)
             .select_for_update(no_key=True, skip_locked=True, of=("self",))
             .first()
@@ -119,46 +166,63 @@ def _close_inactive_report(team_id: int, report_id: UUID, *, cutoff: datetime) -
     return True
 
 
-def close_inactive_reports(*, deadline: float) -> int:
-    """Close the inactive reports of every covered project. Returns how many reports closed.
+def _projects_with_stale_reports(now: datetime) -> list[tuple[int, int]]:
+    """Each covered project that has an old open report, with its window in days."""
+    projects: list[tuple[int, int]] = []
+    for days in _windows_in_use():
+        # The report row is the cheapest of the activity checks, so it alone selects the projects.
+        # The other checks then run only for the reports of those projects, not for every stale
+        # report of every project that the sweep does not cover.
+        team_ids = (
+            SignalReport.objects.filter(
+                _covered_by_sweep(days), status__in=_OPEN_STATUSES, updated_at__lt=now - timedelta(days=days)
+            )
+            .values_list("team_id", flat=True)
+            .distinct()
+        )
+        projects.extend((team_id, days) for team_id in team_ids)
+    return projects
 
-    One run leaves work behind when it reaches a bound or the deadline, and the next run continues.
-    """
-    cutoff = timezone.now() - REPORT_INACTIVITY_WINDOW
-    # The report row is the cheapest of the activity checks, so it alone selects the projects. The
-    # other checks then run only for the reports of those projects, not for every stale report of
-    # every project that the sweep does not cover.
-    team_ids = list(
-        SignalReport.objects.filter(_covered_by_sweep(), status__in=_OPEN_STATUSES, updated_at__lt=cutoff)
-        .values_list("team_id", flat=True)
-        .distinct()
-    )
-    # A fixed order would let the projects at the front use the whole run every time.
-    random.shuffle(team_ids)
-    closed = 0
 
-    def out_of_budget() -> bool:
-        return closed >= SWEEP_BATCH_SIZE or time.monotonic() >= deadline
-
-    for team_id in team_ids:
-        if out_of_budget():
-            break
+def _oldest_inactive_reports(projects: Sequence[tuple[int, int]], now: datetime) -> Iterator[tuple[int, int, UUID]]:
+    for team_id, days in projects:
         report_ids = list(
-            _inactive_reports(cutoff)
+            _inactive_reports(days, now)
             .filter(team_id=team_id)
             .order_by("updated_at")
             .values_list("id", flat=True)[:SWEEP_TEAM_BATCH_SIZE]
         )
         for report_id in report_ids:
-            if out_of_budget():
-                break
-            try:
-                report_closed = _close_inactive_report(team_id, report_id, cutoff=cutoff)
-            except Exception as error:
-                capture_exception(error, {"team_id": team_id, "report_id": str(report_id)})
-                continue
-            if report_closed:
-                closed += 1
-                INACTIVE_REPORTS_CLOSED.inc()
-    logger.info("signals.inactive_reports.sweep_finished", closed=closed, teams=len(team_ids))
+            yield team_id, days, report_id
+
+
+def close_inactive_reports(*, deadline: float) -> int:
+    """Close the inactive reports of every covered project. Returns how many reports closed.
+
+    One run leaves work behind when it reaches a bound or the deadline, and the next run continues.
+    """
+    now = timezone.now()
+    projects = _projects_with_stale_reports(now)
+    # A fixed order would let the projects at the front use the whole run every time.
+    random.shuffle(projects)
+    closed = 0
+    stopped_at: str | None = None
+    for team_id, days, report_id in _oldest_inactive_reports(projects, now):
+        if closed >= SWEEP_BATCH_SIZE:
+            stopped_at = "batch_size"
+        elif time.monotonic() >= deadline:
+            stopped_at = "deadline"
+        if stopped_at:
+            break
+        try:
+            report_closed = _close_inactive_report(team_id, report_id, days=days, now=now)
+        except Exception as error:
+            capture_exception(error, {"team_id": team_id, "report_id": str(report_id)})
+            continue
+        if report_closed:
+            closed += 1
+            INACTIVE_REPORTS_CLOSED.inc()
+    if stopped_at:
+        SWEEP_RUNS_STOPPED_AT_BOUND.labels(bound=stopped_at).inc()
+    logger.info("signals.inactive_reports.sweep_finished", closed=closed, projects=len(projects), stopped_at=stopped_at)
     return closed

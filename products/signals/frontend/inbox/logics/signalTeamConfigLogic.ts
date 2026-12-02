@@ -456,7 +456,8 @@ export const signalTeamConfigLogic = kea<signalTeamConfigLogicType>([
         ],
         autoCloseInactiveReports: [
             (s) => [s.teamConfig],
-            (teamConfig: SignalTeamConfig | null): boolean => teamConfig?.auto_close_inactive_reports ?? false,
+            (teamConfig: SignalTeamConfig | null): boolean =>
+                (teamConfig?.auto_close_inactive_reports_after_days ?? 0) > 0,
         ],
         anomalyScoringEnabled: [
             (s) => [s.teamConfig],

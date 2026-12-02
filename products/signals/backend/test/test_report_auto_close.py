@@ -24,12 +24,12 @@ from products.signals.backend.models import (
 )
 from products.signals.backend.report_auto_close import (
     AUTO_CLOSE_DEFAULT_ON_FROM,
-    REPORT_INACTIVITY_WINDOW,
+    DEFAULT_INACTIVITY_DAYS,
     _close_inactive_report,
     close_inactive_reports,
 )
 
-_PAST_THE_WINDOW = REPORT_INACTIVITY_WINDOW + timedelta(days=1)
+_PAST_THE_WINDOW = timedelta(days=DEFAULT_INACTIVITY_DAYS + 1)
 _ONE_DAY = timedelta(days=1)
 
 
@@ -167,19 +167,30 @@ class TestCloseInactiveReports(BaseTest):
         [
             ("new_project_without_config", _ONE_DAY, False, None, True),
             ("new_project_never_chose", _ONE_DAY, True, None, True),
-            ("new_project_turned_off", _ONE_DAY, True, False, False),
+            ("new_project_turned_off", _ONE_DAY, True, 0, False),
             ("old_project_without_config", -_ONE_DAY, False, None, False),
             ("old_project_never_chose", -_ONE_DAY, True, None, False),
-            ("old_project_turned_on", -_ONE_DAY, True, True, True),
+            ("old_project_turned_on", -_ONE_DAY, True, DEFAULT_INACTIVITY_DAYS, True),
         ]
     )
     def test_sweep_covers_new_projects_and_projects_that_turned_it_on(
-        self, _name: str, created_after_default_on: timedelta, has_config: bool, choice: bool | None, closes: bool
+        self, _name: str, created_after_default_on: timedelta, has_config: bool, choice: int | None, closes: bool
     ) -> None:
         self._set_project_created(AUTO_CLOSE_DEFAULT_ON_FROM + created_after_default_on)
         if has_config:
-            SignalTeamConfig.objects.create(team=self.team, auto_close_inactive_reports=choice)
+            SignalTeamConfig.objects.create(team=self.team, auto_close_inactive_reports_after_days=choice)
         report = self._report()
+
+        closed, _ = self._sweep()
+
+        assert closed == (1 if closes else 0)
+        report.refresh_from_db()
+        assert (report.status == SignalReport.Status.SUPPRESSED) is closes
+
+    @parameterized.expand([("inside_the_window", 15, False), ("past_the_window", 31, True)])
+    def test_sweep_applies_the_window_the_project_stored(self, _name: str, untouched_days: int, closes: bool) -> None:
+        SignalTeamConfig.objects.create(team=self.team, auto_close_inactive_reports_after_days=30)
+        report = self._report(untouched_for=timedelta(days=untouched_days))
 
         closed, _ = self._sweep()
 
@@ -189,9 +200,9 @@ class TestCloseInactiveReports(BaseTest):
 
     def test_report_stays_open_when_the_project_turns_the_setting_off_after_the_listing(self) -> None:
         report = self._report()
-        SignalTeamConfig.objects.create(team=self.team, auto_close_inactive_reports=False)
+        SignalTeamConfig.objects.create(team=self.team, auto_close_inactive_reports_after_days=0)
 
-        closed = _close_inactive_report(self.team.id, report.id, cutoff=timezone.now() - REPORT_INACTIVITY_WINDOW)
+        closed = _close_inactive_report(self.team.id, report.id, days=DEFAULT_INACTIVITY_DAYS, now=timezone.now())
 
         assert closed is False
         report.refresh_from_db()

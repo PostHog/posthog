@@ -25,8 +25,13 @@ from products.signals.backend.models import (
     SignalReportAssignment,
     SignalReportTask,
 )
+from products.signals.backend.pull_requests import link_pull_request
 from products.signals.backend.recurrence import fixed_dismissal_at
-from products.signals.backend.report_assignments import update_assignments_for_pull_request
+from products.signals.backend.report_assignments import (
+    PullRequestDetails,
+    create_claim,
+    update_assignments_for_pull_request,
+)
 from products.signals.backend.tasks import close_dismissed_report_pr, close_inactive_report_pr
 from products.tasks.backend.models import Task, TaskRun
 
@@ -279,6 +284,52 @@ class TestCloseInactiveReportPrTask(BaseTest):
 
         with patch.object(close_inactive_report_pr, "retry", side_effect=Retry()), self.assertRaises(Retry):
             self._run_task()
+
+    def _task_pr_under_claim(self, claimant: str) -> None:
+        SignalReportAssignment.all_teams.filter(report=self.report).delete()
+        task = Task.objects.create(team=self.team, title="Implementation", description="Fix a bug")
+        opened_by = ArtefactAttribution.from_task(str(task.id))
+        claim = create_claim(
+            self.report,
+            ArtefactAttribution.from_user(self.user.id) if claimant == "person" else opened_by,
+            task_id=str(task.id),
+        )
+        link_pull_request(
+            report=self.report,
+            details=PullRequestDetails(
+                url=_PR_URL, repository="posthog/posthog", number=123, state="open", merged=False
+            ),
+            actor=opened_by,
+            claim_id=str(claim.claim_id),
+        )
+
+    def _task_pr_under_legacy_claim(self, claimant: str) -> None:
+        task = Task.objects.create(team=self.team, title="Implementation", description="Fix a bug")
+        TaskRun.objects.create(team=self.team, task=task, output={"pr_url": _PR_URL})
+        SignalReportTask.objects.create(team=self.team, report=self.report, task=task, relationship="implementation")
+        SignalReportAssignment.all_teams.filter(report=self.report).update(
+            pr_url=None,
+            actor_kind=SignalActorKind.USER if claimant == "person" else SignalActorKind.TASK,
+            actor_user=self.user if claimant == "person" else None,
+            actor_task_id=None if claimant == "person" else task.id,
+        )
+
+    @parameterized.expand(
+        [
+            ("person_started_the_task", "_task_pr_under_claim", "person", False),
+            ("posthog_started_the_task", "_task_pr_under_claim", "posthog", True),
+            ("person_holds_a_legacy_claim", "_task_pr_under_legacy_claim", "person", False),
+            ("posthog_holds_a_legacy_claim", "_task_pr_under_legacy_claim", "posthog", True),
+        ]
+    )
+    def test_closes_only_the_task_prs_that_no_person_claimed(
+        self, _name: str, setup: str, claimant: str, closes: bool
+    ) -> None:
+        getattr(self, setup)(claimant)
+
+        self._run_task()
+
+        assert self.github.close_pull_request.call_count == (1 if closes else 0)
 
     def test_leaves_the_pr_open_when_the_report_was_restored(self) -> None:
         SignalReport.objects.filter(pk=self.report.pk).update(status=SignalReport.Status.READY)
