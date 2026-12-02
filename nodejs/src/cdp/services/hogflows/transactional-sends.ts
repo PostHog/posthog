@@ -334,7 +334,11 @@ export class TransactionalSends {
             invocation.id = claim.runId
         }
         const run: Run = claim
-            ? { kind: 'transactional-email', invocation, claim: { fingerprint: claim.fingerprint } }
+            ? {
+                  kind: 'transactional-email',
+                  invocation,
+                  claim: { fingerprint: claim.fingerprint, alsoMatches: fingerprint.alsoMatches },
+              }
             : { kind: 'transactional-email', invocation }
         if (sender.kind === 'refused') {
             return { outcome: sender.refusal }
@@ -480,7 +484,13 @@ export class TransactionalSends {
             }
             invocation.state.statusAt = statusAt
             const reply: QueuedReply = { replayFields: NO_ATTACHMENTS, senderKind }
-            return [{ kind: 'transactional-email', invocation, claim: { fingerprint: fingerprint.current, reply } }]
+            return [
+                {
+                    kind: 'transactional-email',
+                    invocation,
+                    claim: { fingerprint: fingerprint.current, alsoMatches: fingerprint.alsoMatches, reply },
+                },
+            ]
         })
         const produced = await this.deps.runIntake.produceAllBy(toPublish, publishBy)
         if (produced === 'deadline_exceeded') {
