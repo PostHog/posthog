@@ -553,11 +553,7 @@ export const MissingTablesInModal: Story = {
 
 export const PostHogConversionGapsInModal: Story = {
     parameters: {
-        featureFlags: [
-            FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_UTM_AUDIT,
-        ],
+        featureFlags: [FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS, FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP],
         msw: {
             mocks: {
                 ...MOCKS,

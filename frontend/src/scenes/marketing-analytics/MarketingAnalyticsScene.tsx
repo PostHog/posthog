@@ -224,10 +224,10 @@ const MarketingAnalyticsContent = (): JSX.Element => {
 
     // Setup absorbs Integration health: while its flag is on, the audit lives inside
     // Setup as a section rather than as a second top-level tab, so there's one door to
-    // "something is wrong with my setup" instead of two.
+    // "something is wrong with my setup" instead of two. Without Setup, it is a tab.
     // Setup absorbs the tabs it replaces, so a link or bookmark carrying one still lands
     // somewhere sensible. With Setup disabled, those tabs still render and resolve
-    // on their own. Keep the effect above the early return so hooks run on every render.
+    // on their own.
     const absorbed = setupEnabled ? SETUP_ABSORBED_TABS[activeTab] : undefined
     useEffect(() => {
         if (absorbed) {
@@ -296,22 +296,20 @@ const MarketingAnalyticsContent = (): JSX.Element => {
                       content: <SetupTab />,
                   },
               ]
-            : featureFlags[FEATURE_FLAGS.MARKETING_ANALYTICS_UTM_AUDIT]
-              ? [
-                    {
-                        key: MarketingAnalyticsTab.INTEGRATION_HEALTH,
-                        label: 'Integration health',
-                        content: <UtmAuditTab />,
-                    },
-                ]
-              : []),
+            : [
+                  {
+                      key: MarketingAnalyticsTab.INTEGRATION_HEALTH,
+                      label: 'Integration health',
+                      content: <UtmAuditTab />,
+                  },
+              ]),
     ]
 
     // A stored tab can still name one no flag is rendering — a key persisted from before
     // a flag was turned off. Normalising the state rather than just what LemonTabs
     // highlights: `activeTab` also feeds the scene description and `?tab=`, so leaving it
     // invalid describes a tab you aren't on and writes it back into the URL on the next
-    // filter change. Above the early return, since hooks run on every render.
+    // filter change.
     // The Search tab waits on the sources list, so a `?tab=` link to it must not be bounced before that loads.
     const tabIsRendered = tabs.some((tab) => tab.key === activeTab)
     const tabMayStillRender =
@@ -324,11 +322,6 @@ const MarketingAnalyticsContent = (): JSX.Element => {
         }
     }, [tabIsRendered, absorbed, tabMayStillRender, setActiveTab])
     const selectedTab = tabIsRendered ? activeTab : MarketingAnalyticsTab.DASHBOARD
-
-    // Only surface the tab bar once a secondary tab is enabled; otherwise show the dashboard directly.
-    if (tabs.length === 1) {
-        return dashboard
-    }
 
     // The bar renders on its own, like Web analytics, so `sceneInset` can pull it to the scene edges
     // without the tab content bleeding out with it.

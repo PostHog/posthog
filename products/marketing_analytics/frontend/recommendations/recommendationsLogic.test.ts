@@ -187,7 +187,6 @@ describe('recommendationsLogic', () => {
     ])('$action with Setup $setup leaves the modal for $tab', ({ action, setup, tab, section }) => {
         featureFlagLogic.actions.setFeatureFlags([], {
             [FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP]: setup,
-            [FEATURE_FLAGS.MARKETING_ANALYTICS_UTM_AUDIT]: true,
         })
         logic.actions.openRecommendations('review_campaign', 'button', 1)
         logic.actions.openDataGapTarget(action, 'modal_data_gaps')
