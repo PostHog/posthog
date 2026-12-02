@@ -482,10 +482,19 @@ def test_drops_matchers_that_match_everything(expr: str, expected: str) -> None:
     assert drop_match_all_matchers(expr) == expected
 
 
-def test_joins_several_targets_with_the_clause_label() -> None:
-    assert combine_targets([("A", "rate(a)"), ("B", "rate(b)")]) == (
-        'label_replace(rate(a), "clause", "A", "", "") or label_replace(rate(b), "clause", "B", "", "")'
-    )
+@pytest.mark.parametrize(
+    "first_clause, expected",
+    [
+        ("A", 'label_replace(rate(a), "clause", "A", "", "") or label_replace(rate(b), "clause", "B", "", "")'),
+        (
+            'A", "x", "") or up or label_replace(y, "clause", "C',
+            'label_replace(rate(a), "clause", "A\\", \\"x\\", \\"\\") or up or label_replace(y, \\"clause\\", \\"C", "", "")'
+            ' or label_replace(rate(b), "clause", "B", "", "")',
+        ),
+    ],
+)
+def test_joins_several_targets_with_the_clause_label(first_clause: str, expected: str) -> None:
+    assert combine_targets([(first_clause, "rate(a)"), ("B", "rate(b)")]) == expected
 
 
 @pytest.mark.parametrize(
