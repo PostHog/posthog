@@ -6,7 +6,6 @@ import { LemonButton, LemonInput, LemonSelect } from '@posthog/lemon-ui'
 
 import { RestrictionScope, useRestrictedArea } from 'lib/components/RestrictedArea'
 import { TeamMembershipLevel } from 'lib/constants'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { Spinner } from 'lib/lemon-ui/Spinner'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
@@ -25,21 +24,15 @@ import {
 } from '../../logic/utils'
 import { QuillAttributionSettings } from './QuillAttributionSettings'
 
-const SINGLE_TOUCH_OPTIONS = [
+const ATTRIBUTION_MODE_OPTIONS = [
     { value: AttributionMode.FirstTouch, label: 'First touch' },
     { value: AttributionMode.LastTouch, label: 'Last touch' },
-]
-
-const MULTI_TOUCH_OPTIONS = [
     { value: AttributionMode.Linear, label: 'Linear' },
     { value: AttributionMode.TimeDecay, label: 'Time decay' },
     { value: AttributionMode.PositionBased, label: 'Position based' },
 ]
 
-const MULTI_TOUCH_MODES = new Set([AttributionMode.Linear, AttributionMode.TimeDecay, AttributionMode.PositionBased])
-
 export function AttributionSettings(): JSX.Element {
-    const hasMultiTouchAttribution = useFeatureFlag('MARKETING_ANALYTICS_MULTI_TOUCH_ATTRIBUTION')
     const { marketingAnalyticsConfig } = useValues(marketingAnalyticsSettingsLogic)
     const {
         updateAttributionWindowDays: updateAttributionWindowDaysAction,
@@ -52,19 +45,9 @@ export function AttributionSettings(): JSX.Element {
     })
     const quillSurface = useQuillSurface()
 
-    const attributionModeOptions = useMemo(
-        () => (hasMultiTouchAttribution ? [...SINGLE_TOUCH_OPTIONS, ...MULTI_TOUCH_OPTIONS] : SINGLE_TOUCH_OPTIONS),
-        [hasMultiTouchAttribution]
-    )
-
     // Get attribution settings from config with defaults
     const attribution_window_days = marketingAnalyticsConfig?.attribution_window_days ?? DEFAULT_ATTRIBUTION_WINDOW_DAYS
-    const rawAttributionMode = marketingAnalyticsConfig?.attribution_mode ?? DEFAULT_ATTRIBUTION_MODE
-    // Fall back to last touch if the stored mode is multi-touch but the flag is off
-    const attribution_mode =
-        !hasMultiTouchAttribution && MULTI_TOUCH_MODES.has(rawAttributionMode)
-            ? AttributionMode.LastTouch
-            : rawAttributionMode
+    const attribution_mode = marketingAnalyticsConfig?.attribution_mode ?? DEFAULT_ATTRIBUTION_MODE
 
     // Local state for immediate UI updates
     const [localDays, setLocalDays] = useState(attribution_window_days)
@@ -169,7 +152,7 @@ export function AttributionSettings(): JSX.Element {
                 onSave={saveCustomInput}
                 saveDisabledReason={saveDisabledReason}
                 restrictedReason={restrictedReason}
-                attributionModeOptions={attributionModeOptions}
+                attributionModeOptions={ATTRIBUTION_MODE_OPTIONS}
                 localAttributionMode={localAttributionMode}
                 onAttributionModeChange={handleAttributionModeChange}
                 attributionModeDescription={attributionModeDescription}
@@ -251,7 +234,7 @@ export function AttributionSettings(): JSX.Element {
                     </label>
                     <div className="max-w-md">
                         <div className="flex items-center gap-1 bg-border rounded p-1">
-                            {attributionModeOptions.map((option) => (
+                            {ATTRIBUTION_MODE_OPTIONS.map((option) => (
                                 <LemonButton
                                     key={option.value}
                                     type={localAttributionMode === option.value ? 'primary' : 'tertiary'}
