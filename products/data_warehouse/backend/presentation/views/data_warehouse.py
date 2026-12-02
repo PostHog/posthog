@@ -896,8 +896,11 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         try:
             # A run's extra job for a history table is part of the same run, not a run of its own.
             external_jobs = ExternalDataJob.objects.filter(
-                team_id=self.team_id, finished_at__gte=cutoff_time, billable=True
-            ).exclude(schema_snapshot__has_key=COMPANION_OF_KEY)
+                ~Q(schema_snapshot__has_key=COMPANION_OF_KEY),
+                team_id=self.team_id,
+                finished_at__gte=cutoff_time,
+                billable=True,
+            )
 
             external_stats = external_jobs.aggregate(
                 total=Count("id"),
@@ -990,16 +993,13 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                         "failed": external_day["failed"] + modeling_day["failed"],
                     }
 
-            running_external_data_jobs = (
-                ExternalDataJob.objects.filter(
-                    team_id=self.team_id,
-                    status=ExternalDataJobStatus.RUNNING,
-                    billable=True,
-                    created_at__gte=cutoff_time,
-                )
-                .exclude(schema_snapshot__has_key=COMPANION_OF_KEY)
-                .count()
-            )
+            running_external_data_jobs = ExternalDataJob.objects.filter(
+                ~Q(schema_snapshot__has_key=COMPANION_OF_KEY),
+                team_id=self.team_id,
+                status=ExternalDataJobStatus.RUNNING,
+                billable=True,
+                created_at__gte=cutoff_time,
+            ).count()
             running_modeling_jobs = DataModelingJob.objects.filter(
                 team_id=self.team_id, status=DataModelingJob.Status.RUNNING, created_at__gte=cutoff_time
             ).count()
