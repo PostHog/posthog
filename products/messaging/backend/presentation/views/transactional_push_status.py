@@ -139,7 +139,7 @@ class MessagingPushesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         summary="Get a transactional push notification's status",
         description=(
             "Get the status of one transactional push notification by the `message_id` that the send returned, "
-            "for 30 days after the send. Needs a project secret API key with the `transactional_push:read` scope. A "
+            "for 30 days after the send. Needs a project secret API key with the `messaging:read` scope. A "
             "key with `hog_flow:read` also works, but that scope reaches the rest of Workflows too. The send is "
             "recorded a few seconds after it is accepted, so a read right after a send can answer 404. Read again a "
             "few seconds later."
@@ -181,7 +181,7 @@ class MessagingPushesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             "Get the status of one transactional push notification by its `message_id`, or by the "
             "`Idempotency-Key` it was sent with when the send's response was lost. Name exactly one of them. It "
             "answers like the read by `message_id`, for 30 days after the send, and needs the same "
-            "`transactional_push:read` scope. A 404 doesn't mean the push wasn't sent: it can take a few seconds to "
+            "`messaging:read` scope. A 404 doesn't mean the push wasn't sent: it can take a few seconds to "
             "be recorded."
         ),
     )
@@ -221,8 +221,7 @@ class MessagingPushesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     "status": push_status.status.value if push_status else None,
                     "reason": push_status.reason.value if push_status and push_status.reason else None,
                     "auth_method": "project_secret_api_key",
-                    "authorized_by": legacy_scope_object_used(request, TRANSACTIONAL_PUSH_STATUS_SCOPE)
-                    or "transactional_push",
+                    "authorized_by": legacy_scope_object_used(request, TRANSACTIONAL_PUSH_STATUS_SCOPE) or "messaging",
                 },
                 groups=groups(self.organization, self.team),
             )

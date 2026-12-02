@@ -128,7 +128,7 @@ export const getMessagingSendPushCreateUrl = (projectId: string) => {
 }
 
 /**
- * Send one push notification from a push template made transactional to every device of one person. `message_data` fills the template's `{{ variables.* }}` placeholders. Transactional push notifications skip opt-outs and frequency caps. Send an `Idempotency-Key` header to retry safely without sending the notification twice. Needs the `transactional_push:write` scope. A key with `hog_flow:write` also works, but that scope reaches the rest of Workflows too.
+ * Send one push notification from a push template made transactional to every device of one person. `message_data` fills the template's `{{ variables.* }}` placeholders. Transactional push notifications skip opt-outs and frequency caps. Send an `Idempotency-Key` header to retry safely without sending the notification twice. Needs the `messaging:write` scope. A key with `hog_flow:write` also works, but that scope reaches the rest of Workflows too.
  * @summary Send a transactional push notification
  */
 export const messagingSendPushCreate = async (
@@ -149,7 +149,7 @@ export const getMessagingSendPushBatchCreateUrl = (projectId: string) => {
 }
 
 /**
- * Send one push notification from a push template made transactional to up to 100 people in one request. Each person gets their own notification on every device they registered, with its own `message_id` and `idempotency_key`, the same notification a single send to that person makes. Each recipient's `message_data` is merged over the shared `message_data`. The response holds one result per recipient, in the order of the request: a recipient can fail while the others are queued. A refusal of the whole batch, such as a turned-off workflow or an exhausted quota, answers with an error and no `results`. Each recipient counts against the send rate limit. Needs the `transactional_push:write` scope.
+ * Send one push notification from a push template made transactional to up to 100 people in one request. Each person gets their own notification on every device they registered, with its own `message_id` and `idempotency_key`, the same notification a single send to that person makes. Each recipient's `message_data` is merged over the shared `message_data`. The response holds one result per recipient, in the order of the request: a recipient can fail while the others are queued. A refusal of the whole batch, such as a turned-off workflow or an exhausted quota, answers with an error and no `results`. Each recipient counts against the send rate limit. Needs the `messaging:write` scope.
  * @summary Send a transactional push notification to a batch of people
  */
 export const messagingSendPushBatchCreate = async (
@@ -265,7 +265,7 @@ export const getMessagingPushesRetrieveUrl = (projectId: string, id: string) => 
 }
 
 /**
- * Get the status of one transactional push notification by the `message_id` that the send returned, for 30 days after the send. Needs a project secret API key with the `transactional_push:read` scope. A key with `hog_flow:read` also works, but that scope reaches the rest of Workflows too. The send is recorded a few seconds after it is accepted, so a read right after a send can answer 404. Read again a few seconds later.
+ * Get the status of one transactional push notification by the `message_id` that the send returned, for 30 days after the send. Needs a project secret API key with the `messaging:read` scope. A key with `hog_flow:read` also works, but that scope reaches the rest of Workflows too. The send is recorded a few seconds after it is accepted, so a read right after a send can answer 404. Read again a few seconds later.
  * @summary Get a transactional push notification's status
  */
 export const messagingPushesRetrieve = async (
@@ -299,7 +299,7 @@ export const getMessagingPushesStatusRetrieveUrl = (
 }
 
 /**
- * Get the status of one transactional push notification by its `message_id`, or by the `Idempotency-Key` it was sent with when the send's response was lost. Name exactly one of them. It answers like the read by `message_id`, for 30 days after the send, and needs the same `transactional_push:read` scope. A 404 doesn't mean the push wasn't sent: it can take a few seconds to be recorded.
+ * Get the status of one transactional push notification by its `message_id`, or by the `Idempotency-Key` it was sent with when the send's response was lost. Name exactly one of them. It answers like the read by `message_id`, for 30 days after the send, and needs the same `messaging:read` scope. A 404 doesn't mean the push wasn't sent: it can take a few seconds to be recorded.
  * @summary Find a transactional push notification's status
  */
 export const messagingPushesStatusRetrieve = async (
@@ -1199,7 +1199,7 @@ export const getMessagingTemplatesMakeTransactionalCreateUrl = (projectId: strin
 }
 
 /**
- * Make this template sendable over the transactional email API, or the transactional push API for a push template. This creates the workflow that sends it, with its own metrics, run history and versions. This can't be undone: the template stays transactional. Transactional sends ignore marketing opt-outs. Calling it again on a transactional template changes nothing. Needs the scope that sends the template: `transactional_email:write` for an email template, `transactional_push:write` for a push template. A key with `hog_flow:write` also works, but that scope reaches the rest of Workflows too. Without `hog_flow:read`, the response leaves out `content` and `draft_content`.
+ * Make this template sendable over the transactional email API, or the transactional push API for a push template. This creates the workflow that sends it, with its own metrics, run history and versions. This can't be undone: the template stays transactional. Transactional sends ignore marketing opt-outs. Calling it again on a transactional template changes nothing. Needs the scope that sends the template: `transactional_email:write` for an email template, `messaging:write` for a push template. A key with `hog_flow:write` also works, but that scope reaches the rest of Workflows too. Without `hog_flow:read`, the response leaves out `content` and `draft_content`.
  * @summary Make a template transactional
  */
 export const messagingTemplatesMakeTransactionalCreate = async (

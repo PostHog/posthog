@@ -35,7 +35,7 @@ class TestTransactionalPushStatus(ClickhouseTestMixin, APIBaseTest):
     def setUp(self):
         super().setUp()
         self.workflow_id = self._push_template(self.team)
-        self.client = self._psak_client(["transactional_push:read"])
+        self.client = self._psak_client(["messaging:read"])
 
     def _push_template(self, team: Team, push: bool = True) -> str:
         workflow_id = str(create_workflow_for_test(team_id=team.id, name="Order shipped").id)
@@ -192,7 +192,7 @@ class TestTransactionalPushStatus(ClickhouseTestMixin, APIBaseTest):
             "created_at": "2026-06-15T11:55:00Z",
             "reason": expected_reason,
         }
-        assert capture.call_args.kwargs["properties"]["authorized_by"] == "transactional_push"
+        assert capture.call_args.kwargs["properties"]["authorized_by"] == "messaging"
 
     @parameterized.expand(
         [
@@ -268,7 +268,7 @@ class TestTransactionalPushStatus(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("send_scope", ["transactional_push:write"], status.HTTP_200_OK),
+            ("send_scope", ["messaging:write"], status.HTTP_200_OK),
             ("workflow_scope", ["hog_flow:read"], status.HTTP_200_OK),
             ("email_status_scope", ["transactional_email:read"], status.HTTP_403_FORBIDDEN),
         ]
