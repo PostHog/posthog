@@ -1,5 +1,6 @@
 import re
 import sqlite3
+import datetime
 from contextlib import closing
 
 import pytest
@@ -2656,6 +2657,21 @@ def test_percentage_limit_rounds_up(percentage: int, offset: int, expected: list
             "SELECT l.k, c.w FROM (SELECT 1 AS k) AS l LEFT JOIN (SELECT 2 AS k, 3 AS v) AS r ON l.k = r.k "
             "JOIN (SELECT 0 AS v, 9 AS w) AS c ON r.v = c.v",
             [(1, 9)],
+        ),
+        (
+            "SELECT q.v FROM (SELECT r.v FROM (SELECT 1 AS k) AS l "
+            "LEFT JOIN (SELECT 2 AS k, 3 AS v) AS r ON l.k = r.k) AS q",
+            [(0,)],
+        ),
+        (
+            "SELECT l.k FROM (SELECT 1 AS k UNION ALL SELECT 2) AS l "
+            "LEFT JOIN (SELECT 2 AS k, 'F' AS s) AS r ON l.k = r.k WHERE r.s = ''",
+            [(1,)],
+        ),
+        (
+            "SELECT r.d FROM (SELECT 2 AS k) AS l LEFT JOIN (SELECT 2 AS k, "
+            "CAST('2024-01-02' AS DateTime) - CAST('2024-01-01' AS DateTime) AS d) AS r ON l.k = r.k",
+            [(datetime.timedelta(days=1),)],
         ),
         (
             "WITH l AS (SELECT 1 AS k, 1 AS live UNION ALL SELECT 1, 0) "

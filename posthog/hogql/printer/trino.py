@@ -266,6 +266,12 @@ def _maps_to_literals(transform: ast.Call) -> bool:
     return len(transform.args) in {3, 4} and all(_is_literal(arg) for arg in transform.args[2:])
 
 
+def _without_hidden_aliases(expr: ast.Expr) -> ast.Expr:
+    while isinstance(expr, ast.Alias) and expr.hidden:
+        expr = expr.expr
+    return expr
+
+
 def _is_null_constant(expr: ast.Expr) -> bool:
     if isinstance(expr, ast.Alias):
         return _is_null_constant(expr.expr)
@@ -409,6 +415,13 @@ _ARRAY_READ = "__hogql_array_read"
 _ARRAY_INDEX = "__hogql_array_index"
 _PRINTED_IDENTIFIER = re.compile(r'"[^"]*"(?:\."[^"]*")*')
 _INTERNAL_NAME_PREFIX = "__hogql_"
+_PYTHON_DEFAULTS: dict[type[ast.ConstantType], object] = {
+    ast.IntegerType: 0,
+    ast.FloatType: 0,
+    ast.DecimalType: 0,
+    ast.StringType: "",
+    ast.BooleanType: False,
+}
 _RESOLVER_UNSAFE_ITEM_TYPES = (ast.IntegerType, ast.FloatType, ast.DecimalType, ast.BooleanType)
 _UNPROVEN_VALUE_TYPES = (ast.IntervalType, ast.DateType, ast.DateTimeType, ast.UnknownType)
 _SELF_TYPED_VALUES = (ast.Constant, ast.TypeCast, ast.CompareOperation, ast.And, ast.Or, ast.Not)
@@ -1555,34 +1568,99 @@ class TrinoPrinter(PostgresPrinter):
     def visit_field(self, node: ast.Field) -> str:
         printed = super().visit_field(node)
         default = self._outer_join_default(node)
-        return printed if default is None else f"coalesce({printed}, {default})"
+        if default is None:
+            return printed
+        wrapped = f"coalesce({printed}, {default})"
+        if isinstance(node.type, ast.FieldType) and self._is_projected_column(node):
+            return f"{wrapped} AS {self._print_identifier(node.type.name)}"
+        return wrapped
 
     def _outer_join_default(self, node: ast.Field) -> str | None:
         if not isinstance(node.type, ast.FieldType) or node.type.name.startswith(_INTERNAL_NAME_PREFIX):
             return None
         select = self._last_select()
-        if select is None or id(node.type.table_type) not in self._outer_join_tables(select):
+        outer_join = self._outer_joins(select).get(id(node.type.table_type)) if select is not None else None
+        field_type = self._resolve_type(node) if outer_join is not None else None
+        if outer_join is None or field_type is None or self._filter_rejects_default(node, field_type):
             return None
-        field_type = self._resolve_type(node)
-        return _array_read_default(field_type) if field_type is not None else None
+        if isinstance(field_type, _RESOLVER_UNSAFE_ITEM_TYPES) and not self._column_prints_resolved_type(
+            outer_join.table, node.type.name
+        ):
+            return None
+        return _array_read_default(field_type)
 
-    def _outer_join_tables(self, select: ast.SelectQuery) -> set[int]:
+    def _outer_joins(self, select: ast.SelectQuery) -> dict[int, ast.JoinExpr]:
         printing_joins: list[ast.JoinExpr] = self.__dict__.get("_printing_joins", [])
         printing_join = printing_joins[-1] if printing_joins else None
-        outer_tables: set[int] = set()
-        joined_tables: list[int] = []
+        cache: dict[tuple[int, int], tuple[ast.SelectQuery, dict[int, ast.JoinExpr]]] = self.__dict__.setdefault(
+            "_outer_joins_cache", {}
+        )
+        key = (id(select), id(printing_join))
+        cached = cache.get(key)
+        if cached is not None and cached[0] is select:
+            return cached[1]
+        outer_joins: dict[int, ast.JoinExpr] = {}
+        joined: list[ast.JoinExpr] = []
         join = select.select_from
-        while join is not None:
-            if join is printing_join:
-                return outer_tables
+        while join is not None and join is not printing_join:
             join_type = (join.join_type or "").split()
             if "RIGHT" in join_type or "FULL" in join_type:
-                outer_tables.update(joined_tables)
+                outer_joins.update((id(earlier.type), earlier) for earlier in joined)
             if "LEFT" in join_type or "FULL" in join_type:
-                outer_tables.add(id(join.type))
-            joined_tables.append(id(join.type))
+                outer_joins[id(join.type)] = join
+            joined.append(join)
             join = join.next_join
-        return outer_tables
+        cache[key] = (select, outer_joins)
+        return outer_joins
+
+    def _column_prints_resolved_type(self, table: ast.Expr | None, name: str) -> bool:
+        while isinstance(table, ast.SelectSetQuery):
+            table = table.initial_select_query
+        if not isinstance(table, ast.SelectQuery):
+            return True
+        names = list(table.type.columns) if isinstance(table.type, ast.SelectQueryType) else []
+        column = table.select[names.index(name)] if name in names[: len(table.select)] else None
+        while isinstance(column, ast.Alias):
+            column = column.expr
+        if column is None:
+            return False
+        if not isinstance(column, ast.Field) or not isinstance(column.type, ast.FieldType):
+            return self._prints_resolved_type(column)
+        source = table.select_from
+        while source is not None and source.type is not column.type.table_type:
+            source = source.next_join
+        if source is None:
+            return self._prints_resolved_type(column)
+        return self._column_prints_resolved_type(source.table, column.type.name)
+
+    def _is_projected_column(self, node: ast.Field) -> bool:
+        parent = self._parent_beyond_hidden_aliases()
+        return isinstance(parent, ast.SelectQuery) and any(
+            _without_hidden_aliases(column) is node for column in parent.select
+        )
+
+    def _filter_rejects_default(self, node: ast.Field, field_type: ast.ConstantType) -> bool:
+        comparison = self._parent_beyond_hidden_aliases()
+        if not isinstance(comparison, ast.CompareOperation) or comparison.op != ast.CompareOperationOp.Eq:
+            return False
+        left = _without_hidden_aliases(comparison.left)
+        other = _without_hidden_aliases(comparison.right) if left is node else left
+        default = _PYTHON_DEFAULTS.get(type(field_type))
+        if not isinstance(other, ast.Constant) or other.value is None or default is None or other.value == default:
+            return False
+        child: ast.AST = comparison
+        for parent in reversed(self.stack[: self.stack.index(comparison)]):
+            if isinstance(parent, ast.And):
+                child = parent
+                continue
+            return isinstance(parent, ast.SelectQuery) and child in (parent.where, parent.prewhere)
+        return False
+
+    def _parent_beyond_hidden_aliases(self) -> ast.AST | None:
+        for parent in reversed(self.stack[:-1]):
+            if not (isinstance(parent, ast.Alias) and parent.hidden):
+                return parent
+        return None
 
     def visit_named_argument(self, node: ast.NamedArgument) -> NoReturn:
         self._unsupported(
