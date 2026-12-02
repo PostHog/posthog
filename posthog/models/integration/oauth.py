@@ -32,7 +32,7 @@ from posthog.plugins.plugin_server_api import reload_integrations_on_workers
 from posthog.schema_enums import SlackIntegrationScope, SlackIntegrationScopeInReview
 from posthog.scopes.oauth import OAUTH_SCOPES_SUPPORTED
 
-from . import apple_ads, common, model, refresh_tracking, row_writes
+from . import apple_ads, common, model, refresh_tracking, row_writes, tiktok_ads
 
 logger = structlog.get_logger(__name__)
 
@@ -1540,6 +1540,7 @@ class OauthIntegration:
             data = config.pop("data", {})
             # Move other data fields to main config for TikTok
             config.update(data)
+            config = tiktok_ads.config_with_string_ids(config)
             # Best-effort: fetch who authorized this, so it isn't listed as a row of advertiser ids.
             try:
                 user_res = requests.get(

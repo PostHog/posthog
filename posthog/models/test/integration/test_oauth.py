@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
+from posthog.integrations.mirror.snapshot import snapshot_of
 from posthog.jwt import PosthogJwtAudience
 from posthog.models.integration import (
     CONFIG_LEGACY_OAUTH_CLIENT,
@@ -476,6 +477,34 @@ class TestOauthIntegrationModel(BaseTest):
                     self.user,
                     {"code": "code", "state": "next=/projects/test"},
                 )
+
+    @patch("posthog.models.integration.oauth.requests.post")
+    @patch("posthog.models.integration.oauth.requests.get")
+    def test_tiktok_ads_oauth_stores_advertiser_ids_as_strings(self, mock_get, mock_post):
+        with self.settings(**self.mock_settings):
+            mock_post.return_value.status_code = 200
+            mock_post.return_value.json.return_value = {
+                "code": 0,
+                "data": {
+                    "access_token": "FAKE_ACCESS_TOKEN",
+                    "advertiser_ids": [7123456789012345678, 7123456789012345679],
+                    "scope": [4, 5],
+                },
+            }
+            mock_get.return_value.json.return_value = {"code": 0, "data": {"email": "user@example.com"}}
+
+            integration = OauthIntegration.integration_from_oauth_response(
+                "tiktok-ads",
+                self.team.id,
+                self.user,
+                {"code": "code", "state": "next=/projects/test"},
+            )
+
+        stored = Integration.objects.get(id=integration.id)
+        assert stored.integration_id == "7123456789012345678,7123456789012345679"
+        assert stored.config["advertiser_ids"] == ["7123456789012345678", "7123456789012345679"]
+        assert stored.config["scope"] == [4, 5]
+        assert snapshot_of(stored).config["advertiser_ids"] == ["7123456789012345678", "7123456789012345679"]
 
     @patch("posthog.models.integration.oauth.requests.post")
     @patch("posthog.models.integration.oauth.requests.get")
