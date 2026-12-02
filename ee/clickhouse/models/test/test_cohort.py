@@ -20,12 +20,16 @@ from rest_framework.exceptions import ValidationError
 from posthog.hogql.constants import MAX_SELECT_COHORT_CALCULATION_LIMIT
 
 from posthog.clickhouse.client import sync_execute
+from posthog.constants import AvailableFeature
 from posthog.models.team import Team
 from posthog.test.persons import create_person, delete_person, update_person
 
+from products.access_control.backend.models.property_access_control import PropertyAccessControl
+from products.access_control.backend.property_access_control import PropertyAccessLevel
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.cohort import Cohort
 from products.cohorts.backend.models.sql import GET_COHORTPEOPLE_BY_COHORT_ID, GET_STATIC_COHORTPEOPLE_BY_COHORT_ID
+from products.event_definitions.backend.models import PropertyDefinition
 
 
 def get_person_ids_by_cohort_id(team_id: int, cohort_id: int) -> list[str]:
@@ -187,6 +191,34 @@ class TestCohort(ClickhouseTestMixin, BaseTest):
 
         results = self._get_cohortpeople(cohort1)
         self.assertEqual(len(results), 2)
+
+    def test_cohortpeople_reads_person_property_hidden_by_default_access_rule(self):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        email = PropertyDefinition.objects.create(
+            team=self.team, name="email", property_type="String", type=PropertyDefinition.Type.PERSON
+        )
+        PropertyAccessControl.objects.create(
+            team=self.team, property_definition=email, access_level=PropertyAccessLevel.NONE.value
+        )
+        staff = create_person(team_id=self.team.pk, distinct_ids=["1"], properties={"email": "jane@example.com"})
+        create_person(team_id=self.team.pk, distinct_ids=["2"], properties={"email": "joe@example.org"})
+        cohort = Cohort.objects.create(
+            team=self.team,
+            filters={
+                "properties": {
+                    "type": "OR",
+                    "values": [{"key": "email", "type": "person", "value": "example.com", "operator": "icontains"}],
+                }
+            },
+            name="example.com staff",
+        )
+
+        cohort.calculate_people_ch(pending_version=0)
+
+        assert get_person_ids_by_cohort_id(self.team.pk, cohort.pk) == [str(staff.uuid)]
 
     def test_cohortpeople_action_basic(self):
         action = _create_action(team=self.team, name="$pageview")
