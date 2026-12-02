@@ -33,6 +33,11 @@ _MCP_VITEST_CONFIGS_BY_DIR = (
 )
 _MCP_INTEGRATION_CONFIG = "vitest.integration.config.mts"
 
+# The pytest arguments CI runs each product with, from the product's folder (products/<name>/).
+# .github/scripts/turbo-discover.js holds the same list as PRODUCT_PYTEST_ARGV for the CI matrix,
+# so a change here needs the same change there.
+PRODUCT_PYTEST_ARGV = ("-c", "../../pytest.ini", "--rootdir", "../..", "-v", "--tb=short", ".")
+
 
 def _is_test_file(path: str, rs_cfg_test: set[str] | None = None) -> bool:
     """Check if a file path looks like a test file for any supported language.
@@ -187,12 +192,13 @@ def _warn_if_dev_stack_is_down(command: list[str]) -> None:
 
 def _quiet_pytest_in_cloud_sandbox(command: list[str], extra_args: list[str]) -> list[str]:
     """A cloud task agent reads pytest output as tokens, so in a sandbox the default swaps
-    ``-s`` (stream every print) for ``-q`` unless the agent chose a verbosity."""
+    ``-s`` (stream every print) and the product run's ``-v`` (one line per test) for ``-q``
+    unless the agent chose a verbosity."""
     if command[:1] != ["pytest"] or not _in_cloud_task_sandbox():
         return command
     if any(arg.split("=", 1)[0] in _PYTEST_VERBOSITY_ARGS for arg in extra_args):
         return command
-    return ["-q" if arg == "-s" else arg for arg in command]
+    return ["-q" if arg in ("-s", "-v") else arg for arg in command]
 
 
 def _hint_scoped_run(dir_path: str) -> None:
@@ -567,6 +573,28 @@ def _detect_jest_test(file_only: str, file_path: str, node_id: str | None = None
     )
 
 
+def _detect_product_folder(dir_path: str) -> TestRunConfig | None:
+    """A whole product folder runs the command CI runs for it, so a local run collects the same
+    tests and skips the same subtrees (products/conftest.py)."""
+    normalized = dir_path.rstrip("/")
+    parts = PurePosixPath(normalized).parts
+    if len(parts) != 2 or parts[0] != "products":
+        return None
+    # products/desktop is its own Vitest workspace, not a backend product.
+    if _nested_vitest_root(normalized):
+        return None
+    product_dir = REPO_ROOT / "products" / parts[1]
+    if not product_dir.is_dir():
+        return None
+    return TestRunConfig(
+        test_type="product",
+        command=["pytest", *PRODUCT_PYTEST_ARGV],
+        description=f"Product tests from products/{parts[1]} (pytest, as CI runs them)",
+        env=_python_env(),
+        cwd=product_dir,
+    )
+
+
 def _detect_directory(dir_path: str) -> TestRunConfig:
     """Detect test type for a directory and run all tests in it."""
     # Go: directory contains or is under a go.mod
@@ -577,7 +605,7 @@ def _detect_directory(dir_path: str) -> TestRunConfig:
     if _find_nearest(dir_path, "Cargo.toml"):
         return _detect_rust_test(dir_path)
 
-    # Nested standalone workspaces: Vitest, not the root turbo/pytest/Jest routing
+    # Nested standalone workspaces: Vitest, not the root pytest/Jest routing
     normalized = dir_path.rstrip("/")
     if _nested_vitest_root(normalized):
         return _detect_desktop_vitest(normalized)
@@ -587,20 +615,9 @@ def _detect_directory(dir_path: str) -> TestRunConfig:
     if uv_project:
         return _detect_uv_project_test(normalized, uv_project)
 
-    # Product root: use Turbo pipeline (only for top-level product dirs)
-    if dir_path.startswith("products/"):
-        parts = PurePosixPath(dir_path.rstrip("/")).parts
-        if len(parts) == 2:
-            product_name = parts[1]
-            pkg_json = REPO_ROOT / "products" / product_name / "package.json"
-            if pkg_json.exists():
-                pkg_name = _parse_package_json_name(pkg_json)
-                if pkg_name:
-                    return TestRunConfig(
-                        test_type="turbo",
-                        command=["pnpm", "turbo", "run", "backend:test", f"--filter={pkg_name}"],
-                        description=f"Product tests via Turbo ({pkg_name})",
-                    )
+    product = _detect_product_folder(normalized)
+    if product is not None:
+        return product
 
     # Playwright: directory is under playwright/
     if dir_path.startswith("playwright/") or dir_path == "playwright":
@@ -625,7 +642,7 @@ def _detect_directory(dir_path: str) -> TestRunConfig:
 
     raise click.UsageError(
         f"Could not detect test type for directory: {dir_path}\n\n"
-        "Supported: Python, Jest, Playwright, Rust, Go, Product (Turbo) directories"
+        "Supported: Python, Jest, Playwright, Rust, Go, and product directories"
     )
 
 
@@ -872,6 +889,18 @@ def _run_changed(extra_args: list[str], skip_playwright: bool = False) -> None:
     _run_grouped(_detect_all(all_test_files), extra_args)
 
 
+def _run_product(config: TestRunConfig, dir_path: str, extra_args: list[str]) -> None:
+    """Run a product's Python tests as CI does, then its Jest tests, so the folder stays fully covered."""
+    click.secho(f"Detected: {config.description}", fg="cyan")
+    _warn_if_dev_stack_is_down(config.command)
+    _run(
+        _quiet_pytest_in_cloud_sandbox(config.command, extra_args) + extra_args, env=config.env_or_none, cwd=config.cwd
+    )
+    jest_files = [f for f in _find_test_files(dir_path) if f.endswith((".test.ts", ".test.tsx"))]
+    if jest_files:
+        _run_grouped(_detect_all(jest_files), extra_args)
+
+
 # ---------------------------------------------------------------------------
 # --watch: re-run tests on file changes
 # ---------------------------------------------------------------------------
@@ -882,9 +911,10 @@ def _run_watch(file_path: str, extra_args: list[str]) -> None:
     resolved = _resolve_to_repo_relative(file_path)
     config = detect_test_type(resolved)
 
-    if config.test_type == "python":
-        # Use nodemon for Python, matching bin/tests behavior
-        watch_dirs = ["./posthog", "./common/hogvm/python", "./ee", "./dags", "./products"]
+    if config.test_type in ("python", "product"):
+        # Use nodemon for Python, matching bin/tests behavior. A product run starts in its own
+        # folder, so the watch dirs are absolute.
+        watch_dirs = [str(REPO_ROOT / d) for d in ("posthog", "common/hogvm/python", "ee", "dags", "products")]
 
         # Build the inner command as a properly shell-escaped string for nodemon --exec
         inner_parts = list(config.command) + list(extra_args)
@@ -898,7 +928,7 @@ def _run_watch(file_path: str, extra_args: list[str]) -> None:
         nodemon_cmd.extend(["--ext", "py", "--exec", inner_cmd])
 
         click.secho(f"Watching: {config.description}", fg="cyan")
-        _run(nodemon_cmd)
+        _run(nodemon_cmd, cwd=config.cwd)
 
     elif config.test_type == "jest":
         # Jest has built-in --watch
@@ -923,7 +953,8 @@ def _run_watch(file_path: str, extra_args: list[str]) -> None:
         "Auto-detect test type and run the correct test runner.\n\n"
         "Accepts files, directories, and pytest node IDs. Detects Python "
         "(pytest), Jest, Playwright, Rust (cargo test), Go (go test), and "
-        "product directories (Turbo) based on file extension or directory context.\n\n"
+        "product directories (the pytest command CI runs, then the product's Jest tests) "
+        "based on file extension or directory context.\n\n"
         "Extra arguments are passed through to the underlying test runner.\n\n"
         "Examples:\n\n"
         "\b\n"
@@ -974,6 +1005,10 @@ def test_command(ctx: click.Context, file_path: str | None, changed: bool, skip_
     # For directories, check if multiple test types are present and run each group.
     if abs_path.is_dir():
         _hint_scoped_run(resolved)
+        product = _detect_product_folder(resolved)
+        if product is not None:
+            _run_product(product, resolved, list(ctx.args))
+            return
         multi_type = _check_multi_type(resolved)
         if multi_type is not None:
             detected, types = multi_type
