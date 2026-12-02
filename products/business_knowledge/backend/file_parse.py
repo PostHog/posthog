@@ -11,6 +11,8 @@ Security notes:
 - ZIP-based formats (DOCX) are checked for decompressed size before parsing
   to guard against zip bombs.
 - Encrypted PDFs are rejected with a clear error.
+- PDFs are parsed in a child process with CPU, memory, and wall-clock limits
+  (see pdf_extract.py).
 """
 
 from __future__ import annotations
@@ -18,18 +20,21 @@ from __future__ import annotations
 import io
 import os
 import csv
+import sys
+import json
 import zipfile
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import cast
 
 import structlog
 from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
 from docx.table import Table as DocxTable
-from pypdf import PdfReader
-from pypdf.errors import PdfReadError
 
-from .constants import MAX_FILE_DECOMPRESSED_BYTES, MAX_FILE_SIZE_BYTES
+from . import pdf_extract
+from .constants import MAX_FILE_DECOMPRESSED_BYTES, MAX_FILE_SIZE_BYTES, MAX_PARSED_FILE_TEXT_BYTES
 
 logger = structlog.get_logger(__name__)
 
@@ -63,7 +68,6 @@ ALLOWED_TYPES: dict[str, str] = {
 }
 
 MAX_CSV_ROWS = 10_000
-MAX_PDF_PAGES = 2_000
 
 
 @dataclass(frozen=True)
@@ -175,36 +179,61 @@ def _title_from_filename(filename: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _parse_pdf(data: bytes, filename: str) -> ParsedFile:
+_PDF_TOO_COMPLEX_MESSAGE = (
+    "This PDF is too complex to process. Split it into smaller files or export it again, then re-upload."
+)
+PDF_EXTRACT_TIMEOUT_SECONDS = 30.0
+
+
+def _run_pdf_extract(data: bytes) -> pdf_extract.PdfExtractResult:
     try:
-        reader = PdfReader(io.BytesIO(data))
-    except PdfReadError as exc:
-        raise FileParseError(f"Could not read PDF: {exc}")
-    except Exception as exc:
-        logger.warning("pdf_reader_unexpected_error", error=str(exc), exc_info=True)
-        raise FileParseError(f"Could not read PDF: {exc}")
-
-    if reader.is_encrypted:
-        raise EncryptedPDFError("Encrypted PDFs are not supported. Remove the password and re-upload.")
-
-    try:
-        page_count = len(reader.pages)
-    except Exception as exc:
-        logger.warning("pdf_page_count_error", error=str(exc), exc_info=True)
-        raise FileParseError(f"Could not read PDF: {exc}")
-
-    if page_count > MAX_PDF_PAGES:
-        raise FileTooLargeError(
-            f"PDF has {page_count:,} pages (cap is {MAX_PDF_PAGES:,}). Split it into smaller files."
+        process = subprocess.run(
+            [sys.executable, "-I", pdf_extract.__file__, str(MAX_PARSED_FILE_TEXT_BYTES)],
+            input=data,
+            # Keeps secrets from the parser, and drops an allocator preload that can exhaust its RLIMIT_AS.
+            env={},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=PDF_EXTRACT_TIMEOUT_SECONDS,
+            check=False,
         )
+    except subprocess.TimeoutExpired:
+        logger.warning("pdf_extract_timeout", timeout_seconds=PDF_EXTRACT_TIMEOUT_SECONDS)
+        raise FileTooLargeError(_PDF_TOO_COMPLEX_MESSAGE)
+
+    if process.returncode != 0:
+        logger.warning("pdf_extract_failed", returncode=process.returncode)
+        raise FileTooLargeError(_PDF_TOO_COMPLEX_MESSAGE)
+
+    return cast(pdf_extract.PdfExtractResult, json.loads(process.stdout))
+
+
+def _parse_pdf(data: bytes, filename: str) -> ParsedFile:
+    result = _run_pdf_extract(data)
+
+    error = result.get("error")
+    if error == pdf_extract.ERROR_ENCRYPTED:
+        raise EncryptedPDFError("Encrypted PDFs are not supported. Remove the password and re-upload.")
+    if error == pdf_extract.ERROR_TOO_MANY_PAGES:
+        raise FileTooLargeError(
+            f"PDF has {result['page_count']:,} pages (cap is {pdf_extract.MAX_PDF_PAGES:,}). Split it into smaller files."
+        )
+    if error == pdf_extract.ERROR_LIMIT_REACHED:
+        raise FileTooLargeError(_PDF_TOO_COMPLEX_MESSAGE)
+    if error == pdf_extract.ERROR_TEXT_TOO_LARGE:
+        raise FileTooLargeError(
+            f"This PDF's text is over the {MAX_PARSED_FILE_TEXT_BYTES // (1024 * 1024)} MB cap. Split it into smaller files."
+        )
+    if error is not None:
+        logger.info("pdf_extract_unreadable", detail=result.get("detail", ""))
+        raise FileParseError(f"Could not read PDF: {result.get('detail', '')}")
+
+    page_count = result["page_count"]
+    if result["skipped_pages"]:
+        logger.warning("pdf_page_extract_error", pages=result["skipped_pages"])
 
     pages: list[str] = []
-    for i, page in enumerate(reader.pages):
-        try:
-            text = page.extract_text() or ""
-        except Exception:
-            logger.warning("pdf_page_extract_error", page=i, exc_info=True)
-            continue
+    for i, text in enumerate(result["pages"]):
         if text.strip():
             pages.append(f"[Page {i + 1}]\n{text.strip()}")
 

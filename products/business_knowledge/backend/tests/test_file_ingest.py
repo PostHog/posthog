@@ -5,9 +5,14 @@ import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
+from django.core.cache import cache
+
 from parameterized import parameterized
+from pypdf import PageObject
+from pypdf.errors import LimitReachedError
 from rest_framework import status as http_status
 
+from products.business_knowledge.backend import file_parse
 from products.business_knowledge.backend.constants import CHUNK_HARD_MAX_CHARS, MAX_FILE_SIZE_BYTES, MAX_TEXT_SIZE_BYTES
 from products.business_knowledge.backend.file_parse import (
     EncryptedPDFError,
@@ -19,8 +24,9 @@ from products.business_knowledge.backend.file_parse import (
     parse_file,
     sanitize_filename,
 )
-from products.business_knowledge.backend.logic import create_file_source
+from products.business_knowledge.backend.logic import create_file_source, file_parse_lock_key
 from products.business_knowledge.backend.models import KnowledgeChunk, KnowledgeDocument, KnowledgeSource
+from products.business_knowledge.backend.pdf_extract import ERROR_LIMIT_REACHED, extract_pdf_pages
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -288,6 +294,25 @@ class TestParseFileSecurity:
         with pytest.raises(EncryptedPDFError, match="Encrypted"):
             parse_file(data, "secret.pdf")
 
+    def test_pdf_extract_over_time_budget_rejected(self) -> None:
+        with patch.object(file_parse, "PDF_EXTRACT_TIMEOUT_SECONDS", 0.001):
+            with pytest.raises(FileTooLargeError, match="too complex"):
+                parse_file(_make_minimal_pdf(), "slow.pdf")
+
+    @parameterized.expand([("decompression_cap", LimitReachedError("limit")), ("memory", MemoryError())])
+    def test_pdf_page_over_resource_limit_rejects_file(self, _name: str, error: Exception) -> None:
+        with patch.object(PageObject, "extract_text", side_effect=error):
+            assert extract_pdf_pages(_make_minimal_pdf(), max_text_bytes=1024) == {"error": ERROR_LIMIT_REACHED}
+
+    def test_pdf_lone_surrogate_replaced(self) -> None:
+        with patch.object(PageObject, "extract_text", return_value="a\ud800b"):
+            assert extract_pdf_pages(_make_minimal_pdf(), max_text_bytes=1024)["pages"] == ["a?b"]
+
+    def test_pdf_text_over_cap_rejected(self) -> None:
+        with patch.object(file_parse, "MAX_PARSED_FILE_TEXT_BYTES", 5):
+            with pytest.raises(FileTooLargeError, match="text is over"):
+                parse_file(_make_minimal_pdf(), "long.pdf")
+
     def test_zip_bomb_docx_rejected(self) -> None:
         content_types_xml = (
             '<?xml version="1.0" encoding="UTF-8"?>'
@@ -361,6 +386,39 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         source = KnowledgeSource.objects.unscoped().get(id=body["id"])
         assert KnowledgeDocument.objects.unscoped().filter(source=source, team=self.team).count() == 1
         assert KnowledgeChunk.objects.unscoped().filter(source=source, team=self.team).count() >= 1
+
+    def _upload_txt(self) -> int:
+        uploaded = io.BytesIO(b"Hello world")
+        uploaded.name = "notes.txt"
+        response = self.client.post(
+            self.url, {"name": "My notes", "file": uploaded, "source_type": "file"}, format="multipart"
+        )
+        return response.status_code
+
+    def test_upload_rejected_while_another_file_parses_for_the_team(self, _ff: MagicMock) -> None:
+        key = file_parse_lock_key(self.team.id)
+        cache.add(key, 1, timeout=60)
+        self.addCleanup(cache.delete, key)
+        assert self._upload_txt() == http_status.HTTP_409_CONFLICT
+
+    def test_upload_releases_the_team_parse_lock(self, _ff: MagicMock) -> None:
+        assert self._upload_txt() == http_status.HTTP_201_CREATED
+        assert self._upload_txt() == http_status.HTTP_201_CREATED
+
+    def test_upload_that_outlives_its_parse_lock_keeps_a_newer_lock(self, _ff: MagicMock) -> None:
+        key = file_parse_lock_key(self.team.id)
+        self.addCleanup(cache.delete, key)
+
+        def parse_while_a_newer_request_takes_the_lock(data: bytes, filename: str) -> file_parse.ParsedFile:
+            cache.set(key, 1, timeout=60)
+            return parse_file(data, filename)
+
+        with (
+            patch("products.business_knowledge.backend.logic._FILE_PARSE_LOCK_SECONDS", 0),
+            patch.object(file_parse, "parse_file", side_effect=parse_while_a_newer_request_takes_the_lock),
+        ):
+            assert self._upload_txt() == http_status.HTTP_201_CREATED
+        assert cache.get(key) == 1
 
     def test_upload_csv_file(self, _ff: MagicMock) -> None:
         content = b"name,role\nAlice,Engineer\nBob,Designer"
