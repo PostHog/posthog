@@ -580,22 +580,39 @@ class TestBehavioralBackfillDependencies(BaseTest):
                 "and_root_both_leaves_negated_and_person_value_changed",
                 {"window_days": 7, "person_hash": "person-a"},
                 {"window_days": 7, "person_hash": "person-b", "negated": ("behavioral", "person")},
+                True,
+            ),
+            # No stamp exists yet. Only the moved hash can trigger the guard.
+            (
+                "and_root_negated_before_any_stamp",
+                {"window_days": 7, "person_hash": "person-a"},
+                {"window_days": 7, "person_hash": "person-b", "negated": ("behavioral", "person")},
+                False,
+            ),
+            # No hash moves. Only the held stamp can trigger the guard.
+            (
+                "already_excluded_cohort_resaved_with_the_same_filters",
+                {"window_days": 7, "negated": ("behavioral",)},
+                {"window_days": 7, "negated": ("behavioral",)},
+                True,
             ),
             (
                 "or_root_person_leaf_negated_and_its_value_changed",
                 {"window_days": 7, "person_hash": "person-a", "group_type": "OR"},
                 {"window_days": 7, "person_hash": "person-b", "group_type": "OR", "negated": ("person",)},
+                True,
             ),
             # A behavioral-only cohort can still hold a person stamp from before the kinds split.
             (
                 "behavioral_only_leaf_negated_with_legacy_person_stamp",
                 {"window_days": 7},
                 {"window_days": 7, "negated": ("behavioral",)},
+                True,
             ),
         ]
     )
     def test_edit_to_a_structurally_excluded_definition_clears_every_stamp_and_supersedes_both_kinds(
-        self, _name: str, before: dict, after: dict
+        self, _name: str, before: dict, after: dict, seed_stamps: bool
     ) -> None:
         cohort = Cohort.objects.create(
             team=self.team,
@@ -603,12 +620,13 @@ class TestBehavioralBackfillDependencies(BaseTest):
             realtime_enabled_at=timezone.now(),
             filters=self._filters(**before),
         )
-        ready_at = timezone.now()
-        Cohort.objects.filter(id=cohort.id).update(
-            last_backfill_events_at=ready_at,
-            last_backfill_person_properties_at=ready_at,
-            last_realtime_cohort_calculation_at=ready_at,
-        )
+        if seed_stamps:
+            ready_at = timezone.now()
+            Cohort.objects.filter(id=cohort.id).update(
+                last_backfill_events_at=ready_at,
+                last_backfill_person_properties_at=ready_at,
+                last_realtime_cohort_calculation_at=ready_at,
+            )
         cohort.refresh_from_db()
         for kind in CohortBackfillKind:
             run = CohortBackfillRun.objects.for_team(self.team.id).create(

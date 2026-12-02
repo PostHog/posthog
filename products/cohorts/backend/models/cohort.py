@@ -491,10 +491,9 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                 and structural_exclusion(self.filters) is not None
             ):
                 # The stream processor does not maintain membership for a cohort that its own tree excludes.
-                # No readiness stamp can vouch for such a definition. The repair kinds above can miss this case.
-                # A person hash that moves in the same save suppresses the behavioral repair. The flags service
-                # routes on the events stamp alone. Setting both kinds nulls every stamp. It also supersedes the
-                # in-flight runs, whose finalizer would otherwise stamp the cohort again.
+                # The repair kinds above can miss this case. A person hash that moves in the same save suppresses
+                # the behavioral repair. The flags service routes on the events stamp alone. Setting both kinds
+                # also supersedes the in-flight runs, whose finalizer would otherwise stamp the cohort again.
                 behavioral_shape_changed = True
                 person_shape_changed = True
 

@@ -5477,12 +5477,13 @@ email@example.org,
             self.assertEqual(cohort.filters, stored_filters)
 
     def _hashed_filters(self, criteria: list[dict[str, Any]], group_type: str = "OR") -> dict[str, Any]:
+        results = [generate_cohort_filter_bytecode(criterion, self.team) for criterion in criteria]
         return {
             "properties": {
                 "type": group_type,
                 "values": [
-                    {**criterion, "conditionHash": generate_cohort_filter_bytecode(criterion, self.team).condition_hash}
-                    for criterion in criteria
+                    {**criterion, "conditionHash": result.condition_hash, "bytecode": result.bytecode}
+                    for criterion, result in zip(criteria, results)
                 ],
             }
         }
