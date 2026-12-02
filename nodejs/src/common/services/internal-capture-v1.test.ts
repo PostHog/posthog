@@ -269,18 +269,16 @@ describe('toV1Event', () => {
             { b: 1, a: { d: [{ z: 1, y: 2 }], c: 1 } },
             '{"a":{"c":1,"d":[{"y":2,"z":1}]},"b":1}',
         ],
-        ['padding', '  user-1  ', 'user-1'],
-        ['a NUL', 'a\0b', 'a\uFFFDb'],
-        ['200 ASCII bytes', 'x'.repeat(200), 'x'.repeat(200)],
-        ['a multibyte id over 200 bytes', 'é'.repeat(150), 'é'.repeat(100)],
-    ])('normalizes a distinct_id like legacy capture: %s', (_name, distinctId, expected) => {
+        ['an object with integer-like keys', { 2: 'b', 10: { 2: 1, 10: 2 } }, '{"10":{"10":2,"2":1},"2":"b"}'],
+        ['padding, which capture v1 trims', '  user-1  ', '  user-1  '],
+        ['an id over 200 bytes, which capture v1 drops', 'é'.repeat(150), 'é'.repeat(150)],
+    ])('sends a distinct_id as legacy capture stored it, or as v1 expects: %s', (_name, distinctId, expected) => {
         expect(build({ distinct_id: distinctId as any })).toEqual({
             event: expect.objectContaining({ distinct_id: expected }),
         })
     })
 
     it.each([
-        ['an empty distinct_id', { distinct_id: '   ' }, 'missing_distinct_id'],
         ['a null distinct_id', { distinct_id: null as any }, 'missing_distinct_id'],
         ['an empty event name', { event: '' }, 'missing_event_name'],
         ['a lone surrogate in distinct_id', { distinct_id: 'a\udc00' }, 'invalid_unicode'],

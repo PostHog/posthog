@@ -19,7 +19,6 @@ const MAX_ATTEMPTS = 3
 const RETRY_AFTER_CAP_MS = 1000
 const TRANSPORT_RETRY_DELAY_MS = 250
 const RETRYABLE_STATUSES = new Set([408, 500, 502, 503, 504])
-const DISTINCT_ID_MAX_BYTES = 200
 const LOG_INTERVAL_MS = 10_000
 
 const OPTION_FOR_LEGACY_PROPERTY: Record<string, string> = {
@@ -113,7 +112,7 @@ export function toV1Event(
         return { invalid: 'missing_event_name' }
     }
     const distinctId = normalizeDistinctId(event.distinct_id)
-    if (!distinctId) {
+    if (distinctId === undefined) {
         return { invalid: 'missing_distinct_id' }
     }
     if (!event.event.isWellFormed() || !distinctId.isWellFormed()) {
@@ -158,40 +157,27 @@ export function toV1Event(
     return { event: v1Event }
 }
 
-// Matches legacy `extract_distinct_id_checked` (`rust/common/types/src/event.rs`), but cuts to v1's byte limit.
+// v1 fails the whole request when distinct_id is not a JSON string. A non-string id is sent as the JSON text
+// legacy capture stored for it. Capture v1 applies its own trimming and size rules.
 function normalizeDistinctId(value: unknown): string | undefined {
     if (value === undefined || value === null) {
         return undefined
     }
-    const text = (typeof value === 'string' ? value : JSON.stringify(sortKeys(value))).replace(/\0/g, '\uFFFD').trim()
-    if (Buffer.byteLength(text, 'utf8') <= DISTINCT_ID_MAX_BYTES) {
-        return text
-    }
-    let bytes = 0
-    let end = 0
-    for (const char of text) {
-        bytes += Buffer.byteLength(char, 'utf8')
-        if (bytes > DISTINCT_ID_MAX_BYTES) {
-            break
-        }
-        end += char.length
-    }
-    return text.slice(0, end).trimEnd()
+    return typeof value === 'string' ? value : canonicalJson(value)
 }
 
-// Legacy capture stringifies with serde_json, whose map type sorts object keys by their bytes.
-function sortKeys(value: unknown): unknown {
+// Legacy capture used serde_json, whose maps sort keys by their bytes. JSON.stringify lists integer-like keys
+// first whatever their order, so the text is written here.
+function canonicalJson(value: unknown): string {
     if (Array.isArray(value)) {
-        return value.map(sortKeys)
+        return `[${value.map((item) => (item === undefined ? 'null' : canonicalJson(item))).join(',')}]`
     }
-    if (value && typeof value === 'object') {
-        return Object.fromEntries(
-            Object.keys(value)
-                .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
-                .map((key) => [key, sortKeys((value as Record<string, unknown>)[key])])
-        )
+    if (value !== null && typeof value === 'object') {
+        const entries = Object.entries(value).filter(([, item]) => item !== undefined)
+        entries.sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+        return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(',')}}`
     }
-    return value
+    return JSON.stringify(value) ?? 'null'
 }
 
 function classifyTransportError(error: unknown): 'timeout' | 'connect_timeout' | 'transport' {
