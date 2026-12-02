@@ -2,6 +2,7 @@ import datetime as dt
 import dataclasses
 
 import pytest
+from unittest.mock import AsyncMock, patch
 
 import pytest_asyncio
 from temporalio.testing import ActivityEnvironment
@@ -29,6 +30,8 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSchema,
     ExternalDataSource,
 )
+from products.warehouse_sources.backend.facade.pipelines import CDPProducer
+from products.warehouse_sources.backend.facade.temporal import AccountPropertyRowSink, PersonPropertyRowSink
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.django_db]
@@ -62,7 +65,12 @@ def _model_over_an_import(team) -> tuple[Node, ExternalDataSchema]:
 
     orders = table("orders_raw", external_data_source=source)
     schema = ExternalDataSchema.objects.create(
-        name="orders_raw", team=team, source=source, table=orders, last_synced_at=SYNCED_AT
+        name="orders_raw",
+        team=team,
+        source=source,
+        table=orders,
+        last_synced_at=SYNCED_AT,
+        initial_sync_complete=True,
     )
     saved_query = DataWarehouseSavedQuery.objects.create(
         team=team,
@@ -143,3 +151,16 @@ async def test_a_scheduled_run_over_unchanged_inputs_is_recorded_as_completed_wi
 
     third = await _scheduled_run(node, "run-3")
     assert (third.unchanged_job_id, third.build_reason) == (None, "source_changed")
+
+
+@pytest.mark.parametrize("consumer", [CDPProducer, PersonPropertyRowSink, AccountPropertyRowSink])
+async def test_a_model_that_feeds_a_row_consumer_builds_on_every_scheduled_run(model_over_an_import, consumer):
+    node, _ = model_over_an_import
+    first = await _scheduled_run(node, "run-1")
+    await _build(node, first.input_snapshot)
+
+    with patch.object(consumer, "should_run", AsyncMock(return_value=True)):
+        second = await _scheduled_run(node, "run-2")
+
+    assert (second.unchanged_job_id, second.build_reason) == (None, "feeds_a_row_consumer")
+    assert second.input_snapshot is not None

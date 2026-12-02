@@ -76,7 +76,10 @@ from products.warehouse_sources.backend.models.util import (
     validate_warehouse_table_url_pattern,
 )
 from products.warehouse_sources.backend.source_status import effective_source_status
-from products.warehouse_sources.backend.temporal.data_imports.query_folder_state import query_folder_staged_at
+from products.warehouse_sources.backend.temporal.data_imports.query_folder_state import (
+    query_folder_publish_version,
+    query_folder_staged_at,
+)
 from products.warehouse_sources.backend.types import ExternalDataSourceType, WarehouseColumnAnnotationDescriptionSource
 from products.warehouse_sources.backend.view_consumers import saved_queries_feeding_consumers
 from products.warehouse_sources.backend.webhook_registration import (
@@ -104,6 +107,7 @@ __all__ = [
     "github_repositories_syncing",
     "list_imported_schema_snapshots",
     "source_locations_for_tables",
+    "published_data_versions",
     "get_table",
     "get_queryable_table",
     "earliest_import_table_named",
@@ -513,6 +517,36 @@ def source_locations_for_tables(team_id: int, table_ids: Collection[UUID]) -> di
         table_id: contracts.TableSourceLocation(source_id=source_id, schema_id=schema_id)
         for table_id, source_id, schema_id in rows
     }
+
+
+def published_data_versions(team_id: int, table_ids: Collection[UUID]) -> dict[UUID, str]:
+    """For each synced table, a version that moves whenever a sync publishes the files that queries read.
+
+    A reader that saw a version before it read the table can rebuild only when the version moved.
+    A table is absent when no version can vouch for it: it has no sync schema or more than one, it
+    never finished a sync, or its first load or a reset is in progress, which can publish partial
+    data into the folder the table already points at.
+    """
+    if not table_ids:
+        return {}
+    rows = (
+        _ExternalDataSchema.objects.filter(team_id=team_id, table_id__in=list(table_ids))
+        .exclude(deleted=True)
+        .values_list(
+            "table_id", "initial_sync_complete", "last_synced_at", "sync_type_config", "table__queryable_folder"
+        )
+    )
+    versions: dict[UUID, str] = {}
+    seen: set[UUID] = set()
+    for table_id, initial_sync_complete, last_synced_at, sync_type_config, queryable_folder in rows:
+        if table_id in seen:
+            # Two schemas write this table, so no single sync describes it.
+            versions.pop(table_id, None)
+            continue
+        seen.add(table_id)
+        if initial_sync_complete and last_synced_at is not None:
+            versions[table_id] = query_folder_publish_version(queryable_folder, sync_type_config, last_synced_at)
+    return versions
 
 
 def get_table(table_id: UUID, team_id: int) -> contracts.DataWarehouseTable:

@@ -48,7 +48,7 @@ from products.data_modeling.backend.models.datawarehouse_saved_query import Data
 from products.data_modeling.backend.models.edge import Edge
 from products.data_modeling.backend.models.modeling import bounded_resolver_factory_for_view
 from products.data_modeling.backend.models.node import Node, NodeType
-from products.warehouse_sources.backend.facade.models import ExternalDataSchema
+from products.warehouse_sources.backend.facade.api import published_data_versions
 
 SKIP_UNCHANGED_BUILDS_FLAG = "data-modeling-skip-unchanged-builds"
 
@@ -237,17 +237,23 @@ def _compile(team: Team, saved_query: DataWarehouseSavedQuery, sql: str) -> _Com
     )
 
 
-def _definition_fingerprint(compiled: _CompiledQuery, saved_query: DataWarehouseSavedQuery) -> str:
+def _definition_fingerprint(
+    compiled: _CompiledQuery, tables: Collection[S3Table], saved_query: DataWarehouseSavedQuery
+) -> str:
     """Hash everything that decides what the query computes from the tables it reads.
 
     The printed SQL covers the model's own query, every view and join it expands, the columns of its
-    sources, and the team settings the printer applies, such as the timezone. A sensitive value is a
-    storage credential, which changes no result, so it stays out of the stored hash.
+    sources, and the team settings the printer applies, such as the timezone. The printer marks
+    every argument of a table's storage call as sensitive, credentials included, so those values
+    stay out of the stored hash. The ones that decide which files are read are added by name.
     """
     payload = json.dumps(
         {
             "sql": compiled.printed_sql,
             "values": {key: repr(value) for key, value in compiled.values.items() if not key.endswith("_sensitive")},
+            "locations": sorted(
+                {(table.table_id or "", table.url, table.format, table.structure or "") for table in tables}
+            ),
             "incremental": saved_query.incremental_config,
         },
         sort_keys=True,
@@ -256,23 +262,23 @@ def _definition_fingerprint(compiled: _CompiledQuery, saved_query: DataWarehouse
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def _latest_run_that_may_have_written(team_id: int, saved_query_id: UUID | str) -> str | None:
-    """The id of the model's latest run that could have changed its table.
+def _latest_runs_that_may_have_written(team_id: int, saved_query_ids: Collection[UUID]) -> dict[UUID, str]:
+    """For each model, the id of its latest run that could have changed its table.
 
     A failed or cancelled run counts, because it can end after it published. A run recorded as
     unchanged wrote nothing, and a running one is seen by the next snapshot.
     """
-    job_id = (
+    latest = (
         DataModelingJob.objects.filter(
-            team_id=team_id, saved_query_id=saved_query_id, engine=DataModelingJobEngine.CLICKHOUSE
+            team_id=team_id, saved_query_id__in=saved_query_ids, engine=DataModelingJobEngine.CLICKHOUSE
         )
         .exclude(status__in=[DataModelingJobStatus.SKIPPED, DataModelingJobStatus.RUNNING])
         .exclude(run_mode=DataModelingJob.RunMode.UNCHANGED)
-        .order_by("-last_run_at")
-        .values_list("id", flat=True)
-        .first()
+        .order_by("saved_query_id", "-last_run_at")
+        .distinct("saved_query_id")
+        .values_list("saved_query_id", "id")
     )
-    return str(job_id) if job_id is not None else None
+    return {saved_query_id: str(job_id) for saved_query_id, job_id in latest}
 
 
 def _source_tokens(team_id: int, tables: Collection[S3Table]) -> dict[str, str] | Ineligible:
@@ -283,14 +289,11 @@ def _source_tokens(team_id: int, tables: Collection[S3Table]) -> dict[str, str] 
         .exclude(deleted=True)
         .values_list("id", "table_id")
     }
-    synced_at_by_table_id: dict[str, datetime | None] = {}
-    for table_id, last_synced_at in (
-        ExternalDataSchema.objects.filter(team_id=team_id, table_id__in=table_ids)
-        .exclude(deleted=True)
-        .values_list("table_id", "last_synced_at")
-    ):
-        # A table with two schemas has no single sync to follow, so it gets no token.
-        synced_at_by_table_id[str(table_id)] = None if str(table_id) in synced_at_by_table_id else last_synced_at
+    import_versions = {
+        str(table_id): version
+        for table_id, version in published_data_versions(team_id, [UUID(table_id) for table_id in table_ids]).items()
+    }
+    latest_run_by_model = _latest_runs_that_may_have_written(team_id, set(model_by_table_id.values()))
 
     tokens: dict[str, str] = {}
     for table in tables:
@@ -298,16 +301,15 @@ def _source_tokens(team_id: int, tables: Collection[S3Table]) -> dict[str, str] 
             return Ineligible(reason=f"reads {table.name}, which is not a stored table")
         if table.table_id in model_by_table_id:
             saved_query_id = model_by_table_id[table.table_id]
-            run_id = _latest_run_that_may_have_written(team_id, saved_query_id)
+            run_id = latest_run_by_model.get(saved_query_id)
             if run_id is None:
                 return Ineligible(reason=f"reads {table.name}, which has no recorded run")
             tokens[f"model:{saved_query_id}"] = run_id
             continue
-        last_synced_at = synced_at_by_table_id.get(table.table_id)
-        if last_synced_at is None:
+        version = import_versions.get(table.table_id)
+        if version is None:
             return Ineligible(reason=f"reads {table.name}, which no sync reports changes for")
-        # The folder is part of the token because a publish can move the table to a new folder.
-        tokens[f"import:{table.table_id}"] = f"{last_synced_at.isoformat()} {table.queryable_folder or ''}"
+        tokens[f"import:{table.table_id}"] = version
     return tokens
 
 
@@ -351,7 +353,7 @@ def capture_inputs(team: Team, saved_query: DataWarehouseSavedQuery, *, now: dat
     if isinstance(tokens, Ineligible):
         return tokens
     return InputSnapshot(
-        definition=_definition_fingerprint(compiled, saved_query),
+        definition=_definition_fingerprint(compiled, stored_tables, saved_query),
         sources=tokens,
         captured_at=now,
     )
@@ -405,6 +407,38 @@ def is_skip_unchanged_builds_enabled(team: Team) -> bool:
     )
 
 
+@frozen
+class LineageEdge:
+    source_id: UUID
+    target_id: UUID
+    source_type: str
+    source_origin: str | None
+
+
+def nodes_reading_untracked_tables(edges: Collection[LineageEdge]) -> set[UUID]:
+    """The nodes whose query reads a table that has no version token, as far as lineage shows.
+
+    A view is expanded into the query that reads it, so what a view reads, its readers read too.
+    A materialized model stops the walk, because its readers read its table and not its sources.
+    """
+    untracked = {
+        edge.target_id
+        for edge in edges
+        if edge.source_type == NodeType.TABLE and edge.source_origin != _WAREHOUSE_ORIGIN
+    }
+    readers_of_view: dict[UUID, list[UUID]] = {}
+    for edge in edges:
+        if edge.source_type == NodeType.VIEW:
+            readers_of_view.setdefault(edge.source_id, []).append(edge.target_id)
+    pending = list(untracked)
+    while pending:
+        for reader in readers_of_view.get(pending.pop(), []):
+            if reader not in untracked:
+                untracked.add(reader)
+                pending.append(reader)
+    return untracked
+
+
 def skip_candidate_node_ids(team: Team, dag_id: UUID | str) -> list[str]:
     """The nodes of a DAG worth checking before a scheduled build.
 
@@ -413,13 +447,19 @@ def skip_candidate_node_ids(team: Team, dag_id: UUID | str) -> list[str]:
     """
     if not is_skip_unchanged_builds_enabled(team):
         return []
-    reads_untracked_table = {
-        target_id
-        for target_id, properties in Edge.objects.filter(
-            team_id=team.pk, dag_id=dag_id, source__type=NodeType.TABLE
-        ).values_list("target_id", "source__properties")
-        if (properties or {}).get("origin") != _WAREHOUSE_ORIGIN
-    }
+    reads_untracked_table = nodes_reading_untracked_tables(
+        [
+            LineageEdge(
+                source_id=source_id,
+                target_id=target_id,
+                source_type=source_type,
+                source_origin=(properties or {}).get("origin"),
+            )
+            for source_id, target_id, source_type, properties in Edge.objects.filter(
+                team_id=team.pk, dag_id=dag_id
+            ).values_list("source_id", "target_id", "source__type", "source__properties")
+        ]
+    )
     # An endpoint's query is rebuilt from its version before each run, which this check does not do.
     models = Node.objects.filter(team_id=team.pk, dag_id=dag_id, type=NodeType.MAT_VIEW).exclude(
         saved_query__deleted=True

@@ -56,6 +56,7 @@ class TestTierRunReport(BaseTest):
         status: str,
         error: str | None = None,
         engine: str = DataModelingJobEngine.CLICKHOUSE,
+        run_mode: str | None = None,
     ) -> DataModelingJob:
         return DataModelingJob.objects.create(
             team=self.team,
@@ -63,6 +64,7 @@ class TestTierRunReport(BaseTest):
             status=status,
             error=error,
             engine=engine,
+            run_mode=run_mode,
             parent_workflow_id=parent_workflow_id,
             workflow_id=f"materialize-view-{self.dag.id}-{node.id}-2026-07-25T03:00:00+00:00",
             workflow_run_id=f"run-{node.id}",
@@ -242,6 +244,19 @@ class TestTierRunReport(BaseTest):
         (tier,) = build_tier_runs(self.dag)
 
         assert (tier.nodes[0].status, tier.nodes[0].detail) == (FAILED, expected_detail)
+
+    def test_a_run_that_skipped_an_unchanged_build_does_not_report_an_empty_table(self):
+        node = self._node("model", DAILY)
+        self._job(
+            node,
+            parent_workflow_id=self._daily_parent(),
+            status=DataModelingJobStatus.COMPLETED,
+            run_mode=DataModelingJob.RunMode.UNCHANGED,
+        )
+
+        (tier,) = build_tier_runs(self.dag)
+
+        assert (tier.nodes[0].status, tier.nodes[0].detail) == (OK, "unchanged since the last build")
 
     def test_falls_back_to_the_legacy_dag_wide_run_when_the_tier_has_none(self):
         # a DAG not yet reconciled onto tiers runs everything under `execute-dag-{dag_id}`, which no

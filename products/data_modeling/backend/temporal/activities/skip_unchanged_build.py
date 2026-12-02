@@ -6,6 +6,7 @@ from django.db import transaction
 
 from structlog import get_logger
 from structlog.contextvars import bind_contextvars
+from structlog.types import FilteringBoundLogger
 from temporalio import activity
 
 from posthog.dataclasses import frozen
@@ -26,12 +27,16 @@ from products.data_modeling.backend.logic.unchanged_inputs import (
     decide,
     last_clickhouse_run,
 )
+from products.warehouse_sources.backend.facade.hooks import saved_query_binding
+from products.warehouse_sources.backend.facade.pipelines import CDPProducer
+from products.warehouse_sources.backend.facade.temporal import AccountPropertyRowSink, PersonPropertyRowSink
 
 from .utils import bind_data_modeling_log_context, update_node_system_properties
 
 LOGGER = get_logger(__name__)
 
 CHECK_FAILED_REASON = "check_failed"
+FEEDS_A_ROW_CONSUMER_REASON = "feeds_a_row_consumer"
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -124,6 +129,26 @@ def _record_unchanged_run(
     return str(job.id)
 
 
+async def _feeds_a_row_consumer(team_id: int, saved_query_id: str, logger: FilteringBoundLogger) -> bool:
+    """Whether a build of this model hands its rows to a destination, a workflow, or a property sync.
+
+    Each build stages its rows for those consumers, and a build that follows a failed delivery
+    stages them again. A skipped run would leave a failed delivery without that retry until a
+    source changes, so a model with a consumer always builds.
+    """
+    binding = saved_query_binding(saved_query_id)
+    # The job id only names the files a build stages. None of the gates read it.
+    gates = (
+        CDPProducer.for_view(team_id=team_id, saved_query_id=saved_query_id, job_id="", logger=logger),
+        PersonPropertyRowSink(team_id=team_id, binding=binding, job_id="", logger=logger, is_incremental=False),
+        AccountPropertyRowSink(team_id=team_id, binding=binding, job_id="", logger=logger),
+    )
+    for gate in gates:
+        if await gate.should_run():
+            return True
+    return False
+
+
 @activity.defn
 async def skip_unchanged_build_activity(inputs: SkipUnchangedBuildInputs) -> SkipUnchangedBuildResult:
     """Record a scheduled build as unchanged when nothing the model reads has changed since its last build."""
@@ -137,11 +162,21 @@ async def skip_unchanged_build_activity(inputs: SkipUnchangedBuildInputs) -> Ski
 
     try:
         checked = await _check_inputs(inputs)
+        feeds_a_row_consumer = checked.verdict.skip and await _feeds_a_row_consumer(
+            inputs.team_id, checked.saved_query_id, logger
+        )
     except Exception as error:
         # The check is an optimization, so a fault in it must cost a build and not fail the run.
         capture_exception(error)
         return SkipUnchangedBuildResult(build_reason=CHECK_FAILED_REASON)
     bind_data_modeling_log_context(inputs.team_id, checked.saved_query_id)
+
+    if feeds_a_row_consumer:
+        await logger.ainfo(f"Node {inputs.node_id} builds: {FEEDS_A_ROW_CONSUMER_REASON}")
+        return SkipUnchangedBuildResult(
+            input_snapshot=json.dumps(checked.current.to_stored()) if checked.current is not None else None,
+            build_reason=FEEDS_A_ROW_CONSUMER_REASON,
+        )
 
     if checked.verdict.skip and checked.recorded is not None:
         # The recorded snapshot carries the time of the build it came from, so the age limit

@@ -163,7 +163,12 @@ class TestCaptureInputs(BaseTest):
         )
         if synced:
             ExternalDataSchema.objects.create(
-                name=name, team=self.team, source=self.source, table=table, last_synced_at=BUILT_AT
+                name=name,
+                team=self.team,
+                source=self.source,
+                table=table,
+                last_synced_at=BUILT_AT,
+                initial_sync_complete=True,
             )
         return table
 
@@ -255,6 +260,15 @@ class TestCaptureInputs(BaseTest):
 
         assert self._reason_to_build_after(model, built_with) == "source_changed"
 
+    def test_pointing_a_source_table_at_other_files_builds_the_model_again(self) -> None:
+        model = self._model("report", "SELECT id FROM orders_raw")
+        built_with = self._capture(model)
+
+        self.orders.url_pattern = "https://example.com/orders_moved/*.parquet"
+        self.orders.save()
+
+        assert self._reason_to_build_after(model, built_with) == "definition_changed"
+
     def test_an_edit_to_a_view_the_model_reads_builds_it_again(self) -> None:
         view = self._model("recent_orders", "SELECT id, distinct_id FROM orders_raw WHERE id > 10", materialized=False)
         model = self._model("report", "SELECT id FROM recent_orders")
@@ -310,11 +324,15 @@ class TestCaptureInputs(BaseTest):
             return node
 
         over_import = model_node("over_import", import_table)
-        model_node("over_events", events_table)
+        over_model_of_events = model_node("over_model_of_events", model_node("over_events", events_table))
+        events_view = model_node("events_view", events_table, NodeType.VIEW)
+        model_node("over_view_of_view_of_events", model_node("view_of_events_view", events_view, NodeType.VIEW))
         model_node("endpoint_over_import", import_table, NodeType.ENDPOINT)
         set_always_rebuild(model_node("opted_out", import_table), True)
 
         with patch(FLAG, return_value=True):
-            assert skip_candidate_node_ids(self.team, dag.id) == [str(over_import.id)]
+            assert sorted(skip_candidate_node_ids(self.team, dag.id)) == sorted(
+                [str(over_import.id), str(over_model_of_events.id)]
+            )
         with patch(FLAG, return_value=False):
             assert skip_candidate_node_ids(self.team, dag.id) == []

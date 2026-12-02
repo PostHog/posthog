@@ -74,7 +74,9 @@ A synced import changes version when a sync publishes data, and another material
 A model only skips when every table in its compiled query is a synced import or another materialized model.
 A model that reads events, persons, or any other PostHog table always builds, including through a view or a warehouse join.
 So does a model that reads a self-managed table, calls a function such as `now()`, `today()`, or `rand()`, or does not compile.
+A model that reads an import whose first load or reset is still in progress always builds.
 An incremental model that is due a full rebuild always builds.
+A model whose rows feed a destination, a workflow, or a person or account property sync always builds, because each build is also the retry of a failed delivery.
 Endpoints always build.
 
 A skipped run is stored as a `Completed` job with `run_mode` `unchanged` and no rows, so freshness checks treat the table as current.
