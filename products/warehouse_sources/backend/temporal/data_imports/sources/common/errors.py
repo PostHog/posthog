@@ -50,9 +50,6 @@ TRANSIENT_EGRESS_PROXY_ERRORS: tuple[str, ...] = (
     # connection without response'))`) — the same proxy-side blip as the TimeoutError/
     # NewConnectionError variants above, just a different failure shape at the socket layer.
     "Cannot connect to proxy.', RemoteDisconnected",
-    # urllib3 2 words the same refused and timed-out connects as "Unable to connect to proxy". It
-    # does not wrap a drop or a hang after the TCP connect, so those read the same as a failure at
-    # the source host and are left to each source's own retry rules.
     "Unable to connect to proxy', NewConnectionError",
     "Unable to connect to proxy', ConnectTimeoutError",
 )

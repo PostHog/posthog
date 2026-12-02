@@ -442,8 +442,7 @@ class PublicIPOnlyHttpAdapter(HTTPAdapter):
             block=block,
             **pool_kwargs,
         )
-        # urllib3 infers this attribute's type from its default dict, which names only its own two
-        # pool classes, so ty rejects subclasses of them.
+        # urllib3 types this from a dict of its own two pool classes, which excludes subclasses.
         self.poolmanager.pool_classes_by_scheme = {  # ty: ignore[invalid-assignment]
             "http": PublicIPOnlyHTTPConnectionPool,
             "https": PublicIPOnlyHTTPSConnectionPool,

@@ -181,8 +181,6 @@ _TRANSIENT_CONNECT_DROP_SUBSTRINGS = (
     # connection without response'))"). Same proxy-side blip as the TimeoutError case above, just
     # a different socket-layer shape, so it gets the same in-process re-dial.
     "Cannot connect to proxy.', RemoteDisconnected",
-    # urllib3 2 words the proxy connect timeout as "Unable to connect to proxy". A proxy that hangs up
-    # before answering the CONNECT surfaces as "Connection aborted", which is already listed above.
     "Unable to connect to proxy', ConnectTimeoutError",
 )
 

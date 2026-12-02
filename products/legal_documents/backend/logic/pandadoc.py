@@ -174,7 +174,6 @@ class PandaDocClient:
                 # Transparently handle gzip/deflate on the wire so consumers
                 # see the decoded body.
                 response.raw.decode_content = True
-                # urllib3's response is a readable binary file object, but it is not typed as `IO[bytes]`.
                 yield cast(IO[bytes], response.raw)
         except requests.RequestException as exc:
             raise PandaDocError(f"Network error calling PandaDoc {path}: {exc}") from exc
