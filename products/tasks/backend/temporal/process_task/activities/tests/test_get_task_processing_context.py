@@ -1536,6 +1536,39 @@ class TestGetTaskProcessingContextActivity:
             assert result.allowed_domains == expected
 
     @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize("profile,expected_image", [("user", "custom:latest"), ("workflow", None)])
+    def test_a_workflow_takes_only_the_network_access_of_a_picked_environment(
+        self, activity_environment, test_task, profile, expected_image
+    ):
+        test_task.profile = profile
+        test_task.save(update_fields=["profile"])
+        image = SandboxCustomImage.objects.for_team(test_task.team_id).create(
+            team=test_task.team,
+            created_by=test_task.created_by,
+            name="custom",
+            status=SandboxCustomImage.Status.READY,
+            modal_image_name="custom:latest",
+        )
+        sandbox_environment = SandboxEnvironment.objects.create(
+            team=test_task.team,
+            created_by=test_task.created_by,
+            name="Full access env",
+            network_access_level=SandboxEnvironment.NetworkAccessLevel.FULL,
+            private=False,
+            custom_image=image,
+        )
+        task_run = test_task.create_run(extra_state={"sandbox_environment_id": str(sandbox_environment.id)})
+        payloads = {MODAL_VM_SANDBOX_FEATURE_FLAG: '{"origin_products": ["user_created"]}'}
+
+        with patch(ALL_FLAGS_TARGET, return_value=_flags(payloads=payloads)):
+            result = async_to_sync(activity_environment.run)(
+                get_task_processing_context,
+                GetTaskProcessingContextInput(run_id=str(task_run.id), launches_agent=True),
+            )
+
+        assert (result.allowed_domains, result.custom_image_name) == (None, expected_image)
+
+    @pytest.mark.django_db(transaction=True)
     def test_get_task_processing_context_rejects_other_users_private_sandbox_environment(
         self, activity_environment, test_task
     ):
