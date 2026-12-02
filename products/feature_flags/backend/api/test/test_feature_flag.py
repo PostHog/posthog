@@ -5399,6 +5399,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             ("edit_cohort_group_rollout", "edit_cohort_group_rollout", True, 400),
             ("restore", "restore", True, 400),
             ("restore_resending_filters", "restore_resending_filters", True, 400),
+            ("restore_uppercase_false", "restore_uppercase_false", True, 400),
+            ("restore_uppercase_false_resending_filters", "restore_uppercase_false_resending_filters", True, 400),
             ("rename", "rename", True, 200),
             ("resend_filters_from_get", "resend_filters_from_get", True, 200),
             ("resend_legacy_filters_from_get", "resend_legacy_filters_from_get", True, 200),
@@ -5474,6 +5476,10 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             response = self.client.patch(flag_url, {"deleted": False}, format="json")
         elif save == "restore_resending_filters":
             response = self.client.patch(flag_url, {"deleted": False, "filters": flag.filters}, format="json")
+        elif save == "restore_uppercase_false":
+            response = self.client.patch(flag_url, {"deleted": "FALSE"}, format="json")
+        elif save == "restore_uppercase_false_resending_filters":
+            response = self.client.patch(flag_url, {"deleted": "FALSE", "filters": flag.filters}, format="json")
         elif save == "rename":
             response = self.client.patch(flag_url, {"name": "Renamed"}, format="json")
         elif save.startswith("resend"):
@@ -5506,6 +5512,23 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 response.json().items(),
             )
             self.assertNotIn("Private cohort", response.content.decode())
+
+    @parameterized.expand([("list", []), ("object", {})])
+    def test_restore_with_an_invalid_deleted_value_is_a_field_error(self, _name: str, deleted: Any) -> None:
+        cohort = self._cohort_of_another_member()
+        filters = {"groups": [{"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}]}]}
+        flag = FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="cohort-flag", filters=filters, deleted=True
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
+            {"deleted": deleted, "filters": filters},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+        self.assertEqual(response.json()["attr"], "deleted")
 
     @parameterized.expand([("unchanged_group",), ("dependency",)])
     def test_event_based_cohort_error_hides_name_of_cohort_the_member_cannot_view(self, reached_through: str) -> None:

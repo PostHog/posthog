@@ -2737,11 +2737,12 @@ class FeatureFlagSerializer(
     def _restores_deleted_flag(self) -> bool:
         if self.instance is None or not self.instance.deleted or not isinstance(self.initial_data, Mapping):
             return False
-        deleted = self.initial_data.get("deleted")
+        if "deleted" not in self.initial_data:
+            return False
         try:
-            return deleted is not None and deleted in serializers.BooleanField.FALSE_VALUES
-        except TypeError:
-            # An unhashable value is a field error that DRF reports separately.
+            return serializers.BooleanField().to_internal_value(self.initial_data["deleted"]) is False
+        except serializers.ValidationError:
+            # The `deleted` field reports the invalid value itself.
             return False
 
     def _stored_condition_group_keys(self, stored_filters: Mapping[str, Any]) -> set[str]:
