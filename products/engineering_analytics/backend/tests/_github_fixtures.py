@@ -304,7 +304,7 @@ def _run_row(
     status: str,
     conclusion: str | None,
     run_started_at: str,
-    updated_at: str,
+    updated_at: str | None,
     *,
     full_name: str = "PostHog/posthog",
     run_attempt: int = 1,

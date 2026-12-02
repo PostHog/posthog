@@ -408,6 +408,11 @@ EXPERIMENTS_RECALCULATION_BUILD_TASK_QUEUE = _set_temporal_task_queue("experimen
 EXPERIMENTS_RECALCULATION_DIRECT_HEAVY_TASK_QUEUE = _set_temporal_task_queue(
     "experiments-recalculation-direct-heavy-task-queue"
 )
+# Each activity on this queue holds a worker slot until its scheduled recalculation run closes, so the worker's slot
+# count caps how many scheduled runs are in flight.
+EXPERIMENTS_SCHEDULED_RECALCULATION_TASK_QUEUE = _set_temporal_task_queue(
+    "experiments-scheduled-recalculation-task-queue"
+)
 HEALTH_CHECK_TASK_QUEUE = _set_temporal_task_queue("health-check-task-queue")
 DUCKLAKE_TASK_QUEUE = _set_temporal_task_queue("ducklake-task-queue")
 TASKS_TASK_QUEUE = _set_temporal_task_queue("tasks-task-queue")
@@ -500,14 +505,30 @@ if ALERTS_PLATFORM_LOGS_MAX_INFLIGHT_BATCHES <= 0:
     raise ImproperlyConfigured(
         "ALERTS_PLATFORM_LOGS_MAX_INFLIGHT_BATCHES must be a positive integer, or no platform logs check starts"
     )
-# The platform's metrics batches allowed to run at once, across every team. A batch runs its Snuffle
-# queries one after another, so this bounds the concurrent metrics alert queries.
+# The platform's metrics batches allowed to run at once, across every team. A batch holds an
+# evaluation worker slot while it runs, so this keeps metrics inside its share of the evaluation fleet.
 ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES: int = get_from_env(
     "ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES", 5, type_cast=int
 )
 if ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES <= 0:
     raise ImproperlyConfigured(
         "ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES must be a positive integer, or no platform metrics check starts"
+    )
+# The platform's metrics alert queries allowed to run at once, across every team.
+ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES: int = get_from_env(
+    "ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES", 5, type_cast=int
+)
+if ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES <= 0:
+    raise ImproperlyConfigured(
+        "ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES must be a positive integer, or no platform metrics check starts"
+    )
+# The queries one metrics batch runs at once. Each is a thread inside the batch's activity.
+ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH: int = get_from_env(
+    "ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH", 16, type_cast=int
+)
+if ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH <= 0:
+    raise ImproperlyConfigured(
+        "ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH must be a positive integer, or no platform metrics check starts"
     )
 # The platform's traces batches allowed to run at once, across every team. A batch runs its
 # `trace_spans` queries one after another, so this bounds the concurrent traces alert queries.
