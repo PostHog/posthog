@@ -8598,10 +8598,10 @@ Note: Parsed the official llms.txt operation index and OpenAPI blocks in linked 
 
 Re-audited 2026-11-19 against: <https://developers.kommo.com/llms.txt>
 
-- [ ] `Conversations (GET /api/v4/talks)` — chat conversations linked to leads and contacts, for response and volume analysis (medium)
-- [ ] `Salesbots (GET /api/v4/bots)` — automation bot definitions (low)
-- [ ] `Chat templates (GET /api/v4/chats/templates)` — message templates configured for chat channels (low)
-- [ ] `Event types (GET /api/v4/events/types)` — lookup for the type column on Events (low)
+- [x] `Conversations (GET /api/v4/talks)` — chat conversations linked to leads and contacts, for response and volume analysis (medium). Added as `Conversations` (full refresh).
+- [x] `Salesbots (GET /api/v4/bots)` — automation bot definitions (low). Added as `Salesbots` (full refresh).
+- [x] `Chat templates (GET /api/v4/chats/templates)` — message templates configured for chat channels (low). Added as `ChatTemplates` (full refresh).
+- [x] `Event types (GET /api/v4/events/types)` — lookup for the type column on Events (low). Added as `EventTypes` (full refresh).
 
 Note (2026-11-19): Parsed the llms.txt operation index and fetched the reference pages as .md to confirm each path. Entity lists, notes, tags, custom fields, field groups and catalogs are already synced. Excluded widgets, webhooks, Drive files (separate host), chat history (needs channel secret, recorded as skipped) and per-record routes. Loss reasons and sources may be embedded on lead payloads only when requested, so the lookup tables are the clean source of names. Loss reasons, roles and lead sources are left out: the leads and users tables already embed them through the with= parameter.
 
