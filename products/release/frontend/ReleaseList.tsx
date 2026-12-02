@@ -28,6 +28,7 @@ import { ReleasePartialLoadWarning } from './ReleasePartialLoadWarning'
 import { ReleaseSelectionBar } from './ReleaseSelectionBar'
 import { ReleasesGate } from './ReleasesGate'
 import { ReleaseRow, STAGE_LABEL, STAGE_TONE } from './releaseUtils'
+import { ReleaseViewToggle } from './ReleaseViewToggle'
 import { useInfiniteRows } from './useInfiniteRows'
 
 export const scene: SceneExport = {
@@ -214,7 +215,8 @@ function ReleaseListContent(): JSX.Element {
                 description="Each release with its stage, its audience and its next step."
                 resourceType={{ type: 'release', forceIcon: <IconFlag /> }}
                 actions={
-                    <div data-quill>
+                    <div data-quill className="flex items-center gap-2">
+                        <ReleaseViewToggle view="list" />
                         <NewReleaseButton />
                     </div>
                 }

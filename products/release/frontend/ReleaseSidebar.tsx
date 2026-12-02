@@ -2,7 +2,7 @@ import { useValues } from 'kea'
 import { router } from 'kea-router'
 import { useState } from 'react'
 
-import { IconCalendar, IconFlag, IconList } from '@posthog/icons'
+import { IconFlag, IconList } from '@posthog/icons'
 
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
@@ -50,14 +50,7 @@ export function ReleaseSidebar(): JSX.Element {
             to: urls.releases(),
             active: path === urls.releases(),
         },
-        {
-            key: 'calendar',
-            label: 'Calendar',
-            icon: <IconCalendar />,
-            to: urls.releaseCalendar(),
-            active: path === urls.releaseCalendar(),
-        },
-    ].filter((item) => (item.key !== 'calendar' || releasesEnabled) && matches(item.label))
+    ].filter((item) => matches(item.label))
 
     const products = [
         {
@@ -66,7 +59,7 @@ export function ReleaseSidebar(): JSX.Element {
             icon: <IconFlag />,
             to: urls.releaseList(),
             count: dataLoading && !rows.length ? undefined : rows.length,
-            active: path === urls.releaseList(),
+            active: path === urls.releaseList() || path === urls.releaseCalendar(),
         },
         {
             key: 'flags',
