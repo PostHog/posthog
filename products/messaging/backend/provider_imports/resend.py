@@ -40,8 +40,8 @@ from posthog.models.integration.email import (
 from posthog.rate_limit import EmailSenderCreateThrottle
 
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource, Subject
-from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.messaging.backend.models.message_preferences import (
     ALL_MESSAGE_PREFERENCE_CATEGORY_ID,
     MessageRecipientPreference,
@@ -1218,9 +1218,19 @@ def _save_domain_setup(context: ImportContext, domains: list[dict[str, Any]]) ->
         .get(id=context.team_id)
     )
     created_by = User.objects.filter(id=context.created_by_id).first() if context.created_by_id else None
-    # Starting the step needed project admin, and the run checks only workflow access on each page.
-    if created_by is None or not authorization.check(
-        resource=Resource.project(context.team_id), action=Action.EDIT, subject=Subject(user_id=created_by.pk)
+    # Starting the step needed project admin and integration edit access, and the run checks only workflow access.
+    subject = Subject(user_id=created_by.pk) if created_by else None
+    if subject is None or not all(
+        authorization.check(
+            [
+                CheckRequest(resource=Resource.project(context.team_id), action=Action.EDIT, subject=subject),
+                CheckRequest(
+                    resource=Resource(type=ResourceType.INTEGRATION, project_id=context.team_id),
+                    action=Action.EDIT,
+                    subject=subject,
+                ),
+            ]
+        )
     ):
         raise ImportAccessLost(
             "The person who started this import can't add sending domains in this project anymore, so it stopped."

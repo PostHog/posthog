@@ -24,10 +24,12 @@ from botocore.exceptions import ClientError
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 
+from posthog.constants import AvailableFeature
 from posthog.integrations import IntegrationManager, IntegrationRecord
 from posthog.models.organization import OrganizationMembership
 from posthog.rate_limit import EmailSenderCreateThrottle
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.cohorts.backend.models.cohort import Cohort
@@ -706,12 +708,31 @@ class TestResendImport(BaseTest):
         assert len(IntegrationManager.email.credentials.list(self.team.id)) == 2
         assert create_ses_domain.call_count == 2
 
-    def test_domain_setup_stops_when_its_creator_is_no_longer_a_project_admin(self) -> None:
+    @parameterized.expand([("no_longer_a_project_admin",), ("integration_access_lowered",)])
+    def test_domain_setup_stops_when_its_creator_loses_access(self, lost: str) -> None:
         self._make_project_admin()
         self._patch("products.workflows.backend.facade.api.create_ses_email_domain")
         run = runs.start_run(self.team.id, "resend", ["domain_setup"], API_KEY, self.user.id)
-        self.organization_membership.level = OrganizationMembership.Level.MEMBER
-        self.organization_membership.save()
+        if lost == "no_longer_a_project_admin":
+            self.organization_membership.level = OrganizationMembership.Level.MEMBER
+            self.organization_membership.save()
+        else:
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save(update_fields=["available_product_features"])
+            self.organization_membership.level = OrganizationMembership.Level.MEMBER
+            self.organization_membership.save()
+            AccessControl.objects.create(
+                team=self.team,
+                resource="project",
+                resource_id=str(self.team.id),
+                organization_member=self.organization_membership,
+                access_level="admin",
+            )
+            AccessControl.objects.create(
+                team=self.team, resource="integration", resource_id=None, access_level="viewer"
+            )
 
         with self.assertRaises(ImportAccessLost):
             runs.run_step(self.team.id, run.id, "domain_setup", attempt=1)
