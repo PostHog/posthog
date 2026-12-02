@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import Optional, Union, cast
 
 from posthog.schema import (
@@ -65,6 +66,14 @@ SUPPORTED_PROPERTY_MATH_FOR_HISTOGRAM_BREAKDOWN = (
 
 def create_placeholder(name: str) -> ast.Placeholder:
     return ast.Placeholder(expr=ast.Field(chain=[name]))
+
+
+@dataclass(frozen=True)
+class TrimmedMeanTrims:
+    # Shares to drop from each end in thousandths of a percent. Integers keep the drop counts exact: as a float
+    # share, 100 values * 0.29 is 28.999999999999996, which would floor to 28 instead of 29.
+    lower: int
+    upper: int
 
 
 class AggregationOperations(DataWarehouseInsightQueryMixin):
@@ -414,7 +423,7 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
             raise ValueError(f"The {self.series.math} math type needs a math_percentile between 0 and 100.")
         return percentile / 100
 
-    def _trimmed_mean_trims(self) -> tuple[float, float]:
+    def _trimmed_mean_trims(self) -> TrimmedMeanTrims:
         """The shares of values to drop from the bottom and from the top, from the series' kept percentile range."""
         lower = self.series.math_trim_lower_percentile
         upper = self.series.math_trim_upper_percentile
@@ -423,11 +432,10 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
                 f"The {self.series.math} math type needs math_trim_lower_percentile and math_trim_upper_percentile, "
                 "with 0 <= lower < upper <= 100."
             )
-        # Subtract before dividing, so that e.g. 90 gives exactly 0.1 rather than 0.09999999999999998
-        return lower / 100, (100 - upper) / 100
+        return TrimmedMeanTrims(lower=round(lower * 1000), upper=round((100 - upper) * 1000))
 
     def _math_trimmed_mean(self, override_chain: Optional[list[str | int]] = None) -> ast.Expr:
-        lower_trim, upper_trim = self._trimmed_mean_trims()
+        trims = self._trimmed_mean_trims()
         chain = override_chain or self._get_math_chain()
 
         # Apply math_multiplier if present
@@ -449,19 +457,17 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
                 0,
                 arrayAvg(arraySlice(
                     arraySort(groupArray(toFloat({field}))),
-                    toInt(floor(length(groupArray(toFloat({field}))) * {lower_trim})) + 1,
-                    toInt(
-                        length(groupArray(toFloat({field})))
-                        - floor(length(groupArray(toFloat({field}))) * {lower_trim})
-                        - floor(length(groupArray(toFloat({field}))) * {upper_trim})
-                    )
+                    intDiv(length(groupArray(toFloat({field}))) * {lower_trim}, 100000) + 1,
+                    length(groupArray(toFloat({field})))
+                    - intDiv(length(groupArray(toFloat({field}))) * {lower_trim}, 100000)
+                    - intDiv(length(groupArray(toFloat({field}))) * {upper_trim}, 100000)
                 ))
             )
             """,
             placeholders={
                 "field": field_expr,
-                "lower_trim": ast.Constant(value=lower_trim),
-                "upper_trim": ast.Constant(value=upper_trim),
+                "lower_trim": ast.Constant(value=trims.lower),
+                "upper_trim": ast.Constant(value=trims.upper),
             },
         )
 

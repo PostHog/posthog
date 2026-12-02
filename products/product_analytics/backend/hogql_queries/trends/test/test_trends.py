@@ -3748,6 +3748,9 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
             # Too few values for 5% of them to make up a whole value, so nothing is dropped
             ("small_trim_keeps_everything", [1, 2, 2, 3, 3, 3, 4, 4, 5, 200], 5, 95, 22.7),
             ("uneven_range", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 20, 90, 6),
+            # 29% of 100 values is exactly 29 to drop, which a float share would floor to 28
+            ("exact_drop_count", list(range(1, 101)), 29, 100, 65),
+            ("exact_drop_count_from_the_top", list(range(1, 101)), 0, 71, 36),
         ]
     )
     def test_trimmed_mean_filtering(self, _name, values, lower, upper, expected_value):

@@ -19,7 +19,10 @@ from posthog.hogql import ast
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 from posthog.models.team.team import Team
 
-from products.product_analytics.backend.hogql_queries.trends.aggregation_operations import AggregationOperations
+from products.product_analytics.backend.hogql_queries.trends.aggregation_operations import (
+    AggregationOperations,
+    TrimmedMeanTrims,
+)
 
 
 @pytest.mark.parametrize(
@@ -179,14 +182,16 @@ def test_custom_percentile_rejects_missing_or_out_of_range_percentile(math_perce
 @pytest.mark.parametrize(
     "lower,upper,expected_lower_trim,expected_upper_trim",
     [
-        [5, 95, 0.05, 0.05],
-        [10, 90, 0.1, 0.1],
-        [0, 100, 0.0, 0.0],
-        [25, 99, 0.25, 0.01],
+        [5, 95, 5000, 5000],
+        [10, 90, 10000, 10000],
+        [0, 100, 0, 0],
+        [25, 99, 25000, 1000],
+        [2.5, 97.5, 2500, 2500],
+        [29, 71, 29000, 29000],
     ],
 )
 def test_trimmed_mean_trims_from_percentile_range(
-    lower: float, upper: float, expected_lower_trim: float, expected_upper_trim: float
+    lower: float, upper: float, expected_lower_trim: int, expected_upper_trim: int
 ):
     team = Team()
     series = EventsNode(
@@ -200,7 +205,7 @@ def test_trimmed_mean_trims_from_percentile_range(
 
     agg_ops = AggregationOperations(team, series, ChartDisplayType.ACTIONS_LINE_GRAPH, query_date_range, False)
 
-    assert agg_ops._trimmed_mean_trims() == (expected_lower_trim, expected_upper_trim)
+    assert agg_ops._trimmed_mean_trims() == TrimmedMeanTrims(lower=expected_lower_trim, upper=expected_upper_trim)
     assert isinstance(agg_ops.select_aggregation(), ast.Call)
 
 
