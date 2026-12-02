@@ -49,7 +49,7 @@ def _subtrees_to_ignore(targets: list[Path]) -> list[Path]:
 # leave a shard with no tests. tryfirst runs this before pytest-split builds its plan in its own
 # pytest_configure.
 # Defining pytest_configure here replaces the one that the star import brings in, so this calls it.
-@pytest.hookimpl(tryfirst=True)
+@pytest.hookimpl(tryfirst=True)  # type: ignore[no-redef]
 def pytest_configure(config: pytest.Config) -> None:
     invocation_dir = config.invocation_params.dir
     targets = [Path(os.path.abspath(invocation_dir / arg.split("::", 1)[0])) for arg in config.args]
