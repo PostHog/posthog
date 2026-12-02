@@ -15661,6 +15661,11 @@
                     "param": "search",
                     "key": "search",
                     "csv": false
+                },
+                {
+                    "param": "tags",
+                    "key": "tags",
+                    "csv": false
                 }
             ],
             "body": null,
@@ -44443,6 +44448,7 @@
                     "description",
                     "scout_origin",
                     "scout_role",
+                    "run_billing",
                     "enabled",
                     "status",
                     "pause_reason",

@@ -36,8 +36,9 @@ from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 from posthog.models.scoping import team_scope
 
+from products.alerts_platform.backend.delivery.evaluation import DeliveryOutcome
 from products.alerts_platform.backend.delivery.thread_store import PENDING_CLAIM_TTL
-from products.alerts_platform.backend.delivery.transport import DeliveryError, RefusedEverywhere
+from products.alerts_platform.backend.delivery.transport import DeliveryError, FailedAtDestinations, RefusedEverywhere
 from products.alerts_platform.backend.facade.contracts import (
     AlertBatchKey,
     AlertDeliveryRequest,
@@ -430,14 +431,52 @@ async def test_a_split_delivery_sends_every_part_then_routes_each_even_after_one
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "refusal, attempts, fails",
+    "workflow_name, sender, refusal, attempts, fails",
     [
-        (RefusedEverywhere("1 destination(s) failed: Slack refused the message: not_in_channel."), 1, False),
-        (DeliveryError("2 destination(s) failed: not_in_channel; ConnectTimeout"), 3, True),
+        (
+            "alerts-platform-deliver-preview",
+            "deliver_evaluation",
+            RefusedEverywhere("1 destination(s) failed: Slack refused the message: not_in_channel."),
+            1,
+            False,
+        ),
+        (
+            "alerts-platform-deliver-preview",
+            "deliver_evaluation",
+            FailedAtDestinations("2 destination(s) failed: not_in_channel; status 503"),
+            3,
+            False,
+        ),
+        (
+            "alerts-platform-deliver-preview",
+            "deliver_evaluation",
+            DeliveryError("2 destination(s) failed: not_in_channel; ConnectTimeout"),
+            3,
+            True,
+        ),
+        (
+            "alerts-platform-deliver-preview",
+            "deliver_routes",
+            FailedAtDestinations("1 receiver(s) failed: not_in_channel; status 503"),
+            3,
+            False,
+        ),
+        (
+            "alerts-platform-hand-over",
+            "deliver_handoff",
+            FailedAtDestinations("1 incident action(s) failed: not_in_channel; status 429"),
+            3,
+            False,
+        ),
     ],
 )
-async def test_a_delivery_refused_everywhere_completes_without_a_retry(
-    environment: WorkflowEnvironment, refusal: DeliveryError, attempts: int, fails: bool
+async def test_a_delivery_fails_only_when_a_failed_send_was_the_platforms(
+    environment: WorkflowEnvironment,
+    workflow_name: str,
+    sender: str,
+    refusal: DeliveryError,
+    attempts: int,
+    fails: bool,
 ) -> None:
     calls: list[str] = []
 
@@ -446,8 +485,13 @@ async def test_a_delivery_refused_everywhere_completes_without_a_retry(
         raise refusal
 
     with (
-        patch.object(alert_workflows, "deliver_evaluation", side_effect=refused),
+        patch.object(
+            alert_workflows,
+            "deliver_evaluation",
+            return_value=DeliveryOutcome(live=True, sent=1, skipped_without_transport=0),
+        ),
         patch.object(alert_workflows, "deliver_routes", return_value=0),
+        patch.object(alert_workflows, sender, side_effect=refused),
     ):
         async with Worker(
             environment.client,
@@ -457,7 +501,7 @@ async def test_a_delivery_refused_everywhere_completes_without_a_retry(
             workflow_runner=UnsandboxedWorkflowRunner(),
         ):
             handle = await environment.client.start_workflow(
-                "alerts-platform-deliver-preview",
+                workflow_name,
                 AlertDeliveryRequest(
                     source=SourceKind.LOGS,
                     team_id=1,

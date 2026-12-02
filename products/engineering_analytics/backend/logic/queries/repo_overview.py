@@ -20,13 +20,7 @@ from products.engineering_analytics.backend.facade.contracts import (
     RevertShareBucket,
     TimeToGreenBucket,
 )
-from products.engineering_analytics.backend.logic.queries._buckets import (
-    Granularity,
-    bucket_expr,
-    normalize_bucket,
-    pick_granularity,
-    window_buckets,
-)
+from products.engineering_analytics.backend.logic.queries._buckets import Bucketing, Granularity, pick_granularity
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource, opt_float
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
     default_branch_predicate,
@@ -163,19 +157,20 @@ def _query_merge_median_series(
     date_to_clause = "AND merged_at <= {date_to}" if date_to is not None else ""
     if date_to is not None:
         placeholders["date_to"] = ast.Constant(value=date_to)
+    bucketing = Bucketing(date_from=date_from, date_to=date_to, granularity=granularity)
     sql = with_clause + (
         _MERGE_MEDIAN_SERIES_SELECT.replace("__MEASURE__", measure)
         .replace("__READY_JOIN__", join)
         .replace("__PR_SOURCE__", curated.pr_source())
         .replace("__DATE_TO_MERGED__", date_to_clause)
-        .replace("__BUCKET_FN__", bucket_expr(granularity, "merged_at"))
+        .replace("__BUCKET_FN__", bucketing.bucket_expr("merged_at"))
     )
     response = curated.run(sql, query_type=query_type, placeholders=placeholders)
     p50_by_bucket = {
-        normalize_bucket(bucket_start, granularity): (opt_float(p50) if (n or 0) > 0 else None)
+        bucketing.start_of(bucket_start): (opt_float(p50) if (n or 0) > 0 else None)
         for bucket_start, p50, n in response.results or []
     }
-    return [(bucket, p50_by_bucket.get(bucket)) for bucket in window_buckets(date_from, date_to, granularity)]
+    return [(bucket, p50_by_bucket.get(bucket)) for bucket in bucketing.starts()]
 
 
 def query_success_rate_series(
@@ -194,19 +189,19 @@ def query_success_rate_series(
     date_to_clause = "AND run_started_at <= {date_to}" if date_to is not None else ""
     if date_to is not None:
         placeholders["date_to"] = ast.Constant(value=date_to)
+    bucketing = Bucketing(date_from=date_from, date_to=date_to, granularity=granularity)
     sql = (
         _PASS_RATE_SERIES_SELECT.replace("__RUNS_SOURCE__", curated.run_source(started_floor=True, since=date_from))
         .replace("__DATE_TO__", date_to_clause)
-        .replace("__BUCKET_FN__", bucket_expr(granularity, "run_started_at"))
+        .replace("__BUCKET_FN__", bucketing.bucket_expr("run_started_at"))
     )
     response = curated.run(sql, query_type="engineering_analytics.success_rate_series", placeholders=placeholders)
     rate_by_bucket = {
-        normalize_bucket(bucket_start, granularity): opt_float(success_rate)
+        bucketing.start_of(bucket_start): opt_float(success_rate)
         for bucket_start, success_rate in response.results or []
     }
     return [
-        PassRateBucket(bucket_start=bucket, success_rate=rate_by_bucket.get(bucket))
-        for bucket in window_buckets(date_from, date_to, granularity)
+        PassRateBucket(bucket_start=bucket, success_rate=rate_by_bucket.get(bucket)) for bucket in bucketing.starts()
     ]
 
 
@@ -266,18 +261,19 @@ def query_revert_share_series(
     date_to_clause = "AND merged_at <= {date_to}" if date_to is not None else ""
     if date_to is not None:
         placeholders["date_to"] = ast.Constant(value=date_to)
+    bucketing = Bucketing(date_from=date_from, date_to=date_to, granularity=granularity)
     sql = (
         _REVERT_SHARE_SERIES_SELECT.replace("__PR_SOURCE__", curated.pr_source())
         .replace("__DATE_TO_MERGED__", date_to_clause)
-        .replace("__BUCKET_FN__", bucket_expr(granularity, "merged_at"))
+        .replace("__BUCKET_FN__", bucketing.bucket_expr("merged_at"))
     )
     response = curated.run(sql, query_type="engineering_analytics.revert_share_series", placeholders=placeholders)
     counts_by_bucket = {
-        normalize_bucket(bucket_start, granularity): (int(merged or 0), int(reverting or 0))
+        bucketing.start_of(bucket_start): (int(merged or 0), int(reverting or 0))
         for bucket_start, merged, reverting in response.results or []
     }
     buckets: list[RevertShareBucket] = []
-    for bucket in window_buckets(date_from, date_to, granularity):
+    for bucket in bucketing.starts():
         merged, reverting = counts_by_bucket.get(bucket, (0, 0))
         buckets.append(
             RevertShareBucket(
