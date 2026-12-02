@@ -60,7 +60,7 @@ Local sandboxes live in the `posthog-sandbox-modal-docker-*` Modal apps and carr
 
 ```bash
 RUN_ID=<run-uuid-from-step-1>
-flox activate -- bash -c "python - <<'PY'
+flox activate -- bash -c "hogli run python - <<'PY'
 import modal
 for name in ('posthog-sandbox-modal-docker-default', 'posthog-sandbox-modal-docker-self-driving'):
     try:
@@ -72,6 +72,8 @@ for name in ('posthog-sandbox-modal-docker-default', 'posthog-sandbox-modal-dock
         print(sb.exec('tail', '-n', '200', '/tmp/agent-server.log').stdout.read())
 PY"
 ```
+
+`hogli run` loads `.env.local` and resolves its `op://` Modal token references. On a devbox, run it as `devbox-secrets run -- hogli run python -` instead.
 
 Self-driving origins (scouts, ReviewHog, Signals) land in the `-self-driving` app. Swap in `/tmp/posthog-wizard.log` for the wizard stage. Both files are JSON-heavy; pipe through `grep -iE '"text"|tool_use|error|commit|PR|CI'` for the readable activity.
 
