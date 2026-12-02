@@ -1,4 +1,4 @@
-import { MOCK_ORGANIZATION_ID, MOCK_TEAM_ID } from 'lib/api.mock'
+import { MOCK_DEFAULT_USER, MOCK_ORGANIZATION_ID, MOCK_TEAM_ID } from 'lib/api.mock'
 
 import { Decorator, Meta, StoryObj } from '@storybook/react'
 import { waitFor } from '@testing-library/dom'
@@ -358,8 +358,20 @@ async function openSetupStep(canvasElement: HTMLElement, option?: string): Promi
 // The step belongs to one scene and has no visual contract to protect, so these stories only check that each state renders.
 const setupStepParameters = { ...authorizeParameters('openid query:read'), testOptions: { snapshotBrowsers: [] } }
 
+// The consent page arrives with the signed-in user in its app context, so it can list projects on mount. Storybook
+// fetches the user instead, and a scene that mounts before the user arrives lists no projects and hides the GitHub option.
+function preloadCurrentUser(): () => void {
+    const appContext = (window as any).POSTHOG_APP_CONTEXT
+    const originalUser = appContext.current_user
+    appContext.current_user = MOCK_DEFAULT_USER
+    return () => {
+        appContext.current_user = originalUser
+    }
+}
+
 export const SetupStepOptions: Story = {
     decorators: setupStepDecorators([]),
+    beforeEach: preloadCurrentUser,
     render: () => <App />,
     parameters: setupStepParameters,
     play: async ({ canvasElement }) => openSetupStep(canvasElement),
@@ -367,6 +379,7 @@ export const SetupStepOptions: Story = {
 
 export const SetupStepCodingAgentPrompt: Story = {
     decorators: setupStepDecorators([]),
+    beforeEach: preloadCurrentUser,
     render: () => <App />,
     parameters: setupStepParameters,
     play: async ({ canvasElement }) => openSetupStep(canvasElement, 'hog_setup'),
@@ -374,6 +387,7 @@ export const SetupStepCodingAgentPrompt: Story = {
 
 export const SetupStepConnectGitHub: Story = {
     decorators: setupStepDecorators([]),
+    beforeEach: preloadCurrentUser,
     render: () => <App />,
     parameters: setupStepParameters,
     play: async ({ canvasElement }) => openSetupStep(canvasElement, 'github'),
@@ -381,6 +395,7 @@ export const SetupStepConnectGitHub: Story = {
 
 export const SetupStepPickRepository: Story = {
     decorators: setupStepDecorators([GITHUB_INTEGRATION]),
+    beforeEach: preloadCurrentUser,
     render: () => <App />,
     parameters: setupStepParameters,
     play: async ({ canvasElement }) => openSetupStep(canvasElement, 'github'),
@@ -388,6 +403,7 @@ export const SetupStepPickRepository: Story = {
 
 export const SetupStepPullRequestStarted: Story = {
     decorators: setupStepDecorators([GITHUB_INTEGRATION]),
+    beforeEach: preloadCurrentUser,
     render: () => <App />,
     parameters: setupStepParameters,
     play: async ({ canvasElement }) => {
@@ -398,6 +414,7 @@ export const SetupStepPullRequestStarted: Story = {
 
 export const SetupStepNoCodebase: Story = {
     decorators: setupStepDecorators([]),
+    beforeEach: preloadCurrentUser,
     render: () => <App />,
     parameters: setupStepParameters,
     play: async ({ canvasElement }) => openSetupStep(canvasElement, 'no_codebase'),

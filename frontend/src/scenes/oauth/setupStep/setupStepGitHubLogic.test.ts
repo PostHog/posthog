@@ -15,6 +15,10 @@ import { setupStepGitHubLogic } from './setupStepGitHubLogic'
 
 const OTHER_ORGANIZATION = { ...MOCK_DEFAULT_USER.organizations[0], id: 'other-organization', name: 'Other org' }
 const GRANTED_PROJECT = { id: 4321, name: 'Granted project', organization: OTHER_ORGANIZATION.id }
+const PROJECTS = [
+    { id: MOCK_TEAM_ID, name: 'Current project', organization: MOCK_ORGANIZATION_ID },
+    GRANTED_PROJECT,
+] as TeamBasicType[]
 
 const GITHUB_INTEGRATION = {
     id: 42,
@@ -69,10 +73,7 @@ describe('setupStepGitHubLogic', () => {
             ...MOCK_DEFAULT_USER,
             organizations: [...MOCK_DEFAULT_USER.organizations, OTHER_ORGANIZATION],
         })
-        oauthAuthorizeLogic.actions.loadAllTeamsSuccess([
-            { id: MOCK_TEAM_ID, name: 'Current project', organization: MOCK_ORGANIZATION_ID },
-            GRANTED_PROJECT,
-        ] as TeamBasicType[])
+        oauthAuthorizeLogic.actions.loadAllTeamsSuccess(PROJECTS)
         oauthAuthorizeLogic.actions.setOauthAuthorizationValues({
             access_type: 'teams',
             scoped_teams: [GRANTED_PROJECT.id],
@@ -140,6 +141,17 @@ describe('setupStepGitHubLogic', () => {
             expect.objectContaining({ project_id: String(GRANTED_PROJECT.id), location: 'oauth_setup_step' }),
         ])
         expect(capturedProperties('oauth_setup_step_pull_request_started')).toHaveLength(1)
+    })
+
+    it('loads the GitHub connection when the project list arrives after the step opened', async () => {
+        oauthAuthorizeLogic.actions.loadAllTeamsSuccess([])
+        logic = setupStepGitHubLogic()
+        logic.mount()
+
+        await expectLogic(logic, () => oauthAuthorizeLogic.actions.loadAllTeamsSuccess(PROJECTS))
+            .toDispatchActions(['loadGitHubIntegrationsSuccess'])
+            .toMatchValues({ panelState: 'connect' })
+        expect(integrationProjectIds).toEqual([String(GRANTED_PROJECT.id)])
     })
 
     it('shows why a start failed, and a retry sends the same idempotency key', async () => {

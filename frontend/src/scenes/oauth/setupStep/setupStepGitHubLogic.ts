@@ -9,6 +9,8 @@ import type { IntegrationConnectSurface } from 'lib/integrations/utils'
 import { uuid } from 'lib/utils/dom'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 
+import type { TeamBasicType } from '~/types'
+
 import { integrationsList } from 'products/integrations/frontend/generated/api'
 import { type IntegrationConfigApi, IntegrationsListKind } from 'products/integrations/frontend/generated/api.schemas'
 import { wizardInstallsCreate } from 'products/wizard/frontend/generated/api'
@@ -54,6 +56,13 @@ export interface setupStepGitHubLogicActions {
         kind: string
         surface: IntegrationConnectSurface
     } // eventUsageLogic
+    loadAllTeamsSuccess: (
+        allTeams: TeamBasicType[],
+        payload?: any
+    ) => {
+        allTeams: TeamBasicType[]
+        payload?: any
+    } // oauthAuthorizeLogic
     gitHubConnectOpened: () => {
         value: true
     }
@@ -124,7 +133,7 @@ export const setupStepGitHubLogic = kea<setupStepGitHubLogicType>([
     path(['scenes', 'oauth', 'setupStep', 'setupStepGitHubLogic']),
     connect(() => ({
         values: [oauthAuthorizeLogic, ['oauthClientEventProperties'], oauthConnectSetupStepLogic, ['setupProject']],
-        actions: [eventUsageLogic, ['reportIntegrationConnectClicked']],
+        actions: [eventUsageLogic, ['reportIntegrationConnectClicked'], oauthAuthorizeLogic, ['loadAllTeamsSuccess']],
     })),
     actions({
         gitHubConnectOpened: true,
@@ -247,6 +256,12 @@ export const setupStepGitHubLogic = kea<setupStepGitHubLogicType>([
         loadGitHubIntegrationsSuccess: () => {
             if (values.waitingForGitHub && values.githubIntegration) {
                 actions.gitHubConnected()
+            }
+        },
+        // The step can open before the consent page's project list arrives, and the setup project comes from that list.
+        loadAllTeamsSuccess: () => {
+            if (values.githubIntegrations === null) {
+                actions.loadGitHubIntegrations()
             }
         },
         gitHubConnected: () => {
