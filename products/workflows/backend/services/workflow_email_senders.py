@@ -81,9 +81,14 @@ def _queued_sender_ids(action: Mapping[str, Any]) -> list[str | None] | None:
     sender = _email_sender(action)
     rotation = sender.get("integrationIds", [])
     # The email template queues the stored sender unchanged, and the queue schema rejects every send unless
-    # integrationId is a JSON number and integrationIds, when set, is a list of at most 10 JSON numbers. The go-live
-    # guard leaves this rule out, so that a save does not refuse a sender it does not change.
-    if not _is_json_number(sender.get("integrationId")) or not _is_queueable_rotation(rotation):
+    # integrationId is a JSON number, integrationIds, when set, is a list of at most 10 JSON numbers, and email and
+    # name, when set, are strings. The go-live guard leaves this rule out, so that a save does not refuse a sender it
+    # does not change.
+    if (
+        not _is_json_number(sender.get("integrationId"))
+        or not _is_queueable_rotation(rotation)
+        or any(field in sender and not isinstance(sender[field], str) for field in ("email", "name"))
+    ):
         sender_ids.append(None)
     return list(dict.fromkeys(sender_ids))
 

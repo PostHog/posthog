@@ -118,6 +118,9 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             ),
             email_step("long_rotation", "Long rotation email", self.verified, *[self.verified] * 10),
             step_sending_as(
+                "null_name", "Null sender name email", {"from": {"integrationId": self.verified, "name": None}}
+            ),
+            step_sending_as(
                 "runtime_email", "Runtime email", {"$$_extend_object": "{event.properties.email}", "subject": "Hi"}
             ),
             step_sending_as(
@@ -192,6 +195,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             "Boolean rotation email : A sender can't be found. "
             "Null rotation email : A sender can't be found. "
             "Long rotation email : A sender can't be found. "
+            "Null sender name email : A sender can't be found. "
             "Literal sender email : It has no sender. Choose a verified sender. "
             "Null sender next to merged email : It has no sender. Choose a verified sender. "
             "Null rotation next to merged email : It has no sender. Choose a verified sender. "
