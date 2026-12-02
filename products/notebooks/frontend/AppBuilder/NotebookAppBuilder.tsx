@@ -1,7 +1,7 @@
 import './NotebookAppBuilder.scss'
 
-import { useActions, useValues } from 'kea'
-import { useEffect } from 'react'
+import { BindLogic, useActions, useValues } from 'kea'
+import { type ComponentProps, useEffect, useState } from 'react'
 
 import { IconPlus } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonDialog, LemonInput, LemonMenu, LemonTabs, Spinner } from '@posthog/lemon-ui'
@@ -19,13 +19,24 @@ import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePane
 import { SidePanelTab } from '~/types'
 
 import { NotebookAppEditorAgentContext } from './NotebookAppAgentIntegration'
-import { NotebookAppCanvas } from './NotebookAppCanvas'
+import { hiddenChoiceSources } from './notebookAppChoices'
+import { NotebookAppChoiceSource } from './NotebookAppChoiceSource'
 import { NotebookAppInspector } from './NotebookAppInspector'
+import { isEmptyAppLayout } from './notebookAppLayout'
 import { notebookAppLogic } from './notebookAppLogic'
 import { NotebookAppPalette } from './NotebookAppPalette'
+import { NotebookAppPublicationChecks } from './NotebookAppPublicationChecks'
+import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
+import { NotebookAppTemplateModal } from './NotebookAppTemplateModal'
+import PublishedNotebookApp from './PublishedNotebookApp'
+
+function DraftWorkspace({ visible, ...props }: ComponentProps<'fieldset'> & { visible: boolean }): JSX.Element | null {
+    return visible ? <fieldset {...props} /> : null
+}
 
 export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Element {
     const logic = notebookAppLogic({ shortId })
+    const [templateModalOpen, setTemplateModalOpen] = useState(false)
     const { staleNodeIds } = useValues(notebookNodeStalenessLogic({ shortId }))
     const { isRunning, progressLabel } = useValues(notebookRunLogic({ shortId }))
     const { isPhaiSandboxFlagOn } = useValues(aiShellLogic)
@@ -37,6 +48,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
     const {
         layout,
         savedNotebook,
+        markdownEditorValue,
         savedNotebookLoading,
         error,
         preview,
@@ -71,14 +83,13 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
         useNotebookLayout,
         undo,
         redo,
-        setInputValue,
+        setInputValues,
         updateCellOutput,
         openSource,
         saveApp,
         loadApp,
         unpublishApp,
         checkRelease,
-        restoreRelease,
     } = useActions(logic)
     useEffect(() => {
         if (preview && !isRunning && !sourceSavingReason) {
@@ -86,6 +97,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
         }
     }, [checkRelease, preview, isRunning, sourceSavingReason, layout, savedNotebook?.version])
     const editing = !preview && canEditNotebook && !isTemplate
+    const emptyApp = isEmptyAppLayout(layout)
     const selectedTab = layout.tabs.some((tab) => tab.id === activeTabId) ? activeTabId : (layout.tabs[0]?.id ?? '')
     if (!savedNotebook && savedNotebookLoading) {
         return (
@@ -104,6 +116,18 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
     return (
         <div className="NotebookAppBuilder mt-4" data-attr="notebook-app-builder">
             <NotebookAppEditorAgentContext shortId={shortId} />
+            {editing && templateModalOpen && (
+                <NotebookAppTemplateModal
+                    shortId={shortId}
+                    emptyApp={emptyApp}
+                    onClose={() => setTemplateModalOpen(false)}
+                />
+            )}
+            {canEditNotebook &&
+                !isTemplate &&
+                hiddenChoiceSources(cells, layout.blocks, selectedTab).map((cell) => (
+                    <NotebookAppChoiceSource key={cell.id} shortId={shortId} cell={cell} />
+                ))}
             <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <div className="flex flex-wrap items-center gap-2">
                     <h2 className="m-0">App builder</h2>
@@ -136,11 +160,17 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                             <LemonButton
                                 type="secondary"
                                 size="small"
+                                disabledReason={preview ? undefined : sourceSavingReason}
                                 onClick={() => setPreview(!preview)}
                                 data-attr="notebook-app-preview"
                             >
                                 {preview ? 'Back to builder' : 'Preview'}
                             </LemonButton>
+                            {preview && (
+                                <BindLogic logic={notebookLogic} props={{ shortId }}>
+                                    <NotebookRunAllButton type="secondary" size="small" />
+                                </BindLogic>
+                            )}
                             <LemonButton
                                 type="secondary"
                                 size="small"
@@ -176,6 +206,15 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     <LemonMenu
                         items={[
                             { label: 'Open notebook', to: urls.notebook(shortId) },
+                            editing &&
+                                !emptyApp && {
+                                    label: 'Add from template…',
+                                    'data-attr': 'notebook-app-add-from-template',
+                                    disabledReason: savedNotebookLoading
+                                        ? 'Wait for the draft to finish saving.'
+                                        : undefined,
+                                    onClick: () => setTemplateModalOpen(true),
+                                },
                             ...(savedNotebook.app_published
                                 ? [{ label: 'View published app', to: `${urls.notebook(shortId)}?view=app` }]
                                 : []),
@@ -191,20 +230,25 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                             ...(canEditNotebook && !isTemplate
                                 ? [
                                       {
-                                          label: 'Undo',
-                                          disabledReason:
-                                              !history.past.length || savedNotebookLoading
-                                                  ? 'Nothing to undo'
-                                                  : undefined,
-                                          onClick: undo,
-                                      },
-                                      {
-                                          label: 'Redo',
-                                          disabledReason:
-                                              !history.future.length || savedNotebookLoading
-                                                  ? 'Nothing to redo'
-                                                  : undefined,
-                                          onClick: redo,
+                                          label: 'Edit history',
+                                          items: [
+                                              {
+                                                  label: 'Undo',
+                                                  disabledReason:
+                                                      !history.past.length || savedNotebookLoading
+                                                          ? 'Nothing to undo'
+                                                          : undefined,
+                                                  onClick: undo,
+                                              },
+                                              {
+                                                  label: 'Redo',
+                                                  disabledReason:
+                                                      !history.future.length || savedNotebookLoading
+                                                          ? 'Nothing to redo'
+                                                          : undefined,
+                                                  onClick: redo,
+                                              },
+                                          ],
                                       },
                                       { label: 'App settings', onClick: () => selectBlock(null) },
                                       {
@@ -231,65 +275,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     {error}
                 </LemonBanner>
             )}
-            {preview && (
-                <section className="border rounded p-3 mb-4" aria-label="Publication checks">
-                    <div className="flex flex-wrap gap-2 items-center justify-between">
-                        <strong>
-                            {releaseReviewLoading
-                                ? 'Checking sources…'
-                                : releaseReview?.problems.length
-                                  ? 'Resolve these issues before publishing'
-                                  : releaseReview
-                                    ? 'Ready to publish'
-                                    : 'Publication checks'}
-                        </strong>
-                        <div className="flex flex-wrap gap-2">
-                            <LemonButton
-                                size="small"
-                                type="secondary"
-                                disabledReason={
-                                    sourceSavingReason ||
-                                    (releaseReviewLoading || isRunning ? 'A check or run is in progress.' : undefined)
-                                }
-                                onClick={() => checkRelease(layout)}
-                            >
-                                Check again
-                            </LemonButton>
-                            {releaseReview?.has_previous && (
-                                <LemonButton
-                                    size="small"
-                                    disabledReason={
-                                        savedNotebookLoading ? 'Wait for the app to finish saving.' : undefined
-                                    }
-                                    onClick={() =>
-                                        LemonDialog.open({
-                                            title: 'Restore the previous release?',
-                                            description:
-                                                'Viewers will see the preceding release. You can keep editing your current draft.',
-                                            primaryButton: { children: 'Restore release', onClick: restoreRelease },
-                                            secondaryButton: { children: 'Cancel' },
-                                        })
-                                    }
-                                >
-                                    Restore previous release
-                                </LemonButton>
-                            )}
-                        </div>
-                    </div>
-                    {releaseReview?.problems.length ? (
-                        <ul className="my-2">
-                            {releaseReview.problems.map((problem, index) => (
-                                <li key={index}>{problem}</li>
-                            ))}
-                        </ul>
-                    ) : null}
-                    {releaseReview?.results_as_of && (
-                        <p className="text-secondary mb-0">
-                            Oldest displayed result ran {new Date(releaseReview.results_as_of).toLocaleString()}.
-                        </p>
-                    )}
-                </section>
-            )}
+            {preview && <NotebookAppPublicationChecks shortId={shortId} sourceSavingReason={sourceSavingReason} />}
             {isRunning && (
                 <LemonBanner type="info" className="mb-4">
                     {progressLabel || 'Updating notebook results…'}
@@ -313,7 +299,23 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     AI updated this app. Your local changes have been kept.
                 </LemonBanner>
             )}
-            <fieldset disabled={savedNotebookLoading} className="border-0 p-0 m-0 min-w-0">
+            {preview && (
+                <PublishedNotebookApp
+                    key={JSON.stringify([notebook?.version ?? savedNotebook.version, layout])}
+                    shortId={shortId}
+                    draft={{
+                        revision: notebook?.version ?? savedNotebook.version ?? 0,
+                        title: savedNotebook.title || '',
+                        markdown: markdownEditorValue,
+                        variables,
+                        layout,
+                        published_at: null,
+                        results_as_of: null,
+                        has_previous: false,
+                    }}
+                />
+            )}
+            <DraftWorkspace visible={!preview} disabled={savedNotebookLoading} className="border-0 p-0 m-0 min-w-0">
                 <div className={editing ? 'NotebookAppBuilder__workspace' : ''}>
                     {editing && (
                         <NotebookAppPalette
@@ -328,9 +330,6 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                         <div className="mb-4">
                             <h1 className="mb-2">{layout.title || notebook?.title || 'Untitled app'}</h1>
                             {layout.description && <p className="text-secondary">{layout.description}</p>}
-                            {!editing && canEditNotebook && !isTemplate && (
-                                <NotebookRunAllButton type="secondary" size="small" />
-                            )}
                         </div>
                         <div className="flex flex-wrap items-center gap-2 mb-4">
                             <LemonTabs
@@ -379,7 +378,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                                 }
                             />
                         )}
-                        <NotebookAppCanvas
+                        <NotebookAppTableCanvas
                             layout={layout}
                             activeTab={selectedTab}
                             cells={cells}
@@ -389,12 +388,14 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                             selectedId={selectedBlockId}
                             canInteract={canEditNotebook && !isTemplate}
                             onSelect={selectBlock}
+                            onResize={updateBlock}
                             onMove={moveBlock}
                             onMoveBy={moveBlockBy}
                             onDuplicate={duplicateBlock}
                             onRemove={removeBlock}
                             onSource={openSource}
-                            onInput={setInputValue}
+                            onChooseTemplate={editing && emptyApp ? () => setTemplateModalOpen(true) : undefined}
+                            onInput={setInputValues}
                             onCellOutput={updateCellOutput}
                         />
                     </main>
@@ -411,7 +412,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                         />
                     )}
                 </div>
-            </fieldset>
+            </DraftWorkspace>
         </div>
     )
 }

@@ -66,6 +66,14 @@ STALE_RUN_AFTER = INFERENCE_WORKFLOW_TIMEOUT
 # of the start of the prediction date, so the fetch can bound `timestamp` for pruning.
 _EMISSION_WINDOW_DAYS = 2
 
+# Prediction events can disappear after a run emitted them, for example when a scored person is
+# deleted together with their events. A shortfall that remains this long after the run completed
+# is lost data and not ingestion lag, so another pass cannot recover it. A shortfall of at most
+# this fraction of the run lets the date validate on the people that remain, because a retry
+# would fail the same way on every pass.
+_LOST_PREDICTIONS_AFTER = timedelta(days=1)
+_MAX_LOST_PREDICTIONS_FRACTION = 0.01
+
 
 class OnlineValidationError(Exception):
     """The date must fail, and be retried on a later pass, instead of completing with metrics from bad data."""
@@ -78,8 +86,11 @@ class PendingValidationDate:
     prediction_date: date
     horizon_days: int
     # rows_scored of the latest completed inference run per model id. The prediction
-    # events for the date must match these counts exactly before metrics are trusted.
+    # events for the date must match these counts before metrics are trusted, except for a
+    # small loss once the run is older than _LOST_PREDICTIONS_AFTER.
     expected_rows_by_model: dict[str, int]
+    # completed_at of the same run per model id.
+    scored_at_by_model: dict[str, datetime]
 
     @property
     def window_start(self) -> datetime:
@@ -108,6 +119,7 @@ class PendingValidationDate:
 class _ModelPredictions:
     emitted_role: str
     p_y_by_person: dict[str, float]
+    n_expected: int
 
 
 @frozen
@@ -221,17 +233,22 @@ def _scored_groups(pipeline: AutoresearchPipeline) -> list[PendingValidationDate
         )
         # Ascending, so the latest run for a (group, model) is the one whose counts survive.
         .order_by("completed_at", "created_at")
-        .values_list("model_id", "rows_scored", "metrics")
+        .values_list("model_id", "rows_scored", "metrics", "completed_at", "created_at")
     )
     expected_by_group: dict[tuple[date, int], dict[str, int]] = {}
-    for model_id, rows_scored, metrics in runs:
+    scored_at_by_group: dict[tuple[date, int], dict[str, datetime]] = {}
+    for model_id, rows_scored, metrics, completed_at, created_at in runs:
         key = _group_key(metrics)
         if key is None or rows_scored is None:
             continue
         expected_by_group.setdefault(key, {})[str(model_id)] = int(rows_scored)
+        scored_at_by_group.setdefault(key, {})[str(model_id)] = completed_at or created_at
     return [
         PendingValidationDate(
-            prediction_date=prediction_date, horizon_days=horizon_days, expected_rows_by_model=expected
+            prediction_date=prediction_date,
+            horizon_days=horizon_days,
+            expected_rows_by_model=expected,
+            scored_at_by_model=scored_at_by_group[(prediction_date, horizon_days)],
         )
         for (prediction_date, horizon_days), expected in sorted(expected_by_group.items())
     ]
@@ -258,7 +275,7 @@ def _groups_still_scoring(pipeline: AutoresearchPipeline, *, now: datetime) -> s
 def _validation_state(
     pipeline: AutoresearchPipeline, *, now: datetime
 ) -> dict[tuple[date, int], list[dict[str, int] | None]]:
-    """Per group: the per-model counts each COMPLETED validation run scored, and None for each live claim."""
+    """Per group: the per-model counts each COMPLETED validation run was checked against, and None for each live claim."""
     runs = (
         AutoresearchRun.objects.filter(pipeline=pipeline, run_type=AutoresearchRun.RunType.VALIDATION)
         .filter(
@@ -276,9 +293,12 @@ def _validation_state(
             state.setdefault(key, []).append(None)
             continue
         per_model = metrics.get("per_model") or {}
+        # A run that accepted lost predictions scored fewer people than the inference run
+        # emitted, so n_expected, not n_scored, is the count that matches rows_scored. A run
+        # written before n_expected existed scored exactly rows_scored.
         state.setdefault(key, []).append(
             {
-                model_id: int(m["n_scored"])
+                model_id: int(m["n_expected"] if "n_expected" in m else m["n_scored"])
                 for model_id, m in per_model.items()
                 if isinstance(m, dict) and "n_scored" in m
             }
@@ -357,12 +377,16 @@ def _validate_claimed_date(
         per_model = {
             model_id: _ModelValidation(
                 emitted_role=model.emitted_role,
-                metrics=_compute_validation_metrics(
-                    model.p_y_by_person,
-                    realized,
-                    prediction_date=pending.prediction_date,
-                    likely_threshold=thresholds.likely,
-                ),
+                metrics={
+                    **_compute_validation_metrics(
+                        model.p_y_by_person,
+                        realized,
+                        prediction_date=pending.prediction_date,
+                        likely_threshold=thresholds.likely,
+                    ),
+                    "n_expected": model.n_expected,
+                    "n_missing": model.n_expected - len(model.p_y_by_person),
+                },
             )
             for model_id, model in predictions.items()
         }
@@ -482,9 +506,11 @@ def _fetch_predictions(
     Keyed on ``$autoresearch_person_id``, the person key every scored row carries, so the
     join to realized labels compares the same key space. Only models with a completed
     inference run are fetched, and each model's row count must equal that run's
-    ``rows_scored``: fewer means ingestion has not caught up with a backfill yet, more
-    means events the run did not emit. Either way the metrics would be wrong, so the date
-    fails and is retried.
+    ``rows_scored``. More means events the run did not emit, so the date fails. Fewer
+    means ingestion has not caught up with a backfill yet while the run is recent, so the
+    date fails and is retried. Once the run is older than ``_LOST_PREDICTIONS_AFTER``, the
+    missing events are lost: up to ``_MAX_LOST_PREDICTIONS_FRACTION`` of the run is accepted
+    and the metrics use the people found, and a larger loss fails the date.
 
     Each model is fetched in its own query. HogQL returns at most 50,000 rows whatever
     LIMIT the query asks for. One run scores fewer people than that, but the champion and
@@ -525,18 +551,40 @@ def _fetch_predictions(
             roles.setdefault(str(row_model_id), str(emitted_role or ""))
 
         found = len(scores.get(model_id, {}))
-        if found < expected:
-            raise OnlineValidationError(
-                f"Found {found} of the {expected} predictions model {model_id} emitted for "
-                f"{pending.prediction_date.isoformat()}; ingestion may not have caught up, retrying on the next pass"
-            )
         if found > expected:
             raise OnlineValidationError(
                 f"Found {found} predictions for model {model_id} on {pending.prediction_date.isoformat()} but its "
                 f"inference run emitted {expected}; refusing to compute metrics from events the run did not emit"
             )
+        missing = expected - found
+        if missing == 0:
+            continue
+        if django_timezone.now() - pending.scored_at_by_model[model_id] < _LOST_PREDICTIONS_AFTER:
+            raise OnlineValidationError(
+                f"Found {found} of the {expected} predictions model {model_id} emitted for "
+                f"{pending.prediction_date.isoformat()}; ingestion may not have caught up, retrying on the next pass"
+            )
+        if missing > expected * _MAX_LOST_PREDICTIONS_FRACTION:
+            raise OnlineValidationError(
+                f"Found {found} of the {expected} predictions model {model_id} emitted for "
+                f"{pending.prediction_date.isoformat()}. Its inference run completed more than "
+                f"{_LOST_PREDICTIONS_AFTER.days} day ago, so the missing events are lost, not late, and more than "
+                f"{_MAX_LOST_PREDICTIONS_FRACTION:.0%} of the run is missing; rescore the date to validate it"
+            )
+        logger.warning(
+            "autoresearch_validation_predictions_lost",
+            pipeline_id=str(pipeline.pk),
+            model_id=model_id,
+            prediction_date=pending.prediction_date.isoformat(),
+            n_expected=expected,
+            n_missing=missing,
+        )
     return {
-        model_id: _ModelPredictions(emitted_role=roles[model_id], p_y_by_person=p_y_by_person)
+        model_id: _ModelPredictions(
+            emitted_role=roles[model_id],
+            p_y_by_person=p_y_by_person,
+            n_expected=pending.expected_rows_by_model[model_id],
+        )
         for model_id, p_y_by_person in scores.items()
     }
 

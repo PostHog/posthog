@@ -1,5 +1,10 @@
 [
   {
+    "temporal_workflow_type": "MonitorPRWorkflow",
+    "product": "signals",
+    "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "MonitoringAssessmentWorkflow",
     "product": "signals",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
@@ -500,6 +505,11 @@
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "delete-task-storage-after-uploads-expire",
+    "product": "temporal/delete_teams",
+    "task_queues": "GENERAL_PURPOSE_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "delete-teams-data",
     "product": "temporal/delete_teams",
     "task_queues": "GENERAL_PURPOSE_TASK_QUEUE"
@@ -588,6 +598,11 @@
     "temporal_workflow_type": "error-tracking-alert-delivery",
     "product": "error_tracking",
     "task_queues": "ERROR_TRACKING_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "error-tracking-alert-evaluate",
+    "product": "error_tracking",
+    "task_queues": "ALERTS_PLATFORM_EVALUATION_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "error-tracking-built-in-filters-refresh",
@@ -795,6 +810,11 @@
     "task_queues": "ALERTS_PLATFORM_EVALUATION_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "insight-alert-series-values-shadow",
+    "product": "alerts",
+    "task_queues": "ALERTS_PLATFORM_EVALUATION_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "intercom-import-batch",
     "product": "conversations",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
@@ -898,11 +918,6 @@
     "temporal_workflow_type": "llma-trace-summarization-coordinator",
     "product": "temporal/ai_observability",
     "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,LLMA_TASK_QUEUE"
-  },
-  {
-    "temporal_workflow_type": "logs-alert-check",
-    "product": "logs",
-    "task_queues": "LOGS_ALERTING_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "logs-alert-evaluate",
@@ -1053,11 +1068,6 @@
     "temporal_workflow_type": "pulse-generate-brief",
     "product": "pulse",
     "task_queues": "ANALYTICS_PLATFORM_TASK_QUEUE"
-  },
-  {
-    "temporal_workflow_type": "purge-deleted-recording-metadata",
-    "product": "temporal/session_replay",
-    "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "pylon-import-batch",
@@ -1337,6 +1347,11 @@
   {
     "temporal_workflow_type": "slack-agent-design-relay",
     "product": "tasks",
+    "task_queues": "TASKS_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "slack-app-daily-focus-agent",
+    "product": "slack_app",
     "task_queues": "TASKS_TASK_QUEUE"
   },
   {

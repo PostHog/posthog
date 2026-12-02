@@ -1,5 +1,8 @@
+// The grid loads with the layout, not with the lazy shell: without it the content fills the window, then jumps.
+import '~/layout/today/TodayFrame.scss'
+
 import { useValues } from 'kea'
-import { CSSProperties, ReactNode, Suspense } from 'react'
+import { CSSProperties, ReactNode, Suspense, useMemo, useState } from 'react'
 
 import { cn } from 'lib/utils/css-classes'
 import { lazyWithRetry } from 'lib/utils/retryImport'
@@ -7,7 +10,13 @@ import { SceneConfig } from 'scenes/sceneTypes'
 
 import { navigationLogic } from '../../navigation/navigationLogic'
 import { panelLayoutLogic } from '../../panel-layout/panelLayoutLogic'
-import { TODAY_RAIL_WIDTH, todayShellLogic } from '../../today/todayShellLogic'
+import { SceneLoadingFallbackContext } from '../../scenes/sceneLoadingFallbackContext'
+import { TodaySceneSkeleton } from '../../today/skeleton/TodaySceneSkeleton'
+import { TodayShellSkeleton } from '../../today/skeleton/TodayShellSkeleton'
+import { TodayTopBarSkeleton } from '../../today/skeleton/TodayTopBarSkeleton'
+import { TODAY_BOOT_LAYOUT_DEFAULT, readTodayBootLayout } from '../../today/todayBootLayout'
+import { todayShellLogic } from '../../today/todayShellLogic'
+import { TODAY_RAIL_WIDTH } from '../../today/todayShellSizes'
 import { FullLayoutFrame } from '../components/FullLayoutFrame'
 import { MainContentColumn } from '../components/MainContentColumn'
 
@@ -30,9 +39,20 @@ export function TodayFramedLayout({
 }): JSX.Element {
     const { mobileLayout } = useValues(navigationLogic)
     const { isLayoutNavCollapsed, navbarWidth, sidePanelWidth } = useValues(panelLayoutLogic)
-    const { leftNavWidth, onAiPage, sidebarVisible } = useValues(todayShellLogic)
+    const { dockedSidebarWidth, leftNavWidth, onAiPage, sidebarVisible } = useValues(todayShellLogic)
+    const [railShape] = useState(() => readTodayBootLayout() ?? TODAY_BOOT_LAYOUT_DEFAULT)
 
     const drawerOpen = mobileLayout && sidebarVisible
+    const sceneLayout = sceneConfig?.layout
+    const sceneLoading = useMemo(
+        () => (
+            <TodaySceneSkeleton
+                header={sceneLayout !== 'app-raw-no-header'}
+                padded={sceneLayout !== 'app-raw' && sceneLayout !== 'app-raw-no-header'}
+            />
+        ),
+        [sceneLayout]
+    )
 
     return (
         <FullLayoutFrame
@@ -47,10 +67,18 @@ export function TodayFramedLayout({
                 } as CSSProperties
             }
         >
-            <Suspense fallback={null}>
+            <Suspense fallback={<TodayTopBarSkeleton className="TodayTopBar" />}>
                 <TodayTopBar />
             </Suspense>
-            <Suspense fallback={null}>
+            <Suspense
+                fallback={
+                    <TodayShellSkeleton
+                        railTiles={railShape.railTiles}
+                        footTile={railShape.footTile}
+                        sidebarWidth={dockedSidebarWidth}
+                    />
+                }
+            >
                 <TodayShell className="left-nav" />
             </Suspense>
             <div aria-hidden className="TodayAppLayout__shadow" />
@@ -75,7 +103,9 @@ export function TodayFramedLayout({
                     )
                 }
             >
-                {children}
+                <SceneLoadingFallbackContext.Provider value={sceneLoading}>
+                    {children}
+                </SceneLoadingFallbackContext.Provider>
             </MainContentColumn>
 
             <Suspense fallback={null}>

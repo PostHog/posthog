@@ -175,6 +175,7 @@ jobs:
                       /products/ai_observability/backend/prompts/parser_recipe_examples.yaml
                       /products/notebooks/
                       /products/product_analytics/mcp/apps/explainChart/
+                      /products/*/mcp/instructions/
                   sparse-checkout-cone-mode: false
 
             - name: Install pnpm dependencies

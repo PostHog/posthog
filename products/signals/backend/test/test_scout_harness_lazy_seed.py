@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import textwrap
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,7 @@ from products.signals.backend.scout_harness.config_registry import register_miss
 from products.signals.backend.scout_harness.deprecation import ScoutDeprecation
 from products.signals.backend.scout_harness.lazy_seed import (
     _MAX_SKILL_FILE_COUNT,
+    SCOUT_ROLE_OPERATIONAL,
     CanonicalSkill,
     CanonicalSkillFile,
     CanonicalSkillParseError,
@@ -31,6 +33,8 @@ from products.signals.backend.scout_harness.lazy_seed import (
 )
 from products.signals.backend.scout_harness.prompt import (
     DREAM_DIGEST_KEY_PREFIX,
+    DREAM_EVIDENCE_KEY_PREFIX,
+    DREAM_LEGACY_CANDIDATE_KEY_PREFIX,
     LEARNED_KEY_KINDS,
     LEARNED_KEY_PREFIX,
     MEMORY_UPKEEP_SCOUT,
@@ -592,6 +596,7 @@ class TestDiscoverCanonicalSkills:
             "signals-scout-logs",
             "signals-scout-error-tracking",
             "signals-scout-revenue-analytics",
+            "signals-scout-business-metrics",
             # Companion (non-scout) skill, seeded so store-only agents can read the
             # authoring guide via llma-skill-get.
             "authoring-scouts",
@@ -835,7 +840,22 @@ class TestShippedStructuredOutputSchemas:
             "dream_entry_age_days": 41.5,
             "dream_evidence": "alert is deleted, read with alert-get",
         }
-        _validate_records([StructuredOutputRecord(payload=retire, subject="signals-scout-example")], schema)
+        evidence = {
+            **retire,
+            "dream_action": "write_candidate",
+            "dream_key": f"{DREAM_EVIDENCE_KEY_PREFIX}area:checkout",
+            "dream_reason": "verdict_placed",
+            "dream_content_chars_before": None,
+            "dream_entry_age_days": None,
+            "dream_evidence": "report 01a2-example dismissed",
+        }
+        _validate_records(
+            [
+                StructuredOutputRecord(payload=payload, subject="signals-scout-example")
+                for payload in (retire, evidence)
+            ],
+            schema,
+        )
         # Entries can hold customer data, and these records land in the project's event stream,
         # so the schema stays closed to any field that could carry an entry's content.
         for rejected in ({**retire, "dream_content": "the entry body"}, {**retire, "dream_action": "forget"}):
@@ -854,7 +874,21 @@ class TestShippedMemoryUpkeepScout:
         assert skill.source_path.name == MEMORY_UPKEEP_SCOUT
         assert named_kinds == set(LEARNED_KEY_KINDS)
         assert f"`{DREAM_DIGEST_KEY_PREFIX}<skill-name>`" in skill.body
+        assert f"`{DREAM_EVIDENCE_KEY_PREFIX}<kind>:<subject>`" in skill.body
+        # The run prompt tells readers to treat keys under the old prefix as evidence keys, which holds
+        # only while the skill still moves them to the new prefix.
+        assert f"`{DREAM_LEGACY_CANDIDATE_KEY_PREFIX}<kind>:<subject>`" in skill.body
         assert not skill_uses_report_channel(list(skill.allowed_tools))
+        # Without the role a released project gets the scout seeded disabled, so it never runs.
+        assert skill.role == SCOUT_ROLE_OPERATIONAL
+        # The pre-check's memory branch counts other scouts' entries, and only the key prefixes
+        # tell this scout's own entries apart, so a renamed prefix would count them too.
+        dream_prefix = os.path.commonprefix(
+            [DREAM_DIGEST_KEY_PREFIX, DREAM_EVIDENCE_KEY_PREFIX, DREAM_LEGACY_CANDIDATE_KEY_PREFIX]
+        )
+        assert skill.precheck_query is not None
+        for prefix in (LEARNED_KEY_PREFIX, dream_prefix):
+            assert f"key NOT LIKE '{prefix}%'" in skill.precheck_query
 
 
 class TestShippedBillingScoutVocabulary:

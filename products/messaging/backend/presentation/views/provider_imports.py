@@ -11,6 +11,7 @@ from rest_framework.exceptions import APIException, NotFound, PermissionDenied, 
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.documentation import _FallbackSerializer
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -19,6 +20,9 @@ from posthog.exceptions import Conflict
 from posthog.permissions import get_authenticator_scopes
 from posthog.scopes.checks import scopes_not_covered
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action
 from products.messaging.backend.facade.provider_imports import (
     CONTACT_STEPS,
     IMPORT_PROVIDER_CHOICES,
@@ -32,7 +36,11 @@ from products.messaging.backend.facade.provider_imports import (
     list_import_providers,
     list_provider_import_runs,
     start_provider_import,
+    template_image_access,
 )
+from products.workflows.backend.facade.email_images import can_upload_media
+
+CUSTOMERIO_PROVIDER = "customerio"
 
 
 class ImportStepOptionSerializer(serializers.Serializer):
@@ -144,6 +152,17 @@ class ImportStepProgressSerializer(serializers.Serializer):
     items_omitted = serializers.IntegerField(
         help_text="How many more objects there were than `items` holds. In the list of runs, this counts every object."
     )
+    total = serializers.IntegerField(
+        allow_null=True,
+        help_text="While the step runs, about how many records it reads in all, when an earlier step of the run read the same records. Null otherwise.",
+    )
+    seconds_left = serializers.IntegerField(
+        allow_null=True,
+        help_text="While the step runs, an estimate of the seconds it needs to read the rest of `total`, from its pace so far. Null until the step has a pace and a total.",
+    )
+    skipped = serializers.BooleanField(
+        help_text="True when the step completed without reading anything, because the key can't read it. `warnings` says why."
+    )
 
 
 class ProviderImportRunSerializer(serializers.Serializer):
@@ -241,6 +260,11 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         self._require_project_access("editor")
 
         data = request.validated_data
+        if {"automations", "transactional"} & set(data["steps"]):
+            # Both create workflows, so they need the property access that editing a workflow needs.
+            permission = CDPPropertyAccessPermission()
+            if not permission.has_permission(request, self):
+                raise PermissionDenied(permission.message)
         # The import runs in the background without this request, so the key's scopes are checked here.
         scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
         if (
@@ -266,8 +290,16 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 )
             if not self.user_access_control.check_access_level_for_resource("person", "editor"):
                 raise PermissionDenied("You need edit access to persons to import contacts.")
-        if data["provider"] not in {provider.key for provider in self._providers()}:
+            # The Customer.io key stays stored for the project, so anyone else could read every profile with it.
+            if data["provider"] == CUSTOMERIO_PROVIDER:
+                if not authorization.check(resource=Resource.project(self.team.id), action=Action.EDIT):
+                    raise PermissionDenied("Only project admins can import Customer.io contacts.")
+        provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
+        if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
+        # A step whose feature flag is off isn't offered. `start_provider_import` doesn't know the flags.
+        if unknown := sorted(set(data["steps"]) - {step.key for step in provider.steps}):
+            raise ValidationError(f"{provider.label} has no step named {', '.join(unknown)}.")
         try:
             run = start_provider_import(
                 self.team_id,
@@ -276,12 +308,17 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 data.get("api_key"),
                 request.user.id,
                 data.get("settings"),
+                template_image_access(
+                    str(self.team.uuid),
+                    str(self.team.organization_id),
+                    can_upload=lambda: can_upload_media(team_id=self.team_id, user_id=request.user.id, scopes=scopes),
+                ),
             )
         except ProviderImportRejected as e:
             report_user_action(
                 request.user,
                 "workflows import run",
-                {"source": data["provider"], "stage": "rejected", "dry_run": False},
+                {"source": data["provider"], "stage": "rejected", "reason": e.reason, "dry_run": False},
                 team=self.team,
                 request=request,
             )

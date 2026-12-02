@@ -34,6 +34,7 @@ from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 
+from posthog.clickhouse.query_tagging import Product
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationNotFound
 from posthog.models.integration import SlackIntegration
@@ -41,6 +42,7 @@ from posthog.slack.formatting import escape_slack_mrkdwn
 from posthog.slack.markdown import opens_with_line_anchored_markdown
 from posthog.utils import absolute_uri
 
+from products.slack_app.backend.logic.slack.message_text import slack_message_to_text
 from products.slack_app.backend.services.model_catalogue import describe_run_model
 from products.slack_app.backend.services.slack_user_info import get_cached_bot_user_id, get_slack_user_info
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
@@ -153,6 +155,14 @@ def unwrap_slack_links(text: str) -> str:
     return _RE_SLACK_LINK.sub(r"\1", text)
 
 
+_RE_LABELED_SLACK_LINK = re.compile(r"<((?:https?|mailto):[^|>\s]+)(?:\|([^>]*))?>")
+
+
+def slack_links_to_labels(text: str) -> str:
+    """Rewrite Slack's `<url|label>` link tokens to the label, and `<url>` to the bare URL, for a title."""
+    return _RE_LABELED_SLACK_LINK.sub(lambda match: match.group(2) or match.group(1), text)
+
+
 def _resolve_and_decode(
     slack: SlackIntegration,
     integration: WorkspaceIntegration,
@@ -230,73 +240,6 @@ def leading_mention_prefix(text: str, slack_user_id: str | None) -> str:
         return ""
     separator = "\n\n" if opens_with_line_anchored_markdown(text) else " "
     return f"<@{slack_user_id}>{separator}"
-
-
-def flatten_block_text(node: Any) -> list[str]:
-    """Best-effort plain-text extraction from a Slack block-kit subtree.
-
-    Slack alert posts (subscriptions, log alerts, hog-function destinations) often
-    put the substantive content in `blocks` while the top-level `text` field is a
-    short fallback (or empty). Walking the block tree lets us surface that content
-    to the agent. Always wrap call sites in try/except — Slack block schemas evolve.
-    """
-    if node is None:
-        return []
-    if isinstance(node, str):
-        stripped = node.strip()
-        return [stripped] if stripped else []
-    if isinstance(node, list):
-        out: list[str] = []
-        for item in node:
-            out.extend(flatten_block_text(item))
-        return out
-    if isinstance(node, dict):
-        # `context` blocks can carry useful labels — recurse into `elements` only.
-        if node.get("type") == "context":
-            return flatten_block_text(node.get("elements"))
-        # Skip interactive/decorative blocks that carry no information for the agent.
-        if node.get("type") in ("actions", "divider", "image"):
-            return []
-        out = []
-        for key in ("text", "fields", "elements", "title", "pretext", "fallback"):
-            if key in node:
-                out.extend(flatten_block_text(node[key]))
-        return out
-    return []
-
-
-def extract_message_text(msg: dict) -> str:
-    # Always include `text` and `blocks`/`attachments`: PostHog's own alert templates put
-    # the headline in `text` and the values/details in blocks. Dedup so a string repeated
-    # across both (e.g. text == header block) shows up once.
-    pieces: list[str] = []
-    text = (msg.get("text") or "").strip()
-    if text:
-        pieces.append(text)
-
-    blocks = msg.get("blocks") or []
-    if text:
-        # A `rich_text` block is Slack's structured mirror of `text`. Flattening it drops
-        # mentions and emoji, yielding a near-duplicate the exact-match dedup below can't
-        # catch — skip it and let `text` (which keeps both) speak for that content.
-        blocks = [b for b in blocks if not (isinstance(b, dict) and b.get("type") == "rich_text")]
-    attachments = msg.get("attachments") or []
-    try:
-        pieces.extend(flatten_block_text(blocks))
-    except Exception:
-        logger.warning("slack_thread_block_flatten_failed", exc_info=True)
-    try:
-        pieces.extend(flatten_block_text(attachments))
-    except Exception:
-        logger.warning("slack_thread_attachment_flatten_failed", exc_info=True)
-
-    seen: set[str] = set()
-    deduped: list[str] = []
-    for piece in pieces:
-        if piece and piece not in seen:
-            seen.add(piece)
-            deduped.append(piece)
-    return "\n".join(deduped)
 
 
 def resolve_bot_author_label(msg: dict) -> str:
@@ -554,14 +497,8 @@ def collect_thread_messages(
     channel: str,
     thread_ts: str,
     our_bot_id: str | None,
-    until_ts: str | None = None,
 ) -> list[SlackThreadMessage]:
     """Fetch thread messages, strip bot mentions, and resolve user display names.
-
-    ``until_ts`` clips the thread at a message, for a reader who forked the discussion
-    at a point in time: what was said afterwards was not what they were looking at.
-    Unbounded by default, which is what the mention path wants — it is answering the
-    thread as it stands.
 
     A thread whose root no longer exists — the user deleted the message that triggered
     us — comes back empty rather than raising. Callers read an empty thread as "nothing
@@ -579,8 +516,6 @@ def collect_thread_messages(
         logger.warning("slack_app_thread_message_deleted", channel=channel, thread_ts=thread_ts)
         return []
     raw_messages: list[dict] = thread_response.get("messages", [])
-    if until_ts:
-        raw_messages = [msg for msg in raw_messages if _ts_at_or_before(str(msg.get("ts") or ""), until_ts)]
 
     user_cache: dict[str, str] = {}
 
@@ -620,7 +555,7 @@ def collect_thread_messages(
             SlackThreadMessage(
                 user=username,
                 user_id=user_id or "",
-                text=_resolve_and_decode(slack, integration, extract_message_text(msg)),
+                text=_resolve_and_decode(slack, integration, slack_message_to_text(_without_reply_footer(msg))),
                 ts=msg.get("ts") or "",
                 files_json=encode_slack_file_refs(parse_slack_file_refs(msg.get("files"))),
             )
@@ -720,7 +655,8 @@ class RunFooter:
     # Whether the run shares charts as insight links instead of images, so reply analytics can
     # compare the two delivery modes. Not rendered.
     chart_links: bool = False
-    # Model spend of the thread's task so far. Sandbox compute is not billed, so it is not included.
+    # What PostHog credits paid for the thread's task so far: model spend, plus sandbox compute
+    # once AI_CREDITS_COMPUTE_BILLED_ORIGINS bills the task's origin.
     thread_cost_usd: Decimal | None = None
     # Where the run's progress card lives, so the handler edits or deletes it without searching
     # the thread. Read once to seed the handler, which owns it from then on. Not rendered.
@@ -854,8 +790,7 @@ def load_run_footer(
             plan=plan,
             chart_links=bool((run.state or {}).get("slack_chart_links")),
             progress_message_ts=(run.state or {}).get(SLACK_PROGRESS_MESSAGE_TS_KEY),
-            # A run on someone's own plan is not paid with PostHog credits, so its cost says nothing.
-            thread_cost_usd=_thread_cost(run) if include_thread_cost and plan is None else None,
+            thread_cost_usd=_thread_cost(run) if include_thread_cost else None,
         )
     except Exception:
         logger.exception("slack_app_run_footer_load_failed", run_id=str(run_id))
@@ -863,20 +798,36 @@ def load_run_footer(
 
 
 def _thread_cost(run: "TaskRunDTO") -> Decimal | None:
-    """What the thread's task spent on models so far, or `None` when unknown.
+    """What PostHog credits paid for the thread's task so far, or `None` when unknown or nothing.
 
-    Reads the same task usage that PostHog Desktop shows, which sums the task's `$ai_generation`
-    events. Those events arrive with a short delay and the usage is cached for a minute, so the
+    Model spend counts per run, and only for the runs on PostHog credits: a thread can switch to
+    someone's own plan and back between runs, and a plan pays for the models of its own runs. The
+    billed sandbox compute always counts, because PostHog credits pay for the sandbox whatever plan
+    the models run on, and for a Slack task it is billed once AI_CREDITS_COMPUTE_BILLED_ORIGINS
+    lists `slack`. The spend sums `$ai_generation` events, which arrive with a short delay, so the
     newest requests can be missing here. A later reply's total then includes them.
     """
-    from products.tasks.backend.facade.billing import get_task_usage  # noqa: PLC0415
+    from products.tasks.backend.facade.api import get_run_plan, list_task_runs  # noqa: PLC0415
+    from products.tasks.backend.facade.billing import (  # noqa: PLC0415
+        get_local_task_run_token_costs,
+        get_task_compute_cost,
+    )
 
-    if run.task_created_at is None:
+    if run.task_created_at is None or run.task_origin_product is None:
         return None
     try:
-        return get_task_usage(
-            team_id=run.team_id, task_id=run.task_id, task_created_at=run.task_created_at
-        ).token_cost_usd
+        credit_run_ids = [r.id for r in list_task_runs(run.task_id, run.team_id) if get_run_plan(r.state) is None]
+        compute_cost = get_task_compute_cost(team_id=run.team_id, task_id=run.task_id).cost_usd
+        if not credit_run_ids:
+            return compute_cost or None
+        model_costs = get_local_task_run_token_costs(
+            team_id=run.team_id,
+            origin_product=run.task_origin_product,
+            generated_after=run.task_created_at,
+            product=Product.POSTHOG_CODE,
+            task_run_ids=credit_run_ids,
+        )
+        return sum(model_costs.values(), Decimal(0)) + compute_cost
     except Exception:
         # Its own guard, like `_project_name`: a failed lookup costs the reader one segment.
         logger.warning("slack_app_thread_cost_load_failed", task_id=str(run.task_id), exc_info=True)
@@ -920,55 +871,60 @@ def reply_footer_block(footer: RunFooter, configure_url: str | None = None) -> d
     """
     segments: list[str] = []
     if footer.task_url:
-        segments.append(f"<{footer.task_url}|View session>")
+        segments.append(f"<{footer.task_url}|{_FOOTER_SESSION_LABEL}>")
     segments.extend(_run_context_segments(footer))
     if configure_url:
-        segments.append(f"<{configure_url}|Configure>")
+        segments.append(f"<{configure_url}|{_FOOTER_CONFIGURE_LABEL}>")
     if not segments:
         return None
     return context_block(" · ".join(segments))
 
 
-def fork_menu_actions_block(element: dict[str, Any]) -> dict[str, Any]:
-    """The fork menu as a standalone block, for replies with no section to hang it on.
+_FOOTER_SESSION_LABEL = "View session"
+_FOOTER_CONFIGURE_LABEL = "Configure"
+_RE_FOOTER_SESSION = re.compile(rf"<https?://[^|<>\s]+/tasks/[^|<>\s]+\|{_FOOTER_SESSION_LABEL}>")
+_RE_FOOTER_CONFIGURE = re.compile(
+    rf"<slack://app\?team=\w+&(?:amp;)?id=(\w+)&(?:amp;)?tab=home\|{_FOOTER_CONFIGURE_LABEL}>"
+)
 
-    A streamed answer arrives as markdown chunks and the chart delivery puts the answer
-    in the card message, so neither has a `section` whose accessory the menu could be.
-    Costs a line, which is why the plain-post path prefers the accessory.
+
+def _is_reply_footer_block(block: Any, app_id: str) -> bool:
+    """Whether ``block`` has the exact shape ``reply_footer_block`` builds, for the app that posted it.
+
+    The optional session link opens it, and the Configure link to the posting app's own Home tab
+    closes it. The segments between them (model, cost, plan, project) hold no link or mention.
+    Another app can only match by naming itself, so it cannot hide a PostHog-shaped block it
+    did not post, and a context block with any other content is kept.
     """
-    return {"type": "actions", "elements": [element]}
+    if not isinstance(block, dict) or block.get("type") != "context":
+        return False
+    elements = block.get("elements")
+    if not isinstance(elements, list) or len(elements) != 1 or not isinstance(elements[0], dict):
+        return False
+    text = elements[0].get("text")
+    if not isinstance(text, str):
+        return False
+    segments = text.split(" · ")
+    configure = _RE_FOOTER_CONFIGURE.fullmatch(segments[-1])
+    if configure is None or configure.group(1) != app_id:
+        return False
+    head = 1 if len(segments) > 1 and _RE_FOOTER_SESSION.fullmatch(segments[0]) else 0
+    return not any("<" in segment or ">" in segment for segment in segments[head:-1])
 
 
-FORK_THREAD_ACTION_ID = "slack_app_fork_thread"
+def _without_reply_footer(msg: dict[str, Any]) -> dict[str, Any]:
+    """``msg`` without the run footer: session links and the model name tell the agent nothing about the thread.
 
-
-def fork_menu_element(integration_id: int) -> dict[str, Any]:
-    """The overflow menu the footer carries as its accessory.
-
-    An overflow renders as a bare "…" with no label, which is as close to invisible as
-    an interactive element gets — the answer above it is what the reader came for. It
-    also has somewhere to put the next destination ("fork to a channel") without
-    growing a second control.
-
-    Returned as a bare element rather than wrapped in an `actions` block so it can be a
-    `section` accessory, which is what puts it on the footer's own line. Slack offers no
-    inline interactive element, so an accessory — right-aligned beside the text — is as
-    close to trailing the footer as Block Kit gets.
-
-    The option value carries the integration so the cross-region interactivity router
-    can tell whose click this is. Everything else the fork needs — the channel, and the
-    thread the reply is sitting in — rides on the `block_actions` payload.
+    Our own replies are skipped before this, except a thread root. A reply from another PostHog
+    app (another region, or a test app in the same channel) is not skipped and has the same footer.
     """
-    return {
-        "type": "overflow",
-        "action_id": FORK_THREAD_ACTION_ID,
-        "options": [
-            {
-                "text": {"type": "plain_text", "text": "Fork to DM", "emoji": True},
-                "value": json.dumps({"integration_id": integration_id}),
-            }
-        ],
-    }
+    bot_profile = msg.get("bot_profile")
+    app_id = msg.get("app_id") or (bot_profile.get("app_id") if isinstance(bot_profile, dict) else None)
+    blocks = msg.get("blocks")
+    if not isinstance(app_id, str) or not app_id or not isinstance(blocks, list):
+        return msg
+    kept = [block for block in blocks if not _is_reply_footer_block(block, app_id)]
+    return msg if len(kept) == len(blocks) else {**msg, "blocks": kept}
 
 
 TURN_FEEDBACK_ACTION_ID = "slack_app_turn_feedback"

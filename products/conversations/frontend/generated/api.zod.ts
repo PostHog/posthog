@@ -238,6 +238,8 @@ export const conversationsTicketsAiFeedbackCreateBodyMessageIdMax = 200
 
 export const conversationsTicketsAiFeedbackCreateBodyFeedbackTextMax = 2000
 
+export const conversationsTicketsAiFeedbackCreateBodyReasonsMax = 5
+
 export const ConversationsTicketsAiFeedbackCreateBody = /* @__PURE__ */ zod
     .object({
         message_id: zod
@@ -253,6 +255,17 @@ export const ConversationsTicketsAiFeedbackCreateBody = /* @__PURE__ */ zod
             .max(conversationsTicketsAiFeedbackCreateBodyFeedbackTextMax)
             .optional()
             .describe('Optional text explaining a bad rating.'),
+        reasons: zod
+            .array(
+                zod
+                    .enum(['wrong_facts', 'missed_question', 'too_vague', 'wrong_tone', 'should_not_run'])
+                    .describe(
+                        "\* `wrong_facts` - Wrong or made-up facts\n\* `missed_question` - Missed the customer's question\n\* `too_vague` - Too vague to act on\n\* `wrong_tone` - Wrong tone or style\n\* `should_not_run` - Should not have run on this ticket"
+                    )
+            )
+            .max(conversationsTicketsAiFeedbackCreateBodyReasonsMax)
+            .optional()
+            .describe('Optional reasons for a bad rating. Ignored for a good rating.'),
     })
     .describe('Payload for recording reviewer feedback on an AI reply.')
 
@@ -487,6 +500,22 @@ export const ConversationsTicketsComposeCreateBody = /* @__PURE__ */ zod.object(
         .describe(
             'Tags to apply to the new ticket, e.g. to mark its source. Each is normalized (lowercased, trimmed). Up to 100.'
         ),
+})
+
+/**
+ * Create a test ticket from the requesting team member, so a new team can see a ticket before a customer writes in.
+ *
+ * The ticket arrives on the widget channel with the tag "test". A reply to it is stored and is not delivered anywhere.
+ */
+export const conversationsTicketsSendTestCreateBodyMessageDefault = `Hi! This is a test ticket. I sent it from the Support setup screen to see how tickets look.`
+export const conversationsTicketsSendTestCreateBodyMessageMax = 5000
+
+export const ConversationsTicketsSendTestCreateBody = /* @__PURE__ */ zod.object({
+    message: zod
+        .string()
+        .max(conversationsTicketsSendTestCreateBodyMessageMax)
+        .default(conversationsTicketsSendTestCreateBodyMessageDefault)
+        .describe('First customer message of the test ticket. Defaults to a short sample message.'),
 })
 
 export const conversationsViewsCreateBodyNameMax = 400

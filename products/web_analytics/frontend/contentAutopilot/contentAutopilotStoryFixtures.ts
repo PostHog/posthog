@@ -11,244 +11,12 @@ import type {
     AEOPromptSetMoversApi,
     AEOPromptSetOverviewApi,
     AEOPromptSetRankingsApi,
+    AEOPromptSetTopicBrandPromptsApi,
     AEOPromptStatsApi,
     AEOPromptTopicApi,
     AEOPromptVersionApi,
-    ContentAutopilotOpportunityApi,
-    ContentAutopilotProposalApi,
-    ContentAutopilotProposalListApi,
-    ContentAutopilotRunApi,
-    ContentAutopilotSiteProfileApi,
+    AEOSetupContextApi,
 } from 'products/web_analytics/frontend/generated/api.schemas'
-
-export const EXAMPLE_PROFILE: ContentAutopilotSiteProfileApi = {
-    id: '00000000-0000-4000-8000-000000000001',
-    name: 'Example docs',
-    domain: 'https://docs.example.com',
-    source_urls: ['https://docs.example.com/sitemap.xml'],
-    content_boundaries: ['/docs'],
-    brand_rules: ['Use sentence case for headings'],
-    search_console_enabled: true,
-    created_at: '2026-08-26T12:00:00Z',
-    updated_at: '2026-08-26T12:00:00Z',
-}
-
-export const EXAMPLE_SECOND_PROFILE: ContentAutopilotSiteProfileApi = {
-    ...EXAMPLE_PROFILE,
-    id: '00000000-0000-4000-8000-000000000002',
-    name: 'Example blog',
-    domain: 'https://blog.example.com',
-    source_urls: ['https://blog.example.com/sitemap.xml'],
-    content_boundaries: ['/blog'],
-}
-
-export const EXAMPLE_RUN: ContentAutopilotRunApi = {
-    id: '00000000-0000-4000-8000-000000000101',
-    profile_id: EXAMPLE_PROFILE.id,
-    run_status: 'completed',
-    input_snapshot: {
-        domain: EXAMPLE_PROFILE.domain,
-        confidence: 'standard',
-    },
-    errors: [],
-    created_at: '2026-08-26T12:00:00Z',
-    updated_at: '2026-08-26T12:08:00Z',
-    completed_at: '2026-08-26T12:08:00Z',
-}
-
-export const EXAMPLE_PROPOSAL: ContentAutopilotProposalApi = {
-    id: '00000000-0000-4000-8000-000000000201',
-    run_id: EXAMPLE_RUN.id,
-    proposal_type: 'page_improvement',
-    lifecycle_status: 'ready_for_review',
-    title: 'Make the web analytics guide easier to discover',
-    target_query: 'web analytics guide',
-    target_url: 'https://docs.example.com/docs/web-analytics',
-    evidence: [
-        {
-            opportunity_kind: 'poor_ctr',
-            explanation:
-                'The page appears for this query, but its click-through rate trails other pages in this range.',
-            page_url: 'https://docs.example.com/docs/web-analytics',
-            query: 'web analytics guide',
-        },
-    ],
-    validation_report: {
-        passed: true,
-        checks: [
-            {
-                check_key: 'intent_match',
-                label: 'Intent match',
-                passed: true,
-                message: 'The proposed description matches the observed informational query.',
-                blocking: true,
-            },
-        ],
-    },
-    content_package: {
-        file_path: 'docs/web-analytics.md',
-        title: 'Web analytics',
-        description: 'Understand web traffic, behavior, and conversion with privacy-friendly analytics.',
-        slug: 'web-analytics',
-        frontmatter: [],
-        internal_links: [],
-        source_notes: [],
-    },
-    original_markdown: [
-        '# Web analytics',
-        '',
-        'Web analytics shows traffic.',
-        '',
-        '## Install the snippet',
-        '',
-        'Add the snippet to every page you want to track.',
-        '',
-        '## Read the dashboard',
-        '',
-        'The dashboard shows visitors, page views, and sessions.',
-    ].join('\n'),
-    proposed_markdown: [
-        '# Web analytics',
-        '',
-        'Web analytics shows traffic, sources, and conversions without cookies.',
-        '',
-        '## Install the snippet',
-        '',
-        'Add the snippet to every page you want to track.',
-        '',
-        '```js',
-        "posthog.init('phc_example', { api_host: 'https://us.i.posthog.com' })",
-        '```',
-        '',
-        '## Read the dashboard',
-        '',
-        'The dashboard shows visitors, page views, and sessions.',
-        '',
-        '## Frequently asked questions',
-    ].join('\n'),
-    brief: {
-        intent: 'Decide whether a privacy-friendly web analytics tool covers their needs.',
-        audience: 'Marketers and founders comparing analytics tools',
-        recommended_type: 'page_improvement',
-        working_title: 'Web analytics',
-        outline: ['What web analytics tracks', 'How it handles privacy', 'Frequently asked questions'],
-        questions_to_answer: ['Does it work without cookies?'],
-        competitor_coverage: ['Cookieless tracking setup'],
-        engine_answer_summary: 'Assistants recommend other tools and do not mention cookieless mode.',
-    },
-    source_ledger: [
-        {
-            claim: 'Web analytics works without cookies.',
-            source_url: 'https://docs.example.com/docs/web-analytics/cookieless',
-            quote: 'You can run web analytics without cookies.',
-        },
-    ],
-    created_at: '2026-08-26T12:08:00Z',
-    updated_at: '2026-08-26T12:08:00Z',
-}
-
-export const EXAMPLE_PROPOSAL_LIST: ContentAutopilotProposalListApi = {
-    id: EXAMPLE_PROPOSAL.id,
-    run_id: EXAMPLE_PROPOSAL.run_id,
-    proposal_type: EXAMPLE_PROPOSAL.proposal_type,
-    lifecycle_status: EXAMPLE_PROPOSAL.lifecycle_status,
-    title: EXAMPLE_PROPOSAL.title,
-    target_query: EXAMPLE_PROPOSAL.target_query,
-    evidence: EXAMPLE_PROPOSAL.evidence,
-    validation_report: EXAMPLE_PROPOSAL.validation_report,
-    file_path: EXAMPLE_PROPOSAL.content_package.file_path,
-    target_url: EXAMPLE_PROPOSAL.target_url,
-    created_at: EXAMPLE_PROPOSAL.created_at,
-    updated_at: EXAMPLE_PROPOSAL.updated_at,
-}
-
-const EXAMPLE_GAP: ContentAutopilotOpportunityApi['gap'] = {
-    checks: 9,
-    cited_checks: 0,
-    mentioned_checks: 0,
-    citation_rate: 0,
-    engines: ['claude-web-search', 'openai-web-search', 'exa-answer'],
-    engines_not_citing: ['claude-web-search', 'openai-web-search', 'exa-answer'],
-    competitor_urls: ['https://rival.example.com/replay'],
-    competitor_domains: ['rival.example.com', 'reviews.example.org'],
-    engine_search_queries: ['open source session replay', 'session replay self hosted'],
-    our_cited_urls: [],
-    latest_answers: [],
-    last_checked_at: '2026-08-26T09:00:00Z',
-}
-
-export const EXAMPLE_OPPORTUNITIES: ContentAutopilotOpportunityApi[] = [
-    {
-        id: '00000000-0000-4000-8000-000000000301',
-        profile_id: EXAMPLE_PROFILE.id,
-        run_id: null,
-        proposal_id: null,
-        aeo_prompt_id: '00000000-0000-4000-8000-000000000302',
-        kind: 'ai_visibility_gap',
-        title: 'What is the best open source session replay tool?',
-        score: 1,
-        recommended_type: 'new_content',
-        target_url: '',
-        evidence: [],
-        gap: EXAMPLE_GAP,
-        status: 'new',
-        last_refreshed_at: '2026-08-26T12:00:00Z',
-        created_at: '2026-08-26T12:00:00Z',
-        updated_at: '2026-08-26T12:00:00Z',
-    },
-    {
-        id: '00000000-0000-4000-8000-000000000302',
-        profile_id: EXAMPLE_PROFILE.id,
-        run_id: EXAMPLE_RUN.id,
-        proposal_id: EXAMPLE_PROPOSAL.id,
-        aeo_prompt_id: null,
-        kind: 'ai_visibility_gap',
-        title: 'Does web analytics work without cookies?',
-        score: 0.64,
-        recommended_type: 'page_improvement',
-        target_url: 'https://docs.example.com/docs/web-analytics',
-        evidence: [],
-        gap: { ...EXAMPLE_GAP, cited_checks: 3, mentioned_checks: 6, engines_not_citing: ['exa-answer'] },
-        status: 'drafted',
-        last_refreshed_at: '2026-08-26T12:00:00Z',
-        created_at: '2026-08-26T12:00:00Z',
-        updated_at: '2026-08-26T12:00:00Z',
-    },
-]
-
-export const EXAMPLE_FAILED_PROPOSAL_LIST: ContentAutopilotProposalListApi = {
-    ...EXAMPLE_PROPOSAL_LIST,
-    id: '00000000-0000-4000-8000-000000000213',
-    lifecycle_status: 'failed',
-    title: 'Track AI crawler traffic',
-    target_query: 'How do I track AI crawler traffic on my website?',
-    file_path: 'docs/web-analytics/ai-crawlers.md',
-    target_url: 'https://docs.example.com/docs/web-analytics/ai-crawlers',
-    validation_report: {
-        ...EXAMPLE_PROPOSAL.validation_report,
-        passed: false,
-        checks: [
-            ...EXAMPLE_PROPOSAL.validation_report.checks,
-            {
-                check_key: 'grounding',
-                label: 'Sourced facts',
-                passed: false,
-                message: 'These claims aren\'t backed by a source: "Crawler visits never count toward pageviews."',
-                blocking: true,
-            },
-        ],
-    },
-}
-
-export const EXAMPLE_FAILED_DRAFT_OPPORTUNITY: ContentAutopilotOpportunityApi = {
-    ...EXAMPLE_OPPORTUNITIES[0],
-    id: '00000000-0000-4000-8000-000000000303',
-    proposal_id: EXAMPLE_FAILED_PROPOSAL_LIST.id,
-    aeo_prompt_id: null,
-    run_id: EXAMPLE_RUN.id,
-    title: 'How do I track AI crawler traffic on my website?',
-    status: 'drafted',
-}
 
 const EXAMPLE_PROMPT: AEOPromptApi = {
     id: '00000000-0000-4000-8000-000000000301',
@@ -445,6 +213,16 @@ const EXAMPLE_ANSWER_TEXT =
     '3. A self-hosted option if you need to keep data on your own servers.\n\n' +
     `${EXAMPLE_SCORED_SENTENCES[1].sentence} Pick the one that matches how much infrastructure you want to run.`
 
+// List rows carry the start of the answer, as the API returns them; the whole answer comes from one check's read.
+const ANSWER_SNIPPET_CHARS = 300
+const answerFields = (
+    answerText: string | null
+): Pick<AEOPromptCheckApi, 'answer_text' | 'answer_snippet' | 'answer_truncated'> => ({
+    answer_text: null,
+    answer_snippet: answerText?.slice(0, ANSWER_SNIPPET_CHARS) ?? null,
+    answer_truncated: (answerText?.length ?? 0) > ANSWER_SNIPPET_CHARS,
+})
+
 const EXAMPLE_CHECK: AEOPromptCheckApi = {
     id: '00000000-0000-4000-8000-000000000401',
     run_id: '00000000-0000-4000-8000-000000000501',
@@ -473,8 +251,10 @@ const EXAMPLE_CHECK: AEOPromptCheckApi = {
         label,
         score,
     })),
-    answer_text: EXAMPLE_ANSWER_TEXT,
+    ...answerFields(EXAMPLE_ANSWER_TEXT),
 }
+
+export const EXAMPLE_FULL_CHECK: AEOPromptCheckApi = { ...EXAMPLE_CHECK, answer_text: EXAMPLE_ANSWER_TEXT }
 
 export const EXAMPLE_COMPETITOR_BRANDS: AEOBrandApi[] = [
     {
@@ -505,7 +285,7 @@ export const EXAMPLE_PROMPT_CHECKS: AEOPromptCheckApi[] = [
         brand_sentiment: null,
         brand_sentiment_score: null,
         brand_sentiment_sentences: [],
-        answer_text: 'Most startups begin with a hosted tool.\nCompare pricing tiers before you commit.',
+        ...answerFields('Most startups begin with a hosted tool.\nCompare pricing tiers before you commit.'),
     },
     {
         ...EXAMPLE_CHECK,
@@ -524,7 +304,7 @@ export const EXAMPLE_PROMPT_CHECKS: AEOPromptCheckApi[] = [
         brand_sentiment: null,
         brand_sentiment_score: null,
         brand_sentiment_sentences: [],
-        answer_text: null,
+        ...answerFields(null),
     },
 ]
 
@@ -548,7 +328,7 @@ export const EXAMPLE_PROMPT_CITATIONS: AEOPromptCitationApi[] = [
         id: '00000000-0000-4000-8000-000000000404',
         engine: 'exa-answer',
         created_at: '2026-09-27T09:00:00Z',
-        answer_text: 'Example Analytics and Rival Analytics both have free tiers.',
+        ...answerFields('Example Analytics and Rival Analytics both have free tiers.'),
         prompt_id: EXAMPLE_PROMPTS[1].id,
         prompt_text: EXAMPLE_PROMPTS[1].prompt,
         prompt_topic: EXAMPLE_PROMPTS[1].topic,
@@ -770,6 +550,8 @@ export const EXAMPLE_PROMPT_SET_OVERVIEW: AEOPromptSetOverviewApi = {
         mentioned,
         mention_rate: mentioned / answers,
     })),
+    avg_mention_place: 1.8,
+    tracked_competitors: 3,
     top_domains: [
         { domain: 'analytics-review.example.com', answers: 1180, share_of_answers: 0.48, is_target: false },
         { domain: 'example.com', answers: 984, share_of_answers: 0.4, is_target: true },
@@ -825,6 +607,7 @@ export const EXAMPLE_PROMPT_SET_OVERVIEW: AEOPromptSetOverviewApi = {
 const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
     {
         domain: 'example.com',
+        brand_id: '01900000-0000-7000-8000-000000000001',
         name: 'example',
         is_target: true,
         answers_mentioning: 1012,
@@ -834,6 +617,7 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
     },
     {
         domain: 'rival.example.org',
+        brand_id: '01900000-0000-7000-8000-000000000002',
         name: 'rival',
         is_target: false,
         answers_mentioning: 457,
@@ -843,6 +627,7 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
     },
     {
         domain: 'metrics.example.net',
+        brand_id: '01900000-0000-7000-8000-000000000003',
         name: 'metrics',
         is_target: false,
         answers_mentioning: 425,
@@ -852,6 +637,7 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
     },
     {
         domain: 'flagship.example.io',
+        brand_id: '01900000-0000-7000-8000-000000000004',
         name: 'flagship',
         is_target: false,
         answers_mentioning: 306,
@@ -866,6 +652,50 @@ const RANKED_DAYS = Array.from({ length: 30 }, (_, index) => {
     const date = new Date(Date.UTC(2026, 8, 1 + index))
     return date.toISOString().slice(0, 10)
 })
+
+// Per topic: its answers, then each ranked brand's answers naming it, answers naming it in the text and average place.
+const TOPIC_MATRIX: [string, number, [number, number, number | null][]][] = [
+    [
+        'Product analytics',
+        820,
+        [
+            [541, 498, 1.4],
+            [205, 190, 2.1],
+            [262, 240, 1.9],
+            [41, 33, 3.2],
+        ],
+    ],
+    [
+        'Session replay',
+        610,
+        [
+            [183, 160, 2.3],
+            [311, 297, 1.3],
+            [12, 9, 3.8],
+            [0, 0, null],
+        ],
+    ],
+    [
+        'Feature flags',
+        574,
+        [
+            [126, 101, 2.6],
+            [23, 18, 3.1],
+            [96, 90, 2.2],
+            [241, 233, 1.1],
+        ],
+    ],
+    [
+        '',
+        464,
+        [
+            [162, 150, 1.7],
+            [28, 25, 2.4],
+            [55, 51, 2.0],
+            [24, 20, 2.9],
+        ],
+    ],
+]
 
 export const EXAMPLE_PROMPT_SET_RANKINGS: AEOPromptSetRankingsApi = {
     days: 30,
@@ -921,6 +751,49 @@ export const EXAMPLE_PROMPT_SET_RANKINGS: AEOPromptSetRankingsApi = {
         },
         { url: 'https://example.com/pricing', answers: 47, share_of_answers: 0.019, is_target: true },
     ],
+    topic_brands: TOPIC_MATRIX.flatMap(([topic, answers, cells]) =>
+        cells.map(([mentioning, placed, place], index) => ({
+            topic,
+            domain: RANKED_BRANDS[index].domain,
+            answers,
+            answers_mentioning: mentioning,
+            visibility: Math.round((mentioning / answers) * 1000) / 1000,
+            answers_placed: placed,
+            average_place: place,
+        }))
+    ),
+}
+
+// Per prompt: its text and answers, then your brand's answers naming it and place, then the compared brand's.
+const TOPIC_BRAND_PROMPTS: [string, number, number, number | null, number, number | null][] = [
+    ['Which session replay tool is easiest to set up on a single-page app?', 96, 12, 2.5, 81, 1.2],
+    ['How can I watch recordings of users who hit an error?', 88, 40, 1.8, 52, 1.6],
+    ['What are the best open source session replay tools?', 74, 61, 1.3, 47, 1.9],
+    ['Can I mask sensitive inputs in session recordings by default?', 70, 9, 3.0, 38, 1.4],
+    ['Session replay that works with feature flags and experiments', 62, 55, 1.1, 0, null],
+]
+
+export const EXAMPLE_TOPIC_BRAND_PROMPTS: AEOPromptSetTopicBrandPromptsApi = {
+    days: 30,
+    window_from: RANKED_DAYS[0],
+    window_to: RANKED_DAYS[RANKED_DAYS.length - 1],
+    branded: 'non_branded',
+    engine: null,
+    topic: 'Session replay',
+    domain: 'rival.example.org',
+    name: 'rival',
+    is_target: false,
+    prompts: TOPIC_BRAND_PROMPTS.map(([prompt, answers, target, targetPlace, brand, brandPlace], index) => ({
+        prompt_id: `00000000-0000-4000-8000-00000000041${index}`,
+        prompt,
+        answers,
+        target_answers_mentioning: target,
+        target_visibility: Math.round((target / answers) * 1000) / 1000,
+        target_average_place: targetPlace,
+        brand_answers_mentioning: brand,
+        brand_visibility: Math.round((brand / answers) * 1000) / 1000,
+        brand_average_place: brandPlace,
+    })),
 }
 
 export const EXAMPLE_PROMPT_SET_MOVERS: AEOPromptSetMoversApi = {
@@ -1248,5 +1121,26 @@ export const EXAMPLE_PROMPT_SET_SOURCES_RESPONSE = {
         ['community.example.org', 590, 0.24, 0],
         ['docs.example.net', 402, 0.163, 0],
         ['news.example.io', 233, 0.095, 0],
+    ],
+}
+
+export const EXAMPLE_SETUP_CONTEXT: AEOSetupContextApi = {
+    websites: [{ domain: 'hedgebox.net', source: 'own_brand', pageviews: null }],
+    own_domains: ['hedgebox.net'],
+    active_prompts: 20,
+    max_active_prompts: 100,
+    paused_prompts: 0,
+    keywords: 18,
+    has_checks: true,
+    checks_running: false,
+    ai_data_processing_approved: true,
+    first_run_available: true,
+    prompt_target: 20,
+    prompt_count_max: 50,
+    website_days: 7,
+    first_run_checks: [],
+    engines: [
+        { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
+        { engine: 'openai-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
     ],
 }

@@ -348,6 +348,8 @@ The coordinator's lifetime is seconds regardless of fan-out width; throttling ha
 
 **Per-scout holdback (`withheld_skills`).** The same flag payload carries a hard denylist for keeping an unreleased scout off the fleet while dogfooding it on a single project. A `withheld_skills` list (a `default_team_config` fleet-wide default, overridable per team via `team_configs[<id>].withheld_skills` with replace-not-merge semantics — set `[]` to release the full fleet to one team) names scouts that, for a held-back team, are never seeded into its `LLMSkill` rows (`sync_canonical_skills` skips them), never get a `SignalScoutConfig` (`register_missing_configs` drops them from its return), and are never dispatched. Resolved by `_resolve_withheld_skills`, most-specific-layer-first like the run caps. Unlike the soft `enabled_skills` seed allowlist (a default a user can still toggle on), this is a hard gate at the seed + dispatch layer — e.g. `default_team_config.withheld_skills = ["signals-scout-error-tracking"]` with `team_configs["2"].withheld_skills = []` dogfoods error tracking on project 2 only.
 
+**Percentage release of a withheld scout (`withheld_release_rollout`).** `default_team_config.withheld_release_rollout` is a `{skill_name: percent}` map that releases a scout withheld by the fleet default to a stable share of projects. A project is released when `withheld_release_bucket(canonical_team_id, skill_name)` (a sha256 bucket from 0 to 99, salted with the skill name) is below the percent, so a wider percent keeps every project a narrower one released. It applies only to a list that came from `default_team_config.withheld_skills`: a team whose own `team_configs[<id>].withheld_skills` names the scout stays withheld, and a team whose own list omits it stays released. A skill absent from the map, or a value that is not an integer from 0 to 100, reads as 0, and setting the percent back to 0 withholds the scout again on the next read, which is the kill switch. It resolves inside `_resolve_withheld_skills`, so the seed, dispatch, config API, profile, suggestions, and report-check paths agree without a change of their own. For example, `default_team_config.withheld_release_rollout = {"signals-scout-dreaming": 5}` releases memory upkeep to 5% of projects.
+
 ### `RunSignalsScoutWorkflow`
 
 Child workflow per planned run. Defined in `backend/temporal/agentic/scout_scheduler.py`.
@@ -421,8 +423,11 @@ potential → candidate → in_progress → ready
 # RESOLVED is terminal and never re-promotes: a recurrence spawns a fresh report, linked back to the
 # resolved one via a recurrence_of report link (assign_and_emit_signal_activity). A report dismissed with a
 # reason that claims the issue is fixed (already_fixed, fixed_outside_posthog, pr_merged) makes the
-# same claim, so it forks the same way. A wrong_repo dismissal also forks so repository selection
-# can run again; every other dismissal reason absorbs later signals silently
+# same claim, so it forks the same way. A dismissal that rejects the report rather than the issue
+# (wrong_repo, wrong_assignee, report_unclear, analysis_wrong, no_action_needed, verified_manually,
+# other) also forks, so the issue can surface again; wrong_repo also lets repository selection run
+# again. Only wontfix_intentional and wontfix_irrelevant, which say the issue is unwanted, and
+# server-written or unknown codes absorb later signals silently
 # (recurrence.py). The pipeline records each successor with a typed recurrence_of link. Generic related_to
 # links do not control signal assignment. Matching follows this successor chain, including
 # preference-dismissed reports that must keep absorbing signals. Repeated feedback does not break
@@ -643,6 +648,7 @@ Notes:
 - A report's `source_issue` artefacts count as source issues too. Scout and user-authored reports skip research, so their writeback runs from a Celery task queued after the write commits (`source_issues.py`). A source issue gets a comment only after the team's GitHub source ingests that issue; grouping queues the writeback again when the issue's signal joins the report.
 - Grouping attaches a GitHub issue signal to the oldest open report whose `source_issue` names the same issue, before similarity matching and without the specificity check. Resolved, suppressed, failed, closed, and deleted reports do not take it.
 - Grouping records the issue of each GitHub issue signal as a `source_issue` on the report the signal opens or joins, in the assignment transaction. A scout that later files about the same issue can then find that report through `open_report_for_source_issue`.
+- A scout or member filing (`emit_report`) creates no report for an issue that an open report already names, and returns that report with `source_issue_already_reported`. A `follow_up_of`, `part_of`, `depends_on` or `recurrence_of` link to that report allows a separate report. The check runs again inside the create transaction under a per-issue advisory lock, so concurrent filings for one issue create one report.
 - See [GitHub issue comments](../../docs/internal/signals-github-writeback.md) for recovery limits and diagnostic logs.
 
 ### `SignalUserAutonomyConfig`
@@ -1051,6 +1057,8 @@ Important side effects:
 
 Source filters (`config.hogql_filter`) share one rollout gate, `source_filters.writable_sources`: a source appears in `filter_catalogs`, takes a preview, and accepts a saved filter only when its catalog is eligible and its rollout state lets the organization in.
 `filter_preview` (`source_filter_preview.py`) reads the records created in the last 7 days with emission's own window field, built-in conditions and saved scope allowlist, and binds the expression to the active catalog version the save would pin.
+Each emitting table's `SignalSourceTableConfig.preview_record` holds the HogQL expressions that show a record (id, identifier, title, URL).
+A source offers a preview (`preview_supported` in `filter_catalogs`) only when every table that emits its signals sets one.
 Unlike emission, it runs as the requester under warehouse access control, so a user without access to the source table gets `access_denied` and no rows.
 It creates no signals, calls no AI, and moves no sync cursor.
 A source config with a saved filter also returns a read-only `filter_status`, built from its `SignalSourceFilterState` rows: `failing` while a fetch failed and no later fetch succeeded, with the error, the time it failed, and the earliest window still to read again.
@@ -1963,6 +1971,7 @@ products/signals/
 │   ├── signals-scout-logs/          # Scout fleet: logs anomaly watcher
 │   ├── signals-scout-error-tracking/         # Scout fleet: error tracking anomaly watcher
 │   ├── signals-scout-revenue-analytics/      # Scout fleet: revenue anomaly watcher
+│   ├── signals-scout-business-metrics/       # Scout fleet: warehouse business metrics + key driver analysis
 │   ├── signals-scout-surveys/                # Scout fleet: surveys anomaly + theme-aggregation watcher
 │   ├── signals-scout-observability-gaps/     # Scout fleet: structural-gap watcher (P3 recommendations)
 │   └── signals-scout-csp-violations/         # Scout fleet: CSP violation watcher

@@ -60,25 +60,27 @@ READERS: dict[str, str] = {
     ),
     "products/alerts/backend/legacy_row_switch_off.py": "F1 switches off legacy rows",
     "products/logs/backend/legacy_row_switch_off.py": "F1 switches off legacy rows",
+    "products/alerts/backend/legacy_row_delete.py": "G2 deletes legacy rows",
+    "products/logs/backend/legacy_row_delete.py": "G2 deletes legacy rows",
     "products/alerts/backend/legacy_history_copy.py": "G1 history copy",
+    "products/alerts/backend/investigation_row_detach.py": "G2 clears investigations' row link before rows go",
     "products/logs/backend/legacy_history_copy.py": "G1 history copy",
     "products/alerts/backend/platform_native_cleanup.py": "tells native alerts from copies by row existence (E2)",
     "products/alerts/backend/alert_comparison.py": "shadow comparison of row and copy checks (D4)",
     "products/logs/backend/alert_comparison.py": "shadow comparison of row and copy checks (D4)",
     "products/alerts/backend/platform_insight_alert.py": (
-        "loads a row by id and puts its copy's settings on it, for investigations and firing signals (G3)"
+        "loads a row by id and puts its copy's settings on it, else builds the alert from its copy (G3)"
     ),
     "products/logs/backend/alert_source_cycle.py": (
         "`_as_configured_now` refreshes a copy the logs stack owns from its row (E2)"
     ),
     "products/logs/backend/facade/api.py::_close_if_subscribed": "incident close reads `owner` from the row (E4)",
-    "products/alerts/backend/platform_hooks.py": "viewer by the row's insight; creator from the copy (G2)",
+    "products/alerts/backend/platform_hooks.py": "creator and viewer of an alert with a row, else of the copy (G3)",
     "products/logs/backend/platform_hooks.py": "creator and viewer of an alert with a row, else of the copy (G2)",
     "products/alerts/backend/evaluation/detector.py": "earlier AI flags by row id and handover time only (G3)",
     "posthog/temporal/ai/anomaly_investigation/workflow.py::_investigated_alert": (
-        "investigation loads the row with its copy's settings (G3)"
+        "investigation loads the row with its copy's settings, else the alert from its copy (G3)"
     ),
-    "products/alerts/backend/platform_investigation.py": "investigation's row, with its copy's settings (G3)",
     "products/alerts/backend/activity_logging.py": "activity log of row edits (G2)",
     "products/logs/backend/activity_logging.py": "activity log of row edits (G2)",
     # The legacy evaluators, which stop when the source stacks shut down.
@@ -89,7 +91,7 @@ READERS: dict[str, str] = {
         "firing chart draws the rows the insight stack owns; moved alerts draw from their copies (G3)"
     ),
     "products/logs/backend/temporal/activities.py": "legacy logs evaluator",
-    "products/logs/backend/alert_creation.py": "alert limit counts rows (A6-A8)",
+    "products/logs/backend/alert_creation.py": "alert limit counts the logs rows the platform does not own (G3)",
     "products/alerts/backend/llm_detector_limits.py": "AI cap counts insight-owned rows, then copies (G3)",
     "products/logs/backend/alert_deletion.py": "deletes the row with its copy (G2)",
     "products/logs/backend/native_alerts.py": "validates a native alert as an unsaved row and saves nothing (G3)",
@@ -103,11 +105,10 @@ READERS: dict[str, str] = {
     "products/logs/backend/presentation/views/alerts_api.py::LogsAlertViewSet.simulate": (
         "simulation builds an unsaved row and saves nothing (G3)"
     ),
-    "products/alerts/backend/platform_subscribers.py": "subscriber rows point at the row (H3)",
-    "products/alerts/backend/tasks/tasks.py": "removes a departed member's subscriptions (H3)",
-    "products/alerts/backend/facade/api.py::insight_short_ids_watched_by": (
-        "subscriptions on the row; a moved alert's on/off and creator from its copy (H3)"
+    "products/alerts/backend/platform_subscribers.py": (
+        "copies subscriptions of alerts the insight stack owns; native subscribers build an unsaved row (G3)"
     ),
+    "products/alerts/backend/tasks/tasks.py": "removes a departed member's subscriptions (H3)",
     "products/alerts/backend/facade/api.py::snooze_alert_from_slack": (
         "locks the row; a moved alert's on/off and snooze live on its copy (G3)"
     ),
@@ -125,15 +126,15 @@ READERS: dict[str, str] = {
     "products/alerts/backend/presentation/views/alert.py::AlertViewSet": "rows shown with their copy's settings (B2)",
     "products/logs/backend/presentation/views/alerts_api.py::LogsAlertViewSet": "logs alert API (B1)",
     "products/alerts/backend/facade/api.py::_insight_owned_rows": "rows the insight stack owns (B3)",
-    "products/alerts/backend/facade/api.py::insight_ids_with_alerts": "insights with a row or a native alert (B3)",
-    "products/alerts/backend/facade/api.py::get_alert_team_id": "team of an alert with a row (G2)",
+    "products/alerts/backend/facade/api.py::insight_ids_with_alerts": "insights with a row, else a platform alert (G3)",
+    "products/alerts/backend/facade/api.py::get_alert_team_id": "team of an alert with a row, else of its copy (G3)",
     "products/alerts/backend/presentation/views/insight_alerts.py": "embeds rows with their copy's settings (B3)",
-    "products/dashboards/backend/presentation/views/dashboard.py::tile_insight_prefetches": (
+    "products/alerts/backend/facade/api.py::insight_alerts_prefetch": (
         "dashboard tiles prefetch rows, shown with their copy's settings (B3)"
     ),
     "posthog/hogql/database/schema/system.py::<module>": "`system.alerts` and `system.logs_alerts` (B1, B3)",
     "products/alerts/backend/alert_search.py": "Max entity search (B3)",
-    "products/alerts/backend/logic/alert_email.py": "recipients from the row's insight and subscriptions (H3)",
+    "products/alerts/backend/logic/alert_email.py": "the legacy evaluator's recipients, for rows it owns (G3)",
     "products/logs/backend/destination_buckets.py": "report that informs a cutover",
     "products/logs/backend/delivery_path_report.py": "report that informs a cutover",
     "products/alerts/backend/presentation/views/alert.py::ThresholdViewSet": "thresholds endpoint (B6)",
