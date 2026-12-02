@@ -60,6 +60,14 @@ MAX_URLS_PER_SOURCE = 5000
 # Default recursion depth for `same_origin` BFS.
 DEFAULT_CRAWL_MAX_DEPTH = 2
 CRAWL_HARD_MAX_DEPTH = 5
+# A Notion sync fetches pages one at a time under Notion's rate limit, so its page cap is lower
+# than the crawl cap to keep one sync inside the crawl activity timeout.
+NOTION_MAX_PAGES = 1000
+# Stored as `source_url` on a Notion source. The sync reads the Notion API and never fetches it.
+NOTION_SOURCE_URL = "https://www.notion.so"
+# A sync stops here and keeps what it wrote, so it ends before the crawl activity timeout
+# discards the run. The next refresh skips the pages already stored.
+NOTION_SYNC_TIME_BUDGET = datetime.timedelta(minutes=45)
 # Pages one crawl writes per transaction. A crawl holds at most this many parsed
 # pages plus the fetches in flight, not the whole source.
 CRAWL_WRITE_BATCH_SIZE = 50

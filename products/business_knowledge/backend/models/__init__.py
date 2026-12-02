@@ -24,6 +24,7 @@ from .knowledge_library_repository import KnowledgeLibraryRepository
 from .knowledge_library_source import KnowledgeLibrarySource
 from .knowledge_run_citation import KnowledgeRunCitation
 from .knowledge_source import KnowledgeSource
+from .knowledge_source_credential import KnowledgeSourceCredential
 from .knowledge_usage_record import KnowledgeUsageKey, KnowledgeUsageRecord
 from .playground_chat import PlaygroundChat
 from .playground_turn import PlaygroundTurn
@@ -45,6 +46,7 @@ __all__ = [
     "KnowledgeLibrarySource",
     "KnowledgeRunCitation",
     "KnowledgeSource",
+    "KnowledgeSourceCredential",
     "KnowledgeUsageKey",
     "KnowledgeUsageRecord",
     "LearningBackfillStatus",

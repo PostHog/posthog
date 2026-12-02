@@ -52,6 +52,7 @@ from .serializers import (
     AggregatedGapSerializer,
     CreateCrawlSourceSerializer,
     CreateFileSourceSerializer,
+    CreateNotionSourceSerializer,
     CreateTextSourceSerializer,
     CreateUrlSourceSerializer,
     GapActionSerializer,
@@ -209,6 +210,8 @@ class KnowledgeSourceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return self._create_file_source(request)
         if source_type == SourceType.URL.value:
             crawl_mode = request.data.get("crawl_mode")
+            if crawl_mode == CrawlMode.NOTION.value:
+                return self._create_notion_source(request)
             if crawl_mode and crawl_mode != CrawlMode.SINGLE.value:
                 return self._create_crawl_source(request)
             return self._create_url_source(request)
@@ -272,6 +275,28 @@ class KnowledgeSourceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise _ConflictError("Another source is already being processed. Please wait and try again.")
         except logic.InvalidUrlError:
             raise exceptions.ValidationError({"url": "URL is not reachable."})
+        except logic.QuotaExceededError:
+            raise exceptions.PermissionDenied(detail="Knowledge source quota exceeded for this project.")
+        return self._respond_claimed(source)
+
+    def _create_notion_source(self, request: Request) -> Response:
+        serializer = CreateNotionSourceSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        user = cast(User, request.user)
+        try:
+            source = logic.claim_notion_source(
+                team_id=self.team_id,
+                created_by_id=user.id,
+                name=serializer.validated_data["name"],
+                token=serializer.validated_data["notion_token"],
+                max_pages=serializer.validated_data["max_pages"],
+                refresh_interval=serializer.validated_data.get("refresh_interval"),
+                always_include=serializer.validated_data.get("always_include", False),
+            )
+        except logic.InvalidNotionTokenError as exc:
+            raise exceptions.ValidationError({"notion_token": str(exc)})
+        except logic.SourceBusyError:
+            raise _ConflictError("Another source is already being processed. Please wait and try again.")
         except logic.QuotaExceededError:
             raise exceptions.PermissionDenied(detail="Knowledge source quota exceeded for this project.")
         return self._respond_claimed(source)

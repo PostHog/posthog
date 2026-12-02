@@ -34934,6 +34934,7 @@ export namespace Schemas {
      * * `sitemap` - Sitemap
      * * `same_origin` - Same origin crawl
      * * `github_repo` - GitHub repository
+     * * `notion` - Notion workspace
      */
     export type CrawlModeEnum = typeof CrawlModeEnum[keyof typeof CrawlModeEnum];
 
@@ -34943,6 +34944,7 @@ export namespace Schemas {
       Sitemap: 'sitemap',
       SameOrigin: 'same_origin',
       GithubRepo: 'github_repo',
+      Notion: 'notion',
     } as const;
 
     export interface CreateAppInput {
