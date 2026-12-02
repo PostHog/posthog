@@ -1259,6 +1259,7 @@ class TestHogFlowAPI(APIBaseTest):
             ("unverified_sender_in_rotation", "rotation", "function_email", "isn't verified yet"),
             ("malformed_sender_id", "malformed", "function_email", "can't be found"),
             ("verified_sender_id_stored_as_text", "text_id", "function_email", "can't be found"),
+            ("null_rotation_next_to_a_verified_sender", "null_rotation", "function_email", "can't be found"),
             ("generic_step_running_the_email_template", "unverified", "function", "isn't verified yet"),
         ]
     )
@@ -1271,6 +1272,7 @@ class TestHogFlowAPI(APIBaseTest):
             "rotation": {"integrationId": verified.id, "integrationIds": [unverified.id]},
             "malformed": {"integrationId": {"id": unverified.id}},
             "text_id": {"integrationId": str(verified.id)},
+            "null_rotation": {"integrationId": verified.id, "integrationIds": None},
         }
         hog_flow = self._email_flow(senders[case], step_type)
 

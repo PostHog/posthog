@@ -20,11 +20,15 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.access_control.backend.models.role import Role, RoleMembership
 from products.workflows.backend.facade.transactional_emails import create_code_email_workflow
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.services import workflow_email_senders
 from products.workflows.backend.services.workflow_email_senders import SENDER_UNUSABLE_NOTICE_FLAG
-from products.workflows.backend.tasks.workflow_email_health import notify_unusable_workflow_email_senders
+from products.workflows.backend.tasks.workflow_email_health import (
+    notify_unusable_workflow_email_senders,
+    send_workflow_email_sender_unusable_notice,
+)
 from products.workflows.backend.test.email_domain_api_test_case import DOMAIN, EmailDomainApiTestCase
 
 
@@ -181,6 +185,32 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
 
     @parameterized.expand(
         [
+            ("still_broken", 1),
+            ("rollout_switched_off", 0),
+            ("sender_fixed", 0),
+            ("workflow_archived", 0),
+            ("workflow_deleted", 0),
+        ]
+    )
+    def test_a_queued_notice_sends_only_while_the_workflow_still_cannot_send(self, change: str, sent: int) -> None:
+        flow = self.workflow("Onboarding", email_step("welcome", "Welcome email", self.deleted))
+        if change == "rollout_switched_off":
+            self.rolled_out = False
+        elif change == "sender_fixed":
+            flow.actions = [flow.actions[0], email_step("welcome", "Welcome email", self.verified)]
+            flow.save()
+        elif change == "workflow_archived":
+            flow.status = HogFlow.State.ARCHIVED
+            flow.save()
+        elif change == "workflow_deleted":
+            HogFlow.objects.filter(id=flow.id).delete()
+
+        send_workflow_email_sender_unusable_notice(team_id=self.team.id, workflow_id=str(flow.id))
+
+        assert len(mail.outbox) == sent
+
+    @parameterized.expand(
+        [
             ("held_back", False, 1, 0),
             ("undecided", None, 0, 1),
         ]
@@ -237,6 +267,16 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             ),
             ("creator_lost_project_access", False, [("creator", "project", "none")], ["org_admin", "project_admin"]),
             (
+                "creator_role_grant_overridden_on_another_workflow",
+                False,
+                [
+                    ("creator", "workflows", "none"),
+                    ("creator_role", "another_workflow", "viewer"),
+                    ("creator", "another_workflow", "none"),
+                ],
+                ["org_admin", "project_admin", "creator"],
+            ),
+            (
                 "creator_kept_a_grant_on_another_workflow",
                 False,
                 [("creator", "workflows", "none"), ("creator", "another_workflow", "viewer")],
@@ -248,7 +288,8 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         self, _name: str, creator_leaves: bool, rules: list[tuple[str, str, str]], emailed: list[str]
     ) -> None:
         self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            {"key": feature, "name": feature}
+            for feature in (AvailableFeature.ACCESS_CONTROL, AvailableFeature.ROLE_BASED_ACCESS)
         ]
         self.organization.save()
         people = {
@@ -257,6 +298,8 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             "creator": User.objects.create_and_join(self.organization, "creator@example.com", None),
         }
         members = {name: OrganizationMembership.objects.get(user=user) for name, user in people.items()}
+        creator_role = Role.objects.create(organization=self.organization, name="Lifecycle")
+        RoleMembership.objects.create(role=creator_role, user=people["creator"], organization_member=members["creator"])
         flow = self.workflow(
             "Onboarding", email_step("welcome", "Welcome email", self.deleted), creator=people["creator"]
         )
@@ -290,6 +333,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
                 }.get(scope),
                 access_level=level,
                 organization_member=members.get(who),
+                role=creator_role if who == "creator_role" else None,
             )
         if creator_leaves:
             members["creator"].delete()
