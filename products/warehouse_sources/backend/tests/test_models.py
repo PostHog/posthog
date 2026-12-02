@@ -33,6 +33,7 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     STAGED_CURSOR_PENDING_LIMIT,
     ExternalDataSchema,
     apply_incremental_lookback,
+    known_columns_under_include,
     mark_initial_sync_complete,
     mark_schema_running_unless_halted,
     persist_observed_columns,
@@ -922,6 +923,29 @@ class TestPersistObservedColumns(BaseTest):
         schema.refresh_from_db()
         assert schema.enabled_columns == expected_enabled_columns
         assert [c["name"] for c in schema.sync_type_config["schema_metadata"]["columns"]] == ["id", "name", "added"]
+
+
+@pytest.mark.parametrize(
+    "source_policy, table_policy, enabled_columns, expected",
+    [
+        ("include", None, ["id"], {"id", "name"}),
+        ("exclude", "include", ["id"], {"id", "name"}),
+        ("include", "exclude", ["id"], None),
+        ("include", None, None, None),
+        (None, None, ["id"], None),
+    ],
+    ids=["source_include", "table_overrides_to_include", "table_overrides_to_exclude", "no_selection", "unset"],
+)
+def test_known_columns_under_include_follows_the_effective_policy(
+    source_policy: str | None, table_policy: str | None, enabled_columns: list[str] | None, expected
+) -> None:
+    schema = ExternalDataSchema(
+        new_column_policy=table_policy,
+        enabled_columns=enabled_columns,
+        sync_type_config={"schema_metadata": {"columns": [{"name": "id"}, {"name": "name"}]}},
+    )
+
+    assert known_columns_under_include(schema, ExternalDataSource(new_column_policy=source_policy)) == expected
 
 
 class TestMarkInitialSyncComplete(BaseTest):

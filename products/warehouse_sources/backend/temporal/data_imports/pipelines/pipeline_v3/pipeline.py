@@ -26,9 +26,9 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     ExternalDataSchema,
     attempt_run_uuid,
     effective_new_column_policy,
+    known_columns_under_include,
     persist_observed_columns,
     process_incremental_value,
-    schema_metadata_column_names,
     staged_run_last_value,
     update_sync_type_config_keys,
 )
@@ -180,17 +180,6 @@ class StagedSchemeWithoutResetError(Exception):
     """The attempt took the partition scheme of a new table, and then did not delete the old table."""
 
 
-def columns_known_before_run(schema: ExternalDataSchema, source: ExternalDataSource) -> set[str] | None:
-    """The columns an `include` table with a column selection knew before this run, or None.
-
-    A column outside the set is new, and syncs from the run that first sees it. Finalizing the run adds it to
-    the selection for later runs.
-    """
-    if schema.enabled_columns is None or effective_new_column_policy(schema, source) != NewColumnPolicy.INCLUDE:
-        return None
-    return set(schema_metadata_column_names(schema.schema_metadata)) or None
-
-
 class PipelineV3(Generic[ResumableData]):
     _resource: SourceResponse
     _resource_name: str
@@ -332,7 +321,7 @@ class PipelineV3(Generic[ResumableData]):
         self._uses_delta_write_column_selection = source_uses_delta_write_column_selection(models.source.source_type)
         self._observed_columns: dict[str, dict[str, Any]] = {}
         self._columns_known_before_run = (
-            columns_known_before_run(self._schema, self._source) if self._uses_delta_write_column_selection else None
+            known_columns_under_include(self._schema, self._source) if self._uses_delta_write_column_selection else None
         )
         self._holds_back_new_columns = (
             self._uses_delta_write_column_selection

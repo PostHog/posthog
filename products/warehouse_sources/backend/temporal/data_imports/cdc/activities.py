@@ -37,11 +37,10 @@ from products.warehouse_sources.backend.models.external_data_job import External
 from products.warehouse_sources.backend.models.external_data_schema import (
     CDC_SNAPSHOT_LANE_KEY,
     ExternalDataSchema,
-    effective_new_column_policy,
-    schema_metadata_column_names,
+    known_columns_under_include,
     update_sync_type_config_keys,
 )
-from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource, NewColumnPolicy
+from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.temporal.data_imports.cdc import metrics
 from products.warehouse_sources.backend.temporal.data_imports.cdc.adapters import (
     CDCSourceAdapter,
@@ -792,8 +791,9 @@ class CDCExtractActivity:
         if isinstance(inc, str) and inc:
             retained.add(inc)
         self.enabled_columns_by_table[schema.name] = retained
-        known = set(schema_metadata_column_names(schema.schema_metadata))
-        if known and effective_new_column_policy(schema, self.source) == NewColumnPolicy.INCLUDE:
+        assert self.source is not None
+        known = known_columns_under_include(schema, self.source)
+        if known is not None:
             self.known_columns_by_table[schema.name] = known
 
     def _read_masked_columns(self, schema: ExternalDataSchema) -> list[str] | None:

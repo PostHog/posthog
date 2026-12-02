@@ -2119,6 +2119,16 @@ def _fresh_source_new_column_policy(schema: "ExternalDataSchema") -> str | None:
     return ExternalDataSource.objects.filter(id=schema.source_id).values_list("new_column_policy", flat=True).first()
 
 
+def known_columns_under_include(schema: "ExternalDataSchema", source: ExternalDataSource) -> set[str] | None:
+    """The columns an `include` table with a column selection already knows, or None for any other table.
+
+    A sync keeps a column outside the set, because it is new to the table and joins the selection.
+    """
+    if schema.enabled_columns is None or effective_new_column_policy(schema, source) != NewColumnPolicy.INCLUDE:
+        return None
+    return set(schema_metadata_column_names(schema.schema_metadata)) or None
+
+
 def schema_metadata_column_names(schema_metadata: Any) -> list[str]:
     """Column names of a `schema_metadata` dict, in the source's order."""
     columns = schema_metadata.get("columns") if isinstance(schema_metadata, dict) else None
