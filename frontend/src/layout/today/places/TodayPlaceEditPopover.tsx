@@ -64,7 +64,20 @@ export function TodayPlaceEditPopover({ placeId, itemId }: { placeId: string; it
         <>
             <span ref={anchorRef} aria-hidden className="pointer-events-none absolute inset-0" />
             {open && place && (
-                <Popover open onOpenChange={(next) => !next && setEditTarget(null)}>
+                <Popover
+                    open
+                    onOpenChange={(next) => {
+                        if (!next) {
+                            setEditTarget(null)
+                            window.setTimeout(() => {
+                                const active = document.activeElement
+                                if (active instanceof HTMLElement && active.closest('[data-place-tile]')) {
+                                    active.blur()
+                                }
+                            }, 0)
+                        }
+                    }}
+                >
                     <PopoverContent
                         anchor={useHeader ? headerAnchor : anchorRef}
                         side={itemId || useHeader ? 'bottom' : 'right'}

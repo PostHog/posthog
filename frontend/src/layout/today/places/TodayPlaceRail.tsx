@@ -28,6 +28,13 @@ import {
 import { todayPlacesLogic } from './todayPlacesLogic'
 
 const SPRING_OPEN_MS = 650
+
+function releaseTileFocus(): void {
+    const active = document.activeElement
+    if (active instanceof HTMLElement && active.closest('[data-place-tile]')) {
+        active.blur()
+    }
+}
 const TILE_HEIGHT = 56
 const TILE_GAP = 12
 const LIST_PADDING = 32
@@ -107,6 +114,7 @@ export function TodayPlaceRail(): JSX.Element {
         setNewTileHover(false)
         setRailDragActive(false)
         setDropTargetPlaceId(null)
+        window.setTimeout(releaseTileFocus, 0)
     }
 
     const tiles = (): HTMLElement[] =>
@@ -229,6 +237,7 @@ export function TodayPlaceRail(): JSX.Element {
             onOpenChange={(open) => {
                 setMenuOpen(open)
                 if (!open) {
+                    window.setTimeout(releaseTileFocus, 0)
                     window.setTimeout(() => setMenuPlaceId(null), 150)
                 }
             }}
@@ -262,6 +271,11 @@ export function TodayPlaceRail(): JSX.Element {
                             key={place.id}
                             data-place-tile={place.id}
                             draggable
+                            onMouseDownCapture={(event) => {
+                                if (event.button === 2) {
+                                    event.preventDefault()
+                                }
+                            }}
                             onDragStart={(event) => {
                                 event.dataTransfer.effectAllowed = 'move'
                                 event.dataTransfer.setData(TODAY_PLACE_MIME, place.id)
@@ -288,7 +302,10 @@ export function TodayPlaceRail(): JSX.Element {
                                             icon={<TodayPlaceIcon icon={place.icon} />}
                                             active={active}
                                             draggable={false}
-                                            onClick={() => openPlace(place.id)}
+                                            onClick={() => {
+                                                openPlace(place.id)
+                                                window.setTimeout(releaseTileFocus, 0)
+                                            }}
                                             dataAttr={`today-rail-place-${place.builtin ?? 'custom'}`}
                                         />
                                     }
