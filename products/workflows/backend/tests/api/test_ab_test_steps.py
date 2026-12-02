@@ -120,6 +120,25 @@ class TestABTestSteps(APIBaseTest):
         assert bytecode and "client" not in bytecode
         assert stored["window"] == "7d"
 
+    @parameterized.expand([("resent_unchanged", True, 200), ("set_by_the_client", False, 400)])
+    def test_only_publishing_sets_the_experiment_id(self, _name: str, stored_published: bool, expected: int):
+        published = _graph()
+        published["actions"][1]["config"] = {"experiment_id": 42}
+        flow = HogFlow.objects.create(
+            team=self.team, name="A/B flow", status="draft", **(published if stored_published else _graph())
+        )
+
+        with _flag(True):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow.id}", {"name": "Renamed", **published}, format="json"
+            )
+
+        assert response.status_code == expected, response.json()
+        if stored_published:
+            assert HogFlow.objects.get(id=flow.id).actions[1]["config"] == {"experiment_id": 42}
+        else:
+            assert "set when the workflow is published" in str(response.json())
+
     @parameterized.expand([("unchanged", False, 200), ("changed", True, 400)])
     def test_with_the_flag_off_only_a_stored_step_saves_unchanged(self, _name: str, change: bool, expected: int):
         flow = HogFlow.objects.create(team=self.team, name="A/B flow", status="draft", **_graph())

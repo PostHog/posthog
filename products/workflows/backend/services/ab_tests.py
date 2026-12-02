@@ -56,10 +56,27 @@ class ABTestConfigSerializer(serializers.Serializer):
         return arms
 
 
+class _PublishedABTestConfigSerializer(serializers.Serializer):
+    experiment_id = serializers.IntegerField(min_value=1, help_text="The experiment that holds the published test.")
+
+
 def validate_ab_test_step(data: dict[str, Any], *, unchanged: bool, enabled: Callable[[], bool]) -> None:
-    """Check an ab_test step's config and reduce it to the validated fields, in place."""
+    """Check an ab_test step's config and reduce it to the validated fields, in place.
+
+    A draft step holds its own split, metric and goal. Publishing moves them to an experiment and leaves its id."""
     if not unchanged and not enabled():
         raise serializers.ValidationError({"type": "A/B test steps aren't available for this project."})
+    if isinstance(data.get("config"), dict) and "experiment_id" in data["config"]:
+        published = _PublishedABTestConfigSerializer(data=data["config"])
+        if not published.is_valid():
+            raise serializers.ValidationError({"config": published.errors})
+        # Only publishing sets the id, so a client can resend it but never point a step at an experiment.
+        if not unchanged:
+            raise serializers.ValidationError(
+                {"config": {"experiment_id": "The experiment is set when the workflow is published."}}
+            )
+        data["config"] = {"experiment_id": published.validated_data["experiment_id"]}
+        return
     config = ABTestConfigSerializer(data=data.get("config"))
     if not config.is_valid():
         raise serializers.ValidationError({"config": config.errors})
