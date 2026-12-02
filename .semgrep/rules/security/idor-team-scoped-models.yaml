@@ -1326,8 +1326,6 @@ rules:
                         |GroupUsageMetric
                         |HealthIssue
                         |HogFlow
-                        |HogFlowABTest
-                        |HogFlowABTestAssignment
                         |HogFlowTemplate
                         |HogFunction
                         |Hook
