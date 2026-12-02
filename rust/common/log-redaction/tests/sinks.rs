@@ -82,10 +82,10 @@ fn scrubs_credentials_inside_escaped_json_fields() {
     tracing::subscriber::with_default(subscriber, || {
         let request_body = r#"{"authorization":"Bearer abcdefghijklmnopqrstuvwxyz"}"#;
         tracing::warn!(request_body, "flags request");
-        let url = r#"https://user:pa"ss@example.com/a"#;
-        tracing::warn!(url, "fetch failed");
-        let url = r#"https://user:12"ab@example.com/a"#;
-        tracing::warn!(url, "fetch failed");
+        let response_body = r#"{"url":"https://user:pa\"ss@example.com/a"}"#;
+        tracing::warn!(response_body, "fetch failed");
+        let response_body = r#"{"url":"https://user:12\"ab@example.com/a"}"#;
+        tracing::warn!(response_body, "fetch failed");
     });
 
     let fields: Vec<Value> = json_lines(&buffer)
@@ -96,8 +96,9 @@ fn scrubs_credentials_inside_escaped_json_fields() {
         fields[0]["request_body"],
         r#"{"authorization":"Bearer [REDACTED]"}"#
     );
-    assert_eq!(fields[1]["url"], "https://example.com/a");
-    assert_eq!(fields[2]["url"], "https://example.com/a");
+    for field in &fields[1..] {
+        assert_eq!(field["response_body"], r#"{"url":"https://example.com/a"}"#);
+    }
 }
 
 #[test]

@@ -34,7 +34,7 @@ static CREDENTIAL_NAME_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^\s/?#]*@")
+    Regex::new(r#"\b([A-Za-z][A-Za-z0-9+.-]{0,31}://)(?:\\[^\s/?#]|[^\s/?#"\\])*@"#)
         .expect("the user info pattern is valid")
 });
 
