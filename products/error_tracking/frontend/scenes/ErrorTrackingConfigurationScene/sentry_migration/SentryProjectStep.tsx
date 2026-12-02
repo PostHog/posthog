@@ -4,6 +4,7 @@ import { LemonBanner, LemonButton, Spinner } from '@posthog/lemon-ui'
 
 import { ImportWizardStepActions } from './ImportWizardStepActions'
 import { ImportWizardStepHeading } from './ImportWizardStepHeading'
+import { previewFailedMessage } from './sentryMigrationFormat'
 import { sentryMigrationLogic } from './sentryMigrationLogic'
 import { SentryMigrationProjectPicker } from './SentryMigrationProjectPicker'
 
@@ -54,9 +55,7 @@ export function SentryProjectStep(): JSX.Element {
                                 'data-attr': 'error-tracking-sentry-migration-retry-preview',
                             }}
                         >
-                            {previewThrottled
-                                ? 'Too many requests to Sentry in a short time. Wait a minute, then try again.'
-                                : "Couldn't load this project from Sentry. Try again. If it keeps failing, the token may have expired, so go back and use another token."}
+                            {previewFailedMessage(previewThrottled)}
                         </LemonBanner>
                     ) : items === null ? (
                         <Spinner />

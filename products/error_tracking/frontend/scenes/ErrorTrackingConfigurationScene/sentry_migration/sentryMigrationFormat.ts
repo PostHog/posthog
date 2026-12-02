@@ -58,6 +58,12 @@ export function importButtonLabel(selectedCount: number): string {
     return selectedCount === 1 ? 'Import 1 setting' : `Import ${selectedCount} settings`
 }
 
+export function previewFailedMessage(throttled: boolean): string {
+    return throttled
+        ? 'Too many requests to Sentry in a short time. Wait a minute, then try again.'
+        : "Couldn't load this project from Sentry. Try again. If it keeps failing, the token may have expired, so go back and use another token."
+}
+
 /** One readable row per condition of a flat suppression rule, in the words the rule editor uses. */
 export function describeSuppressionFilters(filters: PropertyGroupFilterValueApi): SuppressionFilterRow[] {
     return filters.values.flatMap((condition) => {

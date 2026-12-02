@@ -5,6 +5,7 @@ import { Button, Item, ItemActions, ItemContent, ItemDescription, Spinner, Text 
 import { QuillImportWizardStepActions } from './QuillImportWizardStepActions'
 import { QuillImportWizardStepHeading } from './QuillImportWizardStepHeading'
 import { QuillSentryMigrationProjectPicker } from './QuillSentryMigrationProjectPicker'
+import { previewFailedMessage } from './sentryMigrationFormat'
 import { sentryMigrationLogic } from './sentryMigrationLogic'
 
 export function QuillSentryProjectStep(): JSX.Element {
@@ -54,11 +55,7 @@ export function QuillSentryProjectStep(): JSX.Element {
                     ) : previewFailed ? (
                         <Item tone="destructive" size="sm">
                             <ItemContent>
-                                <ItemDescription>
-                                    {previewThrottled
-                                        ? 'Too many requests to Sentry in a short time. Wait a minute, then try again.'
-                                        : "Couldn't load this project from Sentry. Try again. If it keeps failing, the token may have expired, so go back and use another token."}
-                                </ItemDescription>
+                                <ItemDescription>{previewFailedMessage(previewThrottled)}</ItemDescription>
                             </ItemContent>
                             <ItemActions>
                                 <Button
