@@ -28,6 +28,7 @@ export interface inboxActivationLogicValues {
     generalScout: SignalScoutConfig | null
     pollingExpired: boolean
     recommendationsReady: boolean
+    showPrGenerationNotice: boolean
     sourceNames: string[]
     suggestions: ScoutSuggestionItemApi[]
 }
@@ -69,6 +70,7 @@ export interface inboxActivationLogicMeta {
             suggestionSet: ScoutSuggestionSetApi | null,
             savedState: InboxOnboardingStateApi | null
         ) => boolean
+        showPrGenerationNotice: (savedState: InboxOnboardingStateApi | null) => boolean
     }
 }
 
@@ -135,6 +137,16 @@ export const inboxActivationLogic = kea<inboxActivationLogicType>([
                 !!set?.generated_at &&
                 !!state?.completed_at &&
                 new Date(set.generated_at) >= new Date(state.completed_at),
+        ],
+        // Quick setup leaves PR generation off without asking. Guided setup asks, and GitHub-optional
+        // setup cannot open pull requests at all, so neither needs the reminder.
+        showPrGenerationNotice: [
+            (s) => [s.savedState],
+            (state: InboxOnboardingStateApi | null): boolean =>
+                !!state?.completed_at &&
+                state.draft?.setup_mode === 'quick' &&
+                state.draft.activation_mode !== 'github_optional' &&
+                state.pr_generation_enabled === false,
         ],
     }),
     listeners(({ actions, values, cache }) => ({

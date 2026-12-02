@@ -71,6 +71,8 @@ export const INBOX_EVENTS = {
     INTERVIEW_INVITE_SHOWN: 'Inbox interview invite shown',
     INTERVIEW_INVITE_CLICKED: 'Inbox interview invite clicked',
     INTERVIEW_INVITE_DISMISSED: 'Inbox interview invite dismissed',
+    PR_GENERATION_NOTICE_SHOWN: 'Inbox PR generation notice shown',
+    PR_GENERATION_NOTICE_CLICKED: 'Inbox PR generation notice clicked',
     // Cloud-only for now: the desktop inbox has no model sorts.
     RANKING_DETAILS_VIEWED: 'Inbox ranking details viewed',
     SETTINGS_CHANGED: 'Inbox settings changed',
@@ -1015,6 +1017,17 @@ export function captureInboxInterviewInvite(action: 'shown' | 'clicked' | 'dismi
         dismissed: INBOX_EVENTS.INTERVIEW_INVITE_DISMISSED,
     }[action]
     captureInboxEvent(event, { surface: 'report_feedback_note' })
+}
+
+/**
+ * Quick-setup PR generation notice. Its outcome is `Inbox settings changed` for `autostart_enabled`.
+ */
+export function captureInboxPrGenerationNotice(action: 'shown' | 'clicked'): void {
+    const event = {
+        shown: INBOX_EVENTS.PR_GENERATION_NOTICE_SHOWN,
+        clicked: INBOX_EVENTS.PR_GENERATION_NOTICE_CLICKED,
+    }[action]
+    captureInboxEvent(event, { surface: 'onboarding' })
 }
 
 export function captureSignalSourceConnected(params: {

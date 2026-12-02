@@ -3,11 +3,11 @@ import { router } from 'kea-router'
 import { useEffect, useState } from 'react'
 
 import { IconCheckCircle } from '@posthog/icons'
-import { LemonButton, LemonCard, Link, Spinner } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonCard, Link, Spinner } from '@posthog/lemon-ui'
 
 import { urls } from 'scenes/urls'
 
-import { captureInboxPanelViewed } from '../../inboxAnalytics'
+import { captureInboxPanelViewed, captureInboxPrGenerationNotice } from '../../inboxAnalytics'
 import { inboxActivationLogic } from '../../logics/inboxActivationLogic'
 import { getMobileInboxReturn } from '../../utils/mobileInboxReturn'
 import { ScoutSuggestionCard } from '../config/scouts/ScoutSuggestionCard'
@@ -20,8 +20,15 @@ interface InboxActivationPanelProps {
 
 export function InboxActivationPanel({ hasReports = false }: InboxActivationPanelProps): JSX.Element {
     const { searchParams } = useValues(router)
-    const { savedState, generalScout, suggestions, recommendationsReady, pollingExpired, currentTeamId } =
-        useValues(inboxActivationLogic)
+    const {
+        savedState,
+        generalScout,
+        suggestions,
+        recommendationsReady,
+        pollingExpired,
+        currentTeamId,
+        showPrGenerationNotice,
+    } = useValues(inboxActivationLogic)
     // The first report is the main content while that state exists, as a progress card and then as a
     // report row under this panel, so the panel starts folded to its header.
     const [expanded, setExpanded] = useState(!savedState?.first_report)
@@ -34,6 +41,11 @@ export function InboxActivationPanel({ hasReports = false }: InboxActivationPane
             reportRecommendationsShown()
         }
     }, [suggestions, reportRecommendationsShown])
+    useEffect(() => {
+        if (showPrGenerationNotice) {
+            captureInboxPrGenerationNotice('shown')
+        }
+    }, [showPrGenerationNotice])
     const jobs = savedState?.jobs
     return (
         <LemonCard hoverEffect={false} className="@container flex flex-col gap-3" data-attr="inbox-activation-panel">
@@ -59,6 +71,21 @@ export function InboxActivationPanel({ hasReports = false }: InboxActivationPane
                 </LemonButton>
             </div>
             <MobileInboxReturn />
+            {showPrGenerationNotice && (
+                <LemonBanner
+                    type="info"
+                    action={{
+                        children: 'Turn on PR generation',
+                        to: urls.inbox('settings'),
+                        onClick: () => captureInboxPrGenerationNotice('clicked'),
+                        'data-attr': 'inbox-activation-pr-generation',
+                    }}
+                >
+                    PR generation is off. Agents will investigate and send reports, but they won’t open pull requests
+                    until you turn it on. Turning it on doesn’t start reports that already exist. To start one, open it
+                    and select Implement.
+                </LemonBanner>
+            )}
             {expanded && (
                 <>
                     <p className="m-0 text-sm text-secondary">

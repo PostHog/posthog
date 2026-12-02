@@ -189,6 +189,15 @@ class InboxOnboardingStateSerializer(serializers.Serializer):
     jobs = InboxOnboardingJobsSerializer(required=False, help_text="Background work started by quick activation.")
     draft = InboxOnboardingDraftSerializer(allow_null=True, help_text="Saved setup choices, without activating them.")
     completed_at = serializers.DateTimeField(allow_null=True, help_text="When verified setup completed.")
+    pr_generation_enabled = serializers.BooleanField(
+        required=False,
+        help_text=(
+            "Whether agents open pull requests for actionable reports in this project. When false, agents "
+            "still investigate and send reports, but they open no pull requests. Turning it on does not "
+            "start reports that already exist. They start on a new research pass, a reviewer change, or "
+            "when someone selects Implement."
+        ),
+    )
 
 
 class InboxOnboardingPermission(BasePermission):

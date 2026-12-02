@@ -4,7 +4,11 @@ import posthog from 'posthog-js'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import type { InboxOnboardingStateApi, ScoutSuggestionSetApi } from '../../generated/api.schemas'
+import type {
+    InboxOnboardingDraftApi,
+    InboxOnboardingStateApi,
+    ScoutSuggestionSetApi,
+} from '../../generated/api.schemas'
 import { mockScoutSuggestionSet } from '../__mocks__/scoutConfigs'
 import { inboxActivationLogic } from './inboxActivationLogic'
 import { inboxSetupLogic } from './inboxSetupLogic'
@@ -157,4 +161,34 @@ describe('Inbox activation progress', () => {
         await settle()
         expect(stateReads).toBe(completedReads)
     })
+
+    it.each([
+        ['quick setup left PR generation off', 'quick', undefined, false, true, true],
+        ['guided setup', 'guided', undefined, false, true, false],
+        ['GitHub-optional setup', 'quick', 'github_optional', false, true, false],
+        ['PR generation was turned on', 'quick', undefined, true, true, false],
+        ['setup is not complete', 'quick', undefined, false, false, false],
+    ] as const)(
+        'decides the PR generation notice when %s',
+        async (_name, setupMode, activationMode, prGenerationEnabled, completed, shown) => {
+            await settle()
+            const draft: InboxOnboardingDraftApi = {
+                step: 'github',
+                setup_mode: setupMode,
+                activation_mode: activationMode,
+                sources: [],
+                scanner_ids: [],
+                suggestions: [],
+                automatic_implementation: false,
+                implementation_priority: 'P1',
+            }
+            logic.actions.setSavedState({
+                ...state,
+                draft,
+                completed_at: completed ? state.completed_at : null,
+                pr_generation_enabled: prGenerationEnabled,
+            })
+            expect(logic.values.showPrGenerationNotice).toBe(shown)
+        }
+    )
 })
