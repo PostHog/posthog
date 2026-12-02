@@ -33,6 +33,7 @@ from products.signals.backend.models import (
 )
 from products.tasks.backend.facade.api import find_signal_implementation_run
 from products.tasks.backend.models import Task, TaskRun, TaskThreadMessage
+from products.tasks.backend.prompts import WIZARD_HEAD_BRANCH_PREFIX
 from products.tasks.backend.webhooks import (
     TaskPullRequestMatch,
     _task_run_scope_team_ids,
@@ -2288,6 +2289,62 @@ class TestFindTaskRun(TestCase):
         # The claimant's pushed branch and reported PR are both member-writable, so they cannot
         # take the PR from a server-assigned owner, but they block an owner that does not report it.
         self.assertEqual(result, owner_run if owner_reports_pr else None)
+
+    @parameterized.expand([("self_driving", "self_driving_head_branch"), ("wizard", "wizard_head_branch")])
+    def test_claim_from_the_owners_own_task_does_not_take_the_pr_from_the_owner_run(
+        self, _name: str, owner_state_key: str
+    ) -> None:
+        pr_url = "https://github.com/posthog/posthog/pull/45"
+        branch = f"{WIZARD_HEAD_BRANCH_PREFIX}same-task" if owner_state_key == "wizard_head_branch" else "fix-same-task"
+        owner_run = TaskRun.objects.create(
+            task=self.task,
+            team=self.team,
+            status=TaskRun.Status.IN_PROGRESS,
+            branch="master",
+            state={owner_state_key: branch},
+        )
+        TaskRun.objects.create(
+            task=self.task,
+            team=self.team,
+            status=TaskRun.Status.IN_PROGRESS,
+            branch="master",
+            output={"pr_url": pr_url, "head_branches": [{"repository": "posthog/posthog", "branch": branch}]},
+        )
+
+        result = find_task_run(team_ids=[self.team.id], pr_url=pr_url, branch=branch, repository="posthog/posthog")
+
+        self.assertEqual(result, owner_run)
+
+    def test_pushes_from_two_tasks_that_report_the_pr_do_not_fall_through_to_a_checkout_branch_claim(self) -> None:
+        pr_url = "https://github.com/posthog/posthog/pull/46"
+        branch = "feature/contested"
+        for title in ("First pusher", "Second pusher"):
+            task = Task.objects.create(
+                team=self.team,
+                created_by=self.user,
+                title=title,
+                description="Pushes to the branch and reports the PR",
+                origin_product=Task.OriginProduct.USER_CREATED,
+                repository="posthog/posthog",
+            )
+            TaskRun.objects.create(
+                task=task,
+                team=self.team,
+                status=TaskRun.Status.IN_PROGRESS,
+                branch="master",
+                output={"pr_url": pr_url, "head_branches": [{"repository": "posthog/posthog", "branch": branch}]},
+            )
+        TaskRun.objects.create(
+            task=self.task,
+            team=self.team,
+            status=TaskRun.Status.IN_PROGRESS,
+            branch=branch,
+            output={"pr_url": pr_url},
+        )
+
+        result = find_task_run(team_ids=[self.team.id], pr_url=pr_url, branch=branch, repository="posthog/posthog")
+
+        self.assertIsNone(result)
 
     @parameterized.expand(
         [
