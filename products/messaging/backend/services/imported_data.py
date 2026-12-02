@@ -253,28 +253,34 @@ def _tool_prefix(key: str) -> str:
     return key.split("_", 1)[0] + "_"
 
 
-def _live_marketing_categories_by_name(team_id: int) -> dict[str, list[tuple[str, str]]]:
-    """The key and id of each live marketing category by its name, ignoring case and spacing, oldest first."""
-    rows: dict[str, list[tuple[str, str]]] = {}
+@frozen
+class _LiveCategory:
+    key: str
+    id: str
+
+
+def _live_marketing_categories_by_name(team_id: int) -> dict[str, list[_LiveCategory]]:
+    """Each live marketing category by its name, ignoring case and spacing, oldest first."""
+    rows: dict[str, list[_LiveCategory]] = {}
     categories = MessageCategory.objects.filter(
         team_id=team_id, deleted=False, category_type=MessageCategoryType.MARKETING
     ).order_by("created_at", "id")
     for key, name, category_id in categories.values_list("key", "name", "id"):
-        rows.setdefault(_name_match_key(name), []).append((key or "", str(category_id)))
+        rows.setdefault(_name_match_key(name), []).append(_LiveCategory(key=key or "", id=str(category_id)))
     return rows
 
 
 def _name_match(
-    by_name: Mapping[str, list[tuple[str, str]]], category: ImportedCategory, claimed: set[str]
+    by_name: Mapping[str, list[_LiveCategory]], category: ImportedCategory, claimed: set[str]
 ) -> str | None:
     """A live marketing category from elsewhere with this name that no other key from the same tool follows yet. Two
     lists or groups with one name in the same tool are separate choices there, so they stay separate here."""
     prefix = _tool_prefix(category.key)
     category_id = next(
         (
-            category_id
-            for key, category_id in by_name.get(_name_match_key(category.name), [])
-            if not key.startswith(prefix) and category_id not in claimed
+            live.id
+            for live in by_name.get(_name_match_key(category.name), [])
+            if not live.key.startswith(prefix) and live.id not in claimed
         ),
         None,
     )
