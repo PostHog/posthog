@@ -1,7 +1,10 @@
 import { areaFlag } from 'products/workflows/mcp/messagingPlacements'
+import { queuedSend, sendFromCodeNotice, VERIFY_SENDING_DOMAIN_TOOL } from 'products/workflows/mcp/sendFromCodeNotice'
 
 import type { GuidanceCall } from '../engine'
 import type { GuidanceRule } from '../rule-schema'
+
+export const MCP_GUIDANCE_SEND_FROM_CODE_FLAG = 'mcp-guidance-send-from-code'
 
 function createsStaticCohort({ args }: GuidanceCall): boolean {
     return (args?.is_static ?? args?.isStatic) === true
@@ -25,6 +28,18 @@ const rules: GuidanceRule[] = [
                 `A broadcast for this cohort takes entry_attempt_id: "${attemptId}". ` +
                 'The user reviews and launches a broadcast in the broadcast editor.',
         },
+    },
+    {
+        id: 'workflows-send-from-code',
+        flag: MCP_GUIDANCE_SEND_FROM_CODE_FLAG,
+        trigger: { tool: 'workflows-send-email*', outcome: 'success', presets: ['user'] },
+        threshold: 1,
+        maxPerSession: 1,
+        suppressIfCalled: [],
+        requiresTool: [VERIFY_SENDING_DOMAIN_TOOL],
+        condition: ({ call }) => queuedSend(call.confirmedArgs, call.result) !== undefined,
+        text: async (call, productState) =>
+            sendFromCodeNotice(queuedSend(call.confirmedArgs, call.result)!, await productState.project()),
     },
 ]
 

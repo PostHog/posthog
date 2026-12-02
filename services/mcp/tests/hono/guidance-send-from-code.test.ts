@@ -1,0 +1,266 @@
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@/resources/internals', () => ({
+    fetchContextMillResources: vi.fn().mockRejectedValue(new Error('mocked')),
+    filterValidEntries: vi.fn().mockReturnValue([]),
+    loadManifestFromArchive: vi.fn().mockReturnValue({ resources: [] }),
+}))
+
+vi.mock('@/resources', () => ({
+    getPromptsFromManifest: vi.fn().mockResolvedValue([]),
+}))
+
+vi.mock('@/lib/posthog', async () => {
+    const { PostHogMCP } = await import('@posthog/mcp-analytics')
+    const client = new PostHogMCP('phc_test', { disabled: true, captureModel: true })
+    return { getPostHogClient: () => client }
+})
+
+import { ApiClient } from '@/api/client'
+import { GuidanceEngine } from '@/hono/guidance/engine'
+import { MCP_GUIDANCE_SEND_FROM_CODE_FLAG } from '@/hono/guidance/rules/messaging'
+import { InstructionsBuilder } from '@/hono/instructions'
+import type { ResolvedState } from '@/hono/request-state-resolver'
+import { ToolCatalog } from '@/hono/tool-catalog'
+import { ToolExecutor } from '@/hono/tool-executor'
+import { getPostHogClient } from '@/lib/posthog'
+import { PayloadStash, SignedStateCodec } from '@/lib/signed-state'
+import { setConfirmedActionRuntime } from '@/tools/confirmed-action-registry'
+import type { PrepareConfirmedActionResult } from '@/tools/confirmed-action-runtime'
+import { GENERATED_TOOL_MAP } from '@/tools/generated'
+import type { Context } from '@/tools/types'
+
+import { createTestContext, makeToolExecutorState, setActiveProjectAndOrg } from '../shared/test-utils'
+import { makeGuidanceRedis } from './helpers/guidance-redis-stubs'
+
+type Result = { isError?: boolean; content: { type: string; text?: string }[] }
+type SendAnswer = { status: number; body: Record<string, unknown> }
+
+const PROJECT_TOKEN = 'phc_example_project_token'
+const codeSend = { to: 'jane@example.com', template_key: 'welcome', subject: 'Hi', html: '<p>Hi</p>' }
+const codeSendFrom = { ...codeSend, from: 'hello@example.com' }
+const templateSend = { to: 'jane@example.com', template_id: '0190f1d2-3c4b-7a5e-9f00-112233445566' }
+const queued: SendAnswer = { status: 202, body: { message_id: 'msg-1', replayed: false } }
+const queuedFromSandbox: SendAnswer = {
+    status: 202,
+    body: {
+        message_id: 'msg-1',
+        replayed: false,
+        warnings: [
+            {
+                code: 'sandbox_sender',
+                message: 'This email goes out from the PostHog test sender.',
+                setup_url: 'https://example.com/setup',
+                agent_action: 'Ask the user to verify a sending domain.',
+            },
+        ],
+    },
+}
+const senderNotVerified: SendAnswer = {
+    status: 400,
+    body: { type: 'validation_error', code: 'sender_not_verified', detail: 'Not verified.', attr: 'from' },
+}
+
+function inMemoryStash(): PayloadStash {
+    const values = new Map<string, string>()
+    return new PayloadStash({
+        set: async (key, value) => {
+            values.set(key, value)
+            return 'OK'
+        },
+        get: async (key) => values.get(key) ?? null,
+        del: async (...keys) => keys.filter((key) => values.delete(key)).length,
+        incrby: async (key, increment) => {
+            const next = Number(values.get(key) ?? 0) + increment
+            values.set(key, String(next))
+            return next
+        },
+        expire: async () => 1,
+        ttl: async () => 60,
+    })
+}
+
+describe('the send-from-code notice after an MCP test send', () => {
+    let catalog: ToolCatalog
+    let posthog: Server
+    let baseUrl: string
+    let sendAnswers: SendAnswer[]
+
+    beforeAll(async () => {
+        catalog = new ToolCatalog()
+        await catalog.warmup()
+    })
+
+    beforeEach(async () => {
+        sendAnswers = []
+        posthog = createServer((request, response) => {
+            request.resume()
+            request.on('end', () => {
+                response.setHeader('Content-Type', 'application/json')
+                if (request.method === 'GET' && request.url === '/api/projects/42/') {
+                    response.end(JSON.stringify({ id: 42, organization: 'org-1', api_token: PROJECT_TOKEN }))
+                    return
+                }
+                if (request.method === 'POST' && request.url === '/api/projects/42/messaging/send/email/') {
+                    const answer = sendAnswers.shift() ?? queued
+                    response.statusCode = answer.status
+                    response.end(JSON.stringify(answer.body))
+                    return
+                }
+                response.statusCode = 404
+                response.end(JSON.stringify({ detail: 'Not found.' }))
+            })
+        })
+        await new Promise<void>((resolve) => posthog.listen(0, '127.0.0.1', resolve))
+        baseUrl = `http://127.0.0.1:${(posthog.address() as AddressInfo).port}`
+        setConfirmedActionRuntime({ codec: new SignedStateCodec(Buffer.alloc(32, 0x42)), stash: inMemoryStash() })
+    })
+
+    afterEach(async () => {
+        setConfirmedActionRuntime(undefined)
+        vi.restoreAllMocks()
+        await new Promise((resolve) => posthog.close(resolve))
+    })
+
+    function session(
+        mode: 'direct' | 'exec',
+        overrides: Partial<ResolvedState> = {},
+        roster = ['integrations-email-create']
+    ): {
+        send: (
+            tool: 'workflows-send-email' | 'workflows-send-email-template',
+            input: Record<string, unknown>,
+            confirmation?: string
+        ) => Promise<{ result: Result; notice: string | undefined; outcome: unknown }>
+    } {
+        const tools = ['workflows-send-email-execute', 'workflows-send-email-template-execute', ...roster].map((name) =>
+            GENERATED_TOOL_MAP[name]!()
+        )
+        vi.spyOn(catalog, 'getToolByName').mockImplementation((name) => {
+            const tool = tools.find((t) => t.name === name)
+            return tool
+                ? { build: () => tool as any, meta: undefined, rawInputSchema: undefined, definition: undefined }
+                : undefined
+        })
+        let outcome: unknown
+        vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation((event) => {
+            outcome = event.properties?.mcp_guidance_outcome
+        })
+        const context: Context = createTestContext(new ApiClient({ apiToken: 'personal-key', baseUrl }))
+        const executor = new ToolExecutor(
+            catalog,
+            new InstructionsBuilder(''),
+            undefined,
+            new GuidanceEngine(makeGuidanceRedis())
+        )
+        const state = makeToolExecutorState(tools, {
+            context,
+            useSingleExec: mode === 'exec',
+            suppressAnalytics: false,
+            toolFeatureFlags: { [MCP_GUIDANCE_SEND_FROM_CODE_FLAG]: true },
+            ...overrides,
+        })
+        return {
+            send: async (tool, input, confirmation = 'confirm') => {
+                await setActiveProjectAndOrg(context, '42', 'org-1')
+                const prepare = GENERATED_TOOL_MAP[`${tool}-prepare`]!()
+                const prepared = (await prepare.handler(
+                    context,
+                    prepare.schema.parse(input)
+                )) as PrepareConfirmedActionResult
+                const confirmed = { confirmation_hash: prepared.confirmation_hash, confirmation }
+                outcome = undefined
+                const result = (await executor.handleToolCall(
+                    mode === 'exec'
+                        ? { name: 'exec', arguments: { command: `call ${tool}-execute ${JSON.stringify(confirmed)}` } }
+                        : { name: `${tool}-execute`, arguments: confirmed },
+                    state
+                )) as Result
+                await new Promise((resolve) => setImmediate(resolve))
+                const notice = result.content
+                    .map((part) => part.text ?? '')
+                    .find((text) => text.includes('POSTHOG_PROJECT_SECRET_API_KEY'))
+                return { result, notice, outcome }
+            },
+        }
+    }
+
+    it.each([
+        ['direct', 'workflows-send-email', codeSendFrom, ['"welcome"', '"hello@example.com"']],
+        ['exec', 'workflows-send-email', codeSendFrom, ['"welcome"', '"hello@example.com"']],
+        ['direct', 'workflows-send-email-template', templateSend, [`"${templateSend.template_id}"`]],
+        ['exec', 'workflows-send-email-template', templateSend, [`"${templateSend.template_id}"`]],
+    ] as const)('hands a successful %s %s over to server code', async (mode, tool, input, sentFacts) => {
+        const { send } = session(mode)
+
+        const { result, notice, outcome } = await send(tool, input)
+
+        expect(result.isError).toBeFalsy()
+        expect(outcome).toBe('shown')
+        expect(notice?.length).toBeLessThanOrEqual(2000)
+        for (const fact of [
+            ...sentFacts,
+            PROJECT_TOKEN,
+            `${baseUrl}/project/42/settings/project-secret-api-keys?preset=transactional_email`,
+            'posthog-node@6',
+            'posthog~=8.0',
+            'posthog-go',
+        ]) {
+            expect(notice).toContain(fact)
+        }
+        expect(notice).not.toContain('personal-key')
+    })
+
+    it.each(['direct', 'exec'] as const)(
+        'shows the notice once per session, on the first send that succeeds, in %s mode',
+        async (mode) => {
+            const { send } = session(mode)
+            sendAnswers.push(senderNotVerified)
+
+            const failed = await send('workflows-send-email', codeSendFrom)
+            const refused = await send('workflows-send-email', codeSendFrom, 'yes')
+            const first = await send('workflows-send-email', codeSendFrom)
+            const second = await send('workflows-send-email-template', templateSend)
+
+            expect(failed.result.isError).toBe(true)
+            expect(refused.result.content[0]?.text).toContain('was not executed')
+            expect([failed.notice, refused.notice, first.notice, second.notice].map(Boolean)).toEqual([
+                false,
+                false,
+                true,
+                false,
+            ])
+        }
+    )
+
+    it.each(['direct', 'exec'] as const)(
+        'leads with verifying a sending domain after a send from the test sender in %s mode',
+        async (mode) => {
+            const { send } = session(mode)
+            sendAnswers.push(queuedFromSandbox)
+
+            const { notice } = await send('workflows-send-email', codeSendFrom)
+
+            const firstLine = notice?.split('\n')[0] ?? ''
+            expect(firstLine).toContain('Verify a sending domain before sending to customers')
+            expect(firstLine).toContain('integrations-email-create')
+            expect(notice).toContain('from you requested: "hello@example.com"')
+        }
+    )
+
+    it.each([
+        ['the flag is off', { toolFeatureFlags: {} }, ['integrations-email-create'], 'flag_off'],
+        ['the caller is a sandbox run', { apiKeyScopes: ['task:write', 'internal_run:read'] }, undefined, undefined],
+        ['the caller cannot verify a sending domain', {}, [], undefined],
+    ] as const)('shows no notice when %s', async (_case, overrides, roster, expectedOutcome) => {
+        const { send } = session('direct', overrides as Partial<ResolvedState>, roster ? [...roster] : undefined)
+
+        const { result, notice, outcome } = await send('workflows-send-email', codeSend)
+
+        expect(result.isError).toBeFalsy()
+        expect(notice).toBeUndefined()
+        expect(outcome).toBe(expectedOutcome)
+    })
+})

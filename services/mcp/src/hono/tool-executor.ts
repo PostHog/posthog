@@ -44,6 +44,7 @@ import { hasSqlFilters, isPrivateScoutTrialTool } from '@/lib/tool-privacy'
 import type { UiAppKey } from '@/resources/ui-apps.generated'
 import { isSkillServed } from '@/skills/served-skills'
 import type { SkillCatalog } from '@/skills/skill-catalog'
+import { type ConfirmedActionRecord, recordingConfirmedActions } from '@/tools/confirmed-action-runtime'
 import {
     createExecTool,
     describeApiValidationError,
@@ -622,10 +623,11 @@ export class ToolExecutor {
 
             // Computed before the handler runs, so a failure here cannot follow a write that succeeded.
             const ignoredKeys = findIgnoredInputKeys(toolArgs, validation.data, tool.schema)
-            const handlerResult = withIgnoredInputKeys(
-                markNoncanonicalMetricRun(tool.name, await tool.handler(state.context, validation.data)),
-                ignoredKeys
+            const confirmed: ConfirmedActionRecord = {}
+            const rawResult = await recordingConfirmedActions(confirmed, () =>
+                tool.handler(state.context, validation.data)
             )
+            const handlerResult = withIgnoredInputKeys(markNoncanonicalMetricRun(tool.name, rawResult), ignoredKeys)
             await clearBusinessKnowledgeContentAfterSourceCreate(tool.name, state.context)
 
             if (isContextSwitch) {
@@ -643,6 +645,8 @@ export class ToolExecutor {
                 args: validation.data,
                 isError: false,
                 resultEmpty: isEmptyToolResult(handlerResult, tool.name),
+                confirmedArgs: confirmed.verifiedArgs,
+                result: rawResult,
             })
             stop({ status: 'success' })
             const duration = Date.now() - startMs
@@ -830,12 +834,15 @@ export class ToolExecutor {
         // Exec shortens a result before its guidance is known, so it reserves room for the notice a result
         // like this one gets, and the same notice is attached after the call so a one-shot rule fires once.
         let reservedGuidance: { resultEmpty: boolean; notice: Promise<GuidanceNotice | undefined> } | undefined
+        const confirmed: ConfirmedActionRecord = {}
         const guidanceBytes = async ({
             toolName,
             resultEmpty,
+            result,
         }: {
             toolName: string
             resultEmpty: boolean
+            result: unknown
         }): Promise<number> => {
             reservedGuidance ??= {
                 resultEmpty,
@@ -845,6 +852,8 @@ export class ToolExecutor {
                     args: parseExecCallInnerArgs(String(toolArgs.command)),
                     isError: false,
                     resultEmpty,
+                    confirmedArgs: confirmed.verifiedArgs,
+                    result,
                 }),
             }
             const notice = await reservedGuidance.notice
@@ -922,7 +931,9 @@ export class ToolExecutor {
         const execSkillShape = execSkillAnalyticsProperties(validation.data)
 
         try {
-            const handlerResult = await resolved.handler(state.context, validation.data)
+            const handlerResult = await recordingConfirmedActions(confirmed, () =>
+                resolved.handler(state.context, validation.data)
+            )
 
             const built = isToolCallPayload(handlerResult)
                 ? handlerResult
@@ -954,6 +965,8 @@ export class ToolExecutor {
                               : validation.data,
                           isError: innerFailure !== undefined,
                           resultEmpty: execMetrics.resultEmpty,
+                          confirmedArgs: confirmed.verifiedArgs,
+                          result: execMetrics.innerResult,
                       })
             const duration = Date.now() - startMs
             const response = this.capResponse(built, execToolName(), state, guidance)

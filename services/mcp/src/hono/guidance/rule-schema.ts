@@ -19,7 +19,7 @@ export type GuidanceCondition = (input: {
     call: GuidanceCall
     productState: GuidanceProductState
 }) => boolean | Promise<boolean>
-type GuidanceText = (call: GuidanceCall) => string
+type GuidanceText = (call: GuidanceCall, productState: GuidanceProductState) => string | Promise<string>
 type ExperimentText = (hint: { copy: MessagingCtaCopy; attemptId: string }) => string
 
 const placementKeys = PLACEMENTS.map((placement) => placement.key) as [

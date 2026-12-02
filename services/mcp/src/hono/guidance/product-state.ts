@@ -73,6 +73,17 @@ export class GuidanceProductState {
         return this.errorTrackingIssues
     }
 
+    /** The project's app URL, and its project token when it reads within the budget. */
+    async project(): Promise<{ id: string; url: string; apiToken: string | undefined }> {
+        const { api, stateManager } = this.state.context
+        const projectId = await stateManager.getProjectId()
+        const apiToken = await this.withinBudget(
+            'project_token',
+            async () => (await stateManager.getCachedOrFetchProject())?.api_token
+        )
+        return { id: projectId, url: api.getProjectBaseUrl(projectId), apiToken: apiToken || undefined }
+    }
+
     private async readIngestedData(): Promise<boolean | undefined> {
         const project = await this.state.context.stateManager.getCachedOrFetchProject()
         return project?.ingested_event

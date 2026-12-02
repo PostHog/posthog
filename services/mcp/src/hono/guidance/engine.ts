@@ -32,6 +32,10 @@ export interface GuidanceCall {
     args: Record<string, unknown> | undefined
     isError: boolean
     resultEmpty?: boolean | undefined
+    /** The arguments the user confirmed, on an execute call whose action ran without an error. */
+    confirmedArgs?: Record<string, unknown> | undefined
+    /** The handler's result before formatting. */
+    result?: unknown
 }
 
 export type GuidanceOutcome = 'shown' | 'flag_off' | 'suppressed' | 'no_consent' | 'holdout'
@@ -213,7 +217,7 @@ export class GuidanceEngine {
             for (const rule of rules) {
                 const result = await this.touchRule(rule, scopes, call, winner === undefined, productState)
                 if (result === RuleResult.Fired) {
-                    winner = firedNotice(rule, state, call)
+                    winner = await firedNotice(rule, state, call, productState)
                 } else if (result === RuleResult.Suppressed && !winner) {
                     winner = { ruleId: rule.id, outcome: 'suppressed' }
                 }
@@ -349,7 +353,12 @@ function scopeKey(distinctId: string, handle: string | undefined): string {
     return `mcp:guidance:{${hashKey(`${distinctId}|${handle ?? ''}`)}}`
 }
 
-function firedNotice(rule: GuidanceRule, state: ResolvedState, call: GuidanceCall): GuidanceNotice {
+async function firedNotice(
+    rule: GuidanceRule,
+    state: ResolvedState,
+    call: GuidanceCall,
+    productState: GuidanceProductState
+): Promise<GuidanceNotice> {
     if (rule.requiresAiConsent && state.aiConsentGiven !== true) {
         return { ruleId: rule.id, outcome: 'no_consent' }
     }
@@ -359,7 +368,8 @@ function firedNotice(rule: GuidanceRule, state: ResolvedState, call: GuidanceCal
     if (state.toolFeatureFlags?.[rule.flag] !== true) {
         return { ruleId: rule.id, outcome: 'flag_off' }
     }
-    return { ruleId: rule.id, outcome: 'shown', text: typeof rule.text === 'string' ? rule.text : rule.text(call) }
+    const text = typeof rule.text === 'string' ? rule.text : await rule.text(call, productState)
+    return { ruleId: rule.id, outcome: 'shown', text }
 }
 
 function experimentNotice(rule: ExperimentGuidanceRule, state: ResolvedState): GuidanceNotice {

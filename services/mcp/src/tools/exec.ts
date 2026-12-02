@@ -290,7 +290,7 @@ export interface ExecToolOptions {
     mcpClientName?: string | undefined
     toolResultTokenLimit?: number | undefined
     /** Bytes of the guidance notice the executor will add to this result, which a shortened result leaves room for. */
-    guidanceBytes?: (outcome: { toolName: string; resultEmpty: boolean }) => Promise<number>
+    guidanceBytes?: (outcome: { toolName: string; resultEmpty: boolean; result: unknown }) => Promise<number>
     /**
      * Resolves the caller's third-party MCP tools (see `lib/gateway-tools.ts`). Awaited
      * lazily by the commands that need a tool roster, so a session that never reaches for
@@ -2576,6 +2576,7 @@ export function createExecTool(
                               ((await options.guidanceBytes?.({
                                   toolName: tool.name,
                                   resultEmpty: 'result_empty' in resultShape,
+                                  result,
                               })) ?? 0)
                     if (budget === undefined || maxBytes === undefined || byteLength(fullText) <= maxBytes) {
                         outputText = fullText
