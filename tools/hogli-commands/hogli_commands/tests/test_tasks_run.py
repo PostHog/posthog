@@ -108,7 +108,7 @@ def test_smoke_json(
         pytest.param(
             "This run's model isn't included in the free plan. Choose a free-plan model or upgrade.",
             None,
-            "org_plan",
+            "free plan",
             id="free_plan",
         ),
         pytest.param(
@@ -211,7 +211,7 @@ def test_logs_renders_items(
         "  ◆ I couldn't reach the MCP.",
         "    Retry later.",
     ]
-    assert "Run is completed (1m15s since it was created)" in result.stdout
+    assert "Run completed (1m15s)" in result.stdout
 
 
 @pytest.mark.parametrize(
