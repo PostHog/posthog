@@ -126,6 +126,41 @@ class TestHistoryUpsert:
         assert (result.staged_rows, result.rows_deduped, result.rows_reread, result.rows_backwards) == (6, 1, 1, 1)
         assert (result.versions_closed, result.chain_rows_closed) == (1, 1)
 
+    @pytest.mark.asyncio
+    async def test_a_change_stream_keeps_every_change_of_a_commit_and_drops_redeliveries(self, tmp_path: Path) -> None:
+        tables = _Tables(tmp_path)
+
+        def changes(rows: list[tuple[str, int]]) -> pa.Table:
+            # One commit: every change shares its position and time, and capture numbers each change.
+            batch = _batch([(1, name, _at(1)) for name, _ in rows])
+            return batch.append_column("seq", pa.array([10] * len(rows), type=pa.int64())).append_column(
+                "change", pa.array([change for _, change in rows], type=pa.int64())
+            )
+
+        async def run(run_uuid: str, batch: pa.Table) -> None:
+            await stage(
+                tables.staging,
+                batch,
+                key_columns=["id"],
+                naming=HISTORY_NAMING,
+                run_uuid=run_uuid,
+                batch_index=0,
+                order_columns=["seq"],
+                dedupe_column="change",
+            )
+            await tables.finalize(order_columns=["seq"], dedupe_column="change")
+
+        await run("run-1", changes([("pro", 101), ("team", 102)]))
+        # The next run reads the commit's last change, which landed in a later file, and the change before it again.
+        await run("run-2", changes([("team", 102), ("admin", 103)]))
+
+        rows = deltalake.DeltaTable(str(tables.path)).to_pyarrow_table().to_pylist()
+        assert sorted((r["change"], r["name"], r[_VALID_TO] is None) for r in rows) == [
+            (101, "pro", False),
+            (102, "team", False),
+            (103, "admin", True),
+        ]
+
     @pytest.mark.parametrize("same_run", [True, False])
     @pytest.mark.asyncio
     async def test_the_last_staged_row_wins_a_tie_on_key_and_cursor(self, tmp_path: Path, same_run: bool) -> None:
