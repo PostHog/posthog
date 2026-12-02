@@ -852,7 +852,7 @@ class TestPromoteViewNodesToMatview(BaseTest):
 class TestTierRunTimeout(SimpleTestCase):
     @parameterized.expand(
         [
-            ("short_tier_gets_the_floor", M15, timedelta(hours=2)),
+            ("short_tier_gets_the_floor", M15, timedelta(hours=6)),
             ("mid_tier_gets_three_intervals", H6, timedelta(hours=18)),
             ("daily_tier_is_capped", DAY, timedelta(hours=24)),
             ("weekly_tier_is_capped", timedelta(days=7), timedelta(hours=24)),

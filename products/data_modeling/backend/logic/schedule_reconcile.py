@@ -101,7 +101,7 @@ PLAN_FLOOR_REFUSAL_EVENT = "data modeling refresh refused by plan floor"
 PLAN_FLOOR_CLAMP_EVENT = "data modeling refresh clamped to plan floor"
 PLAN_FLOOR_CLAMP_ACTIVITY = "sync_frequency_plan_floor"
 
-TIER_RUN_TIMEOUT_FLOOR = timedelta(hours=2)
+TIER_RUN_TIMEOUT_FLOOR = timedelta(hours=6)
 TIER_RUN_TIMEOUT_CAP = timedelta(hours=24)
 
 
