@@ -740,6 +740,7 @@ jobs:
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
                   permission-pull-requests: write
             - name: Remove the run-ci-backend label once this run has read it from the event
+              id: full-run-label
               if: ${{ steps.full-run-label-token.outputs.token != '' }}
               continue-on-error: true
               timeout-minutes: 1

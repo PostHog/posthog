@@ -913,29 +913,61 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         }))
     ),
     ...[
-        { name: 'backend-only push labeled run-ci-frontend', frontendCode: 'false', outsideNodeWorkspaces: 'true' },
+        {
+            name: 'backend-only push labeled run-ci-frontend',
+            filter: { outputs: { frontend_code: 'false' } },
+            exclude: { outputs: { outside_node_product_workspaces: 'true' } },
+            runs: false,
+        },
         {
             name: 'Node-workspace-only push labeled run-ci-frontend',
-            frontendCode: 'true',
-            outsideNodeWorkspaces: 'false',
+            filter: { outputs: { frontend_code: 'true' } },
+            exclude: { outputs: { outside_node_product_workspaces: 'false' } },
+            runs: false,
         },
-    ].map(({ name, frontendCode, outsideNodeWorkspaces }) => {
-        const github = pullRequest({ labels: ['run-ci-frontend'] })
+        {
+            name: 'failed filter step on a PR labeled run-ci-frontend',
+            filter: { outcome: 'failure' as const },
+            exclude: {},
+            runs: true,
+        },
+    ].map(({ name, filter, exclude, runs }) => {
         const filters = allFiltersChanged(workflow('ci-frontend.yml'))
-        const steps = {
-            ...filters,
-            changes: {
-                ...filters.changes,
-                filter: { outputs: { ...filters.changes?.filter?.outputs, frontend_code: frontendCode } },
-                exclude: { outputs: { outside_node_product_workspaces: outsideNodeWorkspaces } },
-            },
-        }
         return {
             file: 'ci-frontend.yml',
             job: 'changes',
             step: 'full-run-label',
-            scenario: { name, github, steps },
+            scenario: {
+                name,
+                github: pullRequest({ labels: ['run-ci-frontend'] }),
+                steps: { ...filters, changes: { ...filters.changes, filter, exclude } },
+            },
+            runs,
+        }
+    }),
+    ...[
+        {
+            name: 'App token minted on a PR labeled run-ci-backend',
+            token: { outputs: { token: 'app-token' } },
+            runs: true,
+        },
+        {
+            name: 'App token mint failed on a PR labeled run-ci-backend',
+            token: { outcome: 'failure' as const },
             runs: false,
+        },
+    ].map(({ name, token, runs }) => {
+        const filters = allFiltersChanged(workflow(DEPOT_BACKEND))
+        return {
+            file: DEPOT_BACKEND,
+            job: 'changes',
+            step: 'full-run-label',
+            scenario: {
+                name,
+                github: pullRequest({ labels: ['run-ci-backend'] }),
+                steps: { ...filters, changes: { ...filters.changes, 'full-run-label-token': token } },
+            },
+            runs,
         }
     }),
     ...(
@@ -2249,7 +2281,7 @@ describe('run-ci label removal', () => {
             const calls = path.join(dir, 'calls')
             writeFileSync(
                 path.join(dir, 'gh'),
-                `#!/bin/sh\nprintf '%s\\n' "token=$GH_TOKEN" "$@" >> '${calls}'\n[ -n '${stderr}' ] && echo '${stderr}' >&2\nexit ${status}\n`,
+                `#!/bin/sh\n[ "$1" = api ] || { echo "unknown command $1" >&2; exit 2; }\nprintf '%s\\n' "token=$GH_TOKEN" "$@" >> '${calls}'\n[ -n '${stderr}' ] && echo '${stderr}' >&2\nexit ${status}\n`,
                 { mode: 0o755 }
             )
             const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', String(step!.run)], {
