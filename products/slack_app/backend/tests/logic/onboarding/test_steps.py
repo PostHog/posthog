@@ -3,6 +3,8 @@ from typing import Any
 import pytest
 from unittest.mock import patch
 
+from slack_sdk.errors import SlackApiError
+
 from posthog.models import Organization, OrganizationMembership
 from posthog.models.integration import Integration
 from posthog.models.user_integration import UserIntegration
@@ -150,3 +152,26 @@ def test_an_expired_personal_github_is_not_done_and_asks_to_reconnect(
     assert connect["text"]["text"] == button_text
     if expired:
         assert connect["url"].endswith(f"/project/{team.id}/settings/user-personal-integrations")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        pytest.param("missing_scope", False, id="missing_scope_is_not_admin"),
+        pytest.param("ratelimited", None, id="other_errors_still_raise"),
+    ],
+)
+def test_workspace_admin_check_without_users_read_scope(
+    error: str, expected: bool | None, org_team_user, slack_workspace_admin
+) -> None:
+    _, team, _ = org_team_user
+    integration = _install(team)
+    slack_workspace_admin.side_effect = SlackApiError(error, {"ok": False, "error": error})
+    ctx = OnboardingContext(integration=integration, slack_user_id=SLACK_USER_ID)
+
+    if expected is None:
+        with pytest.raises(SlackApiError):
+            _ = ctx.is_workspace_admin
+    else:
+        assert ctx.is_workspace_admin is expected

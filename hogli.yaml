@@ -126,7 +126,7 @@ metadata:
         ingestion:
             name: Ingestion
             about: Event ingestion pipeline that processes incoming events and writes to
-                Kafka (then ClickHouse). Runs as IngestionGeneralServer.
+                Kafka (then ClickHouse). Rust consumers read Kafka and feed Node processors.
         django:
             name: Django
             about: Python web framework powering PostHog's backend API, admin interface,
@@ -384,6 +384,11 @@ health_checks:
     check:video-deps:
         bin_script: check_video_deps
         description: Install and verify Playwright browsers and FFmpeg dependencies
+    refresh:required-status-checks:
+        bin_script: refresh-required-status-checks
+        description: 'Rewrite .github/required-status-checks.txt from the master branch ruleset
+            so a change to the required checks is a diff, and `hogli lint:workflows` can check
+            the names against real job names offline'
         hidden: true
     services:ready:
         bin_script: wait-for-docker
@@ -470,7 +475,7 @@ start:
         hidden: true
     start:worker:
         bin_script: start-worker
-        description: Launch all background workers (Celery worker, beat scheduler, nodejs, ingestion)
+        description: Launch the background workers (Celery worker, beat scheduler, nodejs); event ingestion runs under hogli start
         # Workers run AI / billing / ingestion code paths that touch external
         # providers — they need the runtime keys resolved.
         needs_secrets: true
@@ -1379,6 +1384,10 @@ environment:
     lint:semgrep-ratchet:
         bin_script: semgrep_ratchet.py
         description: 'Compare semgrep findings per file with a checked-in baseline'
+        hidden: true
+    refresh:required:status:checks:
+        bin_script: refresh-required-status-checks
+        description: 'TODO: add description for refresh-required-status-checks'
         hidden: true
     devbox:worktree:hook:
         bin_script: devbox-worktree-hook

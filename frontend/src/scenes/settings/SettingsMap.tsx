@@ -1746,7 +1746,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'When on, PostHog learns reusable answers from public human replies on resolved support tickets.',
                 component: <LearnFromSupportSection />,
-                flag: ['PRODUCT_SUPPORT_AI_SUGGESTION_ORGS', 'PRODUCT_BUSINESS_KNOWLEDGE'],
+                flag: 'PRODUCT_SUPPORT_AI_SUGGESTION_ORGS',
                 allowForTeam: (t) => !!t?.conversations_enabled,
                 keywords: ['learn', 'support', 'ticket', 'resolved', 'business', 'knowledge', 'conversation'],
             },
@@ -1791,7 +1791,6 @@ export const SETTINGS_MAP: SettingSection[] = [
         id: 'environment-business-knowledge',
         title: 'Business knowledge',
         group: 'Products',
-        flag: 'PRODUCT_BUSINESS_KNOWLEDGE',
         settings: [
             {
                 id: 'business-knowledge-connect-agent',
@@ -1799,7 +1798,6 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'Let your own AI agent search this business knowledge through the PostHog MCP server. The agent signs in with a project secret API key, so it works without a user.',
                 component: <ConnectAgentSetting />,
-                flag: 'BUSINESS_KNOWLEDGE_MCP',
                 keywords: ['business', 'knowledge', 'agent', 'mcp', 'api key', 'secret', 'search'],
             },
             {

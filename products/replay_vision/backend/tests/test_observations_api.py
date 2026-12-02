@@ -12,6 +12,7 @@ from parameterized import parameterized
 
 from posthog.models import Organization, Team
 
+from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -24,7 +25,6 @@ from products.replay_vision.backend.tests.helpers import (
     set_rank,
     snapshot_for as _snapshot_for,
 )
-from products.replay_vision.backend.watch_rank import ANCHOR_VERSION
 from products.signals.backend.facade.api import SignalSourceSliceReport
 
 

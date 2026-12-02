@@ -17,11 +17,9 @@ interface SupportTicketsBannerProps {
 
 export function SupportTicketsBanner({ aiEnabled }: SupportTicketsBannerProps): JSX.Element {
     const { featureFlags } = useValues(featureFlagLogic)
-    const selfLearningAvailable =
-        !!featureFlags[FEATURE_FLAGS.PRODUCT_BUSINESS_KNOWLEDGE] &&
-        !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_AI_SUGGESTION_ORGS]
+    const selfLearningAvailable = !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_AI_SUGGESTION_ORGS]
 
-    // The settings endpoint is flag-gated, so its logic mounts only when the flags are on.
+    // Only organizations on the flag can turn self-learning on, so its logic mounts only for them.
     return selfLearningAvailable ? (
         <SelfLearningOrFeedbackBanner aiEnabled={aiEnabled} />
     ) : (

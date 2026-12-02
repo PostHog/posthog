@@ -1,0 +1,290 @@
+#
+# Build and push the AI visibility (AEO) Temporal worker container image to AWS ECR.
+#
+# Built from Dockerfile.aeo, which bakes the ONNX sentiment models the worker loads. Modeled on
+# cd-llm-analytics-image.yml: PR builds with the build-aeo-image label push to posthog-aeo-prs, and master builds push
+# to posthog-aeo where CD_DEPLOY_ENABLED is set. After a master build, separate jobs publish the ordered release tag
+# (r<ordinal>-<sha6>) as an alias of the built digest and dispatch the temporal-worker-aeo deploy.
+#
+name: AEO Container Image CD
+
+on:
+    push:
+        branches:
+            - master
+        paths:
+            - 'products/aeo/**'
+            - 'products/ml_inference/**'
+            # The live brand sentiment pass imports the LLM analytics sentiment classifier and its labeling rule.
+            - 'posthog/temporal/ai_observability/sentiment/**'
+            - 'posthog/hogql_queries/ai/sentiment_labeling.py'
+            - 'posthog/temporal/common/**'
+            - 'posthog/management/commands/start_temporal_worker.py'
+            - 'products/*/backend/facade/temporal.py'
+            - 'Dockerfile.aeo'
+            - '.github/workflows/cd-aeo-image.yml'
+            - 'pyproject.toml'
+            - 'uv.lock'
+            - 'bin/temporal-django-worker'
+    # paths mirror the push trigger; the build-aeo-image label only
+    # forces a build on PRs touching these paths, use workflow_dispatch otherwise.
+    pull_request:
+        types: [opened, synchronize, reopened, labeled]
+        paths:
+            - 'products/aeo/**'
+            - 'products/ml_inference/**'
+            # The live brand sentiment pass imports the LLM analytics sentiment classifier and its labeling rule.
+            - 'posthog/temporal/ai_observability/sentiment/**'
+            - 'posthog/hogql_queries/ai/sentiment_labeling.py'
+            - 'posthog/temporal/common/**'
+            - 'posthog/management/commands/start_temporal_worker.py'
+            - 'products/*/backend/facade/temporal.py'
+            - 'Dockerfile.aeo'
+            - '.github/workflows/cd-aeo-image.yml'
+            - 'pyproject.toml'
+            - 'uv.lock'
+            - 'bin/temporal-django-worker'
+    workflow_dispatch:
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.head_ref || github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+    posthog_aeo_build:
+        name: Build and push container image
+        if: |
+            github.repository_owner == 'PostHog' && (
+                github.event_name == 'push' ||
+                github.event_name == 'workflow_dispatch' ||
+                (contains(github.event.pull_request.labels.*.name, 'build-aeo-image') && github.event.pull_request.head.repo.full_name == github.repository)
+            )
+        runs-on: depot-ubuntu-24.04
+        # Exporting two models to ONNX takes longer than the app layers, on a cold cache most of all.
+        timeout-minutes: 30
+        permissions:
+            id-token: write
+            contents: read
+        outputs:
+            digest: ${{ steps.build.outputs.digest }}
+
+        # ECR repo + role resolved once, keyed on the branch, so the configure-aws role and the
+        # tags target can't drift: default branch → posthog-aeo via the default-branch
+        # role; a labeled PR → posthog-aeo-prs via the any-branch prs role.
+        env:
+            ECR_IMAGE: ${{ github.ref == 'refs/heads/master' && 'posthog-aeo' || 'posthog-aeo-prs' }}
+            ECR_ROLE: ${{ github.ref == 'refs/heads/master' && secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE || secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_PRS_PUBLISH_IAM_ROLE }}
+
+        steps:
+            - name: Assert default-branch publish role is configured
+              # Only the repo with CD_DEPLOY_ENABLED publishes master images; elsewhere master builds without pushing.
+              if: github.ref == 'refs/heads/master' && vars.CD_DEPLOY_ENABLED == 'true'
+              env:
+                  DEFAULT_BRANCH_ROLE: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE }}
+              run: |
+                  if [[ -z "$DEFAULT_BRANCH_ROLE" ]]; then
+                    echo "::error::AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE is not set — refusing to fall back to the PRS role on the default branch."
+                    exit 1
+                  fi
+
+            - name: Check out
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  fetch-depth: 2
+
+            - name: Set up Depot CLI
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: depot/setup-action@v1.7.1
+
+            - name: Configure AWS credentials
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: aws-actions/configure-aws-credentials@v6.1.0
+              with:
+                  role-to-assume: ${{ env.ECR_ROLE }}
+                  aws-region: us-east-1
+
+            - name: Login to Amazon ECR
+              id: aws-ecr
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: aws-actions/amazon-ecr-login@v2.1.2
+
+            - name: Docker meta
+              id: docker-meta
+              continue-on-error: true
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: docker/metadata-action@v6.0.0
+              env:
+                  DOCKER_METADATA_ANNOTATIONS_LEVELS: index
+              with:
+                  images: ${{ steps.aws-ecr.outputs.registry }}/${{ env.ECR_IMAGE }}
+                  annotations: |
+                      org.opencontainers.image.title=posthog
+                      org.opencontainers.image.url=https://github.com/PostHog/posthog
+                      org.opencontainers.image.source=https://github.com/PostHog/posthog
+
+            - name: Add commit annotations
+              id: image-annotations
+              continue-on-error: true
+              shell: bash
+              env:
+                  EVENT_AUTHOR: ${{ github.event.head_commit.author.username }}
+                  EVENT_COMMITTER: ${{ github.event.head_commit.committer.username }}
+                  LC_ALL: C.UTF-8
+                  METADATA_ANNOTATIONS: ${{ steps.docker-meta.outputs.annotations }}
+              run: |
+                  set -euo pipefail
+                  subject="$(git log -1 --format=%s)"
+                  author="${EVENT_AUTHOR:-$(git log -1 --format=%an)}"
+                  committer="${EVENT_COMMITTER:-$(git log -1 --format=%cn)}"
+                  timestamp="$(TZ=UTC git show -s --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd HEAD)"
+                  if [ "${#subject}" -gt 160 ]; then
+                    subject="${subject:0:157}..."
+                  fi
+                  {
+                    echo "value<<ANNOTATIONS_EOF"
+                    printf '%s\n' "$METADATA_ANNOTATIONS"
+                    printf 'index:com.posthog.image.author=%s\n' "$author"
+                    printf 'index:com.posthog.image.committer=%s\n' "$committer"
+                    printf 'index:com.posthog.image.message=%s\n' "$subject"
+                    printf 'index:com.posthog.image.commit-timestamp=%s\n' "$timestamp"
+                    echo "ANNOTATIONS_EOF"
+                  } >> "$GITHUB_OUTPUT"
+
+            - name: Build and push container image
+              id: build
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: depot/build-push-action@v1.17.0
+              with:
+                  project: c1f2m5s6zd
+                  file: ./Dockerfile.aeo
+                  buildx-fallback: false
+                  push: ${{ github.event_name == 'pull_request' || vars.CD_DEPLOY_ENABLED == 'true' }}
+                  tags: ${{ github.ref == 'refs/heads/master' && format('{0}/{1}:master,{0}/{1}:{2}', steps.aws-ecr.outputs.registry, env.ECR_IMAGE, github.sha) || format('{0}/{1}:{2}', steps.aws-ecr.outputs.registry, env.ECR_IMAGE, github.sha) }}
+                  annotations: ${{ steps.docker-meta.outcome == 'success' && steps.image-annotations.outcome == 'success' && steps.image-annotations.outputs.value || '' }}
+                  platforms: linux/arm64,linux/amd64
+                  build-args: COMMIT_HASH=${{ github.sha }}
+
+            - name: Warn when image annotations are missing
+              if: ${{ always() && (steps.docker-meta.outcome != 'success' || steps.image-annotations.outcome != 'success' || steps.image-annotations.outputs.value == '') }}
+              run: echo "::warning::OCI image annotations are missing because annotation generation did not complete successfully."
+
+    deploy_dispatch:
+        name: Trigger deployment
+        needs: posthog_aeo_build
+        if: >-
+            needs.posthog_aeo_build.result == 'success'
+            && github.repository_owner == 'PostHog'
+            && vars.CD_DEPLOY_ENABLED == 'true'
+            && github.ref == 'refs/heads/master'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        permissions:
+            contents: read
+
+        steps:
+            - name: Check out
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  ref: ${{ github.sha }}
+                  persist-credentials: false
+                  sparse-checkout: .github/actions/get-pr-labels
+                  sparse-checkout-cone-mode: false
+
+            - name: Get deployer token
+              id: deployer
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/create-github-app-token@v3.1.1
+              with:
+                  client-id: ${{ secrets.GH_APP_CHARTS_DEPLOYER_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_CHARTS_DEPLOYER_PRIVATE_KEY }}
+                  owner: PostHog
+                  repositories: charts
+
+            - name: Get PR labels
+              id: labels
+              uses: ./.github/actions/get-pr-labels
+              with:
+                  token: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Trigger AEO Temporal Worker deployment
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: peter-evans/repository-dispatch@v4.0.1
+              with:
+                  token: ${{ steps.deployer.outputs.token }}
+                  repository: PostHog/charts
+                  event-type: commit_state_update
+                  client-payload: |
+                      {
+                        "values": {
+                          "image": {
+                            "sha": "${{ github.sha }}@${{ needs.posthog_aeo_build.outputs.digest }}"
+                          }
+                        },
+                        "release": "temporal-worker-aeo",
+                        "commit": ${{ toJson(github.event.head_commit) }},
+                        "repository": "PostHog/posthog",
+                        "labels": ${{ steps.labels.outputs.labels }},
+                        "timestamp": "${{ github.event.head_commit.timestamp }}"
+                      }
+
+    ordered_image_alias:
+        name: Publish ordered image alias
+        needs: posthog_aeo_build
+        if: >-
+            needs.posthog_aeo_build.result == 'success'
+            && github.repository_owner == 'PostHog'
+            && vars.CD_DEPLOY_ENABLED == 'true'
+            && vars.ORDERED_IMAGE_ALIAS_PAUSED != 'true'
+            && github.ref == 'refs/heads/master'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        permissions:
+            id-token: write
+            contents: read
+        env:
+            ECR_IMAGE: posthog-aeo
+
+        steps:
+            - name: Check out
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  ref: ${{ github.sha }}
+                  # Ordered release tag generation counts first-parent commits to github.sha, so keep full history.
+                  # No step reads working-tree files, so pair blob:none with a minimal sparse path.
+                  fetch-depth: 0
+                  filter: blob:none
+                  sparse-checkout: .github/workflows/cd-aeo-image.yml
+                  sparse-checkout-cone-mode: false
+
+            - name: Configure AWS credentials
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: aws-actions/configure-aws-credentials@v6.1.0
+              with:
+                  role-to-assume: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE }}
+                  aws-region: us-east-1
+
+            - name: Login to Amazon ECR
+              id: aws-ecr
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: aws-actions/amazon-ecr-login@v2.1.2
+
+            - name: Generate ordered release tag
+              id: ordered-release
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: PostHog/.github/.github/actions/container-image-metadata@main
+              with:
+                  images: ${{ steps.aws-ecr.outputs.registry }}/${{ env.ECR_IMAGE }}
+                  generate-ordered-release-tag: 'true'
+
+            - name: Publish ordered release alias
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: PostHog/.github/.github/actions/container-image-metadata@main
+              with:
+                  images: ${{ steps.aws-ecr.outputs.registry }}/${{ env.ECR_IMAGE }}
+                  publish-ordered-release-tag: 'true'
+                  ordered-release-tag: ${{ steps.ordered-release.outputs.ordered-release-tag }}
+                  ordered-release-digest: ${{ needs.posthog_aeo_build.outputs.digest }}
+                  alert-slack-bot-token: ${{ secrets.SLACK_CLOUD_PLATFORM_BOT_TOKEN }}

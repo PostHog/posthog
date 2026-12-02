@@ -163,6 +163,33 @@ export function scopeRowWarning(
     )
 }
 
+export function apiKeyScopeRows(
+    scopes: APIScope[],
+    levels: Record<string, string>,
+    restrictToProjects: boolean
+): (ScopePickerRow & { scope: APIScope })[] {
+    return scopes.map((scope) => {
+        const projectScoped = restrictToProjects && scope.disabledWhenProjectScoped
+        const disabledReason = (action: 'read' | 'write'): string | undefined =>
+            scope.disabledActions?.includes(action)
+                ? 'Does not apply to this resource'
+                : projectScoped
+                  ? 'Not available for project scoped keys'
+                  : undefined
+        const value = (levels[scope.key] ?? 'none') as ScopeAccessLevel
+        return {
+            scope,
+            key: scope.key,
+            label: scope.objectName,
+            info: scope.info,
+            value,
+            warning: scopeRowWarning(scope, scope.key, value),
+            muted: Boolean(projectScoped),
+            disabledReasons: { read: disabledReason('read'), write: disabledReason('write') },
+        }
+    })
+}
+
 // Every scope object a picker offers, built from the backend ScopeDoc declarations.
 export const API_SCOPES: APIScope[] = Object.entries(SCOPE_DOCS).map(([key, doc]) => ({
     key: key as APIScopeObject,
@@ -480,4 +507,21 @@ export const scopesArrayToObject = (scopes: string[]): Record<string, string> =>
 /** Convert scopes object format back to array format for API submission */
 export const scopesObjectToArray = (scopesObj: Record<string, string>): string[] => {
     return Object.entries(scopesObj).map(([key, action]) => `${key}:${action}`)
+}
+
+// Add dependent scopes when the user selects write access. Users can remove them afterward.
+export const withScopeLevels = (scopes: string[], levels: [string, ScopeAccessLevel][]): string[] => {
+    const scopesObject = scopesArrayToObject(scopes)
+    for (const [key, level] of levels) {
+        if (level === 'none') {
+            delete scopesObject[key]
+        } else {
+            scopesObject[key] = level
+        }
+        const required = level === 'write' ? SCOPE_DOCS[key]?.writeRequires?.scope.split(':') : undefined
+        if (required && scopesObject[required[0]] !== 'write') {
+            scopesObject[required[0]] = required[1] as ScopeAccessLevel
+        }
+    }
+    return scopesObjectToArray(scopesObject)
 }

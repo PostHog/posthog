@@ -16,6 +16,8 @@ from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.tagged_items_relation import Taggable
 from posthog.models.utils import UUIDModel
 
+from products.replay_vision.backend.facade.enums import ScannerProvider
+
 # This model loads at django.setup() in every process; posthog.schema (the pydantic
 # models) is runtime-imported in the accessor that materializes the typed query.
 if TYPE_CHECKING:
@@ -53,35 +55,12 @@ def apply_experiment_targeting(query: "RecordingsQuery", targeting: dict | None)
     return query.model_copy(update={"experiment_exposure": exposure})
 
 
-def config_experiment_scope(scanner_config: "dict | None") -> dict | None:
-    """The experiment scope carried inside an experiment scanner's `scanner_config`, or None.
-
-    Carries `balance_variants` and `start_on_launch` across under their scope names, so a scanner
-    that samples proportionally keeps doing so once the sampler reads the scope instead of the
-    config. Both are omitted at their default, because the mirror decides whether it owns a row's
-    scope by comparing the stored blob against a fresh derivation of it.
-    """
-    config = scanner_config if isinstance(scanner_config, dict) else {}
-    if config.get("experiment_id") is None:
-        return None
-    scope: dict = {"experiment_id": config["experiment_id"], "variants": config.get("variants")}
-    if config.get("balance_variants") is False:
-        scope["balance"] = False
-    if config.get("start_on_launch") is True:
-        scope["start_on_launch"] = True
-    return scope
-
-
 class ScannerType(models.TextChoices):
     MONITOR = "monitor", "Monitor"
     CLASSIFIER = "classifier", "Classifier"
     SCORER = "scorer", "Scorer"
     SUMMARIZER = "summarizer", "Summarizer"
     EXPERIMENT = "experiment", "Experiment"
-
-
-class ScannerProvider(models.TextChoices):
-    GOOGLE = "google", "Google"
 
 
 class ScannerModel(models.TextChoices):
@@ -210,7 +189,7 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
         help_text="0..1 random downsample applied after the query matches.",
     )
 
-    provider = models.CharField(max_length=32, choices=ScannerProvider.choices, default=ScannerProvider.GOOGLE)
+    provider = models.CharField(max_length=32, choices=ScannerProvider.choices, default=ScannerProvider.GOOGLE.value)
     model = models.CharField(max_length=64, choices=scanner_model_choices)
 
     enabled = models.BooleanField(
@@ -244,6 +223,11 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
     scanner_version = models.PositiveIntegerField(
         default=1,
         help_text="Increments on every config-changing save. Observations snapshot the version that produced them.",
+    )
+    version_changed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When `scanner_version` last incremented. Null for a scanner not edited since this was recorded.",
     )
     sweep_throttle_factor_override = models.PositiveSmallIntegerField(
         null=True,
@@ -463,7 +447,8 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
                     extra_fields = []
                     if changed:
                         self.scanner_version = old.scanner_version + 1
-                        extra_fields.append("scanner_version")
+                        self.version_changed_at = timezone.now()
+                        extra_fields.extend(["scanner_version", "version_changed_at"])
                     estimate_stale = bool(changed & self._ESTIMATE_FIELDS)
                     if not estimate_stale and "scanner_config" in changed:
                         # The experiment type keeps its targeting in scanner_config, so a scope
@@ -550,7 +535,11 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
         the reader for new code.
         """
         if self.scanner_type == ScannerType.EXPERIMENT:
-            return config_experiment_scope(self.scanner_config)
+            from products.replay_vision.backend.core.scanners.stored_config import (  # noqa: PLC0415
+                parse_experiment_config,
+            )
+
+            return parse_experiment_config(self.scanner_config).experiment_scope()
         return self.experiment_targeting
 
     _SCOPE_SOURCE_FIELDS = frozenset({"scanner_type", "scanner_config", "experiment_targeting"})

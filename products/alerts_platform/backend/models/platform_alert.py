@@ -135,6 +135,10 @@ class PlatformAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDMo
     owner_changed_at = models.DateTimeField(null=True, blank=True)
     labels = models.JSONField(default=dict, db_default={})
     annotations = models.JSONField(default=dict, db_default={})
+    # Keyed by `ManagedClient`, each value an ISO 8601 UTC time. A declarative client re-reads every
+    # resource it manages on each run, so a recent read means it still manages the alert. Nothing
+    # reports when a client stops, so a reader decides how old a time may be.
+    managed_via = models.JSONField(default=dict, db_default={})
 
     activity_logging_on_delete = True
 
