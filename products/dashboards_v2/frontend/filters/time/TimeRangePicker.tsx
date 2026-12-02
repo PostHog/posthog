@@ -1,3 +1,5 @@
+import './TimeRangePicker.css'
+
 import { useState } from 'react'
 
 import { IconCalendar } from '@posthog/icons'
@@ -40,7 +42,7 @@ export function TimeRangePicker({
                 <IconCalendar />
                 <span>{value ? describeTimeRange(value, presets, timezone) : 'No date range override'}</span>
             </PopoverTrigger>
-            <PopoverContent align="start" className="w-auto p-0">
+            <PopoverContent align="start" className="TimeRangePicker__popover">
                 <DateTimePicker
                     value={toPickerValue(value ?? { from: presets[0]?.from ?? 'now-7d', to: 'now' }, presets, timezone)}
                     ranges={pickerRanges(presets, timezone)}
@@ -51,7 +53,7 @@ export function TimeRangePicker({
                     onCancel={() => setOpen(false)}
                 />
                 {onClear && (
-                    <div className="border-t p-2">
+                    <div className="TimeRangePicker__clear">
                         <Button
                             size="sm"
                             onClick={() => {

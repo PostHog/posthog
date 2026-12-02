@@ -1,3 +1,5 @@
+import './AddFilterMenu.css'
+
 import { useRef, useState } from 'react'
 
 import { IconPlus } from '@posthog/icons'
@@ -75,7 +77,7 @@ export function AddFilterMenu({
                 </DropdownMenuContent>
             </DropdownMenu>
             <Popover open={!!Picker} onOpenChange={(open) => !open && setPicking(null)}>
-                <PopoverContent anchor={triggerRef} align="start" className="w-auto p-0">
+                <PopoverContent anchor={triggerRef} align="start" className="AddFilterMenu__popover">
                     {Picker && (
                         <Picker
                             onPick={(filter) => {

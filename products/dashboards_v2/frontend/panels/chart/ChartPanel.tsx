@@ -1,3 +1,5 @@
+import './ChartPanel.css'
+
 import clsx from 'clsx'
 import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -73,7 +75,7 @@ function TargetFailures({ failures }: { failures: TargetFailure[] }): JSX.Elemen
     const lines = warning.items.map(({ label, detail }) => `${label} couldn't run. ${detail}`)
     // Clamped to keep the chart in view, so hovering shows every message in full.
     return (
-        <p className="m-0 line-clamp-2 text-xs text-danger" title={lines.join('\n')}>
+        <p className="ChartPanel__note ChartPanel__failures" title={lines.join('\n')}>
             {lines.join(' ')}
         </p>
     )
@@ -85,7 +87,7 @@ function IgnoredOverrides({ count }: { count: number }): JSX.Element | null {
     }
     return (
         <p
-            className="m-0 truncate text-xs text-muted-foreground"
+            className="ChartPanel__note ChartPanel__ignored"
             title="This dashboard has no filter of that kind, or the saved value doesn't fit it."
         >
             {count === 1
@@ -232,10 +234,7 @@ function ChartData({
     }
     return (
         <div
-            className={clsx(
-                'relative flex min-h-0 w-full flex-1 flex-col transition-opacity motion-reduce:transition-none',
-                result.refreshing && 'opacity-50'
-            )}
+            className={clsx('ChartPanel__frame', result.refreshing && 'ChartPanel__frame--refreshing')}
             // Always rendered, so the chart inside keeps its instance when a refresh starts or ends.
             aria-busy={result.refreshing || undefined}
             // A right-click on an item opens every action in place of the tile's menu. Charts only report clicks, so
