@@ -44,21 +44,26 @@ function OutputFooter({
     returnVariable,
     onReturnVariableChange,
     footerExtra,
+    prompt,
 }: Pick<
     NotebookJupyterCellOutputProps,
     'dataframeResult' | 'isEditable' | 'returnVariable' | 'onReturnVariableChange' | 'footerExtra'
->): JSX.Element | null {
-    if (!isEditable || (!dataframeResult && !footerExtra)) {
+> & { prompt?: ReactNode }): JSX.Element | null {
+    const visibilityControls = useComponentPanelState()?.jupyterVisibilityControls
+    if (!visibilityControls && (!isEditable || (!dataframeResult && !footerExtra))) {
         return null
     }
     return (
-        <OutputRow className="MarkdownNotebook__jupyter-output-area--muted flex flex-wrap items-center gap-3">
-            {dataframeResult && (
+        <OutputRow
+            prompt={prompt}
+            className="MarkdownNotebook__jupyter-output-area--muted flex flex-wrap items-center gap-2"
+        >
+            {isEditable && dataframeResult && (
                 <label className="flex items-center gap-1.5 text-xxs">
                     <span>Saved as</span>
                     <input
                         type="text"
-                        className="w-44 px-1 text-xxs font-mono bg-transparent rounded border border-transparent hover:border-primary focus:border-primary focus:outline-none text-secondary"
+                        className="w-28 px-1 text-xxs font-mono bg-transparent rounded border border-transparent hover:border-primary focus:border-primary focus:outline-none text-secondary"
                         value={returnVariable}
                         onChange={(event) => onReturnVariableChange(event.target.value)}
                         placeholder="Output dataframe name"
@@ -67,7 +72,8 @@ function OutputFooter({
                     />
                 </label>
             )}
-            {footerExtra}
+            {visibilityControls}
+            {isEditable && footerExtra}
         </OutputRow>
     )
 }
@@ -89,7 +95,8 @@ export function NotebookJupyterCellOutput({
     valueOverride,
     footerExtra,
 }: NotebookJupyterCellOutputProps): JSX.Element | null {
-    const interactivePrompt = useComponentPanelState()?.jupyterOutputPrompt
+    const panelState = useComponentPanelState()
+    const interactivePrompt = panelState?.jupyterOutputPrompt
     const outPrompt = interactivePrompt?.(false) ?? <span>{`Out[${executionCount ?? ' '}]:`}</span>
     const errPrompt = interactivePrompt?.(true) ?? <span>{`Err[${executionCount ?? ' '}]:`}</span>
     const media = result?.media ?? []
@@ -102,7 +109,9 @@ export function NotebookJupyterCellOutput({
     const hasValueRow = !!resultText || (!!dataframeResult && !runError)
     const leadingPrompt = interactivePrompt && !hasValueRow ? { prompt: outPrompt } : {}
 
-    if (!status && !result?.stdout && !result?.stderr && !runError && !hasValue && !footerExtra) {
+    const hasOutput = !!(status || result?.stdout || result?.stderr || runError || hasValue)
+
+    if (!hasOutput && !footerExtra && !panelState?.jupyterVisibilityControls) {
         return interactivePrompt ? <OutputRow prompt={outPrompt}>{null}</OutputRow> : null
     }
 
@@ -161,6 +170,7 @@ export function NotebookJupyterCellOutput({
                 </OutputRow>
             ) : null}
             <OutputFooter
+                prompt={!hasOutput ? outPrompt : undefined}
                 dataframeResult={dataframeResult}
                 isEditable={isEditable}
                 returnVariable={returnVariable}

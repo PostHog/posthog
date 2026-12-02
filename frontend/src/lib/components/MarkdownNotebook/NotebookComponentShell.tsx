@@ -663,9 +663,53 @@ export function NotebookComponentShell({
                 ? node.props.hideInput !== true
                 : (viewCellVisibility.input ?? node.props.hideInput !== true)) || !showOutput
         const inputName = node.tagName === 'SQLV2' ? 'SQL' : 'code'
+        const inputAction = `${showInput ? 'Hide' : 'Show'} ${inputName}`
+        const outputAction = showOutput ? 'Hide results' : 'Show results'
         const inputLabel = formatJupyterInputPrompt(isRunning, executionCount)
         const outputPrompts = (isError: boolean): JSX.Element => (
             <span>{`${isError ? 'Err' : 'Out'}[${executionCount ?? ' '}]:`}</span>
+        )
+        const visibilityControls = (
+            <div className="MarkdownNotebook__jupyter-visibility" onKeyDown={(event) => event.stopPropagation()}>
+                <LemonButton
+                    size="xxsmall"
+                    icon={showInput ? <IconChevronDown /> : <IconChevronRight />}
+                    aria-expanded={showInput}
+                    aria-label={inputAction}
+                    tooltip={inputAction}
+                    data-attr={showInput ? 'notebook-jupyter-toggle-input' : 'notebook-jupyter-show-input'}
+                    disabledReason={showInput && !showOutput ? 'Show results before hiding code' : undefined}
+                    onClick={() => {
+                        if (canEditCells) {
+                            shellRef.current?.focus({ preventScroll: true })
+                            updateProps({ hideInput: showInput })
+                        } else {
+                            setViewCellVisibility({ ...viewCellVisibility, input: !showInput })
+                        }
+                    }}
+                >
+                    {node.tagName === 'SQLV2' ? 'SQL' : 'Code'}
+                </LemonButton>
+                <LemonButton
+                    size="xxsmall"
+                    icon={showOutput ? <IconChevronDown /> : <IconChevronRight />}
+                    aria-expanded={showOutput}
+                    aria-label={outputAction}
+                    tooltip={outputAction}
+                    data-attr={showOutput ? 'notebook-jupyter-hide-output' : 'notebook-jupyter-show-output'}
+                    disabledReason={showOutput && !showInput ? 'Show code before hiding results' : undefined}
+                    onClick={() => {
+                        if (canEditCells) {
+                            shellRef.current?.focus({ preventScroll: true })
+                            jupyter.executeCommand('toggle-output', node.id)
+                        } else {
+                            setViewCellVisibility({ ...viewCellVisibility, output: !showOutput })
+                        }
+                    }}
+                >
+                    Results
+                </LemonButton>
+            </div>
         )
         return (
             <div
@@ -711,47 +755,13 @@ export function NotebookComponentShell({
                         onDragEnd={() => jupyter.endCellDrag()}
                     />
                 ) : null}
-                <div className="MarkdownNotebook__jupyter-visibility" onKeyDown={(event) => event.stopPropagation()}>
-                    <LemonButton
-                        size="xsmall"
-                        icon={showInput ? <IconChevronDown /> : <IconChevronRight />}
-                        aria-expanded={showInput}
-                        aria-label={`${showInput ? 'Hide' : 'Show'} ${inputName}`}
-                        data-attr={showInput ? 'notebook-jupyter-toggle-input' : 'notebook-jupyter-show-input'}
-                        disabledReason={showInput && !showOutput ? 'Show results before hiding code' : undefined}
-                        onClick={() => {
-                            if (canEditCells) {
-                                shellRef.current?.focus({ preventScroll: true })
-                                updateProps({ hideInput: showInput })
-                            } else {
-                                setViewCellVisibility({ ...viewCellVisibility, input: !showInput })
-                            }
-                        }}
-                    >
-                        {`${showInput ? 'Hide' : 'Show'} ${inputName}`}
-                    </LemonButton>
-                    <LemonButton
-                        size="xsmall"
-                        icon={showOutput ? <IconChevronDown /> : <IconChevronRight />}
-                        aria-expanded={showOutput}
-                        aria-label={showOutput ? 'Hide results' : 'Show results'}
-                        data-attr={showOutput ? 'notebook-jupyter-hide-output' : 'notebook-jupyter-show-output'}
-                        disabledReason={showOutput && !showInput ? 'Show code before hiding results' : undefined}
-                        onClick={() => {
-                            if (canEditCells) {
-                                shellRef.current?.focus({ preventScroll: true })
-                                jupyter.executeCommand('toggle-output', node.id)
-                            } else {
-                                setViewCellVisibility({ ...viewCellVisibility, output: !showOutput })
-                            }
-                        }}
-                    >
-                        {showOutput ? 'Hide results' : 'Show results'}
-                    </LemonButton>
-                </div>
                 <NotebookComponentToolbarExtrasContext.Provider value={setToolbarExtras}>
                     <ComponentPanelContext.Provider
-                        value={{ ...componentPanelState, jupyterOutputPrompt: outputPrompts }}
+                        value={{
+                            ...componentPanelState,
+                            jupyterOutputPrompt: outputPrompts,
+                            jupyterVisibilityControls: visibilityControls,
+                        }}
                     >
                         {showInput ? (
                             <div className="MarkdownNotebook__jupyter-input">
@@ -802,6 +812,9 @@ export function NotebookComponentShell({
                         ) : null}
                     </ComponentPanelContext.Provider>
                 </NotebookComponentToolbarExtrasContext.Provider>
+                {!showOutput ? (
+                    <div className="MarkdownNotebook__jupyter-hidden-output-controls">{visibilityControls}</div>
+                ) : null}
                 {canEditCells ? (
                     <div
                         className="MarkdownNotebook__jupyter-cell-actions"

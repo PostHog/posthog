@@ -1,7 +1,8 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { createElement, useCallback } from 'react'
 
-import { useComponentPanelState } from './componentPanelContext'
+import { NotebookJupyterCellOutput } from 'scenes/notebooks/Nodes/components/NotebookJupyterCellOutput'
+
 import { usePublishNotebookComponentRunHandler } from './componentRunHandlers'
 import { MarkdownNotebookJupyterModeConfig, NotebookJupyterCommands, useNotebookJupyterCommands } from './jupyterMode'
 import { MarkdownNotebook } from './MarkdownNotebook'
@@ -26,6 +27,30 @@ function CodeEditorStandIn({ node }: NotebookComponentRenderProps): JSX.Element 
     )
 }
 
+function CellOutput({ node, notebookMode, updateProps }: NotebookComponentRenderProps): JSX.Element {
+    const hasDataframe = typeof node.props.returnVariable === 'string'
+    return (
+        <NotebookJupyterCellOutput
+            result={node.props.emptyOutput ? null : { columns: [], row_count: 0, result_text: 'output' }}
+            dataframeResult={hasDataframe ? { columns: ['total'], rows: [{ total: 42 }], rowCount: 1 } : null}
+            dataframeProps={{
+                page: 1,
+                pageSize: 5,
+                hasMore: false,
+                loading: false,
+                onNextPage: () => {},
+                onPreviousPage: () => {},
+            }}
+            runError={null}
+            status={null}
+            executionCount={null}
+            returnVariable={String(node.props.returnVariable ?? '')}
+            onReturnVariableChange={(returnVariable) => updateProps({ returnVariable })}
+            isEditable={notebookMode === 'edit'}
+        />
+    )
+}
+
 const registry = createMarkdownNotebookRegistry([
     {
         tagName: 'Comment',
@@ -39,8 +64,7 @@ const registry = createMarkdownNotebookRegistry([
         category: 'Code',
         defaultProps: { code: '' },
         insertCommand: {},
-        ViewComponent: () =>
-            createElement('div', null, 'output', useComponentPanelState()?.jupyterOutputPrompt?.(false)),
+        ViewComponent: CellOutput,
         EditComponent: CodeEditorStandIn,
         ToolbarComponent: RunPublisher,
     },
@@ -50,8 +74,7 @@ const registry = createMarkdownNotebookRegistry([
         category: 'Code',
         defaultProps: { code: '' },
         insertCommand: {},
-        ViewComponent: () =>
-            createElement('div', null, 'output', useComponentPanelState()?.jupyterOutputPrompt?.(false)),
+        ViewComponent: CellOutput,
         EditComponent: CodeEditorStandIn,
     },
 ])
@@ -132,8 +155,12 @@ describe('MarkdownNotebook in Jupyter mode', () => {
         )
         const textBlocks = notebook.container.querySelectorAll('.MarkdownNotebook__text-block')
         const outputs = notebook.container.querySelectorAll('.MarkdownNotebook__jupyter-output')
-        const first = (startsInOutput ? outputs[0].firstChild! : textBlocks[1]) as HTMLElement
-        const last = (startsInOutput ? textBlocks[2] : outputs[1].firstChild!) as HTMLElement
+        const first = (
+            startsInOutput ? within(outputs[0] as HTMLElement).getByText('output') : textBlocks[1]
+        ) as HTMLElement
+        const last = (
+            startsInOutput ? textBlocks[2] : within(outputs[1] as HTMLElement).getByText('output')
+        ) as HTMLElement
         const start = backwards ? last : first
         const end = backwards ? first : last
         const startOffset = backwards ? (startsInOutput ? 5 : 3) : startsInOutput ? 2 : 7
@@ -334,8 +361,8 @@ describe('MarkdownNotebook in Jupyter mode', () => {
         )
     })
 
-    it('lets a reader inspect collapsed code without changing the saved notebook', () => {
-        const markdown = '# Title\n\n<Py code="original source" hideInput />'
+    it.each([false, true])('lets a reader inspect collapsed code without saving (empty output: %s)', (emptyOutput) => {
+        const markdown = `# Title\n\n<Py code="original source" hideInput${emptyOutput ? ' emptyOutput' : ''} />`
         const notebook = renderJupyterNotebook(markdown, 'view')
         expect(notebook.editor(0)).toBeNull()
         fireEvent.click(within(notebook.cell(0)).getByLabelText('Show code'))
@@ -346,6 +373,22 @@ describe('MarkdownNotebook in Jupyter mode', () => {
         fireEvent.click(within(notebook.cell(0)).getByLabelText('Hide code'))
         expect(notebook.editor(0)).toBeNull()
         expect(notebook.latest()).toBe(markdown)
+    })
+
+    it('keeps dataframe naming usable alongside the disclosure controls', () => {
+        const notebook = renderJupyterNotebook('<Py code="source" returnVariable="result_df" hideInput />')
+        fireEvent.change(within(notebook.cell(0)).getByLabelText('Output dataframe name'), {
+            target: { value: 'renamed_df' },
+        })
+        expect(notebook.latest()).toContain('returnVariable="renamed_df"')
+        fireEvent.click(within(notebook.cell(0)).getByLabelText('Show code'))
+        fireEvent.click(within(notebook.cell(0)).getByLabelText('Hide results'))
+        expect(within(notebook.cell(0)).queryByRole('table')).toBeNull()
+        fireEvent.click(within(notebook.cell(0)).getByLabelText('Show results'))
+        expect(within(notebook.cell(0)).getByRole('table').textContent).toContain('42')
+        expect((within(notebook.cell(0)).getByLabelText('Output dataframe name') as HTMLInputElement).value).toBe(
+            'renamed_df'
+        )
     })
 
     it.each(['previous', 'next'] as const)('focuses hidden input when moving to the %s cell', async (direction) => {

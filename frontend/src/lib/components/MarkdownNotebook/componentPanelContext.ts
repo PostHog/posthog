@@ -8,6 +8,7 @@ export type ComponentPanelState = {
     showViewPanel: boolean
     outputOnly?: boolean
     jupyterOutputPrompt?: (isError: boolean) => ReactNode
+    jupyterVisibilityControls?: ReactNode
 }
 
 export const ComponentPanelContext = createContext<ComponentPanelState | null>(null)

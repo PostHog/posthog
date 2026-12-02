@@ -2619,9 +2619,13 @@ button.MarkdownNotebook__component-title:focus-visible {
 
 .MarkdownNotebook__jupyter-visibility {
     display: flex;
-    flex-wrap: wrap;
+    flex-shrink: 0;
     gap: 0.25rem;
-    margin: 0 0 0.25rem var(--jupyter-prompt-width);
+}
+
+.MarkdownNotebook__jupyter-hidden-output-controls {
+    padding-top: 0.25rem;
+    margin-left: var(--jupyter-prompt-width);
 }
 
 // JupyterLab's cell toolbar: a small floating strip on the active cell.
