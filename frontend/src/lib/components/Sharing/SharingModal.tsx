@@ -214,7 +214,7 @@ export function SharingModalContent({
         <div className="deprecated-space-y-4">
             {dashboardId ? (
                 <>
-                    <InviteTeammatesCTA />
+                    <InviteTeammatesCTA dashboardId={dashboardId} />
                     <LemonDivider />
                     <AccessControlPopoutCTA
                         resourceType={AccessControlResourceType.Dashboard}

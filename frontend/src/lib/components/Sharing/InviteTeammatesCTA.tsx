@@ -9,7 +9,7 @@ import { inviteLogic } from 'lib/logic/inviteLogic'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
 
-export function InviteTeammatesCTA(): JSX.Element {
+export function InviteTeammatesCTA({ dashboardId }: { dashboardId: number }): JSX.Element {
     const { showInviteModal } = useActions(inviteLogic)
     const { reportInviteMembersButtonClicked } = useActions(eventUsageLogic)
     const { currentOrganization } = useValues(organizationLogic)
@@ -28,7 +28,7 @@ export function InviteTeammatesCTA(): JSX.Element {
                 type="secondary"
                 icon={<IconPlusSmall />}
                 onClick={() => {
-                    showInviteModal('dashboard_sharing')
+                    showInviteModal('dashboard_sharing', dashboardId)
                     reportInviteMembersButtonClicked('dashboard_sharing')
                 }}
                 disabledReason={userCannotInvite ? 'Only organization admins can invite new members' : undefined}
