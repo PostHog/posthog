@@ -85,20 +85,29 @@ def _record_run_metrics(totals: ProposedMetricsRunTotals) -> None:
     """Count the finished run and its teams on the worker's Prometheus endpoint, where the alerts read them.
 
     The run event is best effort and goes to PostHog's own project, so no alert depends on it. The workflow meter
-    records nothing during a replay, so each run counts once. The team counter adds zero for an outcome with no team,
-    so every outcome has a series for the failure ratio.
+    records nothing during a replay, so each run counts once.
     """
     meter = workflow.metric_meter()
     meter.create_counter(
         RUN_FINISHED_METRIC, "Proposed metrics runs that finished, by who started them and whether they took a team."
     ).add(1, {"started_by": totals.started_by, "took_teams": totals.teams_eligible > 0})
-    teams = meter.create_counter(TEAMS_METRIC, "Teams of finished proposed metrics runs, by outcome.")
-    for outcome, count in (
-        ("suggested", totals.teams_suggested),
-        ("skipped", totals.teams_skipped),
-        ("failed", totals.teams_failed),
-    ):
-        teams.add(count, {"started_by": totals.started_by, "outcome": outcome})
+    _count_teams(
+        totals.started_by,
+        suggested=totals.teams_suggested,
+        skipped=totals.teams_skipped,
+        failed=totals.teams_failed,
+    )
+
+
+def _count_teams(started_by: str, *, suggested: int = 0, skipped: int = 0, failed: int = 0) -> None:
+    """Add to the team counter for each outcome, also when the count is zero.
+
+    A run calls this with zeros before its first team. VictoriaMetrics reads a first sample of 10 or more as an old
+    counter and not as an increase, so without the zeros the failure ratio would lose the outcomes of a large run.
+    """
+    teams = workflow.metric_meter().create_counter(TEAMS_METRIC, "Teams of finished proposed metrics runs, by outcome.")
+    for outcome, count in (("suggested", suggested), ("skipped", skipped), ("failed", failed)):
+        teams.add(count, {"started_by": started_by, "outcome": outcome})
 
 
 @workflow.defn(name=PROPOSED_METRICS_WORKFLOW_NAME)
@@ -130,6 +139,7 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
         window_end = workflow.now()
         window_start = window_end - timedelta(days=input.lookback_days)
 
+        _count_teams(_started_by())
         semaphore = asyncio.Semaphore(_TEAM_CONCURRENCY)
 
         async def suggest(team_id: int) -> SuggestionRun | ActivityError:

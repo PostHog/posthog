@@ -225,6 +225,7 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
 ) -> None:
     windows: set[tuple[datetime, datetime]] = set()
     teams_run: list[int] = []
+    counted_before_teams: dict[tuple[str, ...], int] = {}
     cutoffs: list[datetime] = []
     capture = _Capture()
 
@@ -242,6 +243,8 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
     @activity.defn(name="data-catalog-proposed-metrics-suggest-for-team")
     async def suggest(input: SuggestTeamInput) -> SuggestionRun:
         windows.add((input.window_start, input.window_end))
+        if not teams_run:
+            counted_before_teams.update(_counted(sdk_metrics))
         teams_run.append(input.team_id)
         if input.team_id == 1:
             raise ApplicationError("ClickHouse refused the query.", type="ServerException", non_retryable=True)
@@ -278,6 +281,11 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
         {"event": RUN_FINISHED_EVENT, "region": "EU", "$process_person_profile": False, **reported}
     ]
     assert _counted(sdk_metrics) == counted
+    # The run counter gets no zero, because the alert for a missing run fires when that series does not exist.
+    started_by = reported["started_by"]
+    assert counted_before_teams == {
+        (TEAMS_METRIC, started_by, outcome): 0 for outcome in ("suggested", "skipped", "failed")
+    }
 
 
 @pytest.mark.parametrize(
