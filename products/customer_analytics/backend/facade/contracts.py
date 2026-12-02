@@ -1217,6 +1217,7 @@ class CustomPropertyDefinitionView:
 
     id: UUID | None = None
     name: str = ""
+    key: str | None = None
     description: str | None = None
     display_type: str = "text"
     target_type: str = "account"
