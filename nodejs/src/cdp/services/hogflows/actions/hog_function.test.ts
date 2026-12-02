@@ -12,7 +12,7 @@ import { HogFlowAction } from '~/cdp/schema/hogflow'
 import { template as emailHogTemplate } from '~/cdp/templates/_destinations/email/email.template'
 import { createInvocationResult } from '~/cdp/utils/invocation-utils'
 import { PosthogJwtAudience } from '~/cdp/utils/jwt-utils'
-import { LiquidRenderer } from '~/cdp/utils/liquid'
+import { LIQUID_RENDER_LIMIT_MS, LiquidRenderer } from '~/cdp/utils/liquid'
 import { ScopedServiceJwt } from '~/cdp/utils/scoped-service-jwt'
 import { workflowStepDispatchKeyFromInvocation } from '~/cdp/utils/workflow-step-dispatch-key'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
@@ -374,6 +374,34 @@ describe('HogFunctionHandler', () => {
 
             expect(String(error)).toContain('memory alloc limit exceeded')
             expect(invocation.state.currentAction?.renderTimeoutAttempts).toBeUndefined()
+        })
+
+        it('retries a secret input that ran out of render time with a redacted retry log', async () => {
+            const secretTemplate = await insertHogFunctionTemplate(hub.postgres, {
+                id: `template-test-secret-liquid-timeout-${team.id}`,
+                name: 'Secret Liquid Timeout Template',
+                code: `fetch('http://localhost/test', { 'method': 'POST', 'body': inputs })`,
+                inputs_schema: [{ key: 'token', type: 'string', secret: true, required: true }],
+            })
+            action.config.template_id = secretTemplate.template_id
+            action.config.inputs = {
+                token: { value: '{{ hunter2 }}', templating: 'liquid' },
+            }
+            let now = 1_000
+            jest.spyOn(performance, 'now').mockImplementation(() => {
+                now += LIQUID_RENDER_LIMIT_MS + 1
+                return now
+            })
+
+            const [handlerResult, error, invocationResult] = await runStep()
+
+            expect(error).toBeUndefined()
+            expect(handlerResult?.scheduledAt).toBeDefined()
+            const logs = invocationResult.logs.map((l) => l.message).join('\n')
+            expect(logs).toContain(
+                'Liquid template in secret input token could not be rendered (template render limit exceeded). Retrying in 10s'
+            )
+            expect(logs).not.toContain('hunter2')
         })
     })
 

@@ -18,11 +18,10 @@ import { codeEmailLogic } from './codeEmailLogic'
 
 export function CodeEmailTabs({ codeEmail }: { codeEmail: CodeEmailApi }): JSX.Element {
     const { tab } = useValues(codeEmailLogic)
-    const { setTab, showRuns } = useActions(codeEmailLogic)
+    const { setTab } = useActions(codeEmailLogic)
     const workflowProps = { id: codeEmail.hog_flow_id }
     const { originalWorkflow, workflowLoading } = useValues(workflowLogic(workflowProps))
     const { loadWorkflow } = useActions(workflowLogic(workflowProps))
-    const sendLinks = useFeatureFlag('WORKFLOWS_EMAIL_SEND_LINKS')
     const impact = useFeatureFlag('WORKFLOWS_EMAIL_IMPACT')
 
     // Metrics and sends name each step from the workflow, so without it they would show an empty workflow.
@@ -32,9 +31,7 @@ export function CodeEmailTabs({ codeEmail }: { codeEmail: CodeEmailApi }): JSX.E
             type="error"
             action={{ children: 'Try again', onClick: () => loadWorkflow(), 'data-attr': 'code-email-workflow-retry' }}
         >
-            {sendLinks
-                ? "This email's metrics and run logs couldn't load. Check your connection and try again."
-                : "This email's metrics and sends couldn't load. Check your connection and try again."}
+            This email's metrics and run logs couldn't load. Check your connection and try again.
         </LemonBanner>
     )
 
@@ -42,7 +39,7 @@ export function CodeEmailTabs({ codeEmail }: { codeEmail: CodeEmailApi }): JSX.E
         // The reused workflow tabs read workflowLogic without props, so bind it to this email's workflow.
         <BindLogic logic={workflowLogic} props={workflowProps}>
             <LemonTabs
-                activeKey={!sendLinks && tab === 'sends' ? 'runs' : !impact && tab === 'impact' ? 'metrics' : tab}
+                activeKey={!impact && tab === 'impact' ? 'metrics' : tab}
                 onChange={setTab}
                 tabs={[
                     impact &&
@@ -56,24 +53,18 @@ export function CodeEmailTabs({ codeEmail }: { codeEmail: CodeEmailApi }): JSX.E
                             <WorkflowMetrics
                                 id={codeEmail.hog_flow_id}
                                 transactional
-                                {...(sendLinks
-                                    ? { onEmailMetricClick: openEmailMetricSends }
-                                    : { onShowInvocations: showRuns })}
+                                onEmailMetricClick={openEmailMetricSends}
                             />
                         ),
                     },
-                    ...(sendLinks
-                        ? [
-                              {
-                                  key: 'sends' as const,
-                                  label: 'Sends',
-                                  content: <TransactionalEmailLog workflowId={codeEmail.hog_flow_id} />,
-                              },
-                          ]
-                        : []),
+                    {
+                        key: 'sends' as const,
+                        label: 'Sends',
+                        content: <TransactionalEmailLog workflowId={codeEmail.hog_flow_id} />,
+                    },
                     {
                         key: 'runs',
-                        label: sendLinks ? 'Run logs' : 'Sends',
+                        label: 'Run logs',
                         content: workflowFailed ? (
                             failedBanner
                         ) : (
