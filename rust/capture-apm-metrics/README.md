@@ -51,7 +51,7 @@ The service finds a label key that splits one metric into many series. The `_buc
 
 A metric with `METRICS_LABEL_CARDINALITY_CANDIDATE_MIN_NEW_SERIES` new series in a gate window gets a HyperLogLog sketch of each label key, and a count of the rows that carry the key and of those that start a new series, as the gate decides across all pods. The window a pod starts in is partial and is not judged. At the end of each later window, a key is flagged when it has `METRICS_LABEL_CARDINALITY_VALUE_LIMIT` distinct values and at least `METRICS_LABEL_CARDINALITY_MIN_NEW_SHARE` of its rows start a new series. A label with a new value on most points, such as a request ID, has a share near 1. A label such as a pod name repeats each series many times in a window, so its share stays low. While a token's gate cache is full, its rows count as repeats.
 
-Each flagged key is logged at warn level once per window. Metrics start with `capture_metrics_label_cardinality_`.
+Each flagged key is logged at warn level once per window. The project's next batch carries its flags in the `flagged_labels` Kafka header, as a JSON list of `metric`, `scope`, `key` and `distinct_values`, so the consumer can report them to the team. Metrics start with `capture_metrics_label_cardinality_`.
 
 ## Classic Prometheus histograms on remote write
 
