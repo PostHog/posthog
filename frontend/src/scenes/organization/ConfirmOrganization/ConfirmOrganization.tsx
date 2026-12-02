@@ -100,7 +100,7 @@ export function ConfirmOrganization(): JSX.Element {
                             isShortStep ? "We'll name your organization after you. You can rename it later." : undefined
                         }
                     >
-                        <LemonInput className="ph-ignore-input" fullWidth />
+                        <LemonInput className="ph-ignore-input" placeholder="e.g. Jane Doe" fullWidth />
                     </LemonField>
 
                     {!isShortStep && (
@@ -109,7 +109,7 @@ export function ConfirmOrganization(): JSX.Element {
                             label="Organization name"
                             help="You can always rename your organization later"
                         >
-                            <LemonInput className="ph-ignore-input" fullWidth />
+                            <LemonInput className="ph-ignore-input" placeholder="e.g. Hogflix Movies" fullWidth />
                         </LemonField>
                     )}
 
