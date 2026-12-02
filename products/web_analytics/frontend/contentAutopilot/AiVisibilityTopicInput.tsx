@@ -38,7 +38,13 @@ export const AiVisibilityTopicInput = ({
     const isNew = typed !== '' && !namedTopics.some(({ topic }) => sameTopic(topic, typed))
     // A field that already holds a topic (when editing, or after a pick) lists every topic, so another one is a click
     // away. The list narrows only once the text stops naming a topic.
-    const items = [...namedTopics.map(({ topic }) => topic), ...(isNew ? [typed] : [])]
+    const namesTopic = typed !== '' && !isNew
+    const topics = namedTopics.map(({ topic }) => topic)
+    // The highlight stays at its index when the list widens, so the named topic goes first to keep it highlighted.
+    // Otherwise Enter would swap it for whichever topic comes first.
+    const items = namesTopic
+        ? [...topics.filter((topic) => sameTopic(topic, typed)), ...topics.filter((topic) => !sameTopic(topic, typed))]
+        : [...topics, ...(isNew ? [typed] : [])]
     const promptCounts = new Map(namedTopics.map(({ topic, prompts }) => [topic, prompts]))
 
     return (
@@ -46,7 +52,7 @@ export const AiVisibilityTopicInput = ({
             items={items}
             value={value}
             onValueChange={(next: string) => onChange(next)}
-            filter={typed !== '' && !isNew ? null : undefined}
+            filter={namesTopic ? null : undefined}
             openOnInputClick
         >
             <AutocompleteInput
