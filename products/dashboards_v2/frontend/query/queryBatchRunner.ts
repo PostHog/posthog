@@ -6,6 +6,7 @@ import { getDashboardV2QueryBatchCreateUrl } from 'products/dashboards/frontend/
 import type { QueryBatchRequestApi } from 'products/dashboards/frontend/generated/api.schemas'
 
 import { analyticsPropertyFilters } from '../filters/analytics/analyticsPropertyFilters'
+import { appliedVariables } from '../filters/variable/variableFilterSpec'
 import { type Frame, type QueryBatchLine, readNdjson } from './queryBatchLines'
 import { QueryBatchTimer, startBoardLoad } from './queryBatchTiming'
 import type { DataFrame, QueryRequest, QueryResult, RunQuery } from './queryTypes'
@@ -60,10 +61,12 @@ function batchTarget(request: QueryRequest, index: number): QueryBatchRequestApi
             ? { refId, language: 'query', query: JSON.stringify(query.query) }
             : { refId, language: query.language, query: query.query }
     const properties = batchProperties(request)
+    const variables = appliedVariables(request.filters ?? [], target.query)
     return {
         target: legend ? { ...target, legend } : target,
         ...(time ? { time: { from: time.from, to: time.to } } : {}),
         ...(properties.length > 0 ? { properties } : {}),
+        ...(variables ? { variables } : {}),
     }
 }
 
