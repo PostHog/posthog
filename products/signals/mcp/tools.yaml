@@ -1193,12 +1193,11 @@ tools:
             strings; multiply by pricing.usd_per_credit to convert to USD. Exempt credits are a subset of recorded
             usage. This is not an invoice: billing cutovers, grants, discounts and rounding can change billed amounts.
             Before you suggest pausing a scout to cut cost, read its `run_billing` from `scout-config-list`: pausing an
-            `included` scout saves nothing.
-            Child environments resolve to the parent project, which requires parent-project access; project_id
-            identifies the project whose usage is returned. For daily trends, individual runs or reports, custom
-            filters, or finer breakdowns, use execute-sql with system.signal_spend, system.scout_runs and
-            system.inbox_reports. Report detail can show associated scout costs shared with other reports; do not add
-            those shared amounts to this summary or across reports.
+            `included` scout saves nothing. Child environments resolve to the parent project, which requires
+            parent-project access; project_id identifies the project whose usage is returned. For daily trends,
+            individual runs or reports, custom filters, or finer breakdowns, use execute-sql with system.signal_spend,
+            system.scout_runs and system.inbox_reports. Report detail can show associated scout costs shared with other
+            reports; do not add those shared amounts to this summary or across reports.
         feature_flag: self-driving-usage-display
     scout-check-record-result:
         operation: signals_scout_record_check_result
