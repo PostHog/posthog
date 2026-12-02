@@ -191,6 +191,7 @@ from products.feature_flags.backend.flag_status import (
     filter_flags_by_active_param,
     jsonb_array_or_empty,
 )
+from products.feature_flags.backend.flag_version_sync import dependent_flag_ids
 from products.feature_flags.backend.models.evaluation_context import normalize_context_name
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, FeatureFlagDashboards
 from products.feature_flags.backend.models.team_feature_flag_policy_config import team_requires_flag_tags
@@ -664,25 +665,37 @@ def find_dependent_flags(flag_to_check: FeatureFlag) -> list[FeatureFlag]:
     )
 
 
-def raise_if_flag_has_dependents(flag: FeatureFlag, action: str = "disable") -> None:
+def raise_if_flag_has_dependents(
+    flag: FeatureFlag,
+    action: str = "disable",
+    visible: Optional[Callable[[list[FeatureFlag]], list[FeatureFlag]]] = None,
+) -> None:
     """Raise ValidationError if any active flags depend on *flag*.
 
     Centralises the format-and-raise logic so every caller (flag serializer,
     experiment service, bulk-delete) stays in sync automatically.
+    `visible` narrows the flags the error names to the ones the caller can read.
     """
     dependent_flags = find_dependent_flags(flag)
     if not dependent_flags:
         return
     raise exceptions.ValidationError(
-        f"Cannot {action} this feature flag because other flags depend on it: {_describe_flags(dependent_flags)}. "
+        f"Cannot {action} this feature flag because other flags depend on it: {_describe_flags(dependent_flags, visible)}. "
         "Please update or disable the dependent flags first."
     )
 
 
-def _describe_flags(flags: list[FeatureFlag]) -> str:
-    names = ", ".join(f"{f.key} (ID: {f.id})" for f in flags[:5])
-    if len(flags) > 5:
-        names += f", and {len(flags) - 5} more"
+def _describe_flags(
+    flags: list[FeatureFlag], visible: Optional[Callable[[list[FeatureFlag]], list[FeatureFlag]]] = None
+) -> str:
+    """Name the flags the caller can read. Flags they cannot read count toward "more" but are never named."""
+    shown = (visible(flags) if visible else flags)[:5]
+    hidden = len(flags) - len(shown)
+    if not shown:
+        return f"{hidden} flag{'s' if hidden != 1 else ''} you don't have access to"
+    names = ", ".join(f"{f.key} (ID: {f.id})" for f in shown)
+    if hidden:
+        names += f", and {hidden} more"
     return names
 
 
@@ -1855,12 +1868,18 @@ class FeatureFlagSerializer(
         version = self._request_body().get("version", -1)
         return self.instance is not None and version != -1 and version != (self.instance.version or 0)
 
-    def _lock_flag_rows(self, own_id: Optional[int], *filter_documents: object) -> list[FeatureFlag]:
+    def _lock_flag_rows(
+        self, own_id: Optional[int], *filter_documents: object, dependent_ids: AbstractSet[int] = frozenset()
+    ) -> list[FeatureFlag]:
         """Lock the flag being written and the flags that the given filter documents depend on, in id order.
 
         Every writer takes these locks in the same order, so two writers cannot wait on each other. A writer
         that adds a dependency waits for a concurrent runtime change to the dependency, and a runtime change waits
         for a concurrent write that adds a dependent. Whichever runs second then reads the other's committed state.
+
+        A save that changes the flag's definition bumps the version of every flag that depends on it, so a writer
+        locks those `dependent_ids` in the same pass. Locking them after the flag would let two writers each hold
+        one row of a dependent and dependency pair while they wait for the other.
         """
         dependency_ids = {
             dependency_id
@@ -1868,7 +1887,7 @@ class FeatureFlagSerializer(
             if isinstance(filters, Mapping)
             for dependency_id in flag_dependency_ids(filters)
         }
-        wanted = Q(id__in=dependency_ids, team__project_id=self.context["project_id"])
+        wanted = Q(id__in=dependency_ids | set(dependent_ids), team__project_id=self.context["project_id"])
         if own_id is not None:
             wanted |= Q(id=own_id)
         return list(
@@ -2097,6 +2116,14 @@ class FeatureFlagSerializer(
         if access.blocked_ids:
             return queryset.exclude(Q(id__in=access.blocked_ids) & ~Q(created_by=user))
         return queryset
+
+    def _visible_flags(self, flags: list[FeatureFlag]) -> list[FeatureFlag]:
+        readable_ids = set(
+            self._readable_flags(FeatureFlag.objects.filter(id__in=[flag.id for flag in flags])).values_list(
+                "id", flat=True
+            )
+        )
+        return [flag for flag in flags if flag.id in readable_ids]
 
     def _validate_evaluation_contexts_requirement(
         self, attrs: dict, request: Any, team: Team, creation_context: str | None
@@ -3218,7 +3245,7 @@ class FeatureFlagSerializer(
                 )
 
             # Check for other flags that depend on this flag
-            raise_if_flag_has_dependents(instance, action="delete")
+            raise_if_flag_has_dependents(instance, action="delete", visible=self._visible_flags)
 
             # Asks the database rather than reading `is_used_in_replay_settings`. That field is
             # annotated on the list action alone, so a delete never sees it today, and querying
@@ -3253,7 +3280,7 @@ class FeatureFlagSerializer(
 
         # Check for dependency conflicts when disabling a flag
         if "active" in validated_data and validated_data["active"] is False and instance.active is True:
-            raise_if_flag_has_dependents(instance)
+            raise_if_flag_has_dependents(instance, visible=self._visible_flags)
 
         # Check for dependency conflicts when enabling a flag
         if "active" in validated_data and validated_data["active"] is True and instance.active is False:
@@ -3261,7 +3288,7 @@ class FeatureFlagSerializer(
             disabled_dependencies = self._find_disabled_dependencies(instance)
             if disabled_dependencies:
                 raise exceptions.ValidationError(
-                    f"Cannot enable this feature flag because it depends on disabled flags: {_describe_flags(disabled_dependencies)}. "
+                    f"Cannot enable this feature flag because it depends on disabled flags: {_describe_flags(disabled_dependencies, self._visible_flags)}. "
                     f"Please enable the dependency flags first."
                 )
 
@@ -3284,7 +3311,13 @@ class FeatureFlagSerializer(
                 documents = [] if self._v2_write else [validated_data.get("filters")]
                 if reads_stored_dependencies and not self._v2_write:
                     documents.append(instance.filters)
-                locked_rows = self._lock_flag_rows(instance.pk, *documents)
+                changes_definition = not self._v2_write and any(
+                    name in validated_data for name in ("filters", "active", "deleted", "key")
+                )
+                dependent_ids = (
+                    dependent_flag_ids(instance, self.context["project_id"]) if changes_definition else frozenset()
+                )
+                locked_rows = self._lock_flag_rows(instance.pk, *documents, dependent_ids=dependent_ids)
                 locked_instance = next((row for row in locked_rows if row.pk == instance.pk), None)
                 if locked_instance is None:
                     raise FeatureFlag.DoesNotExist
@@ -5033,7 +5066,7 @@ class FeatureFlagViewSet(
     def dependent_flags(self, request: request.Request, **kwargs):
         """Get other active flags that depend on this flag."""
         feature_flag: FeatureFlag = self.get_object()
-        dependent_flags = find_dependent_flags(feature_flag)
+        dependent_flags = self._visible_flags(find_dependent_flags(feature_flag))
         return Response(
             [
                 {
@@ -5746,6 +5779,15 @@ class FeatureFlagViewSet(
 
         return Response(response_data)
 
+    def _visible_flags(self, flags: builtins.list[FeatureFlag]) -> builtins.list[FeatureFlag]:
+        """The flags the caller can read, in the order given."""
+        readable_ids = set(
+            self.user_access_control.filter_queryset_by_access_level(
+                FeatureFlag.objects.filter(id__in=[flag.id for flag in flags]), include_all_if_admin=True
+            ).values_list("id", flat=True)
+        )
+        return [flag for flag in flags if flag.id in readable_ids]
+
     def _ids_user_can_edit(self, queryset: QuerySet[FeatureFlag]) -> builtins.list[int]:
         """IDs of the flags in `queryset` that the user can edit, with the same check as the serializer's `get_can_edit`."""
         from products.access_control.backend.facade.user_access_control import access_level_satisfied_for_resource
@@ -5963,9 +6005,10 @@ class FeatureFlagViewSet(
             # Check for dependent flags
             dependent_flags = dependent_flags_map.get(flag_id, [])
             if dependent_flags:
-                dependent_flag_names = [f"{f.key} (ID: {f.id})" for f in dependent_flags[:3]]
-                if len(dependent_flags) > 3:
-                    dependent_flag_names.append(f"and {len(dependent_flags) - 3} more")
+                shown = self._visible_flags(dependent_flags)[:3]
+                dependent_flag_names = [f"{f.key} (ID: {f.id})" for f in shown]
+                if len(dependent_flags) > len(shown):
+                    dependent_flag_names.append(f"{len(dependent_flags) - len(shown)} more you don't have access to")
                 errors.append(
                     {
                         "id": flag_id,

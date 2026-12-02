@@ -206,18 +206,55 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
         assert response.json()["detail"] == f"Flag dependency references non-existent flag with ID {disabled.id}"
         assert "hidden_disabled" not in str(response.json())
 
-    def _hidden_flag_as_member(self, key: str, runtime: str) -> FeatureFlag:
+    def _hidden_flag_as_member(
+        self, key: str, runtime: str, filters: dict | None = None, active: bool = True
+    ) -> FeatureFlag:
         from posthog.models.organization import OrganizationMembership
 
         from products.access_control.backend.models.access_control import AccessControl
 
         self._enable_object_access_controls()
-        hidden = self._flag(key, runtime)
+        hidden = self._flag(key, runtime, filters=filters, active=active)
         AccessControl.objects.create(
             resource="feature_flag", resource_id=hidden.id, team=self.team, access_level="none"
         )
         self.client.force_login(self._create_user(f"{key}@posthog.com", level=OrganizationMembership.Level.MEMBER))
         return hidden
+
+    @parameterized.expand([("disable", {"active": False}), ("delete", {"deleted": True})])
+    def test_blocked_write_does_not_name_an_unreadable_dependent(self, _name: str, data: dict) -> None:
+        target = self._flag("readable_target", "all")
+        hidden = self._hidden_flag_as_member("secret_dependent_key", "all", filters=_depends_on(target.id))
+
+        response = self._patch(target, data)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "secret_dependent_key" not in str(response.json())
+        assert f"ID: {hidden.id}" not in str(response.json())
+        assert "1 flag you don't have access to" in response.json()["detail"]
+        target.refresh_from_db()
+        assert target.active and not target.deleted
+
+    def test_enabling_does_not_name_an_unreadable_disabled_dependency(self) -> None:
+        hidden = self._hidden_flag_as_member("secret_disabled_key", "all", active=False)
+        dependent = self._flag("readable_dependent", "all", filters=_depends_on(hidden.id), active=False)
+
+        response = self._patch(dependent, {"active": True})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "secret_disabled_key" not in str(response.json())
+        assert f"ID: {hidden.id}" not in str(response.json())
+        dependent.refresh_from_db()
+        assert not dependent.active
+
+    def test_dependent_flags_endpoint_omits_unreadable_dependents(self) -> None:
+        target = self._flag("readable_target", "all")
+        self._hidden_flag_as_member("secret_dependent_key", "all", filters=_depends_on(target.id))
+
+        response = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{target.id}/dependent_flags/")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json() == []
 
     @parameterized.expand(
         [("rollout_edit_over_stored_dependency", False), ("adding_a_readable_flag_that_depends_on_it", True)]
@@ -621,6 +658,66 @@ class TestFeatureFlagDependencyRuntimeLocking(NonAtomicBaseTest):
             evaluation_runtime=runtime,
             filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
         )
+
+    def test_a_definition_change_locks_its_dependents_before_the_flag(self) -> None:
+        from products.feature_flags.backend.api.feature_flag import FeatureFlagSerializer
+
+        dependent = self._flag("dependent", "all")
+        dependency = self._flag("dependency", "all")
+        FeatureFlag.objects.filter(pk=dependent.pk).update(filters=_depends_on(dependency.id))
+        body = {"filters": {"groups": [{"properties": [], "rollout_percentage": 50}]}}
+        serializer = FeatureFlagSerializer(
+            instance=FeatureFlag.objects.get(pk=dependency.pk),
+            data=body,
+            partial=True,
+            context={
+                "request": SimpleNamespace(user=self.user, data=body, method="PATCH", META={}, headers={}),
+                "team": self.team,
+                "team_id": self.team.id,
+                "project_id": self.team.project_id,
+                "get_team": lambda: self.team,
+            },
+        )
+        assert serializer.is_valid(), serializer.errors
+        holding, release = threading.Event(), threading.Event()
+        outcome: dict = {}
+
+        def hold_the_dependent() -> None:
+            try:
+                with transaction.atomic():
+                    FeatureFlag.objects.select_for_update().get(pk=dependent.pk)
+                    holding.set()
+                    release.wait(timeout=30)
+            finally:
+                connection.close()
+
+        def edit_the_dependency() -> None:
+            try:
+                serializer.save()
+                outcome["saved"] = True
+            except Exception as error:
+                outcome["error"] = repr(error)
+            finally:
+                connection.close()
+
+        holder = threading.Thread(target=hold_the_dependent)
+        writer = threading.Thread(target=edit_the_dependency)
+        holder.start()
+        assert holding.wait(timeout=30)
+        writer.start()
+        writer.join(timeout=2)
+        blocked = writer.is_alive()
+        try:
+            # The writer waits on the dependent, so it must not hold the dependency's row meanwhile.
+            with transaction.atomic():
+                FeatureFlag.objects.select_for_update(nowait=True).get(pk=dependency.pk)
+        finally:
+            release.set()
+            holder.join(timeout=30)
+            writer.join(timeout=30)
+
+        assert blocked, "the write did not wait for the dependent's row"
+        assert outcome == {"saved": True}
 
     def test_adding_a_dependency_waits_for_a_concurrent_runtime_change_to_it(self) -> None:
         from products.feature_flags.backend.api.feature_flag import FeatureFlagSerializer
