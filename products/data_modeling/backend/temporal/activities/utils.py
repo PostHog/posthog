@@ -1,18 +1,21 @@
 import re
 import datetime as dt
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 from uuid import UUID
 
 from django.db import transaction
 
 from structlog.contextvars import bind_contextvars
+from temporalio.exceptions import ApplicationError
 
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.asyncpa import INVALID_MESSAGE_FORMAT_ERROR, InvalidMessageFormat
 from posthog.temporal.common.logger import get_logger
 
 from products.data_modeling.backend.facade.api import (
+    HasDependentsError,
     clear_node_suspension,
+    delete_node_from_dag,
     is_node_suspended,
     mark_node_suspended,
     query_fingerprint,
@@ -42,6 +45,7 @@ __all__ = [
     "is_node_suspended",
     "mark_node_suspended",
     "maybe_suspend_node_for_engine",
+    "retire_orphaned_endpoint_saved_query",
     "starts_a_failure_streak",
     "strip_hostname_from_error",
     "update_node_system_properties",
@@ -329,3 +333,28 @@ def clear_node_suspension_for_engine(*, node_id: str, team_id: int, dag_id: str,
         clear_node_suspension(node, engine=engine)
         node.save()
     return True
+
+
+def retire_orphaned_endpoint_saved_query(saved_query: DataWarehouseSavedQuery, error: Exception) -> NoReturn:
+    """Retire an endpoint saved query that no endpoint version points at, then stop the run.
+
+    Its query is rebuilt from the version on every run, so without one every run fails. The failure is ours,
+    not the customer's, so it must not count toward suspension: the failure handler skips a deleted saved
+    query. A saved query that something still reads is kept, and the run fails as before.
+    """
+    try:
+        delete_node_from_dag(saved_query)
+    except HasDependentsError:
+        LOGGER.warning(
+            "Orphaned endpoint saved query has dependents, not retiring it",
+            team_id=saved_query.team_id,
+            saved_query_id=str(saved_query.id),
+        )
+    else:
+        with transaction.atomic():
+            saved_query.revert_materialization()
+            saved_query.soft_delete()
+        LOGGER.warning(
+            "Retired orphaned endpoint saved query", team_id=saved_query.team_id, saved_query_id=str(saved_query.id)
+        )
+    raise ApplicationError(str(error), type=type(error).__name__, non_retryable=True) from error
