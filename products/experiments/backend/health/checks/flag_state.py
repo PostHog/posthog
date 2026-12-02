@@ -147,7 +147,7 @@ def flag_state(ctx: HealthContext) -> CheckOutcome:
             if traffic is not None and traffic.people_assigned_outside >= _MIN_PEOPLE_ASSIGNED_OUTSIDE:
                 return _assigned_outside(traffic)
             return _no_rollout(
-                observed=traffic is not None
+                calls_show_no_exposure=traffic is not None
                 and not outside_assignment_unsettled(ctx, traffic)
                 and _exposures_are_flag_calls(ctx)
             )
@@ -259,11 +259,10 @@ def _flag_disabled(pause: PauseHistory | None, *, running_others: int) -> Experi
     )
 
 
-def _no_rollout(*, observed: bool) -> ExperimentHealthFinding:
-    """`observed` says whether the flag's calls were read over a window long enough to show users assigned outside
-    the flag service, and whether those calls are the exposures. Without that, the finding says only what the rollout
-    shows."""
-    if observed:
+def _no_rollout(*, calls_show_no_exposure: bool) -> ExperimentHealthFinding:
+    """`calls_show_no_exposure` says whether the flag's calls are the exposures and were read over a window long enough
+    to show users assigned outside the flag service. Without both, the finding says only what the rollout shows."""
+    if calls_show_no_exposure:
         return _finding(
             code=ExperimentHealthFindingCode.FLAG_OFF_WHILE_RUNNING,
             subcode=RUNNING_BUT_NO_ROLLOUT,

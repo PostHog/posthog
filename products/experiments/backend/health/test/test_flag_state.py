@@ -515,6 +515,19 @@ class TestFlagState(TestCase):
                     "The experiment is running, but its feature flag has a 0% rollout",
                 ),
             ),
+            (
+                "running_zero_rollout_warehouse_native_exposures",
+                replace(
+                    _context(RUNNING, active=True, filters=ZERO_ROLLOUT, traffic=_traffic(0)),
+                    warehouse_native_exposures=True,
+                    exposure_events=None,
+                ),
+                (
+                    "running_but_no_rollout",
+                    ExperimentHealthFindingSeverity.WARNING,
+                    "The experiment is running, but its feature flag has a 0% rollout",
+                ),
+            ),
         ]
     )
     def test_severity_follows_whether_the_state_needs_action(
