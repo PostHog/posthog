@@ -70,7 +70,7 @@ from posthog.models.event_filter_config import add_event_name_drop
 from posthog.models.tagged_item_registry import content_type_for
 from posthog.models.user import User
 from posthog.models.utils import UUIDT
-from posthog.permissions import is_scout_sandbox_request, is_service_auth
+from posthog.permissions import is_scout_sandbox_request, is_service_auth, scopes_caller_lacks
 from posthog.rate_limit import PersonalApiKeyOrUserRateThrottle
 from posthog.settings import EE_AVAILABLE
 from posthog.taxonomy.definition_listing import (
@@ -86,7 +86,7 @@ from posthog.taxonomy.definition_search import (
     bounded_count_sql,
     project_definition_scale,
 )
-from posthog.taxonomy.event_references import REFERENCE_CAP, find_event_references
+from posthog.taxonomy.event_references import REFERENCE_CAP, REFERENCE_READ_SCOPES, find_event_references
 from posthog.taxonomy.query_usage import (
     INCLUDE_PARAMETER,
     QUERY_USAGE_CONTEXT_KEY,
@@ -1530,6 +1530,7 @@ class EventDefinitionViewSet(
             "The resources that use this event, directly or through an action that matches it: insights, experiments,"
             " shared metrics, actions, cohorts, hog functions, workflows and surveys."
             f" Lists {REFERENCE_CAP} at most, and leaves out deleted and archived resources and the ones you can't view."
+            " An API token lists only the types its scopes can read."
         ),
         responses={200: ResourceReferenceSerializer(many=True)},
     )
@@ -1542,7 +1543,13 @@ class EventDefinitionViewSet(
     )
     def references(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         instance: EventDefinition = self.get_object()
-        refs = find_event_references(team=self.team, event=instance.name)
+        # `event_definition:read` alone must not reveal the names and creators of insights, cohorts and the rest.
+        readable = [
+            reference_type
+            for reference_type, scope in REFERENCE_READ_SCOPES.items()
+            if not scopes_caller_lacks(request, [scope])
+        ]
+        refs = find_event_references(team=self.team, event=instance.name, types=readable)
         return response.Response(ResourceReferenceSerializer(refs, many=True).data)
 
     @extend_schema(

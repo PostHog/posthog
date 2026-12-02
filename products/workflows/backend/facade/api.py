@@ -294,14 +294,18 @@ _TRIGGER_FILTERS_EVENT_JSONPATH = (
     "exists(@.filters.events[*] ? (@.id == $event))"
     " || exists(@.filters.actions[*] ? (@.id == $action_ids[*] || @.id == $action_id_strs[*]))"
 )
-# The trigger is the config of the graph's trigger step. The `trigger` column is a legacy copy, and rows exist
-# where the two disagree, so a match in either counts.
-_TRIGGER_STEP_EVENT_JSONPATH = f'$[*] ? (@.type == "trigger").config ? ({_TRIGGER_FILTERS_EVENT_JSONPATH})'
+# The trigger is the config of the graph's trigger step, and a wait step waits for each entry of its config's
+# `events`. The `trigger` column is a legacy copy, and rows exist where the two disagree, so a match in
+# either counts.
+_STEP_EVENT_JSONPATH = (
+    f'$[*] ? ((@.type == "trigger" && exists(@.config ? ({_TRIGGER_FILTERS_EVENT_JSONPATH})))'
+    f' || (@.type == "wait_until_condition" && exists(@.config.events[*] ? ({_TRIGGER_FILTERS_EVENT_JSONPATH}))))'
+)
 _LEGACY_TRIGGER_EVENT_JSONPATH = f"$ ? ({_TRIGGER_FILTERS_EVENT_JSONPATH})"
 
 
 def workflows_referencing_event(*, team_id: int, match: EventMatch, limit: int) -> list[ReferencingResource]:
-    """Up to `limit` workflows of the team, not archived, that the event or one of its actions triggers.
+    """Up to `limit` workflows of the team, not archived, that the event or one of its actions triggers or wakes.
 
     Newest first.
     """
@@ -310,7 +314,7 @@ def workflows_referencing_event(*, team_id: int, match: EventMatch, limit: int) 
         HogFlow.objects.filter(team_id=team_id)
         .exclude(status=HogFlow.State.ARCHIVED)
         .filter(
-            Q(jsonb_path_exists("actions", _TRIGGER_STEP_EVENT_JSONPATH, variables))
+            Q(jsonb_path_exists("actions", _STEP_EVENT_JSONPATH, variables))
             | Q(jsonb_path_exists("trigger", _LEGACY_TRIGGER_EVENT_JSONPATH, variables))
         )
         .order_by("-created_at", "id")

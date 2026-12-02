@@ -83,12 +83,18 @@ class _Fixtures:
             name=self._name(),
             exposure_criteria={"exposure_config": {**exposure_config, "properties": []}},
         )
+        activation = create_experiment(
+            team_id=team.id,
+            feature_flag_id=flag(),
+            name=self._name(),
+            exposure_criteria={"activation_config": {**exposure_config, "properties": []}},
+        )
         through_shared_metric = create_experiment(team_id=team.id, feature_flag_id=flag(), name=self._name())
         link_saved_metric(
             experiment_id=through_shared_metric,
             saved_metric_id=create_saved_metric(team_id=team.id, name=self._name(), query=metric),
         )
-        return [str(inline), str(secondary), str(exposure), str(through_shared_metric)]
+        return [str(inline), str(secondary), str(exposure), str(activation), str(through_shared_metric)]
 
     def shared_metric(self, team: Team, *, node: dict[str, Any], gone: bool = False) -> list[str]:
         if gone:
@@ -126,6 +132,11 @@ class _Fixtures:
                 filters={"properties": {"type": "AND", "values": [{"type": "AND", "values": [condition]}]}},
             )
             ids.append(str(cohort.id))
+        legacy_group = {"event_id": node["event"]} if node["kind"] == "EventsNode" else {"action_id": node["id"]}
+        legacy = Cohort.objects.create(
+            team=team, name=self._name(), deleted=gone, filters={}, groups=[{**legacy_group, "days": 7}]
+        )
+        ids.append(str(legacy.id))
         return [] if gone else ids
 
     def hog_function(self, team: Team, *, node: dict[str, Any], gone: bool = False) -> list[str]:
@@ -154,7 +165,17 @@ class _Fixtures:
         in_legacy_trigger = create_workflow_for_test(
             team_id=team.id, name=self._name(), status=status_value, trigger=trigger, actions=[]
         )
-        return [] if gone else [in_trigger_step.id, in_legacy_trigger.id]
+        other_trigger = {"type": "event", "filters": {"events": [{"id": OTHER_EVENT, "type": "events"}]}}
+        in_wait_step = create_workflow_for_test(
+            team_id=team.id,
+            name=self._name(),
+            status=status_value,
+            actions=[
+                {"id": "trigger_node", "type": "trigger", "config": other_trigger},
+                {"id": "wait_node", "type": "wait_until_condition", "config": {"events": [{"filters": filters}]}},
+            ],
+        )
+        return [] if gone else [in_trigger_step.id, in_legacy_trigger.id, in_wait_step.id]
 
     def _display_conditions(self, node: dict[str, Any]) -> list[dict[str, Any]]:
         if node["kind"] == "ActionsNode":
@@ -196,8 +217,10 @@ class TestEventReferences(APIBaseTest):
         self.definition = EventDefinition.objects.create(team=self.team, project=self.team.project, name=EVENT)
         self.other_team = Team.objects.create(organization=self.organization, name="Other project")
 
-    def _references(self) -> list[dict[str, Any]]:
-        response = self.client.get(f"/api/projects/{self.team.id}/event_definitions/{self.definition.id}/references/")
+    def _references(self, **headers: str) -> list[dict[str, Any]]:
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/event_definitions/{self.definition.id}/references/", headers=headers
+        )
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
         return response.json()
 
@@ -276,7 +299,7 @@ class TestEventReferences(APIBaseTest):
     def test_caps_the_list_and_keeps_every_type(self) -> None:
         for _ in range(REFERENCE_CAP):
             self.fixtures.insight(self.team, node=_events_node(EVENT))
-        [cohort_id, _] = self.fixtures.cohort(self.team, node=_events_node(EVENT))
+        [cohort_id, *_] = self.fixtures.cohort(self.team, node=_events_node(EVENT))
 
         references = self._references()
 
@@ -301,6 +324,16 @@ class TestEventReferences(APIBaseTest):
         self.client.force_login(member)
 
         self.assertEqual(self._ids_of(ResourceReferenceType.INSIGHT), {visible})
+
+    def test_lists_only_the_types_an_api_token_can_read(self) -> None:
+        self.fixtures.insight(self.team, node=_events_node(EVENT))
+        cohort_ids = self.fixtures.cohort(self.team, node=_events_node(EVENT))
+        token = self.create_personal_api_key_with_scopes(["event_definition:read", "cohort:read"])
+        self.client.logout()
+
+        references = self._references(authorization=f"Bearer {token}")
+
+        self.assertEqual({(ref["type"], ref["id"]) for ref in references}, {("cohort", id) for id in cohort_ids})
 
 
 class TestTakeRoundRobin(SimpleTestCase):
