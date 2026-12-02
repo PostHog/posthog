@@ -128,8 +128,7 @@ export class SkillCatalog {
             this.skillsByName.set(skill.name, skill)
         }
 
-        // The builds reject a colliding alias, but this catalog can join two archives. A skill's own
-        // name always wins over an alias, and an alias two skills claim stays with the first.
+        // Joined archives can collide: a skill's own name wins, then the first skill to claim an alias.
         this.namesByAlias = new Map()
         for (const skill of skills) {
             for (const alias of skill.aliases ?? []) {
@@ -330,8 +329,7 @@ export function parseFrontmatter(content: string, source: string): SkillHeader &
                   .map((consumer) => consumer.trim())
                   .filter(Boolean)
             : []
-    // Comma-separated, as the Agent Skills spec makes metadata values strings. A name that isn't a skill
-    // name can never be asked for, so it is dropped.
+    // The Agent Skills spec makes metadata values strings, so the names are comma-separated.
     const aliases =
         typeof metadata.aliases === 'string'
             ? metadata.aliases
