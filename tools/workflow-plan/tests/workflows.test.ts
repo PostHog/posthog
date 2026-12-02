@@ -492,7 +492,10 @@ const EXPECTATIONS: Expectation[] = [
                 { name: 'draft PR labeled no-ci', github: pullRequest({ draft: true, labels: ['no-ci'] }) },
                 { runs: gates, skipped: allJobsExcept(file, gates) }
             ),
-            gated({ name: 'ready PR labeled no-ci', github: pullRequest({ labels: ['no-ci'] }) }, { runs: [...ready, ...gates] }),
+            gated(
+                { name: 'PR labeled no-ci marked ready', github: pullRequest({ labels: ['no-ci'], action: 'ready_for_review' }) },
+                { runs: [...ready, ...gates] }
+            ),
             ...(queued
                 ? [
                       gated(
@@ -1886,17 +1889,10 @@ describe('CI workflow run plans', () => {
     })
 
     it.each(['ci-rust.yml', 'ci-python.yml', 'ci-duplication.yml'])(
-        '%s keeps a no-ci draft run out of the group that cancels the ready run',
+        '%s runs when a draft is marked ready, without a push',
         (file) => {
-            const group = workflow(file).concurrency?.group
-            const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
-            const groupFor = (github: Scenario['github']): unknown => evaluateValue(group, { github }, functions)
-            const ready = groupFor(pullRequest({ labels: ['no-ci'] }))
-            const noCiDraft = groupFor(pullRequest({ draft: true, labels: ['no-ci'] }))
-            expect(noCiDraft).not.toBe(ready)
-            expect(groupFor(pullRequest({ headRef: 'feat/example-no-ci-draft' }))).not.toBe(noCiDraft)
-            expect(groupFor(pullRequest({ draft: true }))).toBe(groupFor(pullRequest()))
-            expect(groupFor(mergeQueue({ labels: ['no-ci'] }))).toBe(groupFor(mergeQueue()))
+            const trigger = (workflow(file).on as { pull_request?: { types?: string[] } }).pull_request
+            expect(trigger?.types).toContain('ready_for_review')
         }
     )
 
