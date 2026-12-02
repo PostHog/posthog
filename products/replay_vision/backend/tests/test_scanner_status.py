@@ -141,6 +141,12 @@ class TestScannerStatus:
                 ScannerStatusReason.NO_MATCHES_SINCE_CHANGE,
             ),
             (
+                "no presence answer never reads as no matches",
+                {"observation_presence": None},
+                ScannerStatus.RUNNING,
+                None,
+            ),
+            (
                 "no matches waits a day after an edit",
                 {"observation_presence": UNMATCHED_SINCE_CHANGE, "updated_at": NOW - dt.timedelta(hours=2)},
                 ScannerStatus.RUNNING,
