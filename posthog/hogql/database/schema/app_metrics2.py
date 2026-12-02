@@ -11,10 +11,8 @@ from posthog.hogql.database.models import (
     Table,
 )
 
-# The app sources of the rows that record how often queries used each event and property. These rows name
-# definitions and users, so they are read through `system.event_definition_usage` and
-# `system.property_definition_usage`, which apply the access rules of the definitions. The values are the ones
-# `posthog/hogql_queries/utils/event_usage.py` writes.
+# Rows with these sources name definitions and users, so only `system.event_definition_usage` and
+# `system.property_definition_usage` return them. `posthog/hogql_queries/utils/event_usage.py` writes the values.
 DEFINITION_USAGE_APP_SOURCES: tuple[str, ...] = ("event_usage", "property_usage")
 
 APP_METRICS2_FIELDS: dict[str, FieldOrTable] = {
