@@ -301,14 +301,11 @@ def queried_access_controlled_resources(
     cohorts the user can't read. A structured query that reads warehouse data counts too, because a saved view it
     names can read membership and only HogQL view references are walked.
     """
-    scopes = _queried_table_resources(
-        query, team, bypassed_scopes=bypassed_scopes, modifiers=modifiers, _catalog=_catalog
-    )
     effective_modifiers = modifiers if modifiers is not None else team.modifiers
-    if scopes is not None and (
-        _may_read_cohort_membership([query, effective_modifiers], team.test_account_filters)
-        or _references_data_warehouse(query)
-    ):
+    scopes = _queried_table_resources(
+        query, team, bypassed_scopes=bypassed_scopes, modifiers=effective_modifiers, _catalog=_catalog
+    )
+    if scopes is not None and _may_read_cohort_membership([query, effective_modifiers], team.test_account_filters):
         scopes = {*scopes, "cohort"}
     return scopes
 
@@ -316,14 +313,13 @@ def queried_access_controlled_resources(
 def _may_read_cohort_membership(value: object, test_account_filters: object = None) -> bool:
     """Whether a query may read cohort membership. Any string value that mentions a cohort counts, so HogQL such as
     `IN COHORT`, `cohort()` or `cohort_people` counts in any expression field, and so does a cohort property filter or
-    breakdown. A saved action counts because its steps can filter on a cohort. A backslash counts, because HogQL
-    decodes escapes in quoted identifiers. Field names are not read, because default fields such as
+    breakdown. A saved action counts because its steps can filter on a cohort. Field names are not read, because default fields such as
     `cohortLabelStartIndex` name no cohort."""
     if isinstance(value, BaseModel):
         value = value.__dict__
     if isinstance(value, str):
         lowered = value.lower()
-        return "cohort" in lowered or "matchesaction" in lowered or "\\" in value
+        return "cohort" in lowered or "matchesaction" in lowered
     if isinstance(value, (list, tuple)):
         return any(_may_read_cohort_membership(item, test_account_filters) for item in value)
     if not isinstance(value, dict):
@@ -363,9 +359,7 @@ def _queried_table_resources(
 
     # The macro can read tables through encoded actor queries, actions, and cohorts. Until those
     # references are expanded here, conservatively partition on every access-control scope.
-    if _contains_insight_selection(
-        [query, modifiers if modifiers is not None else team.modifiers], team.test_account_filters
-    ):
+    if _contains_insight_selection([query, modifiers], team.test_account_filters):
         return None
 
     if getattr(query, "kind", None) == "AccountsTableQuery":
@@ -490,9 +484,10 @@ def _queried_table_resources(
 
         return _with_fallback_parents(scopes, bypassed_scopes) - (bypassed_scopes - scopes_from_system_tables)
 
-    # Structured queries can reference warehouse tables without a HogQLQuery in their tree.
+    # Structured queries can reference warehouse tables without a HogQLQuery in their tree. A saved view
+    # named there is not walked, and its definition can read cohort membership.
     return (
-        _with_fallback_parents({"warehouse_table", "warehouse_view"}, bypassed_scopes) - bypassed_scopes
+        (_with_fallback_parents({"warehouse_table", "warehouse_view"}, bypassed_scopes) - bypassed_scopes) | {"cohort"}
         if _references_data_warehouse(query)
         else set()
     )

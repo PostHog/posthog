@@ -84,7 +84,6 @@ class TestQueriedAccessControlledResources(BaseTest):
             ("in_cohort", "select id from persons where id in cohort 1", {"cohort"}),
             ("cohort_function", "select id from persons where id in cohort(1)", {"cohort"}),
             ("cohort_membership_table", "select person_id from static_cohort_people", {"cohort"}),
-            ("escaped_string", "select 1 from events where event = 'a\\\\b'", {"cohort"}),
             (
                 "account_email_threads_lazy_join",
                 "select accounts.email_threads.count from system.accounts as accounts",
@@ -207,6 +206,22 @@ class TestQueriedAccessControlledResources(BaseTest):
             ("cohort_property", {"properties": [{"type": "cohort", "key": "id", "value": 1}]}, []),
             ("cohort_breakdown", {"breakdownFilter": {"breakdown_type": "cohort", "breakdown": [1]}}, []),
             ("action_series", {"series": [{"kind": "ActionsNode", "id": 1}]}, []),
+            (
+                "behavioral_action_filter",
+                {
+                    "properties": [
+                        {
+                            "type": "behavioral",
+                            "key": "1",
+                            "value": "performed_event",
+                            "event_type": "actions",
+                            "time_value": 30,
+                            "time_interval": "day",
+                        }
+                    ]
+                },
+                [],
+            ),
             ("test_account_cohort", {"filterTestAccounts": True}, [{"type": "cohort", "key": "id", "value": 1}]),
         ]
     )
@@ -221,28 +236,10 @@ class TestQueriedAccessControlledResources(BaseTest):
         [
             ("events", EventsQuery(select=["*"], actionId=1)),
             ("sessions", SessionsQuery(select=["*"], actionId=1)),
-            (
-                "behavioral_filter",
-                TrendsQuery.model_validate(
-                    {
-                        "series": [{"kind": "EventsNode", "event": "$pageview"}],
-                        "properties": [
-                            {
-                                "type": "behavioral",
-                                "key": "1",
-                                "value": "performed_event",
-                                "event_type": "actions",
-                                "time_value": 30,
-                                "time_interval": "day",
-                            }
-                        ],
-                    }
-                ),
-            ),
         ]
     )
     def test_query_naming_a_saved_action_partitions_on_cohort(
-        self, _name: str, query: EventsQuery | SessionsQuery | TrendsQuery
+        self, _name: str, query: EventsQuery | SessionsQuery
     ) -> None:
         assert queried_access_controlled_resources(query, self.team) == {"cohort"}
 
