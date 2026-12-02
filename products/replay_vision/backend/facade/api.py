@@ -1,5 +1,4 @@
 from collections.abc import Iterable
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
@@ -11,6 +10,13 @@ from posthog.models.team.team import Team as TeamModel
 from posthog.models.user import User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.replay_vision.backend.facade.contracts import (
+    MAX_SESSION_ID_LENGTH,
+    NoteWriteRejection,
+    ObservationRequestRejected,
+    StartedObservationRequest,
+    WorkflowInlineScan,
+)
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_request import (
     ObservationRequestSource,
@@ -36,26 +42,11 @@ from products.replay_vision.backend.scanner_access import (
     recording_viewer_access,
 )
 from products.replay_vision.backend.scanner_config import scanner_config_error
-from products.replay_vision.backend.session_limits import MAX_SESSION_ID_LENGTH
 
 from ee.hogai.utils.untrusted import as_untrusted_data
 
 if TYPE_CHECKING:
     from posthog.models.team.team import Team
-
-RejectionKind = Literal["not_found", "consent", "invalid", "forbidden", "rate_limited"]
-
-
-@dataclass(frozen=True, kw_only=True)
-class StartedObservationRequest:
-    request_id: UUID
-    # "completed" when the session already settled, for example because it was scanned before.
-    status: Literal["running", "completed"]
-    # False when the idempotency key matched an earlier request and nothing new started.
-    created: bool
-    # The step's answer, set only when the session was already scanned, so the caller has nothing to wait for.
-    result: dict[str, Any] | None = None
-
 
 # An experiment scan needs a saved scanner, so a workflow step can't run one inline.
 INLINE_SCAN_TYPES = (ScannerType.MONITOR, ScannerType.CLASSIFIER, ScannerType.SCORER, ScannerType.SUMMARIZER)
@@ -63,20 +54,6 @@ INLINE_SCAN_TYPES = (ScannerType.MONITOR, ScannerType.CLASSIFIER, ScannerType.SC
 WORKFLOW_EXPERIMENT_SCANNER_ERROR = (
     "Experiment scanners can't run from a workflow. Choose another scanner or set up the scan in the step."
 )
-
-
-@dataclass(frozen=True, kw_only=True)
-class WorkflowInlineScan:
-    scanner_type: str
-    # The type's `scanner_config`, prompt included, as a saved scanner of that type carries it.
-    scanner_config: dict[str, Any]
-
-
-class ObservationRequestRejected(Exception):
-    def __init__(self, detail: str, kind: RejectionKind) -> None:
-        super().__init__(detail)
-        self.detail = detail
-        self.kind = kind
 
 
 def parse_workflow_scan_setup(setup: Any) -> tuple[UUID | None, WorkflowInlineScan | None]:
@@ -304,9 +281,6 @@ def can_view_observation(access: UserAccessControl, team_id: int, observation_id
     """
     observation = _observation_for_access_check(team_id, observation_id)
     return observation is not None and _can_view_loaded_observation(access, team_id, observation)
-
-
-NoteWriteRejection = Literal["forbidden", "not_finished"]
 
 
 def observation_note_write_rejection(
