@@ -72,12 +72,8 @@ def compare_reports(
             arm = "baseline" if name in baseline.grader_models else "candidate"
             notes.append(f"grader {name} is only in the {arm} report, so it is not compared")
             continue
-        baseline_models, candidate_models = _grader_models(baseline, candidate, name)
-        if baseline_models != candidate_models:
-            notes.append(
-                f"grader {name} ran on different models (baseline {', '.join(sorted(baseline_models))}, "
-                f"candidate {', '.join(sorted(candidate_models))}), so it is not compared"
-            )
+        if mismatch := _grader_model_mismatch(baseline, candidate, name):
+            notes.append(f"grader {name} ran on different models ({mismatch}), so it is not compared")
             continue
         before, after = _pass_shares(baseline, name), _pass_shares(candidate, name)
         compared = sorted(before.keys() & after.keys())
@@ -106,16 +102,18 @@ def _scenario_ids(baseline: GradedReport, candidate: GradedReport) -> set[str]:
     return before
 
 
-def _grader_models(baseline: GradedReport, candidate: GradedReport, grader: str) -> tuple[set[str], set[str]]:
-    """The models that graded each arm.
+def _grader_model_mismatch(baseline: GradedReport, candidate: GradedReport, grader: str) -> str | None:
+    """The models that graded each arm when they differ, and None when they match.
 
     A requested name can be an alias that resolves to another model on another day, so the models
     that answered decide when both arms have them. An arm has none when no trial reached the grader.
     """
-    answered = _answered_by(baseline, grader), _answered_by(candidate, grader)
-    if all(answered):
-        return answered
-    return {baseline.grader_models[grader]}, {candidate.grader_models[grader]}
+    before, after = _answered_by(baseline, grader), _answered_by(candidate, grader)
+    if not (before and after):
+        before, after = {baseline.grader_models[grader]}, {candidate.grader_models[grader]}
+    if before == after:
+        return None
+    return f"baseline {', '.join(sorted(before))}, candidate {', '.join(sorted(after))}"
 
 
 def _answered_by(report: GradedReport, grader: str) -> set[str]:
