@@ -29,7 +29,6 @@ export interface PullRequestOptions {
     action?: PullRequestAction
     /** The label the `labeled` / `unlabeled` event carries. */
     label?: string
-    /** Who opened the pull request and pushed its head. */
     author?: string
 }
 
