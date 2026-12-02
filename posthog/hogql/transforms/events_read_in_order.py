@@ -2,8 +2,8 @@
 
 The events table is sorted by ``(team_id, toDate(timestamp), event, ...)``. ClickHouse reads a table in that order
 and stops at the LIMIT only when the ORDER BY prefix matches the sort key syntactically or through a monotonic
-function it knows. HogQL prints every events timestamp as ``toTimeZone(events.timestamp, tz)``, which ClickHouse
-does not see through, so ``ORDER BY timestamp LIMIT n`` reads and sorts every matching row, even for a UTC team.
+function it knows. ``timestamp`` is not a function of ``toDate(timestamp)``, so ``ORDER BY timestamp LIMIT n`` does
+not match the sort key, and ClickHouse cannot read in sort-key order.
 
 ``toDate`` is monotonic in the instant, so ``ORDER BY toDate(ts) X, ts X`` is the same total order as
 ``ORDER BY ts X`` for either direction and the prefix changes no result. Index pruning already sees through the
@@ -57,7 +57,7 @@ def _events_timestamp_field(order_expr: ast.OrderExpr) -> ast.Field | None:
     if order_expr.with_fill is not None:
         return None
 
-    # The property-type pass has already wrapped the column in toTimeZone, and a select alias can wrap it again.
+    # The property-type pass can wrap the column in toTimeZone, and a select alias can wrap it again.
     expr = order_expr.expr
     while isinstance(expr, ast.Alias):
         expr = expr.expr

@@ -266,6 +266,8 @@ class PropertySwapper(CloningVisitor):
         qualify = self.visit(node.qualify)
         group_by = [self.visit(expr) for expr in node.group_by] if node.group_by else None
         order_by = [self.visit(expr) for expr in node.order_by] if node.order_by else None
+        if order_by and self.setTimeZones and not node.group_by and not node.distinct:
+            order_by = [self._sort_by_stored_datetime(expr) for expr in order_by]
         interpolate = [self.visit(expr) for expr in node.interpolate] if node.interpolate is not None else None
 
         self._inside_where_depth = saved_where_depth  # restore parent scope
@@ -747,6 +749,42 @@ class PropertySwapper(CloningVisitor):
                 if isinstance(operand, ast.Field):
                     operand_ids.add(id(operand))
         return frozenset(operand_ids)
+
+    def _sort_by_stored_datetime(self, node: ast.OrderExpr) -> ast.OrderExpr:
+        """Sort by the stored DateTime column instead of its toTimeZone() wrapper.
+
+        toTimeZone() changes how an instant is displayed, not the instant, so both sort the rows in the same order.
+        With the stored column as the key, ClickHouse can skip data for `ORDER BY timestamp LIMIT n`, which it does
+        not do through the wrapper.
+        A GROUP BY or DISTINCT query keeps the wrapper, because ClickHouse accepts only an ORDER BY key that is a
+        grouped expression, and the GROUP BY key is the wrapped column. A WITH FILL key keeps the wrapper, because
+        WITH FILL adds rows with values of the key expression, and those must match the selected expression.
+        """
+        if node.with_fill is not None:
+            return node
+
+        expr = node.expr
+        while isinstance(expr, ast.Alias) and expr.hidden:
+            expr = expr.expr
+        if isinstance(expr, ast.Call) and expr.name == "toTimeZone" and len(expr.args) == 2:
+            field = expr.args[0]
+        elif isinstance(expr, ast.Field) and isinstance(expr.type, ast.FieldAliasType):
+            alias_target = expr.type.type
+            while isinstance(alias_target, ast.FieldAliasType):
+                alias_target = alias_target.type
+            if not isinstance(alias_target, ast.FieldType):
+                return node
+            field = ast.Field(chain=[alias_target.name], type=alias_target)
+        else:
+            return node
+
+        if not (
+            isinstance(field, ast.Field)
+            and isinstance(field.type, ast.FieldType)
+            and isinstance(field.type.resolve_database_field(self.context), DateTimeDatabaseField)
+        ):
+            return node
+        return dataclasses.replace(node, expr=field)
 
     def _move_timezone_from_field_to_constant(self, node: ast.CompareOperation) -> ast.CompareOperation | None:
         """Move toTimeZone() from the field side to the constant side of a range comparison.
