@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -89,6 +88,8 @@ def _token_problem(token: str) -> str | None:
         return f"unchecked ({error.message})"
     if status.get("status") != "live":
         return f"{status.get('status')}"
+    if _budget_spent(status.get("remaining_usd")):
+        return "budget spent"
     try:
         expires_at = datetime.fromisoformat(str(status["expires_at"]))
     except (KeyError, ValueError):
@@ -98,6 +99,15 @@ def _token_problem(token: str) -> str | None:
     if expires_at - datetime.now(UTC) < TOKEN_REFRESH_WINDOW:
         return "expires within a day"
     return None
+
+
+def _budget_spent(remaining_usd: object) -> bool:
+    if remaining_usd is None:
+        return False
+    try:
+        return float(str(remaining_usd)) <= 0
+    except ValueError:
+        return False
 
 
 def token_step(problem: str) -> str:
@@ -139,7 +149,7 @@ def write_env(
         backup = root / f"{name}.bak-tasks-setup-{stamp}"
         backed_up = path.exists() and not backup.exists()
         if backed_up:
-            shutil.copy2(path, backup)
+            env_file.copy_private(path, backup)
         env_file.write(path, updated)
         writes.append(Write(name, backup.name if backed_up else None))
         on_write(writes[-1])

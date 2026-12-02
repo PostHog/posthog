@@ -36,6 +36,7 @@ class Sandbox:
     op_accounts: str = '[{"url": "posthog.1password.com"}]'
     op_calls: list[dict[str, Any]] = field(default_factory=list)
     token_expires_in: timedelta = timedelta(days=5)
+    token_remaining_usd: float | None = None
     terminal: bool = False
     minted: list[int | None] = field(default_factory=list)
 
@@ -64,7 +65,8 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
 
     def token_status(_host: str, token: str) -> dict[str, Any]:
         expires = datetime.now(UTC) + (timedelta(days=7) if token == _NEW_TOKEN else box.token_expires_in)
-        return {"status": "live", "expires_at": expires.isoformat()}
+        remaining_usd = None if token == _NEW_TOKEN else box.token_remaining_usd
+        return {"status": "live", "expires_at": expires.isoformat(), "remaining_usd": remaining_usd}
 
     def mint_token(_host: str, *, cap_usd: float | None, ttl_seconds: int | None) -> dict[str, Any]:
         box.minted.append(ttl_seconds)
@@ -214,6 +216,24 @@ def test_dry_run_writes_nothing_and_mints_nothing(sandbox: Sandbox, env: str) ->
     assert sandbox.minted == []
 
 
+@pytest.mark.parametrize(
+    "line,key,value",
+    [
+        ("SANDBOX_PROVIDER=docker\n", "SANDBOX_PROVIDER", "MODAL_DOCKER"),
+        (f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_OLD_TOKEN}\n", "SANDBOX_AI_GATEWAY_DEV_TOKEN", _NEW_TOKEN),
+    ],
+)
+def test_a_key_set_in_both_files_is_updated_in_both(sandbox: Sandbox, line: str, key: str, value: str) -> None:
+    sandbox.token_expires_in = timedelta(hours=1)
+    sandbox.write(".env", line)
+    sandbox.write(".env.local", line)
+
+    result = sandbox.run("--yes")
+
+    assert result.exit_code == 0, result.output
+    assert [env_file.values(sandbox.read(name))[key] for name in (".env", ".env.local")] == [[value], [value]]
+
+
 def test_apply_preserves_every_other_line_byte_for_byte(sandbox: Sandbox) -> None:
     original = (
         "# keep me\r\nexport OTHER='a b'\r\nSANDBOX_PROVIDER=docker\r\n\r\n"
@@ -256,6 +276,16 @@ def test_backup_is_taken_once_from_the_original(sandbox: Sandbox) -> None:
     backups = [name for name in sandbox.snapshot() if name.startswith(".env.bak-tasks-setup-")]
     assert len(backups) == 1
     assert sandbox.read(backups[0]) == "SANDBOX_PROVIDER=docker\n"
+
+
+def test_written_env_files_and_backups_are_owner_only(sandbox: Sandbox) -> None:
+    sandbox.write(".env.local", "SANDBOX_PROVIDER=docker\n")
+    (sandbox.root / ".env.local").chmod(0o644)
+
+    sandbox.run("--yes")
+
+    modes = {path.name: path.stat().st_mode & 0o777 for path in sandbox.root.glob(".env.local*")}
+    assert modes == {".env.local": 0o600, ".env.local.bak-tasks-setup-20261127": 0o600}
 
 
 def test_second_run_is_a_no_op(sandbox: Sandbox) -> None:
@@ -330,7 +360,9 @@ def test_modal_keys_become_a_remaining_step_without_op_or_with_half_a_token(
     assert "MODAL_TOKEN_SECRET" not in env_file.values(sandbox.read(".env.local"))
 
 
-@pytest.mark.parametrize("env", ["", "MODAL_TOKEN_ID=\nMODAL_TOKEN_SECRET=\n"])
+@pytest.mark.parametrize(
+    "env", ["", "MODAL_TOKEN_ID=\nMODAL_TOKEN_SECRET=\n", "MODAL_TOKEN_ID= # later\nMODAL_TOKEN_SECRET= # later\n"]
+)
 def test_missing_modal_token_is_written_as_1password_refs_to_env_local(sandbox: Sandbox, env: str) -> None:
     sandbox.write(".env", env)
 
@@ -374,11 +406,13 @@ def test_missing_op_still_lists_both_modal_keys_in_the_plan(
 
 
 @pytest.mark.parametrize("args,exit_code", [(("--non-interactive",), 1), (("--json",), 0)])
+@pytest.mark.parametrize("expires_in,remaining_usd", [(timedelta(hours=3), None), (timedelta(days=5), 0.0)])
 def test_unattended_runs_list_the_token_mint_instead_of_opening_a_browser(
-    sandbox: Sandbox, args: tuple[str, ...], exit_code: int
+    sandbox: Sandbox, args: tuple[str, ...], exit_code: int, expires_in: timedelta, remaining_usd: float | None
 ) -> None:
     sandbox.write(".env", _CONFIGURED)
-    sandbox.token_expires_in = timedelta(hours=3)
+    sandbox.token_expires_in = expires_in
+    sandbox.token_remaining_usd = remaining_usd
 
     result = sandbox.run(*args)
 
