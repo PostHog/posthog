@@ -36,10 +36,12 @@ class TestSearchTool(ClickhouseTestMixin, NonAtomicBaseTest):
         self.tool_call_id = "test_tool_call_id"
         self.state = AssistantState(messages=[], root_tool_call_id=str(uuid4()))
         self.context_manager = AssistantContextManager(self.team, self.user, {})
+        self.trace_id = str(uuid4())
         self.tool = SearchTool(
             team=self.team,
             user=self.user,
             state=self.state,
+            config=RunnableConfig(configurable={"trace_id": self.trace_id}),
             context_manager=self.context_manager,
             node_path=(NodePath(name="test_node", tool_call_id=self.tool_call_id, message_id="test"),),
         )
@@ -77,12 +79,14 @@ class TestSearchTool(ClickhouseTestMixin, NonAtomicBaseTest):
                 "ee.hogai.tools.search.search_docs_library",
                 AsyncMock(return_value=DocsLibrarySearch(outcome="found", pages=[page])),
             ),
+            patch("ee.hogai.tools.search.posthoganalytics.capture") as capture,
         ):
             mock_settings.INKEEP_API_KEY = None
             result, artifact = await self.tool._arun_impl(kind="docs", query="How to use feature flags?")
 
         self.assertEqual(result, format_docs_pages([page]))
         self.assertIsNone(artifact)
+        self.assertEqual(capture.call_args.kwargs["properties"]["$ai_trace_id"], self.trace_id)
 
     async def test_run_unknown_kind(self):
         with self.assertRaises(MaxToolRetryableError) as context:
@@ -230,6 +234,7 @@ class TestDocsLibraryResponse(SimpleTestCase):
                 "outcome": outcome,
                 "page_count": 1 if expect_response else 0,
                 "fell_back_to_inkeep": not expect_response,
+                "$ai_trace_id": None,
             },
         )
 

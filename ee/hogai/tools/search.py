@@ -150,7 +150,10 @@ class SearchTool(MaxTool):
 
     async def _arun_impl(self, kind: str, query: str) -> tuple[str, ToolMessagesArtifact | None]:
         if kind == "docs":
-            library_response = await docs_library_response(self._team, query, surface="posthog_ai")
+            trace_id = (self._config.get("configurable") or {}).get("trace_id")
+            library_response = await docs_library_response(
+                self._team, query, surface="posthog_ai", trace_id=str(trace_id) if trace_id else None
+            )
             if library_response is not None:
                 return library_response, None
             if not settings.INKEEP_API_KEY:
@@ -291,7 +294,12 @@ DocsSearchSurface = Literal["posthog_ai", "mcp"]
 
 
 async def docs_library_response(
-    team: Team, query: str, *, surface: DocsSearchSurface, include_system_reminder: bool = True
+    team: Team,
+    query: str,
+    *,
+    surface: DocsSearchSurface,
+    trace_id: str | None = None,
+    include_system_reminder: bool = True,
 ) -> str | None:
     """The formatted docs library results, or None when the caller must search Inkeep."""
     search = await search_docs_library(query=query, organization_id=str(team.organization_id))
@@ -306,14 +314,16 @@ async def docs_library_response(
         if not is_community_question_url(page.url)
     ]
     if search.outcome != "off":
-        _capture_docs_library_searched(team, surface=surface, outcome=search.outcome, page_count=len(pages))
+        _capture_docs_library_searched(
+            team, surface=surface, outcome=search.outcome, page_count=len(pages), trace_id=trace_id
+        )
     if not pages:
         return None
     return format_docs_pages(pages, include_system_reminder=include_system_reminder)
 
 
 def _capture_docs_library_searched(
-    team: Team, *, surface: DocsSearchSurface, outcome: DocsLibraryOutcome, page_count: int
+    team: Team, *, surface: DocsSearchSurface, outcome: DocsLibraryOutcome, page_count: int, trace_id: str | None
 ) -> None:
     # The fallback is decided here, after the community question filter, so the event counts a library
     # result that held only community questions as a fallback to Inkeep.
@@ -326,6 +336,8 @@ def _capture_docs_library_searched(
                 "outcome": outcome,
                 "page_count": page_count,
                 "fell_back_to_inkeep": page_count == 0,
+                # The trace of the PostHog AI conversation, so a fallback can be opened in LLM analytics.
+                "$ai_trace_id": trace_id,
             },
             groups=groups(team=team),
         )
