@@ -303,6 +303,7 @@ rules:
                               |KnowledgeLibrarySource
                               |KnowledgeRunCitation
                               |KnowledgeSource
+                              |KnowledgeSourceCredential
                               |KnowledgeUsageRecord
                               |PlaygroundChat
                               |PlaygroundTurn
@@ -874,6 +875,7 @@ rules:
                         |KnowledgeLibrarySource
                         |KnowledgeRunCitation
                         |KnowledgeSource
+                        |KnowledgeSourceCredential
                         |KnowledgeUsageRecord
                         |PlaygroundChat
                         |PlaygroundTurn
