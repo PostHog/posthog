@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 
 from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_person, flush_persons_and_events
+from unittest.mock import patch
 
 from django.test import override_settings
 
@@ -19,6 +20,7 @@ from products.cohorts.backend.models.team_access import (
     RealtimeCohortTeamAccess,
 )
 from products.feature_flags.backend.person_sampling import bounded_memory_settings
+from products.workflows.backend.services import batch_audience
 from products.workflows.backend.services.batch_audience import get_batch_audience_person_ids_snapshot
 from products.workflows.backend.services.blast_radius import get_audience_size
 
@@ -196,6 +198,33 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         filters = {"properties": [{"key": "id", "type": reference_type, "value": cohort.pk, "operator": "in"}]}
 
         with self.assertRaisesMessage(ValidationError, options.get("snapshot_rejection", _NOT_CALCULATED)):
+            get_batch_audience_person_ids_snapshot(
+                self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
+            )
+
+    @parameterized.expand(
+        [
+            ("first_calculation_finishes", {"last_calculation": None}, {"last_calculation": _ON}),
+            ("static_cohort_turns_dynamic", {"is_static": True}, {"is_static": False}),
+        ]
+    )
+    def test_a_cohort_that_changes_state_during_the_expansion_is_refused(self, _name, before, after):
+        cohort = Cohort.objects.create(
+            team=self.team, name="Plans", filters={"properties": {"type": "OR", "values": _NEGATED_GROUPS}}, **before
+        )
+        filters = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk, "operator": "in"}]}
+
+        expand = batch_audience.replace_proxy_properties
+
+        def expand_then_change(team, audience_filters):
+            expanded = expand(team, audience_filters)
+            Cohort.objects.filter(pk=cohort.pk).update(**after)
+            return expanded
+
+        with (
+            patch.object(batch_audience, "replace_proxy_properties", side_effect=expand_then_change),
+            self.assertRaisesMessage(ValidationError, _NOT_CALCULATED),
+        ):
             get_batch_audience_person_ids_snapshot(
                 self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
             )
