@@ -1993,8 +1993,7 @@ describe('CI workflow run plans', () => {
         node_e2e: nodeE2e,
         all_files_count: all,
     })
-    const withRows = (rows: number): ReturnType<typeof pullRequest> => {
-        const github = pullRequest()
+    const withRows = (rows: number, github = pullRequest()): ReturnType<typeof pullRequest> => {
         const event = github.event as { pull_request: Record<string, JsonValue> }
         return { ...github, event: { ...event, pull_request: { ...event.pull_request, changed_files: rows } } }
     }
@@ -2021,7 +2020,16 @@ describe('CI workflow run plans', () => {
         ['schedule', schedule(), '', '', '[]', 'false', ALL],
         ['CDP code the e2e never runs', withRows(5), 'true', 'false', '[]', 'false', CDP_ONLY, filtered('false', '5')],
         ['CDP and ingestion code', withRows(3), 'true', 'false', '[]', 'false', ALL, filtered('true', '3')],
-        ['CDP in the merge queue', mergeQueue(), 'true', 'false', '[]', 'false', ALL, filtered('false', '2')],
+        [
+            'CDP in the merge queue',
+            withRows(2, mergeQueue()),
+            'true',
+            'false',
+            '[]',
+            'false',
+            ALL,
+            filtered('false', '2'),
+        ],
         // Affected-crate detection is skipped once Node changes, so a Rust change keeps the e2e.
         ['CDP and Rust', withRows(3), 'true', 'true', '[]', 'false', ALL, filtered('false', '3')],
         [
@@ -2113,10 +2121,10 @@ ${script}
     it('keeps the Node CDP skip and CI reuse filters sound', () => {
         const filterStep = workflow('ci-nodejs.yml').jobs.changes?.steps?.find((step) => step.id === 'filter')
         const filters = load(String(filterStep?.with?.filters)) as Record<string, (string | string[])[]>
-        // node_e2e is all of nodejs minus Node paths, so a file it drops still counts as a Node change.
+        // node_e2e is all of nodejs minus CDP paths, so a file it drops still counts as a Node change.
         const [included, ...excluded] = filters.node_e2e
         expect(included).toEqual(filters.nodejs)
-        expect(excluded.filter((glob) => !String(glob).startsWith('!nodejs/'))).toEqual([])
+        expect(excluded.filter((glob) => !String(glob).startsWith('!nodejs/src/cdp/'))).toEqual([])
         // Reuse compares its filters as one set, so the catch-all in scope would clear every reuse.
         const reuseFilters = String(filterStep?.with?.['reuse-filters']).split('\n').filter(Boolean)
         expect(reuseFilters).toEqual(Object.keys(filters).filter((name) => name !== 'all_files'))
