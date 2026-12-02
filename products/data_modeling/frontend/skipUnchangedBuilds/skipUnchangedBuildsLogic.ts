@@ -128,12 +128,12 @@ export interface skipUnchangedBuildsLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
         isMaterializedView: (node: NodeApi | null) => boolean
+        skipsUnchangedBuilds: (node: NodeApi | null) => boolean
         note: (
             eligibility: NodeSkipUnchangedEligibilityApi | null,
             eligibilityLoading: boolean,
             eligibilityFailed: boolean
         ) => EligibilityNote | null
-        skipsUnchangedBuilds: (node: NodeApi | null) => boolean
     }
 }
 
@@ -202,7 +202,14 @@ export const skipUnchangedBuildsLogic = kea<skipUnchangedBuildsLogicType>([
             (node: NodeApi | null): boolean => node?.type === NodeTypeEnumApi.Matview,
         ],
         skipsUnchangedBuilds: [(s) => [s.node], (node: NodeApi | null): boolean => !!node?.skip_unchanged_builds],
-        note: [(s) => [s.eligibility, s.eligibilityLoading, s.eligibilityFailed], eligibilityNote],
+        note: [
+            (s) => [s.eligibility, s.eligibilityLoading, s.eligibilityFailed],
+            (
+                eligibility: NodeSkipUnchangedEligibilityApi | null,
+                eligibilityLoading: boolean,
+                eligibilityFailed: boolean
+            ): EligibilityNote | null => eligibilityNote(eligibility, eligibilityLoading, eligibilityFailed),
+        ],
     }),
     listeners(({ actions, values }) => ({
         loadNodeSuccess: ({ node }) => {

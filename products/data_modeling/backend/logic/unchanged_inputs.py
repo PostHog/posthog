@@ -491,8 +491,9 @@ class SkipEligibility:
     warnings: tuple[str, ...] = ()
 
 
-def skip_eligibility(team: Team, saved_query: DataWarehouseSavedQuery, *, now: datetime) -> SkipEligibility:
-    captured = capture_inputs(team, saved_query, now=now)
+def skip_eligibility(team_id: int, saved_query_id: UUID, *, now: datetime) -> SkipEligibility:
+    saved_query = DataWarehouseSavedQuery.objects.select_related("team").get(team_id=team_id, id=saved_query_id)
+    captured = capture_inputs(saved_query.team, saved_query, now=now)
     if isinstance(captured, Ineligible):
         return SkipEligibility(reason=captured.reason)
     return SkipEligibility(reason=None, warnings=captured.warnings)

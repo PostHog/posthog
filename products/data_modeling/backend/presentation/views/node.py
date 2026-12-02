@@ -856,7 +856,7 @@ class NodeViewSet(
         if node.type != NodeType.MAT_VIEW or node.saved_query is None:
             raise serializers.ValidationError(SKIP_UNCHANGED_NEEDS_A_MATERIALIZED_VIEW)
         self._require_node_read_access(node, message=SKIP_UNCHANGED_ELIGIBILITY_DENIED)
-        eligibility = skip_eligibility(self.team, node.saved_query, now=timezone.now())
+        eligibility = skip_eligibility(self.team_id, node.saved_query.id, now=timezone.now())
         return response.Response(
             NodeSkipUnchangedEligibilitySerializer(
                 {

@@ -407,58 +407,57 @@ const unchangedRun = {
     updated_at: '2026-09-13T12:00:02Z',
 }
 
-export const SkipUnchangedBuilds: Story = {
-    parameters: {
-        pageUrl: urls.nodeDetail(node.id, 'materialization'),
-        featureFlags: [FEATURE_FLAGS.DATA_MODELING_SKIP_UNCHANGED_BUILDS],
-        testOptions: { snapshotBrowsers: [] },
-        msw: {
-            mocks: {
-                get: {
-                    '/api/environments/:team_id/data_modeling_nodes/:id/': () => [
-                        200,
-                        { ...node, type: 'matview', skip_unchanged_builds: true },
-                    ],
-                    '/api/projects/:team_id/data_modeling_nodes/:id/skip_unchanged_eligibility/': () => [
-                        200,
-                        { eligible: false, reason: 'reads events, which is not an import or a model' },
-                    ],
-                    '/api/environments/:team_id/warehouse_saved_queries/:id/': () => [
-                        200,
-                        { ...savedQuery, is_materialized: true, status: 'Completed', sync_frequency: '1hour' },
-                    ],
-                    '/api/projects/:team_id/data_modeling_jobs/': () => [
-                        200,
-                        {
-                            count: 2,
-                            next: null,
-                            results: [
-                                unchangedRun,
-                                {
-                                    ...unchangedRun,
-                                    id: 'run-full',
-                                    run_mode: 'full_refresh',
-                                    rows_materialized: 1204,
-                                    created_at: '2026-09-13T11:00:00Z',
-                                    last_run_at: '2026-09-13T11:00:41Z',
-                                    updated_at: '2026-09-13T11:00:41Z',
-                                },
-                            ],
-                        },
-                    ],
+const skipUnchangedBuildsMocks = {
+    '/api/environments/:team_id/data_modeling_nodes/:id/': () => [
+        200,
+        { ...node, type: 'matview', skip_unchanged_builds: true },
+    ],
+    '/api/projects/:team_id/data_modeling_nodes/:id/skip_unchanged_eligibility/': () => [
+        200,
+        { eligible: false, reason: 'reads events, which is not an import or a model', warnings: [] },
+    ],
+    '/api/environments/:team_id/warehouse_saved_queries/:id/': () => [
+        200,
+        { ...savedQuery, is_materialized: true, status: 'Completed', sync_frequency: '1hour' },
+    ],
+    '/api/projects/:team_id/data_modeling_jobs/': () => [
+        200,
+        {
+            count: 2,
+            next: null,
+            results: [
+                unchangedRun,
+                {
+                    ...unchangedRun,
+                    id: 'run-full',
+                    run_mode: 'full_refresh',
+                    rows_materialized: 1204,
+                    created_at: '2026-09-13T11:00:00Z',
+                    last_run_at: '2026-09-13T11:00:41Z',
+                    updated_at: '2026-09-13T11:00:41Z',
                 },
-            },
+            ],
         },
-    },
+    ],
+}
+
+const SKIP_UNCHANGED_BUILDS_PARAMETERS = {
+    pageUrl: urls.nodeDetail(node.id, 'materialization'),
+    featureFlags: [FEATURE_FLAGS.DATA_MODELING_SKIP_UNCHANGED_BUILDS],
+    testOptions: { snapshotBrowsers: [] },
+}
+
+export const SkipUnchangedBuilds: Story = {
+    parameters: { ...SKIP_UNCHANGED_BUILDS_PARAMETERS, msw: { mocks: { get: skipUnchangedBuildsMocks } } },
 }
 
 export const SkipUnchangedBuildsWithWarning: Story = {
     parameters: {
-        ...SkipUnchangedBuilds.parameters,
+        ...SKIP_UNCHANGED_BUILDS_PARAMETERS,
         msw: {
             mocks: {
                 get: {
-                    ...SkipUnchangedBuilds.parameters?.msw.mocks.get,
+                    ...skipUnchangedBuildsMocks,
                     '/api/projects/:team_id/data_modeling_nodes/:id/skip_unchanged_eligibility/': () => [
                         200,
                         {
@@ -540,7 +539,7 @@ export const QuillSkipUnchangedBuilds: Story = {
     parameters: {
         ...SkipUnchangedBuilds.parameters,
         ...QUILL_PARAMETERS,
-        featureFlags: [...QUILL_PARAMETERS.featureFlags, FEATURE_FLAGS.DATA_MODELING_SKIP_UNCHANGED_BUILDS],
+        featureFlags: [...QUILL_PARAMETERS.featureFlags, ...SKIP_UNCHANGED_BUILDS_PARAMETERS.featureFlags],
     },
 }
 
