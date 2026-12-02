@@ -116,6 +116,16 @@ class TestInboundEmailEndpoint(BaseTest):
         email = ReceivedEmail.objects.unscoped().get(inbox=self.inbox)
         assert [call.kwargs["event_uuid"] for call in self.capture.call_args_list] == [str(email.id)] * 2
 
+    def test_raises_for_a_retry_while_the_flag_is_unavailable(self) -> None:
+        from products.workflows.backend.services.inbound_email import receive_inbound_email  # noqa: PLC0415
+
+        self.flag.return_value = None
+
+        with self.assertRaises(RuntimeError):
+            receive_inbound_email(json.dumps(_received(f"receipts@{DOMAIN}")))
+
+        assert not ReceivedEmail.objects.unscoped().exists()
+
     @parameterized.expand(
         [
             ("unknown_charset", "charset=x-unknown-zz\r\n\r\nTotal: $9"),

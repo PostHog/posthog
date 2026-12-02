@@ -36,17 +36,16 @@ EMAIL_RECEIVED_EVENT = "$email_received"
 _VERDICTS = ("spf", "dkim", "dmarc", "spam", "virus")
 
 
-def inbound_email_enabled(team: Team, distinct_id: str) -> bool:
+def inbound_email_enabled(team: Team, distinct_id: str) -> bool | None:
+    """None when the flag could not be evaluated."""
     # The same groups the MCP server evaluates its tool flags with, so the tools, the API and intake agree.
     organization_id = str(team.organization_id)
-    return bool(
-        posthoganalytics.feature_enabled(
-            INBOUND_EMAIL_FLAG,
-            distinct_id,
-            groups={"organization": organization_id, "project": str(team.uuid)},
-            group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.uuid)}},
-            send_feature_flag_events=False,
-        )
+    return posthoganalytics.feature_enabled(
+        INBOUND_EMAIL_FLAG,
+        distinct_id,
+        groups={"organization": organization_id, "project": str(team.uuid)},
+        group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.id)}},
+        send_feature_flag_events=False,
     )
 
 
@@ -97,7 +96,11 @@ def receive_inbound_email(sns_message: str) -> None:
     for inbox in inboxes:
         team = Team.objects.get(id=inbox.team_id)
         # The flag is the kill switch: turning it off stops mail to inboxes that already exist.
-        if not inbound_email_enabled(team, str(team.uuid)):
+        enabled = inbound_email_enabled(team, str(team.uuid))
+        if enabled is None:
+            # A flag outage must not drop mail, so the task retries it.
+            raise RuntimeError("inbound_email_flag_unavailable")
+        if not enabled:
             logger.info("inbound_email_flag_off", team_id=team.id, ses_message_id=ses_message_id)
             continue
         with transaction.atomic():
