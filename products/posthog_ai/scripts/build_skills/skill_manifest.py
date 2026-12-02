@@ -31,11 +31,12 @@ class SkillResource(BaseModel):
     aliases: list[str] = Field(default_factory=list)
 
 
-def alias_collisions(skills: list[tuple[str, list[str], str]], reserved: frozenset[str] = frozenset()) -> list[str]:
-    """One error for each alias that is already a skill's name, a reserved name, or another skill's alias.
+def alias_collisions(skills: list[tuple[str, list[str], str]]) -> list[str]:
+    """One error for each alias that is already a skill's name, a context-mill name, or another skill's alias.
 
     `skills` holds each skill's name, aliases and source. Consumers resolve an alias to one skill, so a
-    collision would serve a different skill than its author meant.
+    collision would serve a different skill than its author meant. They resolve a context-mill skill's own
+    name before any alias, so an alias that is one would never resolve.
     """
     names = {name: source for name, _aliases, source in skills}
     claimed: dict[str, str] = {}
@@ -44,7 +45,7 @@ def alias_collisions(skills: list[tuple[str, list[str], str]], reserved: frozens
         for alias in aliases:
             if alias in names:
                 errors.append(f"Alias '{alias}' in {source} is already the name of the skill in {names[alias]}")
-            elif alias in reserved:
+            elif alias in reserved_names.OMNIBUS_SKILL_NAMES:
                 errors.append(f"Alias '{alias}' in {source} is a skill name that PostHog/context-mill owns")
             elif alias in claimed:
                 errors.append(f"Alias '{alias}' in {source} is already an alias of the skill in {claimed[alias]}")
@@ -69,11 +70,7 @@ class SkillManifest(BaseModel):
             if resource.name in seen:
                 raise ValueError(f"Duplicate skill name '{resource.name}': {seen[resource.name]} and {resource.source}")
             seen[resource.name] = resource.source
-        # Consumers resolve a context-mill skill's own name before any alias, so an alias of one would never resolve.
-        errors = alias_collisions(
-            [(resource.name, resource.aliases, resource.source) for resource in self.resources],
-            reserved=reserved_names.OMNIBUS_SKILL_NAMES,
-        )
+        errors = alias_collisions([(resource.name, resource.aliases, resource.source) for resource in self.resources])
         if errors:
             raise ValueError("; ".join(errors))
         return self

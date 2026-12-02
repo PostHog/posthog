@@ -21,7 +21,7 @@ KNOWN_CONSUMERS = ("slack", "posthog_ai")
 FIX_COMMAND = "hogli lint:skills -- --fix"
 
 
-def _skill_metadata(skill: skill_manifest.DiscoveredSkill) -> dict[str, str]:
+def skill_metadata(skill: skill_manifest.DiscoveredSkill) -> dict[str, str]:
     """Return the `metadata` map from the entry point's frontmatter, or an empty map if it has none."""
     match = frontmatter._FRONTMATTER_RE.match(skill.source_file.read_text())
     if not match:
@@ -37,18 +37,18 @@ def _skill_metadata(skill: skill_manifest.DiscoveredSkill) -> dict[str, str]:
 
 
 def _consumers(metadata: dict[str, str]) -> list[str]:
-    return [consumer.strip() for consumer in metadata.get("consumers", "").split(",") if consumer.strip()]
+    return frontmatter.comma_list(metadata.get("consumers", ""))
 
 
 def _is_served(skill: skill_manifest.DiscoveredSkill) -> bool:
-    return _skill_metadata(skill).get("audience") in SERVED_AUDIENCES
+    return skill_metadata(skill).get("audience") in SERVED_AUDIENCES
 
 
 def _render_served_skills(skills: list[skill_manifest.DiscoveredSkill]) -> str:
     """Return the text of the served-skills file for these skill headers."""
     served: dict[str, dict[str, object]] = {}
     for skill in skills:
-        metadata = _skill_metadata(skill)
+        metadata = skill_metadata(skill)
         audience = metadata.get("audience")
         if audience not in SERVED_AUDIENCES:
             continue
@@ -74,7 +74,7 @@ def _check_skill_audience(repo_root: Path, skills: list[skill_manifest.Discovere
     errors: list[str] = []
     for skill in skills:
         label = skill.source_file.relative_to(repo_root)
-        metadata = _skill_metadata(skill)
+        metadata = skill_metadata(skill)
         audience = metadata.get("audience")
         if audience is None:
             errors.append(

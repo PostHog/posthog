@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError, model_validator
 
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 
@@ -28,16 +28,18 @@ RUNTIME_SKILL_PREFIXES = (
 _SKILL_NAME_RE = re.compile(SKILL_NAME_PATTERN)
 
 
-def parse_aliases(value: object, name: str) -> list[str]:
-    """Read `metadata.aliases`: other names consumers resolve to this skill, such as its name before a rename.
+def comma_list(value: str) -> list[str]:
+    """The Agent Skills spec makes metadata values strings, so a list in one, such as `consumers`, is comma-separated."""
+    return [item.strip() for item in value.split(",") if item.strip()]
 
-    The Agent Skills spec makes metadata values strings, so the names are separated by commas, as in `consumers`.
-    """
+
+def parse_aliases(value: object, name: str) -> list[str]:
+    """Read `metadata.aliases`: other names consumers resolve to this skill, such as its name before a rename."""
     if value is None:
         return []
     if not isinstance(value, str):
         raise ValueError("`metadata.aliases` must be skill names separated by commas")
-    aliases = [alias.strip() for alias in value.split(",") if alias.strip()]
+    aliases = comma_list(value)
     for alias in aliases:
         if not _SKILL_NAME_RE.match(alias):
             raise ValueError(f"alias '{alias}' is not a valid skill name")
@@ -53,14 +55,15 @@ class SkillFrontmatter(BaseModel):
     description: str = Field(max_length=_MAX_SKILL_DESCRIPTION_LENGTH)
     disable_model_invocation: bool = Field(default=False, alias="disable-model-invocation")
     metadata: dict[str, object] | None = None
+    _aliases: list[str] = PrivateAttr(default_factory=list)
 
     @property
     def aliases(self) -> list[str]:
-        return parse_aliases((self.metadata or {}).get("aliases"), self.name)
+        return self._aliases
 
     @model_validator(mode="after")
     def _aliases_are_skill_names(self) -> SkillFrontmatter:
-        parse_aliases((self.metadata or {}).get("aliases"), self.name)
+        self._aliases = parse_aliases((self.metadata or {}).get("aliases"), self.name)
         return self
 
     @model_validator(mode="after")

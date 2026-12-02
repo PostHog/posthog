@@ -198,6 +198,11 @@ export class SkillCatalog {
         return this.skillsByName.has(name) ? name : this.namesByAlias.get(name)
     }
 
+    /** Every name `resolve` answers to: each skill's own name, then each alias. */
+    resolvableNames(): string[] {
+        return [...this.skillsByName.keys(), ...this.namesByAlias.keys()]
+    }
+
     has(name: string): boolean {
         return this.resolve(name) !== undefined
     }
@@ -240,9 +245,8 @@ export class SkillCatalog {
         return formatLearnSearchResults(results)
     }
 
-    read(name: string, path?: string, identifier?: string, commands = learnCommands()): string {
+    read(name: string, path?: string, identifier = name, commands = learnCommands()): string {
         const skill = this.requireSkill(name, commands)
-        identifier ??= skill.name
 
         if (path) {
             const file = this.requireFile(skill, path, identifier, commands)
@@ -253,9 +257,8 @@ export class SkillCatalog {
         return formatLearnDocument(identifier, skill.description, skillFile, skill.files, commands)
     }
 
-    searchFile(name: string, path: string, query: string, identifier?: string, commands = learnCommands()): string {
+    searchFile(name: string, path: string, query: string, identifier = name, commands = learnCommands()): string {
         const skill = this.requireSkill(name, commands)
-        identifier ??= skill.name
         const file = this.requireFile(skill, path, identifier, commands)
         return searchLearnFile(identifier, file, query, commands)
     }
@@ -265,11 +268,10 @@ export class SkillCatalog {
         path: string,
         start: number,
         end: number,
-        identifier?: string,
+        identifier = name,
         commands = learnCommands()
     ): string {
         const skill = this.requireSkill(name, commands)
-        identifier ??= skill.name
         const file = this.requireFile(skill, path, identifier, commands)
         return readLearnLines(identifier, file, start, end)
     }
@@ -303,7 +305,17 @@ export class SkillCatalog {
 }
 
 const FRONTMATTER_PATTERN = /^---\n([\s\S]*?)\n---(?:\n|$)/
-const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+
+// The Agent Skills spec makes metadata values strings, so a list in one is comma-separated.
+function commaList(value: unknown): string[] {
+    return typeof value === 'string'
+        ? value
+              .split(',')
+              .map((item) => item.trim())
+              .filter(Boolean)
+        : []
+}
 
 export function parseFrontmatter(content: string, source: string): SkillHeader & { description: string } {
     const match = content.match(FRONTMATTER_PATTERN)
@@ -322,21 +334,8 @@ export function parseFrontmatter(content: string, source: string): SkillHeader &
     const metadata = isRecord(parsed.metadata) ? parsed.metadata : {}
     const flag = metadata.feature_flag
     const hasFlag = typeof flag === 'string' && flag !== ''
-    const consumers =
-        typeof metadata.consumers === 'string'
-            ? metadata.consumers
-                  .split(',')
-                  .map((consumer) => consumer.trim())
-                  .filter(Boolean)
-            : []
-    // The Agent Skills spec makes metadata values strings, so the names are comma-separated.
-    const aliases =
-        typeof metadata.aliases === 'string'
-            ? metadata.aliases
-                  .split(',')
-                  .map((alias) => alias.trim())
-                  .filter((alias) => SKILL_NAME.test(alias) && alias !== name)
-            : []
+    const consumers = commaList(metadata.consumers)
+    const aliases = commaList(metadata.aliases).filter((alias) => SKILL_NAME.test(alias) && alias !== name)
     // A flag or consumer limit that is present but unreadable must not read as "no limit", which would
     // serve a gated skill to everyone. Dropping the audience leaves the skill unserved instead.
     const limitIsUnreadable =

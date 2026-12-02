@@ -277,8 +277,9 @@ export class ExecLearnCatalog {
                     return '[posthog skills unavailable: PostHog skills are temporarily unavailable.]'
                 }
                 const name = this.skillSources.posthog.resolve(skill.name)
-                const description = name === undefined ? undefined : this.skillSources.posthog.describe(name)
-                return description !== undefined ? `posthog:${name}: ${description}` : `[unknown skill: ${identifier}]`
+                return name !== undefined
+                    ? `posthog:${name}: ${this.skillSources.posthog.describe(name)}`
+                    : `[unknown skill: ${identifier}]`
             }
             if (projectUnavailable !== undefined) {
                 return `[project skills unavailable: ${projectUnavailable}]`
