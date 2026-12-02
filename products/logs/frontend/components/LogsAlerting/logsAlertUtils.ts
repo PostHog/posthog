@@ -19,6 +19,7 @@ import {
 } from '~/types'
 
 import { pagerDutyDestinationLabel } from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+import { hogFunctionStringInput, listedDestinationKey } from 'products/alerts/frontend/logic/alertNotifications'
 import { LogsAlertConfigurationApi } from 'products/logs/frontend/generated/api.schemas'
 
 export type LogsAlertEventKind = 'firing' | 'resolved' | 'broken' | 'errored' | 'incident_opened' | 'incident_closed'
@@ -205,13 +206,6 @@ export function resolveGroupLabel(group: LogsAlertDestinationGroup, slackChannel
     return group.label
 }
 
-function stringInputValue(hf: HogFunctionType, name: string): string | undefined {
-    const value = hf.inputs?.[name]?.value
-    return typeof value === 'string' ? value : undefined
-}
-
-// `destinationIds` is the alert API's own grouping, one list of HogFunction IDs per destination.
-// The API can return an input without its value, so grouping by URL alone would split a destination.
 export function groupLogsAlertDestinations(
     hogFunctions: HogFunctionType[],
     resolveSlackLabel: (channelValue: string) => string | null,
@@ -220,9 +214,9 @@ export function groupLogsAlertDestinations(
     const groups = new Map<string, LogsAlertDestinationGroup>()
     for (const hf of hogFunctions) {
         const templateId = hf.template_id ?? hf.template?.id
-        const slackChannelValue = stringInputValue(hf, 'channel')
-        const destinationWebhookUrl = stringInputValue(hf, 'webhookUrl')
-        const webhookUrl = stringInputValue(hf, 'url')
+        const slackChannelValue = hogFunctionStringInput(hf, 'channel')
+        const destinationWebhookUrl = hogFunctionStringInput(hf, 'webhookUrl')
+        const webhookUrl = hogFunctionStringInput(hf, 'url')
         let key: string
         let type: LogsAlertNotificationType
         let label: string
@@ -250,10 +244,7 @@ export function groupLogsAlertDestinations(
             key = `unknown:${hf.id}`
             label = hf.name
         }
-        const listedIds = destinationIds.find((ids) => ids.includes(hf.id))
-        if (listedIds) {
-            key = `destination:${listedIds.join(',')}`
-        }
+        key = listedDestinationKey(hf.id, destinationIds) ?? key
 
         const existing = groups.get(key)
         if (existing) {

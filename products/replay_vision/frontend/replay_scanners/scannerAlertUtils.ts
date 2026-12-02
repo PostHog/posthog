@@ -8,6 +8,8 @@ import {
     PropertyOperator,
 } from '~/types'
 
+import { hogFunctionStringInput, listedDestinationKey } from 'products/alerts/frontend/logic/alertNotifications'
+
 import type { VisionAlertConfigurationApi } from '../generated/api.schemas'
 
 export const VISION_ALERT_NOTIFICATION_TYPE_SLACK = 'slack' as const
@@ -101,13 +103,6 @@ export function buildVisionAlertFilterConfig(alertId: string): CyclotronJobFilte
     }
 }
 
-function stringInputValue(hf: HogFunctionType, name: string): string | undefined {
-    const value = hf.inputs?.[name]?.value
-    return typeof value === 'string' ? value : undefined
-}
-
-// `destinationIds` is the alert API's own grouping, one list of HogFunction IDs per destination.
-// The API can return an input without its value, so grouping by URL alone would split a destination.
 export function groupVisionAlertDestinations(
     hogFunctions: HogFunctionType[],
     slackIntegrations: IntegrationType[] | undefined,
@@ -117,8 +112,8 @@ export function groupVisionAlertDestinations(
     for (const hf of hogFunctions) {
         const templateId = hf.template_id ?? hf.template?.id
         const slackWorkspaceValue = hf.inputs?.slack_workspace?.value as number | undefined
-        const slackChannelValue = stringInputValue(hf, 'channel')
-        const webhookUrl = stringInputValue(hf, 'url')
+        const slackChannelValue = hogFunctionStringInput(hf, 'channel')
+        const webhookUrl = hogFunctionStringInput(hf, 'url')
 
         let key: string
         let type: VisionAlertNotificationType
@@ -133,10 +128,7 @@ export function groupVisionAlertDestinations(
             key = `webhook:${webhookUrl ?? hf.id}`
             label = webhookUrl ?? hf.name.split(' → ').pop() ?? 'Webhook'
         }
-        const listedIds = destinationIds.find((ids) => ids.includes(hf.id))
-        if (listedIds) {
-            key = `destination:${listedIds.join(',')}`
-        }
+        key = listedDestinationKey(hf.id, destinationIds) ?? key
 
         const existing = groups.get(key)
         if (existing) {
