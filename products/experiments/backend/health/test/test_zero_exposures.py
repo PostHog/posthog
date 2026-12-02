@@ -23,6 +23,11 @@ from products.experiments.backend.health.checks.zero_exposures import (
     CUSTOM_EXPOSURE_NOT_MATCHED,
     EXPERIMENT_PAUSED,
     FLAG_NOT_CALLED,
+    FLAG_OFF,
+    REPORTED_BY_RULE_CHANGES,
+    SDK_WITHOUT_RULE_SUPPORT,
+    TEST_ACCOUNT_FILTER,
+    reads_flag_calls_by_library,
     zero_exposures,
 )
 from products.experiments.backend.health.context import (
@@ -30,12 +35,16 @@ from products.experiments.backend.health.context import (
     ExposureTotals,
     FlagState,
     HealthContext,
+    LibraryFlagCalls,
+    RuleSinceLaunch,
     load_health_context,
 )
+from products.experiments.backend.health.skips import CheckSkip, not_applicable
 from products.experiments.backend.health.test.factories import ENDED, EVENTS_LIMITED, RUNNING_CONTEXT
 from products.experiments.backend.models.experiment import Experiment
 from products.feature_flags.backend.facade.edits import FlagVariant
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
+from products.feature_flags.backend.facade.rules import ExperimentRuleConfig
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 
@@ -72,6 +81,18 @@ CUSTOM_EVENT = ExposureEvents(
     flag_key_filters=(),
 )
 ACTION = replace(CUSTOM_EVENT, custom_event=None)
+
+RULE = ExperimentRuleConfig(
+    variants=[{"key": "control", "rollout_percentage": 50}, {"key": "test", "rollout_percentage": 50}],
+    rollout_percentage=100,
+    assign_variant_by=None,
+    holdout=None,
+    rule_id="11111111-1111-4111-8111-111111111111",
+    flag_key="checkout-test",
+)
+OLD_SDK_CALLS = LibraryFlagCalls(library="posthog-ios", version="3.2.0", calls=900, rule_calls=0)
+OLD_WEB_CALLS = LibraryFlagCalls(library="web", version="1.180.0", calls=300, rule_calls=0)
+RULE_SDK_CALLS = LibraryFlagCalls(library="posthog-python", version="7.87.0", calls=50, rule_calls=50)
 
 LAUNCHED_AT = datetime(2026, 10, 1, tzinfo=UTC)
 ENDED_AT = datetime(2026, 10, 10, tzinfo=UTC)
@@ -212,6 +233,55 @@ class TestZeroExposures(TestCase):
             finding.detail.endswith("resuming it exposes nobody until your code reads the flag."),
             ctx.is_paused and subcode == FLAG_NOT_CALLED,
         )
+
+    @parameterized.expand(
+        [
+            ("old_sdks_call_the_flag", {}, SDK_WITHOUT_RULE_SUPPORT),
+            ("rule_answers_calls", {"calls": (RULE_SDK_CALLS,)}, CALLS_NOT_COUNTED),
+            (
+                "rule_answers_test_accounts",
+                {"calls": (RULE_SDK_CALLS,), "exposed_without_filter": 12},
+                CALLS_NOT_COUNTED,
+            ),
+            ("flag_not_called", {"flag_called_during_run": False}, FLAG_NOT_CALLED),
+            ("flag_off", {"is_paused": True}, FLAG_OFF),
+            ("calls_not_loaded", {"calls": None}, None),
+            ("rule_removed", {"rule_now": None}, not_applicable(REPORTED_BY_RULE_CHANGES)),
+        ]
+    )
+    def test_names_the_cause_on_a_flag_rule(
+        self, _name: str, changes: dict[str, Any], expected: str | CheckSkip | None
+    ) -> None:
+        calls = changes.get("calls", (OLD_SDK_CALLS, OLD_WEB_CALLS))
+        exposures = replace(
+            NO_EXPOSURES,
+            flag_calls_by_library=calls,
+            exposed_without_test_account_filter=changes.get("exposed_without_filter", 0),
+        )
+        rule = RuleSinceLaunch(
+            at_launch=RULE, now=changes.get("rule_now", RULE), flag_key="checkout-test", flag_deleted=False
+        )
+        ctx = replace(
+            RUNNING_CONTEXT,
+            exposures=exposures,
+            exposure_events=FLAG_CALLS,
+            on_flag_rule=True,
+            rule_since_launch=rule,
+            flag_called_during_run=changes.get("flag_called_during_run", True),
+            is_paused=changes.get("is_paused", False),
+        )
+
+        outcome = zero_exposures(ctx)
+
+        if isinstance(expected, CheckSkip):
+            self.assertEqual(outcome, expected)
+            return
+        assert isinstance(outcome, ExperimentHealthFinding), outcome
+        self.assertEqual(outcome.subcode, expected)
+        self.assertEqual(outcome.reason, TEST_ACCOUNT_FILTER if "exposed_without_filter" in changes else None)
+        self.assertEqual(reads_flag_calls_by_library(ctx), calls is None)
+        if expected == SDK_WITHOUT_RULE_SUPPORT:
+            self.assertEqual(outcome.evidence["libraries"], "posthog-ios 3.2.0, web 1.180.0")
 
     @parameterized.expand(
         [

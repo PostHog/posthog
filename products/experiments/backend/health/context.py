@@ -422,6 +422,17 @@ class ExposureSegment:
 
 
 @frozen
+class LibraryFlagCalls:
+    """The calls of a flag that one SDK version made."""
+
+    library: str
+    version: str
+    calls: int
+    # The calls that carry the experiment's rule ID. An SDK version adds it only when it reads flags with rules.
+    rule_calls: int
+
+
+@frozen
 class ExposureTotals:
     total_exposures: Mapping[str, int]
     multiple_variant_handling: MultipleVariantHandling
@@ -441,10 +452,12 @@ class ExposureTotals:
     # Whether a project test account filter keeps what it matches. The kept share check scans the exposure events only
     # for such a project.
     has_positive_test_account_filter: bool
-    # The next two need a scan of the exposure events. Only the exposure query loads them, and only when a check that
-    # reads them can report a finding with them. None when not loaded or when the query failed.
+    # The next three need a scan of the events. Only the exposure query loads them, and only when a check that reads
+    # them can report a finding with them. None when not loaded or when the query failed.
     segments: tuple[ExposureSegment, ...] | None = None
     exposed_without_test_account_filter: int | None = None
+    # The recent calls of the flag of a rule-linked experiment, by SDK version, most calls first.
+    flag_calls_by_library: tuple[LibraryFlagCalls, ...] | None = None
     # Whether the totals come from precomputed exposures. These lag the events that the count without the test account
     # filter scans, so a burst of new users would read as users that the filter removes. Only the exposure query sets it.
     reads_precomputed_exposures: bool = False

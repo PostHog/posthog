@@ -508,6 +508,7 @@ EXPOSURE_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "means that your code doesn't evaluate the flag or that no event matches the exposure criteria."
         ),
         run=zero_exposures,
+        skip_on_flag_rule=None,
         read=zero_exposures_values,
         rule=ExperimentHealthCheckRule(
             value=ExperimentHealthValueKey.EXPOSED_COUNT,
