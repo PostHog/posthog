@@ -200,6 +200,38 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
             preview()
 
+    def test_a_cohort_with_a_negated_condition_reaches_its_members_once_calculated(self):
+        for index, plan in [(1, "free"), (2, "paid")]:
+            _create_person(
+                team=self.team,
+                distinct_ids=[f"user-{index}"],
+                uuid=_uuid(index),
+                properties={"subscribed": "true", "plan": plan},
+            )
+        flush_persons_and_events()
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Subscribed, not free",
+            filters={
+                "properties": {
+                    "type": "OR",
+                    "values": [{"type": "AND", "values": [_SUBSCRIBED, {**_FREE, "negation": True}]}],
+                }
+            },
+        )
+        cohort.calculate_people_ch(pending_version=0)
+        filters = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk, "operator": "in"}]}
+
+        snapshot = get_batch_audience_person_ids_snapshot(
+            self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
+        )
+        preview = get_audience_size(
+            team_id=self.team.pk, filters=filters, group_type_index=None, dedupe_key=None, sends_email=False
+        )
+
+        assert snapshot == [_uuid(2)]
+        assert preview.affected == 1
+
     @parameterized.expand(
         [
             ("build_queued", "behavioral", "all", True, "building"),

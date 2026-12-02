@@ -105,7 +105,7 @@ def reject_cohorts_without_members(project_id: int, prop_group: PropertyGroup) -
             raise exceptions.ValidationError(
                 {
                     "filters": f"Can't send to cohort {cohort.pk} until it has calculated who's in it. "
-                    "Try again when its calculation finishes."
+                    "Try again when its calculation finishes. If it keeps failing, check the cohort's conditions."
                 }
             )
 
