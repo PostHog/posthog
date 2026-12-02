@@ -1,9 +1,10 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonBanner, LemonInput, LemonSelect, LemonTable, LemonTag } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonInput, LemonSelect, LemonTable, LemonTag } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { urls } from 'scenes/urls'
 
 import type { DevTokenActivityApi, DevUserUsageApi } from '../generated/api.schemas'
 import { PAGE_SIZE_OPTIONS, devModeTeamUsageLogic } from '../logics/devModeTeamUsageLogic'
@@ -43,11 +44,22 @@ export function DevModeTeamUsage(): JSX.Element {
 
     return (
         <div className="flex flex-col gap-4">
-            <p className="mb-0">
-                Spend is settled gateway cost for calls made with developer mode tokens. Reserved is what counts against
-                each user's limit: what revoked tokens spent, and the full cap of every other token minted in the last
-                24 hours or not yet expired.
-            </p>
+            <div className="flex items-start justify-between gap-4">
+                <p className="mb-0">
+                    Spend is settled gateway cost for calls made with developer mode tokens. Reserved is what counts
+                    against each user's limit: what revoked tokens spent, and the full cap of every other token minted
+                    in the last 24 hours or not yet expired.
+                </p>
+                <LemonButton
+                    type="primary"
+                    size="small"
+                    className="shrink-0"
+                    to={urls.settings('user-ai-gateway-dev-mode')}
+                    data-attr="ai-gateway-dev-mode-team-usage-create-token"
+                >
+                    Create your own token
+                </LemonButton>
+            </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <LemonInput type="search" placeholder="Search by email" value={search} onChange={setSearch} />
                 <LemonSelect

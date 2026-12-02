@@ -50,6 +50,11 @@ Parent completion does not prove either succeeded. Schedule creation also does n
 ### Error tracking rollout
 
 Keep `platform-alerts-source-error-tracking` closed until the evaluation binding, ingestion change-log producers, and delivery behavior are ready.
+The same flag gates alert creation and change-log recording for user actions, automation, and ingestion lifecycle activities.
+The separate `error-tracking-issue-change-log` flag no longer controls recording.
+Target the alert flag by project group ID so local flag evaluation can enable recording.
+Disabling the flag stops new change-log writes; re-enabling it does not backfill changes from the disabled period.
+Ingestion-reopen notifications require the lifecycle workflow to record `previous_status`; manual reactivations do not depend on that producer.
 Source registration and configuration APIs alone do not evaluate alerts.
 An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.
 
@@ -235,6 +240,7 @@ Only nonempty groups are returned. Discovery does not reserve or claim IDs.
 Each source is bounded to its binding's `discovery_limit`, or to `DISCOVERY_LIMIT_PER_SOURCE` (1,000) without a binding, so the manifest stays near 55 KB per 1,000 keys, under the repository's 256 KB rule for Temporal payload fields.
 The insight binding allows up to 2,000 keys (`ALERTS_PLATFORM_INSIGHT_KEYS_PER_TICK`), about 110 KB.
 A source that admits fewer checks per tick sets a lower limit, because every key starts a workflow.
+The bound keeps never-checked configurations (no `next_check_at`) first, then the oldest due, so a key it leaves out grows more overdue and wins a later tick.
 `omitted_by_source` counts the due IDs left out. The tick adds that count to its `remaining` result, and the next tick discovers that work again.
 
 For now, `logic/demand.py` supplies deterministic synthetic configurations relative to that cutoff:
@@ -590,7 +596,7 @@ Logs checks also wait for room in a fleet-wide pool of batches, `ALERTS_PLATFORM
 
 Two pools bound insight checks:
 
-- `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS` caps the queries that run in ClickHouse at once. A check holds one of these slots only while its query runs. A check that gets no slot within 45 seconds records nothing and stays due for a later tick.
+- `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS` caps the queries that run in ClickHouse at once. A check holds one of these slots only while its query runs. A check that gets no slot within 45 seconds records nothing and stays due for a later tick. A stored series values shadow comparison takes a slot of its own after the check is recorded, without waiting, and is skipped when none is free. Shadow comparisons hold at most a fifth of these slots, rounded down, so the rest stay free for checks. A cold build runs under its precomputation job ID. If the comparison's attempt times out, the in-flight INSERT can finish within the build deadline and its result can serve other checks.
 - `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHECKS` caps the checks admitted at once, and defaults to the query cap. An admitted check also locks itself, so a later run never starts the same check while it runs. An admitted check holds an evaluation worker slot until it ends, including while it waits for a query slot, so keep this cap inside the workers' activity slots.
 
 Each worker reads both caps from its own environment, so set them to the same values on every worker that runs insight checks, the AI detector worker included.
@@ -599,6 +605,14 @@ A batch refills the check slots its finished checks free, in rounds within its t
 Raise the query cap from its default of 10 only while the daily count of refused queries, `exception_code = 202` in `query_log`, stays flat for `alerts_platform_insight`. Do not size it from per-second concurrency, which overcounts because short queries that run back to back inside one second read as concurrent. Code 202 also covers the server-wide limit, so a rise is a reason to look rather than proof that the cap caused it.
 Scheduler lag for `source=insight` and the `capacity` skip reason on the skipped-check counter show a pool that is too small. Capacity skips mean ClickHouse refused the query for load.
 The platform's insight queries carry a `client_query_id` that starts with `alerts-platform-insight:` in `query_log`.
+
+The stored series values shadow, behind the `alerts-series-values-precompute` flag, has a rollout condition of its own.
+Keep the flag at 0% until every evaluation worker runs the code that starts these comparisons, and turn it off before rolling that code back.
+A worker on older code records a check without starting its comparison, and a worker on newer code then fails to replay that workflow's history.
+A comparison runs after its check is recorded and the check's deliveries have started, in a workflow of its own on the evaluation queue, so a notification never waits for it.
+While it builds, it holds an evaluation worker's activity slot, for up to `SHADOW_BUILD_BUDGET_SECONDS` plus `SHADOW_READ_MAX_SECONDS`.
+It runs once, so a worker that shuts down loses only that comparison.
+Watch the evaluation workers' activity slots when the flag widens.
 
 Both backfills first ran as parallel runs beside the logs and insight stacks' own checks, widened by `--sample-percent` in steps because a full logs backfill once hit ClickHouse's per-user concurrent query limit. The logs and insight cutovers ended both parallel runs.
 
@@ -623,7 +637,8 @@ The deployment's values set both for each region. Neither is a Temporal limit, s
 | Insight queries       | `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS`   | 10            | None of its own: a query runs inside a check's slot                               |
 | Insight chart renders | `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHART_RENDERS` | 3             | While the export workflow draws the chart, up to the export's render timeout      |
 | Logs batches          | `ALERTS_PLATFORM_LOGS_MAX_INFLIGHT_BATCHES`          | 5             | While the batch runs. The wait for a pool slot is a workflow timer and holds none |
-| Metrics batches       | `ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES`       | 5             | While the batch runs                                                              |
+| Metrics batches       | `ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES`       | 5             | While the batch runs. Slots are shared fairly between teams                       |
+| Metrics queries       | `ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES`       | 5             | None of its own: a query runs on a thread inside its batch's slot                 |
 | Traces batches        | `ALERTS_PLATFORM_TRACES_MAX_INFLIGHT_BATCHES`        | 5             | While the batch runs                                                              |
 
 Billing and warehouse checks have no pool of their own. Their keys per tick bound them.
@@ -652,7 +667,7 @@ More slots do not raise these limits:
 - **ClickHouse.** Each source queries as its own user, so the user's concurrent query limit bounds the source's query pool, whatever the slot count. Size the insight query cap from refused queries, as the rollout steps above describe.
 - **The export fleet.** A chart render runs as an export workflow on `analytics-platform-task-queue`. That fleet also runs other exports and autoscales on its own slot use, up to a maximum pod count. A larger render pool moves load there, so check its slot use at peak before raising the render pool.
 - **The render browser.** The export draws the chart in Browserless, an external browser service with its own limit on concurrent sessions.
-- **Snuffle.** Metrics checks send PromQL to Snuffle, so its capacity bounds the metrics pool.
+- **Snuffle.** Metrics checks send PromQL to Snuffle, so its capacity and the metrics ClickHouse cluster bound the metrics query pool. A batch runs up to `ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH` queries at once, each holding a query token, so the query pool and not the batch pool sets the load on ClickHouse.
 
 ### Sizing a new source
 
@@ -784,7 +799,7 @@ Two signals catch a missed check whatever held it back:
 
 The SLO, measured over 1 hour:
 
-- p90 completion lag is at most 60 seconds for logs, metrics, and traces, and at most 300 seconds for insight.
+- p90 completion lag is at most 60 seconds for logs, metrics, traces, and error tracking, and at most 300 seconds for insight.
 - `alerts_platform_configurations_overdue{owner="platform"} == 0`.
   Source-owned configurations are listed too, but their due times belong to the source's own stack.
 

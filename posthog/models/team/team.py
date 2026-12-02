@@ -338,17 +338,6 @@ class Team(UUIDTClassicModel):
     ingested_production_event_last_checked_at = models.DateTimeField(null=True, blank=True)
 
     person_processing_opt_out = field_access_control(models.BooleanField(null=True, default=False), "project", "admin")
-    secret_api_token = models.CharField(
-        max_length=200,
-        null=True,
-        blank=True,
-    )
-    secret_api_token_backup = models.CharField(
-        max_length=200,
-        null=True,
-        blank=True,
-    )
-
     # Session recording
     session_recording_opt_in = field_access_control(models.BooleanField(default=False), "project", "admin")
     session_recording_sample_rate = field_access_control(

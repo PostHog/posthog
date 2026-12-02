@@ -24,6 +24,7 @@ import { AiVisibilityCard } from './AiVisibilityCard'
 import { AiVisibilityTable } from './AiVisibilityTable'
 import { REPORT_TABLE_PAGE_SIZE } from './aiVisibilityTablePaging'
 import { contentAutopilotBrandDetailLogic } from './contentAutopilotBrandDetailLogic'
+import { ContentAutopilotBrandTopicMatrix } from './ContentAutopilotBrandTopicMatrix'
 import { ContentAutopilotCitationsLink } from './ContentAutopilotCitationsLink'
 import { ContentAutopilotKpiDelta } from './ContentAutopilotKpiDelta'
 import { contentAutopilotLogic } from './contentAutopilotLogic'
@@ -32,6 +33,7 @@ import { contentAutopilotRankingsLogic } from './contentAutopilotRankingsLogic'
 import { ContentAutopilotRankingsSkeleton } from './ContentAutopilotRankingsSkeleton'
 import { ContentAutopilotRateBar } from './ContentAutopilotRateBar'
 import { ContentAutopilotSiteLabel } from './ContentAutopilotSiteLabel'
+import { contentAutopilotTopicBrandModalLogic } from './contentAutopilotTopicBrandModalLogic'
 import { formatShare, shareChange } from './shares'
 import { segmentPrompts, windowRange } from './utils'
 import { DAY_POINTS } from './visibilityChart'
@@ -76,6 +78,38 @@ const VisibilityChart = (): JSX.Element | null => {
         >
             <TimeSeriesLineChart series={series} labels={chart.labels} theme={theme} config={CHART_CONFIG} />
         </div>
+    )
+}
+
+const TopicMatrix = (): JSX.Element | null => {
+    const { rankings, topicMatrix, matrixMetric, rankingsLoading } = useValues(contentAutopilotRankingsLogic)
+    const { setMatrixMetric } = useActions(contentAutopilotRankingsLogic)
+    const { openTopicBrand } = useActions(contentAutopilotTopicBrandModalLogic)
+    if (!rankings || !topicMatrix) {
+        return null
+    }
+    return (
+        <ContentAutopilotBrandTopicMatrix
+            matrix={topicMatrix}
+            metric={matrixMetric}
+            loading={rankingsLoading}
+            onMetricChange={setMatrixMetric}
+            onOpenCell={(cell) =>
+                openTopicBrand(
+                    {
+                        topic: cell.topic,
+                        domain: cell.domain,
+                        label: cell.label,
+                        dateFrom: rankings.window_from,
+                        dateTo: rankings.window_to,
+                        branded: rankings.branded,
+                        engine: rankings.engine,
+                        rankingsTopic: rankings.topic,
+                    },
+                    matrixMetric
+                )
+            }
+        />
     )
 }
 
@@ -280,6 +314,7 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                     />
                 </AiVisibilityCard>
             </div>
+            <TopicMatrix />
             <div className="grid grid-cols-1 @3xl/rankings:grid-cols-2 gap-4">
                 <AiVisibilityCard title="Sites the engines cite most">
                     <AiVisibilityTable<AEORankedDomainApi>

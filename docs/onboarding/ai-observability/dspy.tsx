@@ -169,7 +169,7 @@ export const getDSPySteps = (ctx: OnboardingComponentsContext): StepDefinition[]
                             start = time.time()
                             context = retrieve("hedgehog facts")
 
-                            posthog.capture(
+                            posthog.capture_ai(
                                 distinct_id="user_123",
                                 event="$ai_span",
                                 properties={

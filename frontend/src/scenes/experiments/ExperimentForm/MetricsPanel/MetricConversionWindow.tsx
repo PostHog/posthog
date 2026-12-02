@@ -1,7 +1,7 @@
-import { formatUnitByQuantity } from 'scenes/experiments/utils'
-
 import type { ExperimentMetric } from '~/queries/schema/schema-general'
 import { FunnelConversionWindowTimeUnit } from '~/types'
+
+import { formatUnitByQuantity } from 'products/experiments/frontend/utils'
 
 export type MetricConversionWindowProps = {
     metric: ExperimentMetric

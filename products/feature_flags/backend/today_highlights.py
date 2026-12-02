@@ -11,9 +11,9 @@ from products.feature_flags.backend.facade.usage import (
     list_flags_created_by,
     summarize_flag_calls,
 )
-from products.today.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
-from products.today.backend.facade.enums import HighlightLabel
-from products.today.backend.facade.highlight_helpers import exact, human
+from products.highlights.backend.facade.api import exact, human
+from products.highlights.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
+from products.highlights.backend.facade.enums import HighlightLabel
 
 REACH_DROP = "Flag ‘{flag}’ reached {pct}% fewer users in the last 7 days"
 REACH_DROP_DETAIL = "{before} → {now} · Check the code that calls it"

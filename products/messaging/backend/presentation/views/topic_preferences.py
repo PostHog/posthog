@@ -16,7 +16,6 @@ from posthog.rate_limit import PersonalOrProjectSecretApiKeyRateThrottle, Projec
 
 from products.messaging.backend.facade.preferences import TopicsNotFound, set_preferences
 from products.messaging.backend.presentation.views.docs_order import MessagingDocsOrder
-from products.messaging.backend.presentation.views.message_templates import require_transactional_email_api
 
 logger = structlog.get_logger(__name__)
 
@@ -127,7 +126,6 @@ class TopicPreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         # from the customer's server, so only its project secret API key can change them here.
         if not is_authenticated_via_project_secret_api_key(request):
             raise exceptions.NotAuthenticated()
-        require_transactional_email_api(self.team)
         data = request.validated_data
         topics: dict[str, bool] = data.get("topics") or {}
         try:
