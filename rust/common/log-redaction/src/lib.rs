@@ -136,8 +136,16 @@ static TOKEN_VALUE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the token value pattern is valid")
 });
 
-static QUOTE_IN_USER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[^:]*'").expect("the quote in user pattern is valid"));
+static QUOTE_IN_USER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[^:]*'|^[^:]*:[0-9]*'").expect("the quote in user pattern is valid")
+});
+
+static AUTHORIZATION_BEARER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?P<prefix>(?:(?-u:\b)|{ESCAPE})(?i:authorization)["']?\s*[:=]\s*(?:["']\s*)?)(?i:bearer)(?:\s+|%20|\+)(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{{2}})+"#
+    ))
+    .expect("the authorization bearer pattern is valid")
+});
 
 static HOST_AFTER_AT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:[^/\\?#&=]*[.:\[][^/\\?#&=]*|localhost)$")
@@ -195,6 +203,19 @@ fn scrub_urls_in_text(text: &str) -> Cow<'_, str> {
 
 fn redact_bearer_between_urls(scrubbed: &mut String, text: &str, from: usize, to: usize) -> bool {
     let mut kept = from;
+    let mut changed = false;
+    while let Some(found) = AUTHORIZATION_BEARER.captures_at(&text[..to], kept) {
+        let bearer_start = found.name("prefix").expect("the prefix group is set").end();
+        redact_prose_bearer(scrubbed, text, kept, bearer_start);
+        scrubbed.push_str(REDACTED);
+        kept = found.get(0).expect("a match has a whole group").end();
+        changed = true;
+    }
+    redact_prose_bearer(scrubbed, text, kept, to) || changed
+}
+
+fn redact_prose_bearer(scrubbed: &mut String, text: &str, from: usize, to: usize) -> bool {
+    let mut kept = from;
     let mut search_from = from;
     while let Some(found) = BEARER.captures_at(&text[..to], search_from) {
         let whole = found.get(0).expect("a match has a whole group");
@@ -215,7 +236,7 @@ fn next_url(text: &str, mut from: usize) -> Option<(usize, usize)> {
         let start = url_start(&prefix);
         let scheme_end = prefix.get(0)?.end();
         from = scheme_end;
-        if text[..scheme_end].ends_with("/\\") && ends_on_escape(text, scheme_end - 1) {
+        if slashes_end_on_escape(text, scheme_end) {
             continue;
         }
         return Some((start, end_of_url(text, url_rest_end(text, scheme_end))));
@@ -245,13 +266,13 @@ fn end_of_url(text: &str, mut end: usize) -> usize {
     end
 }
 
-fn ends_on_escape(text: &str, backslash: usize) -> bool {
-    text[backslash..]
-        .bytes()
-        .take_while(|&byte| byte == b'\\')
-        .count()
-        % 2
-        == 1
+fn slashes_end_on_escape(text: &str, scheme_end: usize) -> bool {
+    let slashes_end = scheme_end
+        + text[scheme_end..]
+            .bytes()
+            .take_while(|byte| matches!(byte, b'/' | b'\\'))
+            .count();
+    starts_on_escape_letter(text, slashes_end)
 }
 
 fn url_start(captures: &Captures) -> usize {
@@ -415,8 +436,9 @@ fn clear_parsed_user_info(text: Cow<'_, str>, place: Place) -> Cow<'_, str> {
     let Ok(mut url) = Url::parse(&text) else {
         return text;
     };
-    let quoted_user =
-        place == Place::InText && (url.username().contains('\'') || url.username().contains("%27"));
+    let user_info = format!("{}:{}", url.username(), url.password().unwrap_or(""));
+    let quoted_user = place == Place::InText
+        && (QUOTE_IN_USER.is_match(&user_info) || url.username().contains("%27"));
     if (url.username().is_empty() && url.password().is_none()) || quoted_user {
         return text;
     }
@@ -790,6 +812,10 @@ mod tests {
             ("json_backspace_escape_before_earer_kept", r#"{"msg":"key \bearer fakefaketoken1234 sent"}"#, r#"{"msg":"key \bearer fakefaketoken1234 sent"}"#),
             ("json_backspace_escape_before_earer_in_url_kept", r#"{"url":"https://example.com/?q=a\bearer%20fakefaketoken1234"}"#, r#"{"url":"https://example.com/?q=a\bearer%20fakefaketoken1234"}"#),
             ("json_escaped_backslash_before_bearer_in_url", r#"{"url":"https://example.com/?q=a\\bearer%20fakefaketoken1234"}"#, r#"{"url":"https://example.com/?q=a\\[REDACTED]"}"#),
+            ("lowercase_bearer_token_in_a_header", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz", "Authorization: [REDACTED]"),
+            ("short_bearer_token_in_a_json_header", r#"headers {"authorization": "Bearer abcdefgh"} sent"#, r#"headers {"authorization": "[REDACTED]"} sent"#),
+            ("json_newline_after_scheme_slashes_kept", r#"{"msg":"see https://\nuser:pw@example.com/a"}"#, r#"{"msg":"see https://\nuser:pw@example.com/a"}"#),
+            ("port_then_apostrophe_then_email_kept", "see http://a0a.example.com:0'someone@example.com done", "see http://a0a.example.com:0'someone@example.com done"),
             ("json_escaped_backslash_before_closing_quote", r#"{"url":"https://example.com/?token=ab\\","status":500}"#, r#"{"url":"https://example.com/?token=[REDACTED]\\","status":500}"#),
             ("credential_before_a_comma_joined_url", "hosts https://a.example.com/?token=fake,https://u:pw@b.example.com/?event=signup done", "hosts https://a.example.com/?token=[REDACTED],https://b.example.com/?event=signup done"),
             ("non_ascii_letter_before_key", "認証phx_fakeSecret123 done", "認証[REDACTED] done"),
