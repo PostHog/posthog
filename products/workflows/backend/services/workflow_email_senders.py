@@ -53,21 +53,35 @@ class WorkflowWithUnusableSenders:
 
 
 def email_step_sender_ids(action: Mapping[str, Any]) -> list[str | None]:
-    if not _is_email_step(action):
+    """The senders an email step sends from, as the go-live guard reads them. `None` marks a sender that can't load."""
+    sender = _email_sender(action)
+    # The send path picks from the rotation alone when one is set.
+    rotation = sender.get("integrationIds")
+    configured = rotation if isinstance(rotation, list) and rotation else [sender.get("integrationId")]
+    return [_loadable_sender_id(_whole_number(value)) for value in configured if value not in (None, "")]
+
+
+def _queued_sender_ids(action: Mapping[str, Any]) -> list[str | None]:
+    sender_ids = email_step_sender_ids(action)
+    if not sender_ids:
         return []
-    inputs = _mapping(_mapping(action.get("config")).get("inputs"))
-    sender = _mapping(_mapping(_mapping(inputs.get("email")).get("value")).get("from"))
-    primary = sender.get("integrationId")
+    sender = _email_sender(action)
     rotation = sender.get("integrationIds", [])
-    if primary in (None, "") and rotation in ([], None):
-        return []
-    # The send path picks from a non-empty rotation, else the primary. Its queue schema rejects every send
-    # unless integrationId is a JSON number and integrationIds, when set, is a list of JSON numbers.
-    picked = rotation if isinstance(rotation, list) and rotation else [primary]
-    sender_ids = [_loadable_sender_id(_whole_number(value)) for value in picked]
-    if not _is_json_number(primary) or not isinstance(rotation, list):
+    # The email template queues the stored sender unchanged, and the queue schema rejects every send unless
+    # integrationId is a JSON number and integrationIds, when set, is a list of JSON numbers. The go-live guard
+    # leaves this rule out, so that a save does not refuse a sender it does not change.
+    if not _is_json_number(sender.get("integrationId")) or not (
+        isinstance(rotation, list) and all(_is_json_number(value) for value in rotation)
+    ):
         sender_ids.append(None)
     return list(dict.fromkeys(sender_ids))
+
+
+def _email_sender(action: Mapping[str, Any]) -> Mapping[str, Any]:
+    if not _is_email_step(action):
+        return {}
+    inputs = _mapping(_mapping(action.get("config")).get("inputs"))
+    return _mapping(_mapping(_mapping(inputs.get("email")).get("value")).get("from"))
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -93,7 +107,8 @@ def _loadable_sender_id(value: Any) -> str | None:
 def unusable_email_steps(actions: list[dict[str, Any]], *, team_id: int) -> list[UnusableEmailStep]:
     """The email steps among `actions` with no sender, or with a sender that is deleted or whose domain isn't verified yet."""
     names_a_sender = any(email_step_sender_ids(action) for action in actions)
-    return _unusable_steps(actions, own_sender_verification(team_id) if names_a_sender else {})
+    verification = own_sender_verification(team_id) if names_a_sender else {}
+    return _unusable_steps(actions, verification, email_step_sender_ids)
 
 
 def live_workflows_with_unusable_senders(team_id: int) -> list[WorkflowWithUnusableSenders]:
@@ -102,7 +117,7 @@ def live_workflows_with_unusable_senders(team_id: int) -> list[WorkflowWithUnusa
     for flow in _live_email_workflows(team_id):
         if verification is None:
             verification = own_sender_verification(team_id)
-        if steps := _unusable_steps(flow["actions"], verification):
+        if steps := _unusable_steps(flow["actions"], verification, _queued_sender_ids):
             workflows.append(
                 WorkflowWithUnusableSenders(
                     id=str(flow["id"]), name=flow["name"] or "", created_by_id=flow["created_by_id"], steps=tuple(steps)
@@ -174,12 +189,14 @@ def _notify_team(team_id: int, queue_notice: Callable[[int, str], None]) -> _Tea
     return _TeamOutcome()
 
 
-def _unusable_steps(actions: Any, verification: Mapping[str, bool]) -> list[UnusableEmailStep]:
+def _unusable_steps(
+    actions: Any, verification: Mapping[str, bool], read_sender_ids: Callable[[Mapping[str, Any]], list[str | None]]
+) -> list[UnusableEmailStep]:
     steps = []
     for action in actions if isinstance(actions, list) else []:
         if not _is_email_step(action):
             continue
-        sender_ids = email_step_sender_ids(action)
+        sender_ids = read_sender_ids(action)
         senders = tuple(
             UnusableEmailSender(sender_id=sender_id, unverified=sender_id in verification)
             for sender_id in sender_ids
@@ -254,7 +271,7 @@ def send_unusable_email_sender_notice(team_id: int, workflow_id: str) -> None:
         .values("id", "name", "actions", "created_by_id")
         .first()
     )
-    steps = _unusable_steps(flow["actions"], own_sender_verification(team_id)) if flow else []
+    steps = _unusable_steps(flow["actions"], own_sender_verification(team_id), _queued_sender_ids) if flow else []
     if not flow or not steps:
         return
     workflow = WorkflowWithUnusableSenders(

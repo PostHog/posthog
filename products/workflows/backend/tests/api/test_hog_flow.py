@@ -1259,7 +1259,6 @@ class TestHogFlowAPI(APIBaseTest):
             ("unverified_sender_in_rotation", "rotation", "function_email", "isn't verified yet"),
             ("malformed_sender_id", "malformed", "function_email", "can't be found"),
             ("verified_sender_id_stored_as_text", "text_id", "function_email", "can't be found"),
-            ("null_rotation_next_to_a_verified_sender", "null_rotation", "function_email", "can't be found"),
             ("generic_step_running_the_email_template", "unverified", "function", "isn't verified yet"),
         ]
     )
@@ -1272,7 +1271,6 @@ class TestHogFlowAPI(APIBaseTest):
             "rotation": {"integrationId": verified.id, "integrationIds": [unverified.id]},
             "malformed": {"integrationId": {"id": unverified.id}},
             "text_id": {"integrationId": str(verified.id)},
-            "null_rotation": {"integrationId": verified.id, "integrationIds": None},
         }
         hog_flow = self._email_flow(senders[case], step_type)
 
@@ -1294,6 +1292,7 @@ class TestHogFlowAPI(APIBaseTest):
             ("rotation_replaces_an_unverified_single_sender", "rotation"),
             ("verified_sender_id_as_integral_float", "integral_float"),
             ("no_sender_with_the_run_link_tag_on", "no_sender"),
+            ("null_rotation_next_to_a_verified_sender", "null_rotation"),
         ]
     )
     def test_going_live_accepts_an_email_step_the_sender_check_allows(self, _name, case):
@@ -1303,6 +1302,7 @@ class TestHogFlowAPI(APIBaseTest):
             "rotation": {"integrationId": unverified.id, "integrationIds": [verified.id]},
             "integral_float": {"integrationId": float(verified.id)},
             "no_sender": {"integrationId": None},
+            "null_rotation": {"integrationId": verified.id, "integrationIds": None},
         }
         hog_flow = self._email_flow(senders[case])
 
