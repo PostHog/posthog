@@ -64,7 +64,11 @@ import {
     MESSAGE_CREATED_HEADER_NAME,
     TRACKING_CODE_HEADER_NAME,
 } from './helpers/tracking-code'
-import { transactionalEmailIdentity, transactionalEmailIdentityTags } from './helpers/transactional-email-identity'
+import {
+    callerEmailTags,
+    transactionalEmailIdentity,
+    transactionalEmailIdentityTags,
+} from './helpers/transactional-email-identity'
 import { WorkflowRunTag } from './helpers/utm'
 import { parseWorkflowEmailPause } from './helpers/workflow-email-pause'
 import {
@@ -1109,6 +1113,7 @@ export class EmailService {
                         ? {
                               $email_transactional: true,
                               ...transactionalEmailIdentity(params.template ?? invocation.hogFunction?.metadata),
+                              ...(params.tags && { $email_tags: params.tags }),
                           }
                         : {}),
                     $email_to: params.to.email,
@@ -1735,6 +1740,7 @@ export class EmailService {
                 ...(!isTest && isTransactionalEmailSend(result.invocation)
                     ? [
                           { Name: SES_EMAIL_STATUS_TAG, Value: 'true' },
+                          ...callerEmailTags(params.tags),
                           ...(this.templateTagsTeams(result.invocation.teamId)
                               ? transactionalEmailIdentityTags(
                                     params.template ?? result.invocation.hogFunction?.metadata

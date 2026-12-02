@@ -1,8 +1,119 @@
+import { useMemo } from 'react'
+
 import { IconEllipsis } from '@posthog/icons'
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@posthog/quill'
 
+import type { MenuAction } from '../../menu/menuAction'
 import { DROPDOWN_PARTS, MenuActionList } from '../../menu/MenuActionList'
-import { useDashboardActions } from './useDashboardActions'
+import { showAction } from '../../tiles/menu/appearanceActions'
+import { useDashboard } from '../core/dashboardContext'
+import { gridTabs } from '../document/dashboardTypes'
+import { contentTilesInOrder, everyTile } from '../document/tileTree'
+import { imageActions } from './dashboardImage'
+
+/**
+ * The dashboard's own actions, after the host's `dashboardActions`.
+ */
+function useDashboardActions(): MenuAction[] {
+    const {
+        dashboard,
+        activeTab,
+        panels,
+        disabledReasonFor,
+        onEdit,
+        downloadImage,
+        downloadAllTabsImage,
+        copyImage,
+        downloadingImage,
+        dashboardActions,
+        filters,
+        showSlideshow,
+        showLockFilters,
+    } = useDashboard()
+    const hasFilterKinds = !!filters && filters.kinds.length > 0
+    const showFilterBar = !!dashboard.showFilterBar
+    const hasFilters = (dashboard.filters ?? []).length > 0
+    // The image shows only the tab on screen, so with several tabs the menu says it is the tab.
+    const severalTabs = gridTabs(dashboard).length > 1
+    const downloadLabel = severalTabs ? 'Download tab as' : 'Download as'
+    const copyLabel = severalTabs ? 'Copy tab as image' : 'Copy as image'
+    const firstSlide = contentTilesInOrder(activeTab.tiles)[0]?.id
+    return useMemo(() => {
+        const actions: MenuAction[] = []
+        if (firstSlide) {
+            actions.push({
+                key: 'slideshow',
+                label: 'Slideshow',
+                dataAttr: 'dashboard-v2-slideshow-open',
+                group: 'view',
+                disabledReason: null,
+                onSelect: () => showSlideshow(firstSlide),
+            })
+        }
+        actions.push(
+            ...imageActions({
+                downloadLabel,
+                copyLabel,
+                dataAttrPrefix: 'dashboard-v2',
+                making: downloadingImage,
+                download: (format) => downloadImage(format),
+                copy: () => copyImage(),
+                downloadAll: gridTabs(dashboard).length > 1 ? downloadAllTabsImage : undefined,
+            })
+        )
+        const appearance = showAction(
+            { key: 'tab-appearance', label: 'All tiles', dataAttr: 'dashboard-v2-tab-appearance' },
+            everyTile(activeTab.tiles),
+            panels,
+            disabledReasonFor('setTilesAppearance'),
+            onEdit
+        )
+        if (appearance) {
+            actions.push(appearance)
+        }
+        if (hasFilterKinds) {
+            actions.push({
+                key: 'allow-filters',
+                label: 'Show filter bar to everyone',
+                dataAttr: 'dashboard-v2-allow-filters',
+                group: 'filters',
+                disabledReason: disabledReasonFor('setShowFilterBar'),
+                checked: showFilterBar,
+                onSelect: () => onEdit({ edit: 'setShowFilterBar', shown: !showFilterBar }),
+            })
+        }
+        const lockReason = disabledReasonFor('setFilterLocked')
+        if (showFilterBar && hasFilters && lockReason === null) {
+            actions.push({
+                key: 'lock-filters',
+                label: 'Lock filters for viewers…',
+                dataAttr: 'dashboard-v2-lock-filters',
+                group: 'filters',
+                disabledReason: null,
+                onSelect: () => showLockFilters(true),
+            })
+        }
+        return dashboardActions ? dashboardActions(actions) : actions
+    }, [
+        firstSlide,
+        showSlideshow,
+        downloadLabel,
+        copyLabel,
+        downloadImage,
+        downloadAllTabsImage,
+        copyImage,
+        downloadingImage,
+        dashboardActions,
+        activeTab.tiles,
+        panels,
+        disabledReasonFor,
+        onEdit,
+        hasFilterKinds,
+        showFilterBar,
+        hasFilters,
+        showLockFilters,
+    ])
+}
 
 export function DashboardMenu(): JSX.Element | null {
     const actions = useDashboardActions()

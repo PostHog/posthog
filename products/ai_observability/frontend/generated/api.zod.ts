@@ -2980,7 +2980,9 @@ export const LlmAnalyticsClusteringRunsCreateBody = /* @__PURE__ */ zod
             .string()
             .max(llmAnalyticsClusteringRunsCreateBodyRunLabelMax)
             .default(llmAnalyticsClusteringRunsCreateBodyRunLabelDefault)
-            .describe('Optional label\/tag for the clustering run (used as suffix in run_id for tracking experiments)'),
+            .describe(
+                'Optional label\/tag for the clustering run, used as the suffix of its run_id. Defaults to `manual`.'
+            ),
         visualization_method: zod
             .enum(['umap', 'pca', 'tsne'])
             .describe('\* `umap` - umap\n\* `pca` - pca\n\* `tsne` - tsne')

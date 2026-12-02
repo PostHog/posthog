@@ -1,4 +1,7 @@
-import { useMemo, useRef, useState } from 'react'
+import './ImportDashboardDialog.css'
+
+import posthog from 'posthog-js'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
     Button,
@@ -13,8 +16,23 @@ import {
 } from '@posthog/quill'
 
 import type { Dashboard } from '../dashboard/document/dashboardTypes'
-import { importDashboard } from './importDashboard'
+import { type ImportReport, tileCounts } from './core/importReport'
 import { ImportReportSummary } from './ImportReportSummary'
+import { importDashboard } from './service/importDashboard'
+
+const IMPORT_EVENT = 'dashboard v2 import'
+
+function reportProperties(report: ImportReport): Record<string, string | number> {
+    const counts = tileCounts(report)
+    return {
+        source: report.source,
+        tiles_mapped: counts.mapped,
+        tiles_partial: counts.partial,
+        tiles_unsupported: counts.unsupported,
+        queries_total: report.queries.total,
+        queries_translated: report.queries.translated,
+    }
+}
 
 export function ImportDashboardDialog({
     open,
@@ -58,6 +76,24 @@ export function ImportDashboardDialog({
         )
     }
     const result = useMemo(() => (text.trim() ? importDashboard(text) : null), [text])
+    // The report updates on every keystroke, so each outcome is sent once per time the dialog opens.
+    const captured = useRef(new Set<string>())
+    useEffect(() => {
+        if (open) {
+            captured.current.clear()
+            posthog.capture(IMPORT_EVENT, { step: 'opened' })
+        }
+    }, [open])
+    useEffect(() => {
+        if (!open || !result) {
+            return
+        }
+        const step = 'report' in result ? 'converted' : 'failed'
+        if (!captured.current.has(step)) {
+            captured.current.add(step)
+            posthog.capture(IMPORT_EVENT, 'report' in result ? { step, ...reportProperties(result.report) } : { step })
+        }
+    }, [open, result])
     const close = (): void => {
         replaceText('')
         onClose()
@@ -65,7 +101,7 @@ export function ImportDashboardDialog({
 
     return (
         <Dialog open={open} onOpenChange={(isOpen) => !isOpen && close()}>
-            <DialogContent size="wide" data-attr="dashboard-v2-import">
+            <DialogContent className="ImportDashboardDialog" data-attr="dashboard-v2-import">
                 <DialogHeader>
                     <DialogTitle>Import a dashboard</DialogTitle>
                     <DialogDescription>
@@ -73,45 +109,47 @@ export function ImportDashboardDialog({
                         PostHog, and anything that can't be is kept as a note on its tile.
                     </DialogDescription>
                 </DialogHeader>
-                <DialogBody className="flex flex-col gap-3">
-                    <Textarea
-                        aria-label="Dashboard JSON"
-                        placeholder='{"title": "...", "panels": [...]}'
-                        className="font-mono text-xs min-h-40 max-h-60"
-                        value={text}
-                        onChange={(event) => replaceText(event.target.value)}
-                        data-attr="dashboard-v2-import-json"
-                    />
-                    <div>
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => fileInput.current?.click()}
-                            data-attr="dashboard-v2-import-upload"
-                        >
-                            Upload a file
-                        </Button>
-                        <input
-                            ref={fileInput}
-                            type="file"
-                            accept=".json,.txt,application/json,text/plain"
-                            className="hidden"
-                            onChange={(event) => {
-                                const file = event.target.files?.[0]
-                                event.target.value = ''
-                                if (file) {
-                                    readFile(file)
-                                }
-                            }}
+                <DialogBody>
+                    <div className="ImportDashboardDialog__body">
+                        <Textarea
+                            aria-label="Dashboard JSON"
+                            placeholder='{"title": "...", "panels": [...]}'
+                            className="font-mono text-xs min-h-40 max-h-60"
+                            value={text}
+                            onChange={(event) => replaceText(event.target.value)}
+                            data-attr="dashboard-v2-import-json"
                         />
-                    </div>
-                    {readError && <p className="m-0 text-sm text-danger">{readError}</p>}
-                    {result && 'error' in result && <p className="m-0 text-sm text-danger">{result.error}</p>}
-                    {result && 'report' in result && (
-                        <div className="max-h-80 overflow-y-auto">
-                            <ImportReportSummary report={result.report} />
+                        <div>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => fileInput.current?.click()}
+                                data-attr="dashboard-v2-import-upload"
+                            >
+                                Upload a file
+                            </Button>
+                            <input
+                                ref={fileInput}
+                                type="file"
+                                accept=".json,.txt,application/json,text/plain"
+                                className="hidden"
+                                onChange={(event) => {
+                                    const file = event.target.files?.[0]
+                                    event.target.value = ''
+                                    if (file) {
+                                        readFile(file)
+                                    }
+                                }}
+                            />
                         </div>
-                    )}
+                        {readError && <p className="m-0 text-sm text-danger">{readError}</p>}
+                        {result && 'error' in result && <p className="m-0 text-sm text-danger">{result.error}</p>}
+                        {result && 'report' in result && (
+                            <div className="max-h-80 overflow-y-auto">
+                                <ImportReportSummary report={result.report} />
+                            </div>
+                        )}
+                    </div>
                 </DialogBody>
                 <DialogFooter>
                     <Button variant="outline" onClick={close} data-attr="dashboard-v2-import-cancel">
@@ -130,6 +168,10 @@ export function ImportDashboardDialog({
                         }
                         onClick={() => {
                             if (!reading && result && 'dashboard' in result) {
+                                posthog.capture(IMPORT_EVENT, {
+                                    step: 'board opened',
+                                    ...reportProperties(result.report),
+                                })
                                 onOpenBoard(result.dashboard)
                                 close()
                             }

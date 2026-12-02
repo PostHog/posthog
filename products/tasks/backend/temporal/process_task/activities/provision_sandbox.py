@@ -54,6 +54,7 @@ from products.tasks.backend.logic.services.network_policy import (
     compile_network_policy,
 )
 from products.tasks.backend.logic.services.sandbox import (
+    MODAL_LOCAL_BUILD_PROVIDERS,
     ExecutionResult,
     SandboxBase,
     SandboxConfig,
@@ -611,7 +612,7 @@ def _get_image_source_label(
     if provider == "docker":
         return "docker_base_image", "local Docker sandbox image"
 
-    if provider and provider.upper() in ("MODAL_DOCKER", "MODAL_EVALS"):
+    if provider and provider.upper() in MODAL_LOCAL_BUILD_PROVIDERS:
         return "modal_local_build", "local Modal Dockerfile build"
 
     if settings.DEBUG and not has_repo:
@@ -657,7 +658,8 @@ def _build_environment_variables(
     }
 
     sandbox_environment = None
-    if ctx.sandbox_environment_id:
+    profile = task.stored_profile
+    if ctx.sandbox_environment_id and not (profile and profile.network.picked_environment_network_only):
         sandbox_environment = ctx.get_sandbox_environment()
         if sandbox_environment and sandbox_environment.environment_variables:
             safe_vars, skipped_keys = filter_user_sandbox_env_vars(sandbox_environment.environment_variables)

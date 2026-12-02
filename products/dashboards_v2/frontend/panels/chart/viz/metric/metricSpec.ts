@@ -5,9 +5,20 @@ import type { VizSpec } from '../../vizTypes'
 
 export const metricOptionsSchema = z.strictObject({
     format: z.enum(['number', 'currency', 'percentage']).optional().describe('Format'),
+    lowerIsBetter: z.boolean().optional().describe('Lower is better'),
+    thresholds: z
+        .array(z.strictObject({ above: z.number(), color: z.enum(['green', 'yellow', 'red']) }))
+        .max(10)
+        .optional(),
 })
 
 export type MetricOptions = z.infer<typeof metricOptionsSchema>
+
+export const METRIC_FORMATTERS: Record<NonNullable<MetricOptions['format']>, (value: number) => string> = {
+    number: (value) => value.toLocaleString(undefined, { maximumFractionDigits: 2 }),
+    currency: (value) => value.toLocaleString(undefined, { style: 'currency', currency: 'USD' }),
+    percentage: (value) => `${(value * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`,
+}
 
 export const metricSpec: VizSpec<MetricOptions> = {
     type: 'metric',

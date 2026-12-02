@@ -32,10 +32,10 @@ import type {
     ExperimentHealthFindingApi,
 } from 'products/experiments/frontend/generated/api.schemas'
 import type { ExperimentHealthFinding } from 'products/experiments/frontend/health/experimentHealthFindingEvents'
+import type { ExperimentSavedMetric } from 'products/experiments/frontend/utils'
 
 import { ExperimentWarning, experimentLogic } from './experimentLogic'
 import { experimentMetricsLogic } from './experimentMetricsLogic'
-import type { ExperimentSavedMetric } from './utils'
 
 jest.mock('lib/lemon-ui/LemonToast/LemonToast', () => ({
     lemonToast: {
@@ -62,7 +62,7 @@ describe('experimentLogic', () => {
     // Transform null to undefined where needed
     const experiment = {
         ...experimentJson,
-        created_by: { ...experimentJson.created_by, hedgehog_config: undefined },
+        created_by: { ...experimentJson.created_by, type: 'human', hedgehog_config: undefined },
         holdout: undefined,
         primary_metrics_ordered_uuids: null,
         secondary_metrics_ordered_uuids: null,
