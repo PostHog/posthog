@@ -556,7 +556,11 @@ def legacy_result_read_scopes(query: BaseModel, team: "Team") -> list[str]:
     those resources pays for this, with a recompute.
     """
     # Deferred to break the query_runner -> this module -> hogql import cycle.
-    from posthog.hogql.database.database import access_controlled_posthog_tables, system_table_reads  # noqa: PLC0415
+    from posthog.hogql.database.database import (  # noqa: PLC0415
+        access_controlled_posthog_tables,
+        copyable_system_table_reads,
+        system_table_reads,
+    )
 
     gated = set(access_controlled_posthog_tables().values())
     catalog = _catalog_for_fingerprint(team.pk)
@@ -566,7 +570,8 @@ def legacy_result_read_scopes(query: BaseModel, team: "Team") -> list[str]:
     # The walk follows saved views, so these include the system tables the views it read go on to read.
     system_reads = system_table_reads(catalog.system_read_names)
     if "warehouse_view" in queried:
-        return sorted(gated | system_reads)
+        # A materialized view or a warehouse join can hold system rows its text never names.
+        return sorted(gated | system_reads | copyable_system_table_reads())
     return sorted((queried & gated) | system_reads)
 
 

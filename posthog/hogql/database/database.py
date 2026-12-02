@@ -935,6 +935,15 @@ def system_table_reads(table_names: Collection[str]) -> set[str]:
     }
 
 
+def copyable_system_table_reads() -> frozenset[str]:
+    """The system tables a materialized copy can hold: a build reads only the allowlisted ones."""
+    from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES  # noqa: PLC0415
+
+    return frozenset(
+        system_table_reads({f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in DATA_MODELING_ALLOWED_SYSTEM_TABLES})
+    )
+
+
 def system_table_reads_under(scopes: Collection[str]) -> set[str]:
     """What reads of every scoped system table under these resources record."""
     return {
@@ -975,13 +984,8 @@ def materialized_view_read_scopes(
         warehouse_lookups,
     )
 
-    from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES  # noqa: PLC0415
-
     gated_tables = access_controlled_posthog_tables()
-    # A build reads only the allowlisted system tables, so a copy holds no other system table's rows.
-    copyable_system_reads = system_table_reads(
-        {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in DATA_MODELING_ALLOWED_SYSTEM_TABLES}
-    )
+    copyable_system_reads = copyable_system_table_reads()
     gated = frozenset(gated_tables.values()) | frozenset(PRODUCT_RESOURCE_TABLES) | copyable_system_reads
     # A backing table read under its own name carries the view's id but not its definition.
     definition = table.saved_query_sql or _saved_query_definition(table.saved_query_id, team.pk)
@@ -999,7 +1003,11 @@ def materialized_view_read_scopes(
     # The root product tables carry no access scope, so name them too: a join can reach them as well.
     product_tables = frozenset(name for names in PRODUCT_RESOURCE_TABLES.values() for name in names)
     if _reads_tables_the_walk_cannot_name(
-        definitions, catalog.read_names, frozenset(gated_tables) | product_tables, team.pk
+        # A warehouse join can reach a system table no definition names.
+        definitions,
+        catalog.read_names,
+        frozenset(gated_tables) | product_tables | copyable_system_reads,
+        team.pk,
     ):
         return gated
     if _definition_changed_since_materialized(table.saved_query_id, catalog.read_names, team.pk):

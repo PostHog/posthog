@@ -696,6 +696,14 @@ class TestDeniedTableError(BaseTest):
                 denied=True,
             ),
             param(
+                "system_table_read_through_a_warehouse_join",
+                "none",
+                "SELECT event AS name FROM events",
+                resource="ticket",
+                join_events_to="system.support_tickets",
+                denied=True,
+            ),
+            param(
                 "edited_then_built_only_on_managed_warehouse",
                 "none",
                 "SELECT '' AS name",
