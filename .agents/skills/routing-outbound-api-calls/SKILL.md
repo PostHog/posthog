@@ -62,24 +62,46 @@ Each one goes into the domain `README.md` with its evidence under `## Sources`. 
 ## Build a new domain
 
 Work through "Adding a new egress domain" in the egress README.
-Copy the closest reference domain for the file layout:
+A new sync domain is a declaration, not a copy of another domain's files:
 
-| Shape                                | Reference                        |
-| ------------------------------------ | -------------------------------- |
-| Sync, gated, with rate-limit headers | `posthog/egress/github/`         |
-| Sync, gated, no rate-limit headers   | `posthog/egress/firecrawl/`      |
-| Record-only, no gate                 | `posthog/egress/openai_auth/`    |
-| Async (aiohttp)                      | `posthog/egress/harmonic/`       |
-| Vendor SDK                           | `posthog/egress/slack/client.py` |
+```python
+quillmark = EgressDomainClient(
+    EgressDomain(
+        name="quillmark",
+        budget=EgressBudget(
+            policy=per_minute_and_hourly_policy(
+                per_minute_setting="QUILLMARK_EGRESS_PER_MINUTE_BUDGET",
+                per_minute_default=60,
+                hourly_setting="QUILLMARK_EGRESS_HOURLY_BUDGET",
+                hourly_default=1_000,
+            ),
+            owner_kind="account",
+            default_priority=Priority.NORMAL,
+        ),
+        fixed_scope="default",
+        endpoint_normalizer=default_normalize_endpoint,
+    )
+)
+```
 
-- **Copy the layout, not the numbers.** Redo the four decisions above for the new API. A copy keeps the reference's settings defaults, lane defaults, and header names.
-- **Let the base client record.** The client sets `observability = <domain>_egress`. Do not add `record_<domain>_response` wrappers.
-- **Add a mechanism to the base, never to one domain.** Tracing, request timing, retries and recording go into the base clients in `transport/transport.py`, so every domain gets them. A reference domain is the next domain's template, so a mechanism added there spreads under new names. A true one-off stays in the domain with a `# One-off:` comment that says why, then a `# nosemgrep: shared-mechanisms-stay-out-of-egress-and-ingress-domains` line. See "Shared mechanisms" in the egress README.
-- **Keep metric names explicit and stable.** Dashboards and alerts query them by name.
+| Shape                      | Reference                                                             |
+| -------------------------- | --------------------------------------------------------------------- |
+| Sync, gated or record-only | `EgressDomain` in `posthog/egress/transport/domain.py`                |
+| Record-only, declared      | `posthog/egress/openai_auth/transport.py` (ignore `legacy_metrics`)   |
+| Rate-limit header parser   | `posthog/egress/github/observability.py` (the parser, not the gauges) |
+| Async (aiohttp)            | `posthog/egress/harmonic/`                                            |
+| Vendor SDK                 | `posthog/egress/slack/client.py`                                      |
+
+- **Redo the four decisions above for the new API.** Settings names, defaults, lane and header names come from the vendor, never from a sibling domain.
+- **Write no metric code.** A declared domain records on the shared `egress_api_*` family under its `domain` label. `legacy_metrics` exists only for domains that shipped before the declaration.
+- **Pick the endpoint normalizer on purpose.** `default_normalize_endpoint` templates out numeric ids only. A slug, hash, or brand domain in the path needs a small normalizer next to the declaration.
+- **A record-only domain that sends a customer's token passes no scope**, so each customer does not add a metric series.
+- **Callers call `<domain>.request(...)`** and pass their own auth in `headers` or the body. A shed call raises `EgressBudgetExhausted`.
+- **Add a mechanism to the base, never to one domain.** Tracing, request timing, retries and recording go into the base clients in `transport/transport.py`, so every domain gets them. A true one-off stays in the domain with a `# One-off:` comment that says why, then a `# nosemgrep: shared-mechanisms-stay-out-of-egress-and-ingress-domains` line. See "Shared mechanisms" in the egress README.
 - **Keep `posthog.models` imports out of the domain package.**
 - **Keep the domain at the wire.** A domain holds admission, recording, the SDK hook if any, and typed calls for the endpoints its callers use. Credential storage and refresh, authorization checks, and turning a response into product data stay with their owner. For example, rendering a Notion page as Markdown stays in the product, and `LinearIntegration` keeps its workspace permission checks.
-- **The limiter never blocks.** The caller catches `<Domain>EgressBudgetExhausted` and backs off, defers, or degrades. A caller that folds exceptions into "not found" must catch it first.
-- **A caller that walks pages paces** with `pace_seconds` and `admission_interval_seconds` instead of getting denied.
+- **The limiter never blocks.** The caller catches `EgressBudgetExhausted` and backs off, defers, or degrades. A caller that folds exceptions into "not found" must catch it first.
+- **A caller that walks pages paces** with `pace_seconds` and `admission_interval_seconds` on `<domain>.limiter_key(scope)` instead of getting denied.
 
 ## Change an existing domain
 
@@ -93,7 +115,7 @@ Copy the closest reference domain for the file layout:
 
 Invoke `/writing-tests` first. In this package, these tests earn their place:
 
-- **Transport wiring.** Call the real `<domain>_request` against a fake vendor: `responses.RequestsMock` (or `aioresponses`) answering with the documented response, and its rate-limit headers if the domain declares gauges. Assert what the fake received, the domain's counter, any gauges, and that a secret never reaches a label. To prove the gate, set a per-minute budget of 1 and delete the key's counters from `get_client()`, the per-process fake Redis that earlier tests share. Then the first sheddable call reaches the fake, and the second raises `<Domain>EgressBudgetExhausted` without reaching it.
+- **Transport wiring.** Call the real `<domain>.request` (or a shipped domain's `<domain>_request`) against a fake vendor: `responses.RequestsMock` (or `aioresponses`) answering with the documented response, and its rate-limit headers if the domain declares gauges. Assert what the fake received, the domain's counter, any gauges, and that a secret never reaches a label. To prove the gate, set a per-minute budget of 1 and delete the key's counters from `get_client()`, the per-process fake Redis that earlier tests share. Then the first sheddable call reaches the fake, and the second raises `EgressBudgetExhausted` without reaching it.
 - **Settings names.** Assert `resolve_policy(key).limits` under `override_settings`. The `getattr` defaults silently swallow a misspelled setting.
 - **Header parsing.** One parser case per documented header, plus garbage values.
 - **Lanes, only for a domain that overrides the reserve.** Use the real policy through `OutboundRateLimiter(LimitsBackend())` and a unique key.
