@@ -7,13 +7,10 @@ from posthog.hogql import ast
 
 from products.engineering_analytics.backend.facade.contracts import CIEngine, WorkflowRunDetail
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
-from products.engineering_analytics.backend.logic.queries._run_detail import RUN_DETAIL_COLUMNS, to_run_detail
+from products.engineering_analytics.backend.logic.queries._run_detail import RUN_DETAIL_SELECT, to_run_detail
 
-_SELECT = f"""
-    SELECT
-        {RUN_DETAIL_COLUMNS}
-    FROM __RUNS_SOURCE__ AS r
-    WHERE id = {{run_id}} AND ({{ci_engine}} IS NULL OR ci_engine = {{ci_engine}})
+_SELECT = f"""{RUN_DETAIL_SELECT}
+    AND id = {{run_id}} AND ({{ci_engine}} IS NULL OR ci_engine = {{ci_engine}})
     ORDER BY run_attempt DESC
     LIMIT 1 BY ci_engine, native_workflow_run_id
     LIMIT 2

@@ -29,6 +29,9 @@ import {
 
 export type ContextMillRevalidationSource = 'warmup' | 'initialize' | 'discover'
 
+export const REVALIDATE_INTERVAL_MS = 30_000
+export const REVALIDATE_DEADLINE_MS = 2_000
+
 // A skill (`posthog://skills/<category>/…`) is in `skills` and its category, so clients can keep one category.
 function resourceGroups(uri: string): string[] {
     if (uri.startsWith('ui://')) {
@@ -36,6 +39,18 @@ function resourceGroups(uri: string): string[] {
     }
     const [kind = '', category] = uri.replace(/^posthog:\/\//, '').split('/')
     return kind === 'skills' && category ? [kind, category] : [kind]
+}
+
+async function waitAtMost(work: Promise<void>, ms: number): Promise<void> {
+    if (ms <= 0) {
+        return
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+        await Promise.race([work, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))])
+    } finally {
+        clearTimeout(timer)
+    }
 }
 
 export class ResourceCatalog {
@@ -49,6 +64,9 @@ export class ResourceCatalog {
     private uiAppReadEntries = new Map<string, TextResourceContents>()
     private allResources: Resource[] = []
     private contextMillEntriesByUri = new Map<string, SlimManifestEntry>()
+    private revalidatedAt = 0
+    private revalidation: Promise<void> | undefined
+    private revalidationStartedAt = 0
 
     constructor(env: Env, redis: RedisLike, omnibusSkills?: OmnibusSkillsCache) {
         this.env = env
@@ -63,13 +81,34 @@ export class ResourceCatalog {
         return Array.from(this.contextMillEntriesByUri.values())
     }
 
+    // Every handshake calls this, so a pod reads and parses the shared manifest at most once per interval.
+    // One refresh at a time keeps a stalled upstream download from multiplying, and a handshake waits for it
+    // only until the deadline after it started, then serves the resources the pod already has.
     async revalidateContextMillResources(source: ContextMillRevalidationSource): Promise<void> {
+        if (Date.now() - this.revalidatedAt < REVALIDATE_INTERVAL_MS) {
+            return
+        }
+        if (!this.revalidation) {
+            this.revalidationStartedAt = Date.now()
+            this.revalidation = this.revalidate(source).finally(() => {
+                this.revalidation = undefined
+            })
+        }
+        await waitAtMost(this.revalidation, this.revalidationStartedAt + REVALIDATE_DEADLINE_MS - Date.now())
+    }
+
+    private async revalidate(source: ContextMillRevalidationSource): Promise<void> {
         const stop = contextMillRevalidationDurationSeconds.startTimer({ source })
         try {
             const result = await this.refreshContextMill()
+            this.revalidatedAt = Date.now()
             contextMillRevalidationsTotal.inc({ source, status: 'success', result })
             stop({ source, status: 'success' })
         } catch (error) {
+            // A pod with resources keeps serving them, so it waits out the interval before retrying.
+            if (this.contextMillEntriesByUri.size > 0) {
+                this.revalidatedAt = Date.now()
+            }
             contextMillRevalidationsTotal.inc({ source, status: 'error', result: 'error' })
             stop({ source, status: 'error' })
             console.error('[ResourceCatalog] Failed to revalidate context-mill resources:', error)

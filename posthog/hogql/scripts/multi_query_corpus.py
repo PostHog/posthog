@@ -10,7 +10,18 @@ from dataclasses import field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from posthog.schema import DateRange, EventsNode, IntervalType, TrendsQuery
+from posthog.schema import (
+    BaseMathType,
+    BreakdownFilter,
+    BreakdownType,
+    ChartDisplayType,
+    DateRange,
+    EventPropertyFilter,
+    EventsNode,
+    IntervalType,
+    TrendsFilter,
+    TrendsQuery,
+)
 
 from posthog.hogql.multi_query import SharingQuery
 
@@ -86,6 +97,13 @@ def _daily(window: DateWindow, alias: str, event: str) -> str:
     )
 
 
+def _nested_daily(window: DateWindow, aggregate: str, extra_filter: str) -> str:
+    return (
+        f"SELECT day, total FROM (SELECT {aggregate} AS total, toDate(timestamp) AS day FROM events "
+        f"WHERE event = '$pageview' AND {window.where()}{extra_filter} GROUP BY day) ORDER BY day LIMIT 100"
+    )
+
+
 def _top_events(window: DateWindow, order: str) -> str:
     return (
         "SELECT event, count() AS events, uniqExact(distinct_id) AS people FROM events "
@@ -93,9 +111,9 @@ def _top_events(window: DateWindow, order: str) -> str:
     )
 
 
-def _trends(window: DateWindow, *events: str) -> TrendsQuery:
+def _trends(window: DateWindow, *series: str | EventsNode) -> TrendsQuery:
     return TrendsQuery(
-        series=[EventsNode(event=event) for event in events],
+        series=[EventsNode(event=node) if isinstance(node, str) else node for node in series],
         interval=IntervalType.DAY,
         # Without explicitDate, a date-only date_to runs to the end of that day.
         dateRange=DateRange(date_from=window.start.isoformat(), date_to=(window.end - timedelta(days=1)).isoformat()),
@@ -105,6 +123,9 @@ def _trends(window: DateWindow, *events: str) -> TrendsQuery:
 def build_corpus(window: DateWindow = DEFAULT_WINDOW) -> tuple[CorpusBatch, ...]:
     pageviews = f"SELECT count() AS pageviews FROM events WHERE event = '$pageview' AND {window.where()}"
     late_start = window.start + timedelta(days=window.days - 3)
+    first_hours = f"timestamp >= {window.literal(window.start)} AND timestamp < '{window.start.isoformat()} 02:00:00'"
+    early_visitors = f"(SELECT distinct_id FROM events WHERE event = '$pageview' AND {first_hours})"
+    users_and_events = ("$pageview", EventsNode(event="$pageview", math=BaseMathType.DAU))
     return (
         CorpusBatch(
             name="daily_counts",
@@ -208,6 +229,96 @@ def build_corpus(window: DateWindow = DEFAULT_WINDOW) -> tuple[CorpusBatch, ...]
                     rule="count_fusion",
                     reason="only an unaliased events source without joins or sampling can combine",
                     limit_lifted=True,
+                ),
+            ),
+        ),
+        CorpusBatch(
+            name="trends_same_event",
+            description="A trends insight with three series over one event: a count, unique users and a filtered count",
+            sources=(
+                TrendsSource(
+                    query_id="trends",
+                    query=_trends(
+                        window,
+                        "$pageview",
+                        EventsNode(event="$pageview", math=BaseMathType.DAU),
+                        EventsNode(
+                            event="$pageview",
+                            properties=[EventPropertyFilter(key="$browser", value="Chrome", operator="exact")],
+                        ),
+                    ),
+                ),
+            ),
+            expected_groups=(
+                ExpectedGroup(rule="base_scan_fusion", query_ids=("trends[0]", "trends[1]", "trends[2]")),
+            ),
+        ),
+        CorpusBatch(
+            name="trends_breakdown",
+            description="A trends insight broken down by browser, with a count and unique users over one event",
+            sources=(
+                TrendsSource(
+                    query_id="trends",
+                    query=_trends(window, *users_and_events).model_copy(
+                        update={
+                            "breakdownFilter": BreakdownFilter(breakdown="$browser", breakdown_type=BreakdownType.EVENT)
+                        }
+                    ),
+                ),
+            ),
+            expected_groups=(ExpectedGroup(rule="base_scan_fusion", query_ids=("trends[0]", "trends[1]")),),
+        ),
+        CorpusBatch(
+            name="trends_total_value",
+            description="A number tile with a count and unique users over one event",
+            sources=(
+                TrendsSource(
+                    query_id="trends",
+                    query=_trends(window, *users_and_events).model_copy(
+                        update={"trendsFilter": TrendsFilter(display=ChartDisplayType.BOLD_NUMBER)}
+                    ),
+                ),
+            ),
+            expected_groups=(ExpectedGroup(rule="base_scan_fusion", query_ids=("trends[0]", "trends[1]")),),
+        ),
+        CorpusBatch(
+            name="nested_daily_rows",
+            description="Two SQL tiles that list one row per day from the same events, with different aggregates",
+            sources=(
+                HogQLSource(query_id="daily_pageviews", hogql=_nested_daily(window, "count()", "")),
+                HogQLSource(
+                    query_id="daily_chrome_users",
+                    hogql=_nested_daily(window, "uniq(distinct_id)", " AND properties.$browser = 'Chrome'"),
+                ),
+            ),
+            expected_groups=(
+                ExpectedGroup(rule="base_scan_fusion", query_ids=("daily_pageviews", "daily_chrome_users")),
+            ),
+        ),
+        CorpusBatch(
+            name="set_filters",
+            description="Daily pageviews from people seen in the first hours, from everyone else, and Chrome users of the first",
+            sources=(
+                HogQLSource(
+                    query_id="early_visitors",
+                    hogql=_nested_daily(window, "count()", f" AND distinct_id IN {early_visitors}"),
+                ),
+                HogQLSource(
+                    query_id="later_visitors",
+                    hogql=_nested_daily(window, "count()", f" AND distinct_id NOT IN {early_visitors}"),
+                ),
+                HogQLSource(
+                    query_id="early_visitors_on_chrome",
+                    hogql=_nested_daily(
+                        window,
+                        "uniq(distinct_id)",
+                        f" AND distinct_id IN {early_visitors} AND properties.$browser = 'Chrome'",
+                    ),
+                ),
+            ),
+            expected_groups=(
+                ExpectedGroup(
+                    rule="base_scan_fusion", query_ids=("early_visitors", "later_visitors", "early_visitors_on_chrome")
                 ),
             ),
         ),

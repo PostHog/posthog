@@ -2061,6 +2061,23 @@ tools:
             to be interrupted for, and keep the title and body to a few sentences.
         feature_flag: scout-send-message
         feature_flag_behavior: enable
+    scout-slack-channel-create:
+        operation: signals_slack_channel_scouts_create
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        title: Create a Slack channel scout
+        description: >
+            Create a scout that reads chosen Slack channels from the data warehouse. Use this, not `scout-create`, for
+            any scout that reads Slack channel tables. It checks that you may view the Slack source and its tables,
+            records the source as the scout's owner, lists the channel tables in the scout text, and adds a pre-check
+            that skips a scheduled run when no channel has a new message. Pass drafted `instructions` to set what the
+            scout looks for and when it files a report; omit them to use the preset sections of `goal`, which defaults
+            to problems and requests. The scout text always keeps the rule against copying Slack user ids, names, or
+            emails into a report.
+        feature_flag: inbox-slack-channel-scouts
     scout-trial-archive:
         operation: signals_scout_config_trial_comparison_archive
         enabled: true
