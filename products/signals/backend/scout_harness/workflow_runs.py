@@ -35,6 +35,7 @@ from products.signals.backend.scout_harness.run_gates import (
     ScoutRunRejectionKind,
     check_fleet_gates,
     check_run_in_flight,
+    check_scout_spend_limit,
     check_spend_gates,
     check_workflow_cooldown,
 )
@@ -128,7 +129,7 @@ def start_workflow_scout_run(
             "Running a scout from a workflow is only available in the project's main environment.",
         )
 
-    _check_scout_runnable(team_id, skill_name)
+    config = _check_scout_runnable(team_id, skill_name)
 
     # Deferred: keeps the Signals Temporal workflow/activity graph off this module's import path,
     # which the workflows API imports just to reach this function.
@@ -137,7 +138,7 @@ def start_workflow_scout_run(
         workflow_triggered_run_workflow_id,
     )
 
-    for rejection in (check_fleet_gates(team_id), check_spend_gates(team)):
+    for rejection in (check_fleet_gates(team_id), check_spend_gates(team), check_scout_spend_limit(config)):
         if rejection is not None:
             raise WorkflowScoutRunRejected(rejection)
 
@@ -348,7 +349,7 @@ def _drain_blocker(lane: PendingTriggerLane) -> str | None:
     if team is None:
         raise _LaneGone("team_deleted")
     try:
-        _check_scout_runnable(lane.team_id, lane.skill_name)
+        config = _check_scout_runnable(lane.team_id, lane.skill_name)
     except WorkflowScoutRunRejected as error:
         if error.rejection.kind == ScoutRunRejectionKind.NOT_FOUND:
             raise _LaneGone(error.rejection.reason)
@@ -356,6 +357,7 @@ def _drain_blocker(lane: PendingTriggerLane) -> str | None:
     for rejection in (
         check_fleet_gates(lane.team_id),
         check_spend_gates(team, capture_analytics=False),
+        check_scout_spend_limit(config),
         check_run_in_flight(lane.team_id, lane.skill_name),
     ):
         if rejection is not None:

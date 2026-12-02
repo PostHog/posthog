@@ -2054,6 +2054,8 @@ class TestScoutHarnessConfigWriteScopesAPI(APIBaseTest):
             ({"allowed_mcp_tools": []},),
             ({"tool_preset": "read_only"},),
             ({"custom_image_id": "8f6d2c1e-4b7a-4e0f-9a3d-5c2b1e7f6a90"},),
+            # A scout must not raise or remove its own spend limit.
+            ({"spend_limit_usd": "100.00", "spend_limit_window": "month"},),
         ]
     )
     def test_sandbox_token_cannot_select_tools(self, payload: dict) -> None:
@@ -2067,6 +2069,7 @@ class TestScoutHarnessConfigWriteScopesAPI(APIBaseTest):
         config.refresh_from_db()
         assert config.allowed_mcp_tools is None
         assert config.custom_image_id is None
+        assert config.spend_limit_usd is None
 
     def test_preset_is_snapshotted_and_reordered_list_does_not_log(self) -> None:
         config = self._config()

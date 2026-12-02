@@ -3234,6 +3234,16 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
         # The query failed, so the scout ran as if it had no pre-check.
         ERROR = "error", "Error"
 
+    class SpendLimitWindow(models.TextChoices):
+        """The rolling window `spend_limit_usd` covers: the trailing 24 hours, 7 days, or 30 days.
+
+        Rolling rather than calendar windows, so a limit has no time zone or month boundary.
+        """
+
+        DAY = "day", "Day"
+        WEEK = "week", "Week"
+        MONTH = "month", "Month"
+
     # The `status` side of the `enabled` dual-write: a scout in one of these statuses is
     # scheduled by the coordinator. `pending_pause` still runs; the warning is not a pause.
     RUNNABLE_STATUSES = (Status.ACTIVE, Status.PENDING_PAUSE)
@@ -3488,6 +3498,12 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     # ceiling by `message_routes.resolve_scout_message_cap`, so a stored value above it is clamped.
     # Gated in the config API like the routes, because it widens how often the scout interrupts people.
     max_messages_per_day = models.SmallIntegerField(null=True, blank=True)
+    # Optional cap on what this scout spends in a rolling window, in USD. Soft: it is checked before a
+    # run starts and never during one, so a scout can go over by the cost of one run. Set together
+    # with `spend_limit_window` or not at all, which the config API enforces. Read through
+    # `scout_harness/spend_limits.py`, shared by the coordinator and the off-schedule run gates.
+    spend_limit_usd = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    spend_limit_window = models.CharField(max_length=10, choices=SpendLimitWindow.choices, null=True, blank=True)
     # Opt-in guard on the lifecycle fields (`enabled`, `emit`, deletion, and this flag). Off by
     # default, so the fleet keeps the plain `signal_scout:write` bar. On, only the scout's
     # resolved acting user or a project admin may pause, resume, switch to dry run, or delete it

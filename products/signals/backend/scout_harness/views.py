@@ -135,6 +135,7 @@ from products.signals.backend.scout_harness.run_gates import (
     ScoutRunRejectionKind,
     check_fleet_gates,
     check_run_in_flight,
+    check_scout_spend_limit,
     check_spend_gates,
     live_lane_runs,
     scout_lane_runs,
@@ -3709,7 +3710,24 @@ def _resolve_scout_config_grants(
             )
     _assert_can_change_scout_report_actions(request=request, team=team, skill_name=skill_name, config=config, data=data)
     _assert_can_change_scout_message_cap(request=request, team=team, config=config, data=data)
+    _assert_can_change_scout_spend_limit(request=request, config=config, data=data)
     return resolved
+
+
+def _assert_can_change_scout_spend_limit(
+    *, request: Request, config: SignalScoutConfig | None, data: Mapping[str, Any]
+) -> None:
+    """Refuse a sandbox token that changes a scout's spend limit, so a scout cannot raise or remove its own.
+
+    Anyone else who may edit the config may set the limit. Only a change is gated, so a whole-config
+    resend that echoes the stored values passes.
+    """
+    changed = any(
+        field in data and data[field] != (getattr(config, field) if config else None)
+        for field in ("spend_limit_usd", "spend_limit_window")
+    )
+    if changed and _sandbox_bound_task_id(request) is not None:
+        raise exceptions.PermissionDenied("Sandbox tokens cannot change a scout's spend limit.")
 
 
 def _assert_can_change_scout_message_cap(
@@ -4456,7 +4474,11 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
         # 429/409 responses. Shared with the workflow-triggered path (see `run_gates`).
         # `organization` is select_related for the spend gate's quota-pause capture.
         team = Team.objects.select_related("organization").get(pk=team_id)
-        for rejection in (check_spend_gates(team), check_run_in_flight(team_id, skill_name)):
+        for rejection in (
+            check_spend_gates(team),
+            check_scout_spend_limit(config),
+            check_run_in_flight(team_id, skill_name),
+        ):
             if rejection is not None:
                 _raise_rejection(rejection)
 

@@ -2114,6 +2114,12 @@ const scoutConfigUpdate = (): ToolBase<
         if (params.max_report_actions_per_day !== undefined) {
             body['max_report_actions_per_day'] = params.max_report_actions_per_day
         }
+        if (params.spend_limit_usd !== undefined) {
+            body['spend_limit_usd'] = params.spend_limit_usd
+        }
+        if (params.spend_limit_window !== undefined) {
+            body['spend_limit_window'] = params.spend_limit_window
+        }
         if (params.precheck_query !== undefined) {
             body['precheck_query'] = params.precheck_query
         }
@@ -3922,6 +3928,12 @@ const signalsScoutConfigUpdate = (): ToolBase<
         }
         if (params.max_report_actions_per_day !== undefined) {
             body['max_report_actions_per_day'] = params.max_report_actions_per_day
+        }
+        if (params.spend_limit_usd !== undefined) {
+            body['spend_limit_usd'] = params.spend_limit_usd
+        }
+        if (params.spend_limit_window !== undefined) {
+            body['spend_limit_window'] = params.spend_limit_window
         }
         if (params.precheck_query !== undefined) {
             body['precheck_query'] = params.precheck_query
