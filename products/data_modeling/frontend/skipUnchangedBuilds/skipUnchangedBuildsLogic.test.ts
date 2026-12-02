@@ -53,33 +53,21 @@ describe('skipUnchangedBuildsLogic', () => {
         logic?.unmount()
     })
 
-    it.each([
-        [
-            'says why a model that can never skip still rebuilds',
-            { eligible: false, reason: 'reads events, which is not an import or a model', warnings: [] },
-            {
-                kind: 'ineligible',
-                text: 'Every scheduled run rebuilds this model, even with this on. Reason: Reads events, which is not an import or a model.',
-            },
-        ],
-        [
-            'shows the warning of a model that can skip',
-            { eligible: true, reason: null, warnings: ['This model reads dates from text.'] },
-            { kind: 'warning', text: 'This model reads dates from text.' },
-        ],
-        [
-            'shows nothing for a model that can skip with no warning',
-            { eligible: true, reason: null, warnings: [] },
-            null,
-        ],
-    ])('%s', async (_name, eligibility, note) => {
-        useMocks(apiMocks(eligibility))
+    it('shows why a model that cannot skip rebuilds', async () => {
+        useMocks(apiMocks({ eligible: false, reason: 'reads events, which is not an import or a model', warnings: [] }))
         logic = skipUnchangedBuildsLogic({ savedQueryId: 'view-1' })
         logic.mount()
 
         await expectLogic(logic)
             .toDispatchActions(['loadNodeSuccess', 'loadEligibilitySuccess'])
-            .toMatchValues({ isMaterializedView: true, skipsUnchangedBuilds: false, note })
+            .toMatchValues({
+                isMaterializedView: true,
+                skipsUnchangedBuilds: false,
+                note: {
+                    kind: 'ineligible',
+                    text: 'Scheduled runs rebuild this model for now, even with this on. Reason: Reads events, which is not an import or a model.',
+                },
+            })
     })
 
     it('sends one write while a write is in flight', async () => {

@@ -44,6 +44,7 @@ from products.data_modeling.backend.models.datawarehouse_saved_query import Data
 from products.data_modeling.backend.models.datawarehouse_saved_query_column_annotation import (
     DataWarehouseSavedQueryColumnAnnotation,
 )
+from products.data_modeling.backend.presentation.views.node import NodeViewSet
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseCredential,
     DataWarehouseTable,
@@ -1049,6 +1050,27 @@ class TestNodeViewSet(APIBaseTest):
             self._skip_unchanged_changes(), [{"before": False, "after": True}, {"before": True, "after": False}]
         )
 
+    def test_opting_in_keeps_what_a_run_stored_after_the_request_read_the_node(self):
+        self.view_node.type = NodeType.MAT_VIEW
+        self.view_node.save(update_fields=["type"])
+        read_node = NodeViewSet.get_object
+
+        def read_then_a_run_finishes(viewset: NodeViewSet) -> Node:
+            node = read_node(viewset)
+            Node.objects.filter(pk=node.pk).update(properties={"system": {"last_run_status": "Completed"}})
+            return node
+
+        with patch.object(NodeViewSet, "get_object", read_then_a_run_finishes):
+            response = self.client.patch(
+                self._node_url(self.view_node), data={"skip_unchanged_builds": True}, format="json"
+            )
+
+        self.assertEqual(response.status_code, 200, response.json())
+        self.view_node.refresh_from_db()
+        self.assertEqual(
+            self.view_node.properties["system"], {"last_run_status": "Completed", "skip_unchanged_builds": True}
+        )
+
     @parameterized.expand([(NodeType.VIEW,), (NodeType.ENDPOINT,), (NodeType.TABLE,)])
     def test_only_a_materialized_view_can_skip_unchanged_builds(self, node_type):
         node = self.table_node if node_type == NodeType.TABLE else self.view_node
@@ -1060,6 +1082,9 @@ class TestNodeViewSet(APIBaseTest):
 
         self.assertEqual((written.status_code, checked.status_code), (400, 400), (written.json(), checked.json()))
         self.assertEqual(written.json()["attr"], "skip_unchanged_builds")
+        # A client that sends back the false it read, as a full PUT does, is not refused.
+        cleared = self.client.patch(self._node_url(node), data={"skip_unchanged_builds": False}, format="json")
+        self.assertEqual(cleared.status_code, 200, cleared.json())
         node.refresh_from_db()
         self.assertNotIn("skip_unchanged_builds", node.properties.get("system", {}))
         self.assertEqual(self._skip_unchanged_changes(), [])
@@ -1100,16 +1125,22 @@ class TestNodeViewSet(APIBaseTest):
             (
                 "reads_a_posthog_table",
                 "SELECT distinct_id FROM events",
+                200,
                 {"eligible": False, "reason": "reads events, which is not an import or a model", "warnings": []},
             ),
             (
                 "parses_dates_from_text",
                 "SELECT id, toDateTime(seen) AS seen_at FROM orders_raw",
+                200,
                 {"eligible": True, "reason": None, "warnings": [DATE_PARSING_WARNING]},
             ),
+            # The check cannot tell a broken query from one that failed to compile for a moment.
+            ("does_not_resolve", "SELECT missing_column FROM orders_raw", 400, None),
         ]
     )
-    def test_skip_unchanged_eligibility_says_why_a_view_always_builds_or_may_drift(self, _name, query, expected):
+    def test_skip_unchanged_eligibility_says_why_a_view_always_builds_or_may_drift(
+        self, _name, query, expected_status, expected
+    ):
         self._synced_import("orders_raw")
         self.view_node.type = NodeType.MAT_VIEW
         self.view_node.save(update_fields=["type"])
@@ -1121,8 +1152,9 @@ class TestNodeViewSet(APIBaseTest):
 
         response = self.client.get(f"{self._node_url(self.view_node)}skip_unchanged_eligibility/")
 
-        self.assertEqual(response.status_code, 200, response.json())
-        self.assertEqual(response.json(), expected)
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected is not None:
+            self.assertEqual(response.json(), expected)
 
     @parameterized.expand(["table", "managed_view"])
     def test_cadence_is_only_writable_on_views_the_team_owns(self, kind):

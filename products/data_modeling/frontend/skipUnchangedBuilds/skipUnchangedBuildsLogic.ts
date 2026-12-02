@@ -5,7 +5,6 @@ import posthog from 'posthog-js'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import { ApiConfig, ApiError } from 'lib/api'
-import { capitalizeFirstLetter } from 'lib/utils/strings'
 
 import * as api from 'products/data_modeling/frontend/generated/api'
 import {
@@ -15,6 +14,8 @@ import {
     type NodeSkipUnchangedEligibilityApi,
 } from 'products/data_modeling/frontend/generated/api.schemas'
 
+import { EligibilityNote, eligibilityNote } from './eligibilityNote'
+
 export interface SkipUnchangedBuildsLogicProps {
     /** The saved query of the materialized view. The setting lives on its DAG node. */
     savedQueryId: string
@@ -23,37 +24,6 @@ export interface SkipUnchangedBuildsLogicProps {
 // pinned: analytics event names, renaming breaks dashboards
 export const SKIP_UNCHANGED_BUILDS_CHECKED_EVENT = 'model skip unchanged builds checked'
 export const SKIP_UNCHANGED_BUILDS_CHANGED_EVENT = 'model skip unchanged builds changed'
-
-export type EligibilityNote =
-    | { kind: 'checking'; text: string }
-    | { kind: 'failed'; text: string }
-    | { kind: 'ineligible'; text: string }
-    | { kind: 'warning'; text: string }
-
-export function eligibilityNote(
-    eligibility: NodeSkipUnchangedEligibilityApi | null,
-    eligibilityLoading: boolean,
-    eligibilityFailed: boolean
-): EligibilityNote | null {
-    if (eligibilityLoading) {
-        return { kind: 'checking', text: 'Checking whether this model can skip a rebuild…' }
-    }
-    if (eligibilityFailed) {
-        return {
-            kind: 'failed',
-            text: "Couldn't check whether this model can skip a rebuild. Reload the page to try again.",
-        }
-    }
-    if (eligibility && !eligibility.eligible) {
-        const reason = eligibility.reason ? ` Reason: ${capitalizeFirstLetter(eligibility.reason)}.` : ''
-        return { kind: 'ineligible', text: `Every scheduled run rebuilds this model, even with this on.${reason}` }
-    }
-    // The backend writes the warnings as user-facing copy, so they show as they are.
-    if (eligibility?.warnings.length) {
-        return { kind: 'warning', text: eligibility.warnings.join(' ') }
-    }
-    return null
-}
 
 function teamId(): string {
     return String(ApiConfig.getCurrentTeamId())

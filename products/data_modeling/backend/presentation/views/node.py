@@ -500,7 +500,10 @@ class NodeSerializer(serializers.ModelSerializer):
         if self.writes_cadence(attrs) and (self.instance is None or self.instance.saved_query_id is None):
             raise serializers.ValidationError("Only views and endpoints have a cadence to set.")
         if "skip_unchanged_builds" in attrs and (self.instance is None or self.instance.type != NodeType.MAT_VIEW):
-            raise serializers.ValidationError({"skip_unchanged_builds": SKIP_UNCHANGED_NEEDS_A_MATERIALIZED_VIEW})
+            if attrs["skip_unchanged_builds"]:
+                raise serializers.ValidationError({"skip_unchanged_builds": SKIP_UNCHANGED_NEEDS_A_MATERIALIZED_VIEW})
+            # A full PUT sends back the false that every other node reads, and false changes nothing.
+            attrs.pop("skip_unchanged_builds")
         if (
             "description" in attrs
             and self.instance is not None
@@ -532,6 +535,9 @@ class NodeSerializer(serializers.ModelSerializer):
             return node
 
     def _update_node(self, instance: Node, validated_data: dict[str, Any]) -> Node:
+        if not validated_data:
+            # Saving the whole row would write back node properties a run stored after this request read them.
+            return instance
         if not self.writes_cadence(validated_data):
             return super().update(instance, validated_data)
         visible_names: dict[str, str] = validated_data.pop("visible_names", {})
@@ -844,7 +850,7 @@ class NodeViewSet(
     @extend_schema(
         responses={
             200: NodeSkipUnchangedEligibilitySerializer,
-            400: OpenApiResponse(description="The node is not a materialized view."),
+            400: OpenApiResponse(description="The node is not a materialized view, or its query does not resolve."),
             403: OpenApiResponse(description="You can't read the view, or a table or view it reads from."),
         }
     )
@@ -859,16 +865,9 @@ class NodeViewSet(
         if node.type != NodeType.MAT_VIEW or node.saved_query is None:
             raise serializers.ValidationError(SKIP_UNCHANGED_NEEDS_A_MATERIALIZED_VIEW)
         self._require_node_read_access(node, message=SKIP_UNCHANGED_ELIGIBILITY_DENIED)
-        # A reason names tables the query reads, so the caller must be able to read all of them.
-        try:
-            assert_user_can_read_saved_query(node.saved_query, cast(User, request.user))
-        except serializers.ValidationError:
-            # The query does not resolve, so every run fails before it could skip.
-            return response.Response(
-                NodeSkipUnchangedEligibilitySerializer(
-                    {"eligible": False, "reason": "the query does not compile", "warnings": []}
-                ).data
-            )
+        # A reason names tables the query reads, so the caller must be able to read all of them. A
+        # query that does not resolve, even for a moment, is a 400: the check cannot say it never skips.
+        assert_user_can_read_saved_query(node.saved_query, cast(User, request.user))
         eligibility = skip_eligibility(self.team_id, node.saved_query.id, now=timezone.now())
         return response.Response(
             NodeSkipUnchangedEligibilitySerializer(
