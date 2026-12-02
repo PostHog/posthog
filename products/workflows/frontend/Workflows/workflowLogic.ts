@@ -31,7 +31,6 @@ import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { type FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
-import { uuid } from 'lib/utils/dom'
 import { objectsEqual } from 'lib/utils/objects'
 import { sanitizeInputs } from 'scenes/hog-functions/configuration/hogFunctionConfigurationLogic'
 import { selectedSenderIds } from 'scenes/hog-functions/email-templater/emailSenderFields'
@@ -598,7 +597,6 @@ export interface workflowLogicValues {
     selectedScheduleId: string | null
     showDraftActions: boolean
     showWorkflowErrors: boolean
-    slackSwitchIdByActionId: Record<string, string>
     statusToggleDisabledReason: string | undefined
     triggerAction: TriggerAction | null
     workflow: HogFlow
@@ -656,9 +654,6 @@ export interface workflowLogicActions {
     discardChanges: () => {
         value: true
     }
-    discardChangesConfirmed: () => {
-        value: true
-    }
     discardDraft: () => {
         value: true
     }
@@ -667,9 +662,6 @@ export interface workflowLogicActions {
     }
     enableBlocked: () => {
         value: true
-    }
-    hogFunctionTemplateFetched: (template: HogFunctionTemplateType) => {
-        template: HogFunctionTemplateType
     }
     hogFunctionTemplateLookupFailed: (templateIds: string[]) => {
         templateIds: string[]
@@ -3498,13 +3490,6 @@ export interface workflowLogicActions {
     setWorkflowValues: (values: DeepPartial<HogFlow>) => {
         values: DeepPartial<HogFlow>
     }
-    slackSwitchFinished: (
-        actionId: string,
-        switchId: string
-    ) => {
-        actionId: string
-        switchId: string
-    }
     submitWorkflow: () => {
         value: boolean
     }
@@ -3527,7 +3512,6 @@ export interface workflowLogicActions {
     ) => {
         actionId: string
         mode: SlackRecipientMode
-        switchId: string
     }
     touchWorkflowField: (key: string) => {
         key: string
@@ -3767,8 +3751,7 @@ export interface workflowLogicMeta {
         publishDisabledReason: (
             hasStagedDraft: boolean,
             hasUnsavedChanges: boolean,
-            draftActionPending: 'discard' | 'publish' | null,
-            slackSwitchIdByActionId: Record<string, string>
+            draftActionPending: 'discard' | 'publish' | null
         ) => string | undefined
         discardDisabledReason: (
             hasStagedDraft: boolean,
@@ -3898,14 +3881,8 @@ export const workflowLogic = kea<workflowLogicType>([
     })),
     actions({
         loadHogFunctionTemplateOnce: (templateId: string) => ({ templateId }),
-        switchSlackRecipientMode: (actionId: string, mode: SlackRecipientMode) => ({
-            actionId,
-            mode,
-            switchId: uuid(),
-        }),
+        switchSlackRecipientMode: (actionId: string, mode: SlackRecipientMode) => ({ actionId, mode }),
         hogFunctionTemplateLookupFailed: (templateIds: string[]) => ({ templateIds }),
-        hogFunctionTemplateFetched: (template: HogFunctionTemplateType) => ({ template }),
-        slackSwitchFinished: (actionId: string, switchId: string) => ({ actionId, switchId }),
         partialSetWorkflowActionConfig: (actionId: string, config: Partial<HogFlowAction['config']>) => ({
             actionId,
             config,
@@ -3951,7 +3928,6 @@ export const workflowLogic = kea<workflowLogicType>([
         deleteSchedule: (scheduleId: string) => ({ scheduleId }),
         deleteScheduleFailure: (scheduleId: string) => ({ scheduleId }),
         discardChanges: true,
-        discardChangesConfirmed: true,
         duplicate: true,
         autoSaveWorkflow: true,
         markAutoSave: (isAutoSave: boolean) => ({ isAutoSave }),
@@ -4385,21 +4361,6 @@ export const workflowLogic = kea<workflowLogicType>([
                     ...state,
                     ...hogFunctionTemplatesById,
                 }),
-                hogFunctionTemplateFetched: (state, { template }) => ({ ...state, [template.id]: template }),
-            },
-        ],
-        slackSwitchIdByActionId: [
-            {} as Record<string, string>,
-            {
-                switchSlackRecipientMode: (state, { actionId, switchId }) => ({ ...state, [actionId]: switchId }),
-                slackSwitchFinished: (state, { actionId, switchId }) =>
-                    state[actionId] === switchId
-                        ? Object.fromEntries(Object.entries(state).filter(([id]) => id !== actionId))
-                        : state,
-                loadWorkflow: () => ({}),
-                loadWorkflowSuccess: () => ({}),
-                confirmDiscardDraft: () => ({}),
-                discardChangesConfirmed: () => ({}),
             },
         ],
         aiEmailDraftApplied: [
@@ -4990,18 +4951,14 @@ export const workflowLogic = kea<workflowLogicType>([
         ],
 
         publishDisabledReason: [
-            (s) => [s.hasStagedDraft, s.hasUnsavedChanges, s.draftActionPending, s.slackSwitchIdByActionId],
+            (s) => [s.hasStagedDraft, s.hasUnsavedChanges, s.draftActionPending],
             (
                 hasStagedDraft: boolean,
                 hasUnsavedChanges: boolean,
-                draftActionPending: 'publish' | 'discard' | null,
-                slackSwitchIdByActionId: Record<string, string>
+                draftActionPending: 'publish' | 'discard' | null
             ): string | undefined => {
                 if (draftActionPending === 'discard') {
                     return 'Discarding is in progress'
-                }
-                if (Object.keys(slackSwitchIdByActionId).length > 0) {
-                    return 'Wait for the Slack step to finish switching'
                 }
                 // Publish promotes the staged draft, so edits still sitting in the form would not
                 // go out. Auto-save clears this a few seconds after the user stops typing.
@@ -5222,10 +5179,6 @@ export const workflowLogic = kea<workflowLogicType>([
             // draftActionPending also guards the dialog's close-animation window, where a fast
             // double-click on the confirm button dispatches twice.
             if (!props.id || props.id === 'new' || values.draftActionPending) {
-                return
-            }
-            if (values.publishDisabledReason) {
-                lemonToast.warning(`${values.publishDisabledReason}, then publish again.`)
                 return
             }
             actions.setDraftActionPending('publish')
@@ -5755,17 +5708,18 @@ export const workflowLogic = kea<workflowLogicType>([
                 description: 'Are you sure?',
                 primaryButton: {
                     children: 'Discard',
-                    onClick: () => actions.discardChangesConfirmed(),
+                    onClick: () => {
+                        actions.resetWorkflow(
+                            values.originalWorkflow ? withStagedDraft(values.originalWorkflow) : NEW_WORKFLOW
+                        )
+                        // An edit from elsewhere can wait for typed edits to save, and a discard saves nothing.
+                        actions.replayDeferredResourceEdited()
+                    },
                 },
                 secondaryButton: {
                     children: 'Cancel',
                 },
             })
-        },
-        discardChangesConfirmed: () => {
-            actions.resetWorkflow(values.originalWorkflow ? withStagedDraft(values.originalWorkflow) : NEW_WORKFLOW)
-            // An edit from elsewhere can wait for typed edits to save, and a discard saves nothing.
-            actions.replayDeferredResourceEdited()
         },
         setWorkflowInfo: async ({ workflow }) => {
             if (values.isViewOnly) {
@@ -5840,46 +5794,21 @@ export const workflowLogic = kea<workflowLogicType>([
                 actions.loadMissingHogFunctionTemplates([templateId])
             }
         },
-        switchSlackRecipientMode: async ({ actionId, mode, switchId }) => {
-            const slackStep = (): HogFlowAction | undefined =>
-                values.workflow.actions.find((action) => action.id === actionId)
-            const refusedForOutput = (): boolean => {
-                const refused = savesOutput(slackStep()?.output_variable)
-                if (refused) {
-                    lemonToast.error(
-                        'This step saves its result to a variable. Remove it under Output variables before you switch.'
-                    )
-                }
-                return refused
+        switchSlackRecipientMode: ({ actionId, mode }) => {
+            const step = values.workflow.actions.find((action) => action.id === actionId)
+            if (!step || !isFunctionAction(step)) {
+                return
             }
-            try {
-                if (refusedForOutput()) {
-                    return
-                }
-                const templateId = TEMPLATE_ID_BY_MODE[mode]
-                if (!values.hogFunctionTemplatesById[templateId]) {
-                    const fetched = await api.hogFunctions.getTemplate(encodeURIComponent(templateId)).catch(() => null)
-                    if (fetched) {
-                        actions.hogFunctionTemplateFetched(fetched)
-                    }
-                }
-                if (values.slackSwitchIdByActionId[actionId] !== switchId) {
-                    return
-                }
-                if (!values.hogFunctionTemplatesById[templateId]) {
-                    lemonToast.error(
-                        `Couldn't switch this step to a ${mode === 'channel' ? 'channel' : 'team member'}. Try again.`
-                    )
-                    return
-                }
-                const step = slackStep()
-                if (!step || !isFunctionAction(step) || refusedForOutput()) {
-                    return
-                }
-                actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
-            } finally {
-                actions.slackSwitchFinished(actionId, switchId)
+            if (savesOutput(step.output_variable)) {
+                lemonToast.error(
+                    'This step saves its result to a variable. Remove it under Output variables before you switch.'
+                )
+                return
             }
+            if (!values.hogFunctionTemplatesById[TEMPLATE_ID_BY_MODE[mode]]) {
+                return
+            }
+            actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
         },
         setWorkflowAction: async ({ actionId, action }) => {
             if (values.isViewOnly) {

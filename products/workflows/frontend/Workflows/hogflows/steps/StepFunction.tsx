@@ -14,8 +14,8 @@ import { slackRecipientMode } from './slackRecipientMode'
 import { SHOW_SURVEY_TEMPLATE_ID } from './surveyResponseWait'
 
 export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }): JSX.Element {
-    const { actionValidationErrorsById, slackSwitchIdByActionId } = useValues(workflowLogic)
-    const { partialSetWorkflowActionConfig, switchSlackRecipientMode } = useActions(workflowLogic)
+    const { actionValidationErrorsById } = useValues(workflowLogic)
+    const { partialSetWorkflowActionConfig } = useActions(workflowLogic)
 
     const templateId = node.data.config.template_id
     const validationResult = actionValidationErrorsById[node.id]
@@ -41,18 +41,7 @@ export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }):
         <>
             <StepSchemaErrors />
             {templateId === 'template-posthog-create-task' && <AiTaskInstructionsCompare actionId={node.id} />}
-            {slackMode && (
-                <SlackRecipientModeConfiguration
-                    mode={slackMode}
-                    switching={!!slackSwitchIdByActionId[node.id]}
-                    onChange={(mode) => {
-                        if (mode === slackMode) {
-                            return
-                        }
-                        switchSlackRecipientMode(node.id, mode)
-                    }}
-                />
-            )}
+            {slackMode && <SlackRecipientModeConfiguration actionId={node.id} mode={slackMode} />}
             {templateId === 'template-posthog-opt-out-of-messages' && (
                 <OptOutOfMessagesConfiguration
                     inputs={inputs}

@@ -1,4 +1,5 @@
-import { useValues } from 'kea'
+import { useActions, useValues } from 'kea'
+import { useEffect } from 'react'
 
 import { LemonSegmentedButton } from '@posthog/lemon-ui'
 
@@ -6,22 +7,40 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
-import { SlackRecipientMode } from '../slackRecipientMode'
+import { workflowLogic } from '../../../workflowLogic'
+import { SlackRecipientMode, TEMPLATE_ID_BY_MODE } from '../slackRecipientMode'
 
 export function SlackRecipientModeConfiguration({
+    actionId,
     mode,
-    switching,
-    onChange,
 }: {
+    actionId: string
     mode: SlackRecipientMode
-    switching: boolean
-    onChange: (mode: SlackRecipientMode) => void
 }): JSX.Element | null {
     const { featureFlags } = useValues(featureFlagLogic)
+    const { hogFunctionTemplatesById, hogFunctionTemplateLoading, hogFunctionTemplateListLoading } =
+        useValues(workflowLogic)
+    const { loadHogFunctionTemplateOnce, switchSlackRecipientMode } = useActions(workflowLogic)
 
-    if (!featureFlags[FEATURE_FLAGS.WORKFLOW_SLACK_DM_TEAM_MEMBER_ACTION] && mode !== 'team_member') {
+    const visible = !!featureFlags[FEATURE_FLAGS.WORKFLOW_SLACK_DM_TEAM_MEMBER_ACTION] || mode === 'team_member'
+    const otherMode: SlackRecipientMode = mode === 'channel' ? 'team_member' : 'channel'
+    const otherTemplateId = TEMPLATE_ID_BY_MODE[otherMode]
+
+    useEffect(() => {
+        if (visible && !hogFunctionTemplateListLoading) {
+            loadHogFunctionTemplateOnce(otherTemplateId)
+        }
+    }, [visible, otherTemplateId, hogFunctionTemplateListLoading, loadHogFunctionTemplateOnce])
+
+    if (!visible) {
         return null
     }
+
+    const disabledReason = hogFunctionTemplatesById[otherTemplateId]
+        ? undefined
+        : hogFunctionTemplateLoading(otherTemplateId)
+          ? 'Loading…'
+          : `${otherMode === 'channel' ? 'Channel' : 'Team member'} messages aren't available right now. Try again later.`
 
     return (
         <LemonField.Pure
@@ -31,8 +50,12 @@ export function SlackRecipientModeConfiguration({
             <LemonSegmentedButton<SlackRecipientMode>
                 fullWidth
                 value={mode}
-                onChange={onChange}
-                disabledReason={switching ? 'Switching…' : undefined}
+                onChange={(next) => {
+                    if (next !== mode) {
+                        switchSlackRecipientMode(actionId, next)
+                    }
+                }}
+                disabledReason={disabledReason}
                 options={[
                     { value: 'channel', label: 'Channel' },
                     {
