@@ -42,6 +42,7 @@
 
 ## Docs update
 
+<!-- If this PR needs a docs change, make it in this PR. Don't leave a note here for someone to do later. -->
 <!-- Add the `skip-inkeep-docs` label if this PR should not trigger an automatic docs update from the Inkeep agent. -->
 
 ## 🤖 Agent context
