@@ -12806,12 +12806,12 @@ Note: Ruddr documents roughly 78 list endpoints; the connector exposes 17. Beyon
 Re-audited 2026-11-19 against: <https://docs.ruddr.io/llms.txt>
 
 - [x] `Companies (GET /companies)` — CRM companies linked to opportunities and pipeline activities, so pipeline reports can name the company (high)
-- [ ] `Contacts (GET /contacts)` — Contacts linked to companies, opportunities and pipeline activities (medium)
+- [x] `Contacts (GET /contacts)` — Contacts linked to companies, opportunities and pipeline activities (medium)
 - [x] `Credit notes (GET /credit-notes)` — Credit notes reduce billed revenue from the invoices we already sync (high)
 - [x] `Project revenue recognition entries (GET /project-revenue-recognition-entries)` — Recognized revenue per project and period, separate from invoiced amounts (high)
-- [ ] `Project service items (GET /project-service-items)` — Project budget lines for services, to compare budget against time entries (medium)
-- [ ] `Expense reports (GET /expense-reports)` — Expense report headers that group project expenses we already sync (medium)
-- [ ] `Time off types (GET /time-off-types)` — Lookup for time-off categories on time entries (low)
+- [x] `Project service items (GET /project-service-items)` — Project budget lines for services, to compare budget against time entries (medium)
+- [x] `Expense reports (GET /expense-reports)` — Expense report headers that group project expenses we already sync (medium)
+- [x] `Time off types (GET /time-off-types)` — Lookup for time-off categories on time entries (low)
 - [ ] `Business units (GET /business-units)` — Lookup for org units on members and projects (low)
 - [x] `Cost periods (GET /cost-periods)` — Member cost rate history, needed for margin analysis (medium)
 - [ ] `Skills (GET /skills)` — Lookup of skills tracked on members (low)
