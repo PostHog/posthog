@@ -12,6 +12,7 @@ from posthog.models import Organization, OrganizationMembership, Team
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
+from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal
 
 from products.access_control.backend.models.access_control import AccessControl
@@ -291,7 +292,10 @@ class TestReminderAPI(APIBaseTest):
         self.assertEqual(response.status_code, 403, response.content)
         self.assertEqual(Reminder.objects.count(), 0)
 
-    def test_writes_are_denied_when_the_organization_disallows_personal_api_keys(self) -> None:
+    @parameterized.expand([(UserType.HUMAN, 403), (UserType.SERVICE_ACCOUNT, 201)])
+    def test_writes_respect_member_personal_api_key_policy(self, user_type: UserType, expected_status: int) -> None:
+        self.user.type = user_type
+        self.user.save(update_fields=["type"])
         self.organization.available_product_features = [
             {"key": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS, "name": "Security settings"}
         ]
@@ -312,8 +316,8 @@ class TestReminderAPI(APIBaseTest):
             },
         )
 
-        self.assertEqual(response.status_code, 403, response.content)
-        self.assertEqual(Reminder.objects.count(), 0)
+        self.assertEqual(response.status_code, expected_status, response.content)
+        self.assertEqual(Reminder.objects.count(), int(expected_status == 201))
 
     def test_a_child_environment_token_cannot_write_onto_the_parent_project(self) -> None:
         child = Team.objects.create(
@@ -358,8 +362,11 @@ class TestReminderAPI(APIBaseTest):
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()["results"], [])
 
-    def test_list_hides_reminders_when_the_organization_disallows_personal_api_keys(self) -> None:
-        self._make_reminder()
+    @parameterized.expand([(UserType.HUMAN, False), (UserType.SERVICE_ACCOUNT, True)])
+    def test_list_respects_member_personal_api_key_policy(self, user_type: UserType, visible: bool) -> None:
+        self.user.type = user_type
+        self.user.save(update_fields=["type"])
+        reminder = self._make_reminder()
         self.organization.available_product_features = [
             {"key": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS, "name": "Security settings"}
         ]
@@ -373,7 +380,7 @@ class TestReminderAPI(APIBaseTest):
         response = self.client.get("/api/reminders/")
 
         self.assertEqual(response.status_code, 200, response.content)
-        self.assertEqual(response.json()["results"], [])
+        self.assertEqual([row["id"] for row in response.json()["results"]], [str(reminder.id)] if visible else [])
 
     @parameterized.expand(
         [

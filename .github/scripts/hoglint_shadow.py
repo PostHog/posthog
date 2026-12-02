@@ -114,11 +114,10 @@ EXCEPTION_LINE = (
 )
 CONTINUES_LINE = "hoglint did not finish this check, so the commit continues. CI runs the full check."
 
-# The rules that report a coupling across products and do not block (`report = "advisory"` in
-# tools/hoglint/presets/posthog.toml). Their rows name the target after a verb: `<source> names
-# <target>, ...`, `<source> uses <target> in the shape ...`, `<source> loads the model <target> by
-# its label`. Every target of these rules is in a product.
-CROSSING_RULES = ("public-surface", "model-crossings", "get-model")
+# The rule that reports a coupling across products and does not block (`report = "advisory"` in
+# tools/hoglint/presets/posthog.toml). Its rows name the target after a verb: `<source> names
+# <target>, ...`. Every target of the rule is in a product.
+CROSSING_RULES = ("public-surface",)
 TARGET_PRODUCT = re.compile(r" (?:names|uses|loads the model) (?P<product>products\.[A-Za-z_]\w*)\.")
 ADVISORY_LINE = "hoglint (advisory, does not block) {rule} at {place}: {message}. {advice}"
 CROSSING_ADVICE = (

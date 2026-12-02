@@ -87,6 +87,30 @@ class OwnedWorkflowHealth:
 
 
 @frozen
+class UnusableEmailSender:
+    """A sender an email step names that cannot send: it exists with an unverified domain, or it can't be found.
+
+    `sender_id` is None when the step's id is one the send path cannot load, such as a number stored as text.
+    """
+
+    sender_id: str | None
+    unverified: bool
+
+
+@frozen
+class UnusableEmailStep:
+    """An email step that cannot send all its emails. `senders` is empty when the step names no sender at all."""
+
+    id: str
+    name: str
+    senders: tuple[UnusableEmailSender, ...]
+
+    @property
+    def has_no_sender(self) -> bool:
+        return not self.senders
+
+
+@frozen
 class WorkflowTaskDailyLimits:
     """A team's daily caps on tasks created by workflows. None means the default cap applies."""
 
@@ -744,6 +768,7 @@ class MessageAsset:
     # Human-readable workflow name; enriched by the endpoint before serialization.
     # Left blank when the workflow no longer exists so the frontend falls back to function_id.
     function_name: str = ""
+    in_transactional_email_log: bool | None = None
 
 
 @frozen
@@ -867,8 +892,6 @@ class WorkflowRef:
     # Read from the published steps, not the draft.
     has_email_step: bool
 
-
-EMAIL_FROM_CODE_FLAG: Final[str] = "workflows-email-from-code"
 
 # Engagement tracking and message assets key on this id, so it stays stable across versions.
 TRANSACTIONAL_EMAIL_ACTION_ID: Final[str] = "transactional_email"

@@ -264,6 +264,11 @@ export interface SlackAppChannelSettingsApi {
      * * `never` - Only answers @-mentions */
     untagged_question_mode: SlackChannelQuestionModeEnumApi | null
     /**
+     * Instructions that the agent gets with every task started in this channel. Null when none are set.
+     * @nullable
+     */
+    task_instructions: string | null
+    /**
      * First name of the person who last changed this channel's settings. Null when unknown.
      * @nullable
      */
@@ -308,6 +313,12 @@ export interface SlackAppChannelSettingsUpdateApi {
      * * `ask` - Asks before answering
      * * `never` - Only answers @-mentions */
     untagged_question_mode: SlackChannelQuestionModeEnumApi | null
+    /**
+     * Instructions that the agent gets with every task started in this channel, such as where the code lives or how to format answers. They do not override the request or each person's own instructions. Null or blank removes them.
+     * @maxLength 2000
+     * @nullable
+     */
+    task_instructions?: string | null
 }
 
 export interface PatchedSlackAppPersonalSettingsUpdateApi {

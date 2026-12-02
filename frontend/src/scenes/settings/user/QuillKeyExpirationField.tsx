@@ -5,7 +5,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Text } f
 import { TZLabel } from 'lib/components/TZLabel'
 import { QuillSettingFormField } from 'scenes/settings/components/QuillSettingFormField'
 
-import { KeyExpirationOption, expiresAtForOption, personalAPIKeysLogic } from './personalAPIKeysLogic'
+import { KeyExpirationOption, expiresAtForOption } from '../shared/apiKeyExpiration'
+import { personalAPIKeysLogic } from './personalAPIKeysLogic'
 import { EXPIRY_DATE_FORMAT, EXPIRY_TIME_FORMAT, keyExpirationOptions } from './personalAPIKeysUtils'
 
 export function QuillKeyExpirationField({ currentExpiresAt }: { currentExpiresAt: string | null }): JSX.Element {

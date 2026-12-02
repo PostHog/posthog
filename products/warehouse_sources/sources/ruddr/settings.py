@@ -43,6 +43,10 @@ RUDDR_ENDPOINTS: dict[str, RuddrEndpointConfig] = {
     "credit_notes": RuddrEndpointConfig(name="credit_notes", path="/credit-notes"),
     "companies": RuddrEndpointConfig(name="companies", path="/companies"),
     "cost_periods": RuddrEndpointConfig(name="cost_periods", path="/cost-periods", member_fanout=True),
+    "contacts": RuddrEndpointConfig(name="contacts", path="/contacts"),
+    "project_service_items": RuddrEndpointConfig(name="project_service_items", path="/project-service-items"),
+    "expense_reports": RuddrEndpointConfig(name="expense_reports", path="/expense-reports"),
+    "time_off_types": RuddrEndpointConfig(name="time_off_types", path="/time-off-types"),
 }
 
 ENDPOINTS = tuple(RUDDR_ENDPOINTS.keys())

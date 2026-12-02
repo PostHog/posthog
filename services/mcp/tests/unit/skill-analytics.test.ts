@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { parseExecCallInnerArgs } from '@/tools/exec'
-import { skillAnalyticsProperties } from '@/tools/skills/analytics'
+import { skillAnalyticsProperties, skillLookupMissProperties } from '@/tools/skills/analytics'
 
 /**
  * These lock in three regressions: a skill read that records no skill (the whole
@@ -132,5 +132,19 @@ describe('parseExecCallInnerArgs', () => {
         ['JSON null', 'call skill-get null'],
     ])('returns undefined for %s', (_label, command) => {
         expect(parseExecCallInnerArgs(command)).toBeUndefined()
+    })
+})
+
+describe('skillLookupMissProperties', () => {
+    it.each([
+        ['a skill name', 'internal-runbook', { $mcp_skill_name: 'internal-runbook' }],
+        ['a path', '../../etc/passwd', {}],
+        ['a sentence', 'load the survey skill', {}],
+        ['no name', undefined, {}],
+    ])('records the miss kind with %s', (_label, name, expected) => {
+        expect(skillLookupMissProperties('not_served', name)).toEqual({
+            $mcp_skill_lookup_miss_kind: 'not_served',
+            ...expected,
+        })
     })
 })
