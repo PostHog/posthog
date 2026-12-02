@@ -34,6 +34,20 @@ function hasRepeatedKeys(frame: DataFrame): boolean {
     return new Set(keys).size !== keys.length
 }
 
+// Frames that share few keys join into a table that is mostly empty cells. Past this many, the export freezes the page.
+const MAX_WIDE_CELLS = 1_000_000
+
+function wideCells(frames: DataFrame[]): number {
+    const keys = new Set<string>()
+    let columns = 1
+    for (const frame of frames) {
+        const keyField = keyFieldOf(frame)!
+        rowKeys(keyField).forEach((key) => keys.add(key))
+        columns += frame.fields.length - 1
+    }
+    return keys.size * columns
+}
+
 // One column per series, joined on the shared key, which is how a time series reads in a spreadsheet.
 function wideRows(frames: DataFrame[]): Cell[][] {
     // Each key's row is labelled with the first value seen for it.
@@ -95,7 +109,10 @@ function flattenForPaste(rows: Cell[][]): Cell[][] {
  */
 export function framesToCsv(frames: DataFrame[], delimiter: ',' | '\t' = ','): string {
     const withFields = frames.filter((frame) => frame.fields.length > 0)
-    const joinable = withFields.length > 0 && withFields.every((frame) => keyFieldOf(frame) && !hasRepeatedKeys(frame))
+    const joinable =
+        withFields.length > 0 &&
+        withFields.every((frame) => keyFieldOf(frame) && !hasRepeatedKeys(frame)) &&
+        wideCells(withFields) <= MAX_WIDE_CELLS
     // A cell that starts with `=` would run as a formula when the file opens in a spreadsheet. Papa's own pattern
     // needs the whole value on one line, so a value with a line break would slip past it.
     const rows = joinable ? wideRows(withFields) : longRows(withFields)

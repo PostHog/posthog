@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"bytes"
+	"crypto/rsa"
 	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
@@ -32,11 +33,13 @@ type gitFixture struct {
 	upstreams      atomic.Int32
 	version        atomic.Int32
 	truncate       atomic.Bool
+	leaseDuration  time.Duration
+	stream         func(http.ResponseWriter, *http.Request)
 }
 
-func newGitFixture(t *testing.T) *gitFixture {
+func newGitFixture(t *testing.T, configure ...func(*gitFixture)) *gitFixture {
 	t.Helper()
-	f := &gitFixture{}
+	f := &gitFixture{leaseDuration: 30 * time.Second}
 	f.proxyFixture = newProxyFixture(t, func(p *proxyFixture) {
 		f.proxyFixture = p
 		ca := issueTestCertificate(t, nil, false)
@@ -66,6 +69,10 @@ func newGitFixture(t *testing.T) *gitFixture {
 				w.Header().Set("Content-Length", "10000")
 			}
 			_, _ = io.Copy(io.Discard, r.Body)
+			if f.stream != nil {
+				f.stream(w, r)
+				return
+			}
 			_, _ = io.WriteString(w, "0000")
 		}))
 		upstream.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
@@ -132,7 +139,7 @@ func newGitFixture(t *testing.T) *gitFixture {
 				return
 			}
 			registration := p.registration
-			registration.LeaseExpiresAt = time.Now().Add(30 * time.Second)
+			registration.LeaseExpiresAt = time.Now().Add(f.leaseDuration)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"registration": struct {
 					identity.Registration
@@ -147,6 +154,9 @@ func newGitFixture(t *testing.T) *gitFixture {
 			GrantURL: grants.URL, GrantSigningKeyFile: writeTestFile(t, "grant-key", []byte(key)),
 			GrantCAFile:    writeTestFile(t, "grant-ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: grants.Certificate().Raw})),
 			SmokescreenURL: smokescreen.URL, UpstreamCAFile: ca.certFile,
+		}
+		for _, apply := range configure {
+			apply(f)
 		}
 	})
 	return f
@@ -344,7 +354,7 @@ func TestProxyGitTruncatedResponseAndAuditFailure(t *testing.T) {
 	decoder := json.NewDecoder(bytes.NewReader(f.auditOutput.Bytes()))
 	var admission, completion telemetry.Event
 	if decoder.Decode(&admission) != nil || decoder.Decode(&completion) != nil ||
-		admission.Outcome != "allowed" || completion.Outcome != "interrupted" || completion.BytesSent != 4 {
+		admission.Outcome != "allowed" || completion.Outcome != "interrupted" || completion.FailureReason != "" || completion.BytesSent != 4 {
 		t.Fatal("interrupted transfer missing from audit")
 	}
 	requestStatus(t, client, request.URL.String(), token, 503)
@@ -375,6 +385,131 @@ func TestProxyGitConfigurationFailsClosed(t *testing.T) {
 				t.Fatal("invalid Git configuration accepted")
 			}
 			requestStatus(t, client, f.endpoint+"/v1/git/example/repo.git/info/refs?service=git-upload-pack", token, 200)
+		})
+	}
+}
+
+func TestProxyGitStreamReauthorizes(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		retireKey     bool
+		grantStatus   int
+		beforeHeaders bool
+		buffered      bool
+		failureReason string
+	}{
+		{name: "renewed grant"},
+		{name: "buffered headers", buffered: true},
+		{name: "retired signing key", retireKey: true, failureReason: "authorization_denied"},
+		{name: "withdrawn grant", grantStatus: 404, failureReason: "authorization_denied"},
+		{name: "unavailable grant", grantStatus: 503, failureReason: "authorization_unavailable"},
+		{name: "withdrawn before headers", grantStatus: 404, beforeHeaders: true, failureReason: "authorization_denied"},
+		{name: "unavailable before headers", grantStatus: 503, beforeHeaders: true, failureReason: "authorization_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			prefix, duration := strings.Repeat("a", 64<<10), 21*time.Second
+			if tc.buffered {
+				prefix, duration = "0008NAK\n", 31*time.Second
+			}
+			f := newGitFixture(t, func(f *gitFixture) {
+				f.config.RequestTimeoutSeconds = 1
+				f.leaseDuration = time.Second
+				f.stream = func(w http.ResponseWriter, r *http.Request) {
+					if tc.beforeHeaders {
+						f.grantStatus.Store(int32(tc.grantStatus))
+					} else {
+						_, _ = io.WriteString(w, prefix)
+						_ = http.NewResponseController(w).Flush()
+					}
+					timer := time.NewTimer(duration)
+					defer timer.Stop()
+					select {
+					case <-timer.C:
+						_, _ = io.WriteString(w, "complete")
+					case <-r.Context().Done():
+					}
+				}
+			})
+			data, err := json.Marshal(map[string]string{
+				"endpoint": f.endpoint, "certificate_file": f.relayCert.certFile,
+				"private_key_file": f.relayCert.keyFile, "server_ca_file": f.ca.certFile,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			relayConfig, err := app.LoadRelayConfig(writeTestFile(t, "relay.json", data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			relay, err := app.NewRelay(relayConfig, telemetry.NewMetrics())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(relay.Close)
+			guestEndpoint := httptest.NewServer(relay)
+			t.Cleanup(guestEndpoint.Close)
+			client := guestEndpoint.Client()
+			client.Timeout = 40 * time.Second
+			request, _ := http.NewRequestWithContext(t.Context(), http.MethodGet,
+				guestEndpoint.URL+"/v1/git/example/repo.git/info/refs?service=git-upload-pack", nil)
+			request.SetBasicAuth("egress", f.capability(t, f.signer, "initial"))
+			response, err := client.Do(request)
+			if tc.beforeHeaders {
+				if err == nil {
+					response.Body.Close()
+					if response.StatusCode == http.StatusOK {
+						t.Fatal("renewal failure admitted a response")
+					}
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer response.Body.Close()
+				if response.StatusCode != http.StatusOK {
+					t.Fatalf("stream returned %d", response.StatusCode)
+				}
+				if _, err := io.CopyN(io.Discard, response.Body, int64(len(prefix))); err != nil {
+					t.Fatal(err)
+				}
+				if tc.retireKey {
+					writeKeyBundle(t, f.config.VerificationKeysFile, map[string]*rsa.PrivateKey{"replacement": f.signer})
+					if err := f.proxy.Reload(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.grantStatus.Store(int32(tc.grantStatus))
+				tail, readErr := io.ReadAll(response.Body)
+				if tc.failureReason != "" {
+					if readErr == nil {
+						t.Fatal("rejected renewal retained stream authority")
+					}
+				} else if readErr != nil || string(tail) != "complete" {
+					t.Fatalf("renewed transfer hit the original lease or timeout: %q, %v", tail, readErr)
+				}
+			}
+			if err := f.audit.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			decoder := json.NewDecoder(bytes.NewReader(f.auditOutput.Bytes()))
+			var admission, completion telemetry.Event
+			if decoder.Decode(&admission) != nil || decoder.Decode(&completion) != nil || admission.Outcome != "allowed" {
+				t.Fatal("missing transfer audit")
+			}
+			outcome, status := "allowed", http.StatusOK
+			if tc.failureReason != "" {
+				outcome = "interrupted"
+				if tc.beforeHeaders {
+					outcome, status = "denied", http.StatusForbidden
+					if tc.grantStatus == 503 {
+						outcome, status = "unavailable", http.StatusServiceUnavailable
+					}
+				}
+			}
+			if completion.Outcome != outcome || completion.Status != status || completion.FailureReason != tc.failureReason {
+				t.Fatalf("unexpected transfer completion: %+v", completion)
+			}
 		})
 	}
 }

@@ -2,12 +2,12 @@ import clsx from 'clsx'
 
 import { Card, CardContent, CardHeader, CardTitle } from '@posthog/quill'
 
+import { TILE_PLACEHOLDER_CLASS } from '../../menu/ActionContextMenu'
+import { ErrorBoundary, PANEL_ERROR_TAG } from '../../panels/core/ErrorBoundary'
 import { type PanelType, panelSlots } from '../../panels/core/panelDefinition'
-import { PanelErrorBoundary } from '../../panels/core/PanelErrorBoundary'
 import { type SavedPanel } from '../../panels/core/panelSchema'
 import { PanelLoading } from '../../panels/core/PanelView'
 import { INTERACTIVE_ONLY_CLASS } from './ContentTile'
-import { TILE_PLACEHOLDER_CLASS } from './TileContextMenu'
 import { isPartShown } from './tileParts'
 
 /**
@@ -38,13 +38,13 @@ export function ContentTilePlaceholder({
         >
             {showHeader && (
                 <CardHeader className={clsx(editable && 'TileGrid__handle')}>
-                    <CardTitle className="TileGrid__text truncate">{panel.title}</CardTitle>
+                    <CardTitle className="dash-ContentTile__title-text TileGrid__text">{panel.title}</CardTitle>
                 </CardHeader>
             )}
-            <CardContent className="flex flex-col flex-1 min-h-0 overflow-hidden">
-                <PanelErrorBoundary panel={panel} fallback={<PanelLoading />}>
+            <CardContent className="dash-ContentTile__body">
+                <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={<PanelLoading />}>
                     <Loading panel={panel} />
-                </PanelErrorBoundary>
+                </ErrorBoundary>
             </CardContent>
         </Card>
     )

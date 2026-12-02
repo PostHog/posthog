@@ -959,14 +959,44 @@ def test_lifted_deny_requires_full_review_in_pipeline_and_pregate(
     assert result["final_verdict"] == expected_verdict
 
 
-def test_pregate_refusal_reasoning_falls_back_to_the_gate_messages(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "context, expected_lines, absent",
+    [
+        pytest.param(
+            _pregate_context([_api_file("terraform/main.tf")]),
+            ["deny-list: matches: infra_cicd"],
+            None,
+            id="blocked-category",
+        ),
+        # A draft refuses whatever the check reports, so the migration is waiting on the check, not blocked.
+        # max_migration.txt is a sibling file the check lifts with the migration, so it waits too.
+        pytest.param(
+            _pregate_context(
+                [_api_file("posthog/migrations/0999_add_col.py"), _api_file("posthog/migrations/max_migration.txt")],
+                draft=True,
+                check_runs=_PENDING_MIGRATION_CHECK,
+            ),
+            [
+                "deny-list: waiting on the `Migration risk` check: migrations in `posthog/migrations/0999_add_col.py`",
+                "tier: T2-never while waiting on the `Migration risk` check",
+            ],
+            "matches: migrations",
+            id="category-waiting-on-a-pending-check",
+        ),
+    ],
+)
+def test_pregate_refusal_reasoning_falls_back_to_the_gate_messages(
+    monkeypatch, context: dict, expected_lines: list[str], absent: str | None
+) -> None:
     monkeypatch.setattr(review_local, "_git_diff_files", lambda *a, **k: [])
-    context = _pregate_context([_api_file("terraform/main.tf")])
 
     fallback = review_local.pregate(context)["result"]
     summarized = review_local.pregate({**context, "refusal_reasoning": "Terraform needs a human."})["result"]
 
-    assert "deny-list: matches: infra_cicd" in fallback["reviewer"]["reasoning"]
+    for line in expected_lines:
+        assert line in fallback["reviewer"]["reasoning"]
+    if absent:
+        assert absent not in fallback["reviewer"]["reasoning"]
     assert summarized["reviewer"]["reasoning"] == "Terraform needs a human."
     assert summarized["review_body"].startswith("Terraform needs a human.")
 

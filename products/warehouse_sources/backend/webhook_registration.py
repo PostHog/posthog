@@ -1,8 +1,8 @@
 """Whether a source has the webhook that its webhook-sync tables need.
 
 A webhook-sync table gets its rows from a `warehouse_source_webhook` hog function for its source.
-When no such function is enabled, the import worker polls the source API instead, and the API
-warns the user. Both read the rule from this module, so they agree about the same source.
+When no such function is enabled, or it lacks a required input, the import worker polls the source
+API instead, and the API warns the user. Both read the rule from this module, so they agree about the same source.
 """
 
 import uuid
@@ -18,6 +18,10 @@ if TYPE_CHECKING:
     from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import WebhookSource
 
 WAREHOUSE_SOURCE_WEBHOOK_TYPE = "warehouse_source_webhook"
+
+# The issues that stop every delivery to a table, so its sync polls the source API instead. A table
+# that is not routed is left out: a source's template can still deliver it through a fallback route.
+WEBHOOK_ISSUES_WITHOUT_DELIVERIES = frozenset({WebhookIssue.NOT_REGISTERED, WebhookIssue.MISSING_INPUTS})
 
 
 class WebhookSchemaState(Protocol):

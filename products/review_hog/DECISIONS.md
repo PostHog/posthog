@@ -198,6 +198,13 @@ read `FINAL_REPORT.md` there first (config glossary + coverage matrix + ranking)
    rate drops materially (toward ≤50%) on frozen-PR evals with the valid-finding set intact (item 5's
    coverage matrix as the guard); kill if valid findings drop with the noise.
 
+### ✅ BUILT 2026-11-30: reviews post no adverts
+
+- **What.** The first review with findings on a pull request no longer ends with the `first_review_note`: a link to the report in the PostHog Review UI and, on a Standard review, an offer of `@posthog review --deep` (#118836, 2026-10-22).
+- **Why.** A Standard review runs on most pull requests and agents read most of them, so every fixed line costs tokens on every review. The reader already has the review in front of them, so a link to the same review elsewhere adds nothing. The Deep offer told the reader nothing about this pull request.
+- **Kept.** Notes that change what the reader does with this pull request stay: the finding budget note (it names the findings it left out and how to get them), the round note, the large pull request note, and the draft and last-review notices.
+- **Rule.** [AGENTS.md](./AGENTS.md) holds the invariant that blocks the next one.
+
 ### ✅ BUILT 2026-11-19: each repository picks its review cadence
 
 - **What.** Two repository switches set when automatic reviews run (`review_cadence.py`): `review_drafts` (a review when a draft opens) and `review_pushes` (reviews of later pushes, through the push gate).

@@ -13,6 +13,22 @@ import { HogFunctionTemplateManagerService } from '../managers/hog-function-temp
 type FunctionActionType = 'function' | 'function_email' | 'function_sms'
 type Action = Extract<HogFlowAction, { type: FunctionActionType }>
 
+// Opcodes of @posthog/hogvm's Operation, a const enum that isolatedModules cannot import
+const GET_GLOBAL = 1
+const CALL_GLOBAL = 2
+const STRING = 32
+
+// Matches a direct call [CALL_GLOBAL, 'sendEmail', argCount] and a read [STRING, 'sendEmail', GET_GLOBAL, n],
+// because a call through a variable reads the global first. A string constant or a local function
+// named sendEmail compiles to neither.
+const referencesGlobalSendEmail = (bytecode: unknown[]): boolean =>
+    bytecode.some(
+        (token, i) =>
+            (Array.isArray(token) && referencesGlobalSendEmail(token)) ||
+            (token === 'sendEmail' &&
+                (bytecode[i - 1] === CALL_GLOBAL || (bytecode[i - 1] === STRING && bytecode[i + 1] === GET_GLOBAL)))
+    )
+
 // Helper class that can turn a hog flow action into a hog function
 export class HogFlowFunctionsService {
     constructor(
@@ -20,6 +36,11 @@ export class HogFlowFunctionsService {
         private hogFunctionTemplateManager: HogFunctionTemplateManagerService,
         private hogFunctionExecutor: HogExecutorAsyncService
     ) {}
+
+    async templateSendsEmail(templateId: string): Promise<boolean> {
+        const bytecode = (await this.hogFunctionTemplateManager.getHogFunctionTemplate(templateId))?.bytecode
+        return Array.isArray(bytecode) && referencesGlobalSendEmail(bytecode)
+    }
 
     async buildHogFunction(
         hogFlow: HogFlow,

@@ -95,7 +95,8 @@ async function withIsolatedRequestModule(
 
 async function withIsolatedProxy(
     proxy: net.Server,
-    run: (fresh: typeof import('./request')) => Promise<void>
+    run: (fresh: typeof import('./request')) => Promise<void>,
+    overrides: Record<string, string> = {}
 ): Promise<void> {
     const proxySockets = new Set<net.Socket>()
     proxy.on('connection', (socket: net.Socket) => proxySockets.add(socket))
@@ -105,6 +106,7 @@ async function withIsolatedProxy(
             {
                 HTTPS_PROXY: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`,
                 EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS: '200',
+                ...overrides,
             },
             run
         )
@@ -489,7 +491,7 @@ describe('fetch', () => {
         })
 
         beforeEach(async () => {
-            for (const key of ['127.0.0.1', '1:127.0.0.1', '2:127.0.0.1']) {
+            for (const key of ['127.0.0.1', '127.0.0.2', '1:127.0.0.1', '1:127.0.0.2', '2:127.0.0.1']) {
                 await deleteKeysWithPrefix(connectionLimitRedis, `@posthog/new-connections/${key}`)
             }
         })
@@ -499,8 +501,12 @@ describe('fetch', () => {
             enforced: string
             addresses: { address: string; family: number }[]
             expected: (number | string)[]
-            expectedConnections: number
+            expectedConnections?: number
             teams?: number[]
+            proxied?: boolean
+            keepAlive?: boolean
+            lookupHangs?: boolean
+            lookups?: { address: string; family: number }[][]
         }>([
             {
                 name: 'rejects over the limit',
@@ -559,20 +565,83 @@ describe('fetch', () => {
                 expected: [200, 200, 'ConnectionRateLimitError', 200],
                 expectedConnections: 3,
             },
+            {
+                name: 'limits each new tunnel through the proxy',
+                enforced: 'true',
+                addresses: [ipv4],
+                proxied: true,
+                expected: [200, 200, 'ConnectionRateLimitError'],
+                expectedConnections: 2,
+            },
+            {
+                name: 'takes no token for a kept-alive tunnel',
+                enforced: 'true',
+                addresses: [ipv4],
+                proxied: true,
+                keepAlive: true,
+                teams: [1, 1, 1, 1],
+                expected: [200, 200, 200, 200],
+            },
+            {
+                name: 'lets a tunnel through at the connect timeout when counting only and the lookup stalls',
+                enforced: 'false',
+                addresses: [ipv4],
+                proxied: true,
+                lookupHangs: true,
+                teams: [1],
+                expected: [200],
+                expectedConnections: 1,
+            },
+            {
+                name: 'fails a tunnel at the connect timeout when enforced and the lookup stalls',
+                enforced: 'true',
+                addresses: [ipv4],
+                proxied: true,
+                lookupHangs: true,
+                teams: [1],
+                expected: ['UND_ERR_CONNECT_TIMEOUT'],
+                expectedConnections: 0,
+            },
+            {
+                name: 'fails an enforced tunnel when any address it may dial is over the limit',
+                enforced: 'true',
+                addresses: [ipv4],
+                lookups: [[deadIpv4First[0]], [deadIpv4First[0]], deadIpv4First, [ipv4], [ipv4]],
+                teams: [1, 1, 1, 1, 1],
+                proxied: true,
+                expected: [200, 200, 'ConnectionRateLimitError', 200, 200],
+                expectedConnections: 4,
+            },
         ])(
-            '$name, for an origin that closes every connection',
-            async ({ enforced, addresses, expected, expectedConnections, teams }) => {
+            '$name, counting new connections to the origin',
+            async ({
+                enforced,
+                addresses,
+                expected,
+                expectedConnections,
+                teams,
+                proxied,
+                keepAlive,
+                lookupHangs,
+                lookups,
+            }) => {
                 let connections = 0
                 const closing = http.createServer((_req, res) => {
-                    res.setHeader('connection', 'close')
+                    if (!keepAlive) {
+                        res.setHeader('connection', 'close')
+                    }
                     res.end('ok')
                 })
                 closing.on('connection', () => connections++)
                 await new Promise<void>((resolve) => closing.listen(0, '127.0.0.1', resolve))
                 const host = addresses.length === 0 ? '127.0.0.1' : 'localhost'
                 const url = `http://${host}:${(closing.address() as AddressInfo).port}/`
+                const isolated = proxied
+                    ? (env: Record<string, string>, run: (fresh: typeof import('./request')) => Promise<void>) =>
+                          withIsolatedProxy(createTunnelingProxy(), run, env)
+                    : withIsolatedRequestModule
                 try {
-                    await withIsolatedRequestModule(
+                    await isolated(
                         {
                             EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: '0.001',
                             EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: '2',
@@ -580,7 +649,10 @@ describe('fetch', () => {
                         },
                         async (fresh) => {
                             require('./connection-rate-limiter').limitNewConnectionsWith(connectionLimitRedis, 5_000)
-                            jest.mocked(require('dns/promises').lookup).mockResolvedValue(addresses)
+                            const answers = [...(lookups ?? [])]
+                            jest.mocked(require('dns/promises').lookup).mockImplementation(() =>
+                                lookupHangs ? new Promise(() => {}) : Promise.resolve(answers.shift() ?? addresses)
+                            )
                             const {
                                 fetchAttribution,
                             }: typeof import('./fetch-attribution') = require('./fetch-attribution')
@@ -597,7 +669,128 @@ describe('fetch', () => {
                             }
 
                             expect(outcomes).toEqual(expected)
-                            expect(connections).toBe(expectedConnections)
+                            if (expectedConnections !== undefined) {
+                                expect(connections).toBe(expectedConnections)
+                            }
+                        }
+                    )
+                } finally {
+                    closing.closeAllConnections()
+                    closing.close()
+                }
+            }
+        )
+
+        test('fails a named tunnel but admits an IP literal once stalled lookups fill the enforced backlog', async () => {
+            const closing = http.createServer((_req, res) => {
+                res.setHeader('connection', 'close')
+                res.end('ok')
+            })
+            await new Promise<void>((resolve) => closing.listen(0, '127.0.0.1', resolve))
+            const port = (closing.address() as AddressInfo).port
+            const url = `http://localhost:${port}/`
+            try {
+                await withIsolatedProxy(
+                    createTunnelingProxy(),
+                    async (fresh) => {
+                        require('./connection-rate-limiter').limitNewConnectionsWith(connectionLimitRedis, 5_000)
+                        const lookup = jest.mocked(require('dns/promises').lookup)
+                        lookup.mockReturnValue(new Promise(() => {}))
+                        await Promise.all(range(64).map(() => fresh.fetch(url).catch(() => undefined)))
+                        const named = await fresh.fetch(url).catch((error) => error.code)
+                        const literal = await fresh.fetch(`http://127.0.0.1:${port}/`)
+
+                        expect([named, literal.status]).toEqual(['UND_ERR_CONNECT_TIMEOUT', 200])
+                        expect(lookup).toHaveBeenCalledTimes(64)
+                    },
+                    {
+                        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: '1',
+                        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: '5',
+                        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: 'true',
+                    }
+                )
+            } finally {
+                closing.closeAllConnections()
+                closing.close()
+            }
+        })
+
+        test('does not count lookups still inside the connect timeout toward the backlog', async () => {
+            const closing = http.createServer((_req, res) => {
+                res.setHeader('connection', 'close')
+                res.end('ok')
+            })
+            await new Promise<void>((resolve) => closing.listen(0, '127.0.0.1', resolve))
+            const url = `http://localhost:${(closing.address() as AddressInfo).port}/`
+            try {
+                await withIsolatedProxy(
+                    createTunnelingProxy(),
+                    async (fresh) => {
+                        require('./connection-rate-limiter').limitNewConnectionsWith(connectionLimitRedis, 5_000)
+                        const lookup = jest.mocked(require('dns/promises').lookup)
+                        let answer: (addresses: { address: string; family: number }[]) => void = () => {}
+                        lookup.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+                        const responses = Promise.all(range(65).map(() => fresh.fetch(url)))
+                        for (let tick = 0; tick < 100 && lookup.mock.calls.length < 65; tick++) {
+                            await new Promise((resolve) => setImmediate(resolve))
+                        }
+                        answer([ipv4])
+                        const statuses = (await responses).map((response) => response.status)
+
+                        expect(statuses).toEqual(range(65).map(() => 200))
+                        expect(lookup).toHaveBeenCalledTimes(65)
+                    },
+                    {
+                        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: '1',
+                        EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS: '5000',
+                    }
+                )
+            } finally {
+                closing.closeAllConnections()
+                closing.close()
+            }
+        })
+
+        test.each([
+            { enforced: 'true', expected: ['UND_ERR_CONNECT_TIMEOUT', 200], limited: 0 },
+            { enforced: 'false', expected: [200, 200], limited: 1 },
+        ])(
+            'charges a late lookup only for a tunnel that opened, enforced $enforced',
+            async ({ enforced, expected, limited }) => {
+                const closing = http.createServer((_req, res) => {
+                    res.setHeader('connection', 'close')
+                    res.end('ok')
+                })
+                await new Promise<void>((resolve) => closing.listen(0, '127.0.0.1', resolve))
+                const url = `http://localhost:${(closing.address() as AddressInfo).port}/`
+                try {
+                    await withIsolatedProxy(
+                        createTunnelingProxy(),
+                        async (fresh) => {
+                            require('./connection-rate-limiter').limitNewConnectionsWith(connectionLimitRedis, 5_000)
+                            let answerLate: (addresses: { address: string; family: number }[]) => void = () => {}
+                            jest.mocked(require('dns/promises').lookup)
+                                .mockReturnValueOnce(new Promise((resolve) => (answerLate = resolve)))
+                                .mockResolvedValue([ipv4])
+                            const late = await fresh
+                                .fetch(url)
+                                .then((response) => response.status)
+                                .catch((error) => error.code)
+                            answerLate([ipv4])
+                            await new Promise((resolve) => setImmediate(resolve))
+                            const next = await fresh.fetch(url)
+
+                            const registry: typeof register = require('prom-client').register
+                            const counted = (
+                                await registry.getSingleMetric('node_request_connection_rate_limited_total')!.get()
+                            ).values.reduce((sum, value) => sum + value.value, 0)
+
+                            expect([late, next.status, counted]).toEqual([...expected, limited])
+                        },
+                        {
+                            EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: '0.001',
+                            EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: '1',
+                            EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: enforced,
                         }
                     )
                 } finally {

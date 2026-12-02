@@ -32,8 +32,9 @@ THROTTLE_ERRORS = (THROTTLE_USER_ERROR, THROTTLE_IP_ERROR)
 # requests, so the copy names them.
 THROTTLE_RETRY_ERROR = (
     "Bing Webmaster Tools' API rate limit for this API key ran out before this sync finished. "
-    "The page_query_stats and link_counts tables use the most requests: page_query_stats sends one for "
-    "each of a site's top 100 pages, and link_counts one for each page of link results. "
+    "The page_query_stats, url_links and link_counts tables use the most requests: page_query_stats sends one "
+    "for each of a site's top 100 pages, link_counts one for each page of link results, and url_links one for "
+    "each page of link results plus up to 10 for each of a site's 100 most linked pages. "
     "If this keeps happening, turn those tables off or set a longer sync frequency."
 )
 # The IP limit counts every customer that shares PostHog's egress address, so syncing fewer

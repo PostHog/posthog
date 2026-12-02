@@ -1,3 +1,5 @@
+import { useValues } from 'kea'
+
 import { IconInfo } from '@posthog/icons'
 import { Button, Popover, PopoverContent, PopoverTrigger } from '@posthog/quill'
 
@@ -5,28 +7,25 @@ import { RecommendationsActionLocation } from 'scenes/web-analytics/tabs/marketi
 
 import { QuillRecommendationCountBadge } from './QuillRecommendationCountBadge'
 import { QuillRecommendationDataGapList } from './QuillRecommendationDataGapList'
-import { RecommendationDataGap, ServerDataGap } from './recommendations'
+import { recommendationsLogic } from './recommendationsLogic'
 
 export function QuillRecommendationDataGapButton({
-    gaps,
-    serverGaps,
     dataAttr,
     location,
 }: {
-    gaps: RecommendationDataGap[]
-    serverGaps: ServerDataGap[]
     dataAttr: string
     location: RecommendationsActionLocation
 }): JSX.Element {
+    const { dataGapCount } = useValues(recommendationsLogic)
     return (
         <Popover>
             <PopoverTrigger render={<Button data-attr={dataAttr} />}>
                 <IconInfo />
                 <span>Improve recommendations</span>
-                <QuillRecommendationCountBadge count={gaps.length + serverGaps.length} maxDigits={1} />
+                <QuillRecommendationCountBadge count={dataGapCount} maxDigits={1} />
             </PopoverTrigger>
             <PopoverContent align="start" className="w-112 max-w-screen">
-                <QuillRecommendationDataGapList gaps={gaps} serverGaps={serverGaps} location={location} />
+                <QuillRecommendationDataGapList location={location} />
             </PopoverContent>
         </Popover>
     )
