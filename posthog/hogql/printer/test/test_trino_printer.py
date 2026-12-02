@@ -1232,6 +1232,16 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
         ),
         ("SELECT toInt(toDecimal(id, 2)) FROM users", "TRY_CAST(truncate(element_at(", "TRY_CAST(truncate(CAST("),
         (
+            "SELECT toDecimal(-1.125, 2)",
+            "TRY_CAST(truncate(__hogql_accurate_cast_value * DOUBLE '1e2') AS DECIMAL(38, 0)) * DECIMAL '0.01'",
+            "TRY_CAST(__hogql_accurate_cast_value AS DECIMAL(38, 2))",
+        ),
+        (
+            "SELECT toDecimal(user_id, 2) FROM users",
+            "truncate(TRY_CAST(__hogql_accurate_cast_value AS DECIMAL(38, 18)), 2)",
+            "TRY_CAST(__hogql_accurate_cast_value AS DECIMAL(38, 2))",
+        ),
+        (
             "SELECT toDecimal(1 / 0, 8)",
             "BETWEEN DECIMAL '-92233720368.54775808' AND DECIMAL '92233720368.54775807'",
             "CAST((CAST(1 AS DOUBLE) / CAST(0 AS DOUBLE)) AS DECIMAL(38, 8))",
