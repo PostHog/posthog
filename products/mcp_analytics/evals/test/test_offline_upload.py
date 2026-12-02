@@ -1,5 +1,6 @@
 import json
 import tempfile
+import dataclasses
 from functools import partial
 from io import StringIO
 from pathlib import Path
@@ -129,10 +130,10 @@ class TestUploadGradedRun(SimpleTestCase):
             ),
             (
                 "an_unreachable_server_is_an_error_not_a_fail",
-                _trial(outcome="mcp_error", error="connection refused"),
+                _trial(outcome="mcp_error", error="rejected token CANARY"),
                 Verdict(grader="judge", passed=None, score=None, rationale="mcp_error: infrastructure failure"),
                 {"status": "error", "error_code": "task_error"},
-                {"error_message": "connection refused"},
+                {"error_message": "mcp_error"},
             ),
         ]
     )
@@ -194,6 +195,29 @@ class TestUploadGradedRun(SimpleTestCase):
             payload["output"]["tool_calls"],
         )
         self.assertNotIn("RESULT-BODY", json.dumps(item))
+
+    def test_a_server_failure_text_is_not_uploaded(self) -> None:
+        run = _run(_trial(outcome="mcp_error", error="rejected token CANARY"))
+        verdict = Verdict(grader="judge", passed=None, score=None, rationale="mcp_error: infrastructure failure")
+
+        server = _upload(run, _graded(run, verdict))
+
+        self.assertNotIn(b"CANARY", b"".join(request.content for request in server.requests))
+
+    @parameterized.expand(
+        [
+            ("a_start_time_that_is_not_a_time", {"started_at": "yesterday"}),
+            ("a_start_time_without_a_timezone", {"started_at": "2026-01-01T00:00:00"}),
+            ("a_suite_name_longer_than_an_identifier", {"suite": "s" * 256}),
+        ]
+    )
+    def test_a_report_an_experiment_cannot_hold_fails_as_an_upload(self, _name: str, changed: dict[str, Any]) -> None:
+        run = dataclasses.replace(_run(_trial()), **changed)
+        report = _graded(run, Verdict(grader="judge", passed=True, score=1.0, rationale="ok"))
+
+        with patch.dict("os.environ", {KEY_ENV: "test-only-token"}), _fake_api(OfflineServer()):
+            with self.assertRaises(UploadFailed):
+                upload_graded_run(run, report)
 
     def test_without_a_key_nothing_is_sent(self) -> None:
         run = _run(_trial())

@@ -44,7 +44,8 @@ def upload_graded_run(run: AgentRunReport, report: GradedReport) -> str | None:
     """Return the experiment's URL, or None when no upload key is configured."""
     try:
         return _upload(run, report)
-    except OfflineUploadError as rejected:
+    except (OfflineUploadError, ValueError) as rejected:
+        # ValueError: the report holds something an experiment cannot, such as a start time with no timezone.
         raise UploadFailed(str(rejected)) from None
     except TimeoutError:
         raise UploadFailed(f"timed out after {UPLOAD_TIMEOUT_SECONDS} seconds") from None
@@ -119,8 +120,9 @@ def _case(scenario: Scenario, trial: AgentTrial, grade: TrialGrade) -> CaseResul
         scores={},
         scorer_results={verdict.grader: _scorer_result(verdict) for verdict in grade.verdicts},
         metadata={"turns": trial.turns, "duration_ms": trial.duration_ms, "usage": dataclasses.asdict(trial.usage)},
-        # The server never answered, so no grader had a trial to grade.
-        error=(trial.error or trial.outcome) if trial.outcome == "mcp_error" else None,
+        # The server never answered, so no grader had a trial to grade. The failure text stays in the
+        # local report, because a server can quote a credential back in it.
+        error=trial.outcome if trial.outcome == "mcp_error" else None,
         trial_index=trial.trial,
     )
 
