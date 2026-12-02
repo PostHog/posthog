@@ -201,6 +201,18 @@ class TestAccountRequests(StripeProvisioningTestBase):
                 [("error", None)],
                 2,
             ),
+            (
+                "verified_email_differs_beyond_ascii_case",
+                {"kyc": {"verified_fields": ["email"]}},
+                True,
+                False,
+                "forbidden",
+                ACCOUNT_NOT_LINKABLE_MESSAGE,
+                [("email_mismatch", True)],
+                2,
+                "owner@linked.example",
+                "owner@lİnked.example",
+            ),
         ]
     )
     def test_existing_user_is_not_linked(
@@ -213,7 +225,11 @@ class TestAccountRequests(StripeProvisioningTestBase):
         message: str,
         events: list[tuple[str, bool | None]],
         project_count: int = 1,
+        stored_email: str | None = None,
+        requested_email: str | None = None,
     ) -> None:
+        if stored_email is not None:
+            self.user.email = stored_email
         self.user.is_active = user_is_active
         self.user.save()
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
@@ -235,7 +251,7 @@ class TestAccountRequests(StripeProvisioningTestBase):
             patch("ee.partners.stripe.api.provisioning.core.cache") as auth_code_cache,
             patch(CAPTURE) as capture,
         ):
-            res = self._post_signed(URL, data=_account_request(self.user.email, **kyc_fields))
+            res = self._post_signed(URL, data=_account_request(requested_email or self.user.email, **kyc_fields))
 
         assert res.status_code == 403
         assert res.json() == {"id": "acctreq_test", "type": "error", "error": {"code": error_code, "message": message}}
