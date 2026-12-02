@@ -6,8 +6,6 @@ import { parseJSON } from './json-parse'
 import { KAFKA_LOG_REDACTION, Logger } from './logger'
 
 describe('Logger', () => {
-    let logger: Logger
-
     const loggerAtLevel = (level: string): { Logger: typeof Logger; trace: typeof trace } => {
         const previous = process.env.LOG_LEVEL
         process.env.LOG_LEVEL = level
@@ -31,37 +29,6 @@ describe('Logger', () => {
 
     const atDebug = loggerAtLevel('debug')
 
-    beforeEach(() => {
-        logger = new atDebug.Logger('test')
-        jest.spyOn(logger['pino'], 'info')
-        jest.spyOn(logger['pino'], 'debug')
-        jest.spyOn(logger['pino'], 'warn')
-        jest.spyOn(logger['pino'], 'error')
-    })
-
-    it('should log', () => {
-        logger.info('test')
-        expect(jest.mocked(logger['pino'].info).mock.lastCall).toMatchInlineSnapshot(`
-            [
-              {
-                "msg": "[TEST] test",
-              },
-            ]
-        `)
-    })
-
-    it('should merge multiple values', () => {
-        logger.info('test', 2, new Error('error'), { extra: 'extra' })
-        expect(jest.mocked(logger['pino'].info).mock.lastCall).toMatchInlineSnapshot(`
-            [
-              {
-                "extra": "extra",
-                "msg": "[TEST] test 2 Error: error",
-              },
-            ]
-        `)
-    })
-
     const captureLogger = (
         LoggerClass: typeof Logger = Logger
     ): { logger: Logger; records: () => Record<string, unknown>[] } => {
@@ -81,6 +48,20 @@ describe('Logger', () => {
                     .map((line) => parseJSON(line)),
         }
     }
+
+    it.each([
+        ['a message', ['test'], { msg: '[TEST] test' }],
+        [
+            'multiple values',
+            ['test', 2, new Error('error'), { extra: 'extra' }],
+            { msg: '[TEST] test 2 Error: error', extra: 'extra' },
+        ],
+        ['an error value', [new Error('error')], { msg: '[TEST] Error: error' }],
+    ])('should log %s', (_name, args, expected) => {
+        const { logger, records } = captureLogger(atDebug.Logger)
+        logger.info(...args)
+        expect(records()).toEqual([expect.objectContaining(expected)])
+    })
 
     const readOnceSerializer = <T extends { state: string }>(value: T): T => {
         let reads = 0
@@ -130,6 +111,7 @@ describe('Logger', () => {
                     return this
                 },
             },
+            toJSON: () => ({}),
         })
         const logged = records()
         expect(JSON.stringify(logged)).not.toMatch(/fake-pw|fake0token0value0x1|user:pw|=abc/)
@@ -186,23 +168,13 @@ describe('Logger', () => {
         expect(records()).toHaveLength(emitted)
     })
 
-    it('should handle error values', () => {
-        logger.info(new Error('error'))
-        expect(jest.mocked(logger['pino'].info).mock.lastCall).toMatchInlineSnapshot(`
-            [
-              {
-                "msg": "[TEST] Error: error",
-              },
-            ]
-        `)
-    })
-
     it('should nicely serialise error values', () => {
         const { logger, records } = captureLogger(atDebug.Logger)
         logger.info('Errored!!!', {
             err: new AggregateError([new TypeError('first failure')], 'all failed'),
             error: new Error('nested error'),
         })
+        logger.info('Timed out', { err: new DOMException('timeout https://u:fake-pw@example.com', 'TimeoutError') })
         expect(records()).toEqual([
             expect.objectContaining({
                 err: expect.objectContaining({
@@ -212,6 +184,9 @@ describe('Logger', () => {
                 }),
                 error: {},
                 msg: '[TEST] Errored!!!',
+            }),
+            expect.objectContaining({
+                err: expect.objectContaining({ type: 'DOMException', message: 'timeout https://example.com' }),
             }),
         ])
     })

@@ -10,11 +10,10 @@ const EXPLICIT_NAMES = new Set(
 )
 const CREDENTIAL_SUFFIX = /[_.-](?:secret|token|password|passwd|signature|credential|api[_-]?key)$/
 
-// Every repeat a scan can restart inside is bounded, so each pass stays linear on adversarial text.
 const VALUE = /[^\s&#"'<>\\,;]+/y
 const USER_INFO = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\\?\/\\?\/)(?:\\[^\s/?#]|[^\s/?#"\\])*@/g
 const ASSIGNMENT =
-    /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?(?:(?:bearer|basic|token|digest)\s+)?/gi
+    /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/gi
 const AMBIGUOUS_ASSIGNMENT = /([?&#;]|%3F|%26|%23)(code|key|sig|auth|appid)(=|%3D)[^\s&#"'<>\\,;]+/gi
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const KEY_PREFIXES =
@@ -33,19 +32,19 @@ const looksLikeToken = (token: string): boolean => {
     return /[0-9]/.test(decoded) || (/[a-z]/.test(decoded) && /[A-Z]/.test(decoded.slice(1)))
 }
 
-// A rejected name restarts the scan one character later, so a value is never consumed unless it is redacted.
 const redactAssignments = (text: string): string => {
     let output = ''
     let last = 0
     ASSIGNMENT.lastIndex = 0
     for (let match = ASSIGNMENT.exec(text); match; match = ASSIGNMENT.exec(text)) {
-        const valueStart = match.index + match[0].length
-        VALUE.lastIndex = valueStart
+        const end = match.index + match[0].length
+        VALUE.lastIndex = end
         if (!isCredentialName(match[1]) || !VALUE.test(text)) {
             ASSIGNMENT.lastIndex = match.index + 1
             continue
         }
-        output += text.slice(last, valueStart) + REDACTED
+        const keepsScheme = !match[2] || decodeOnce(match[1]).toLowerCase() === 'authorization'
+        output += text.slice(last, keepsScheme ? end : end - match[2].length) + REDACTED
         last = ASSIGNMENT.lastIndex = VALUE.lastIndex
     }
     return output + text.slice(last)
@@ -95,13 +94,13 @@ const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<obj
                     walk(name, item, depth + 1, ancestors),
                 ])
             )
-            if (value instanceof Error && !serialized) {
+            if (typeof (value as { message?: unknown }).message === 'string' && !serialized) {
                 Object.setPrototypeOf(walked, Error.prototype)
                 Object.defineProperty(walked, 'constructor', { value: value.constructor, configurable: true })
                 for (const name of ERROR_FIELDS) {
                     if (name in value && !Object.hasOwn(walked, name)) {
                         Object.defineProperty(walked, name, {
-                            value: walk(name, value[name as keyof Error], depth + 1, ancestors),
+                            value: walk(name, (value as Record<string, unknown>)[name], depth + 1, ancestors),
                             writable: true,
                             configurable: true,
                         })
@@ -118,6 +117,6 @@ const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<obj
 }
 
 export const scrubLogFields = (fields: object): Record<string, unknown> => {
-    const scrubbed = walk('', fields, 0, new WeakSet())
+    const scrubbed = walk('', fields, 0, new WeakSet(), true)
     return typeof scrubbed === 'object' && scrubbed !== null ? (scrubbed as Record<string, unknown>) : {}
 }
