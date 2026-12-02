@@ -90,7 +90,7 @@ const meta: Meta<LemonMenuOverlayProps> = {
         }),
     ],
     parameters: {
-        featureFlags: [FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS, FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS],
+        featureFlags: [FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS],
         docs: {
             description: {
                 component: `

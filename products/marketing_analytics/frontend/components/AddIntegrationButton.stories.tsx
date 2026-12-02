@@ -77,7 +77,7 @@ const meta: Meta<typeof AddIntegrationButton> = {
         }),
     ],
     parameters: {
-        featureFlags: [FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS, FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS],
+        featureFlags: [FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS],
         testOptions: { viewport: { width: 520, height: 1024 } },
     },
 }
@@ -147,7 +147,7 @@ export const SourcesDisabled: Story = {
         await userEvent.click((await canvas.findAllByText('Add source'))[0])
         const body = within(canvasElement.ownerDocument.body)
         await body.findByText('Native integrations')
-        expect(body.queryByText('Apple Ads')).not.toBeInTheDocument()
-        expect(body.queryAllByText(/^new$/i)).toHaveLength(2)
+        expect(body.queryByText('OpenAI Ads')).not.toBeInTheDocument()
+        expect(body.queryAllByText(/^new$/i)).toHaveLength(3)
     },
 }
