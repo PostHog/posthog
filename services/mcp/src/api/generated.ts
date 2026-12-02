@@ -30779,6 +30779,36 @@ export namespace Schemas {
       has_more: boolean;
     }
 
+    export interface TopCluster {
+      /** The cluster's id within its run. */
+      id: number;
+      /** The cluster's title, written when the run labelled its clusters. */
+      title: string;
+      /** How many items the run placed in the cluster. */
+      size: number;
+      /** The cluster's size over the items the run analysed, from 0 to 1. Outliers count among the items analysed, so the shares of a run's clusters can add up to less than 1. Zero when the run analysed no items. */
+      share: number;
+    }
+
+    export interface ClusterRunSummary {
+      /** The run's id, as the clusters page reads it. */
+      id: string;
+      /** The name of the clustering job the run belongs to. */
+      jobName: string;
+      /** When the run finished and recorded its clusters. */
+      ranAt: string;
+      /** The start of the time window the run analysed. */
+      windowStart: string;
+      /** The end of the time window the run analysed. */
+      windowEnd: string;
+      /** The length of the time window the run analysed, in whole days, at least 1. */
+      windowDays: number;
+      /** How many items the run analysed, outliers included. */
+      itemsAnalysed: number;
+      /** The run's 4 largest clusters, largest first, without outliers. Fewer when the run found fewer. */
+      clusters: TopCluster[];
+    }
+
     export interface DiffCluster {
       x: number;
       y: number;
@@ -30963,7 +30993,7 @@ export namespace Schemas {
          */
       kmeans_max_k?: number;
       /**
-         * Optional label/tag for the clustering run (used as suffix in run_id for tracking experiments)
+         * Optional label/tag for the clustering run, used as the suffix of its run_id. Defaults to `manual`.
          * @maxLength 50
          */
       run_label?: string;
@@ -50981,6 +51011,8 @@ export namespace Schemas {
       bucketStatus: BucketStatusEnum[];
       /** Key of the category a categorical evaluation's trend follows. */
       trackedCategory: string | null;
+      /** Position in the default urgency order: errored, then worse by how much worse, then silent, then running evaluations by graded volume, then disabled ones and ones without results. 0 is the most urgent. */
+      urgencyRank: number;
     }
 
     /**
@@ -73214,6 +73246,22 @@ export namespace Schemas {
       Inactive: 'inactive',
       Never: 'never',
     } as const;
+
+    export type LatestClusterRunStatus = typeof LatestClusterRunStatus[keyof typeof LatestClusterRunStatus];
+
+
+    export const LatestClusterRunStatus = {
+      NotSetUp: 'not_set_up',
+      NoRun: 'no_run',
+      Ok: 'ok',
+    } as const;
+
+    export interface LatestClusterRun {
+      /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project's default traces job is missing or disabled. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
+      status: LatestClusterRunStatus;
+      /** The newest scheduled run of the project's default traces job. Null unless the status is `ok`. */
+      run: ClusterRunSummary | null;
+    }
 
     /**
      * * `preserve` - preserve
@@ -124567,7 +124615,7 @@ export namespace Schemas {
     };
 
     /**
-     * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the `List-Unsubscribe` of a marketing email, keeps PostHog's value.
+     * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself keeps PostHog's value.
      * @nullable
      */
     export type SendEmailHeaders = {[key: string]: string} | null;
@@ -124626,7 +124674,7 @@ export namespace Schemas {
       /** What PostHog tracks for the email your code rendered. `true` tracks opens and clicks and captures engagement events. `false` turns off all of it, now and for any kind of tracking added later. An object sets each kind on its own, and a kind it leaves out keeps its default. Without `clicks`, PostHog follows the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass `tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or `tracking: { clicks: false }` to keep links direct even if its matched template opted in. Click tracking on a sensitive email, with the project's workflow link tagging on, can also put the workflow run tag on its links to the sender's domain without a query. A link with `data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open tracking. A project whose admin turned engagement capture off captures nothing, whatever the send says. The object form needs a JSON body. */
       tracking?: SendEmailTracking;
       /**
-         * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the `List-Unsubscribe` of a marketing email, keeps PostHog's value.
+         * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself keeps PostHog's value.
          * @nullable
          */
       headers?: SendEmailHeaders;
@@ -124642,11 +124690,6 @@ export namespace Schemas {
       scheduled_at?: string | null;
       /** Mark the email as sensitive when it carries login links, reset tokens, or codes. Sensitive emails leave the subject off engagement events, turn click tracking off by default (unless the matched sensitive template opted in or `tracking` enables clicks), record only the site address of a clicked link when click tracking is on, and keep the content out of logs. With click tracking and the project's workflow link tagging on, a link to the sender's domain without a query can also get the workflow run tag, so its clicks can count as sessions, and PostHog adds no run tag to a link with a query. Pass `tracking: { clicks: false }` to keep links direct even on a sensitive template that opted in. Defaults to the matched template's setting, or true when no template matches. It can't be false when the matched template is sensitive. */
       sensitive?: boolean;
-      /**
-         * Key of one of the project's message categories, such as `newsletter`, for the email your code rendered. A marketing category skips recipients who opted out of it or of all marketing email, fills `{{ unsubscribe_url }}` with the recipient's preferences link, and adds List-Unsubscribe headers. A marketing email can't have `cc` or `bcc`. A send with `template_id` ignores this field and uses the template's own category. Categories on emails your code rendered are on only in some projects so far, and a project without them refuses this field with a 400.
-         * @maxLength 64
-         */
-      category?: string;
       /**
          * Sender of the email your code rendered, as `security@example.com` or `Example <security@example.com>`, on a verified domain of the project. Without it, the email goes out from the project's default sender, or from its only verified sender when it has no default. A project with no verified sending domain can send from the PostHog test sender only when PostHog offers that sender to its organization, and then only to members of the organization. That sender ignores this field and says so in the response's `warnings`.
          * @maxLength 1024
@@ -125814,6 +125857,8 @@ export namespace Schemas {
       toolsCalled: string[];
       /** Whether a support agent ran the trace while impersonating the user. */
       isSupportTrace: boolean;
+      /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
+      isSlow: boolean;
       /** The trace's review and review queue, or null when it has neither that the user may see. */
       review: TraceReviewStatus | null;
       /** Whether the user waited 10 seconds or more for the turn's answer. */
@@ -134909,6 +134954,8 @@ export namespace Schemas {
       toolsCalled: string[];
       /** Whether a support agent ran the trace while impersonating the user. */
       isSupportTrace: boolean;
+      /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
+      isSlow: boolean;
       /** The trace's review and review queue, or null when it has neither that the user may see. */
       review: TraceReviewStatus | null;
     }
@@ -134920,6 +134967,10 @@ export namespace Schemas {
       errors: number;
       /** How many of them have user feedback. */
       feedback: number;
+      /** How many of them took at least 10 seconds. */
+      slow: number;
+      /** How many of them have an error or took at least 10 seconds, and have no saved human review. */
+      needsReview: number;
     }
 
     export interface TraceList {
@@ -134929,6 +134980,8 @@ export namespace Schemas {
       counts: TraceListCounts | null;
       /** The cursor of the next page, or null on the last one. */
       nextCursor: string | null;
+      /** How long a trace runs before it counts as slow, in milliseconds: the rule behind `isSlow`, the `slow` view and its count. */
+      slowAfterMs: number;
     }
 
     export type TraceMessageRoleEnum = typeof TraceMessageRoleEnum[keyof typeof TraceMessageRoleEnum];
@@ -146810,10 +146863,12 @@ export namespace Schemas {
      */
     tool?: string;
     /**
-     * Lists only traces with an error, or only traces with user feedback. The counts ignore it.
+     * `errors` lists only traces with an error, `feedback` only traces with user feedback, `slow` only traces that took at least 10 seconds, and `needs_review` only traces that errored or took at least 10 seconds and have no saved human review. The counts ignore it.
      *
      * * `errors` - errors
      * * `feedback` - feedback
+     * * `slow` - slow
+     * * `needs_review` - needs_review
      * @minLength 1
      */
     view?: AiObservabilityTracesListView;
@@ -146825,6 +146880,8 @@ export namespace Schemas {
     export const AiObservabilityTracesListView = {
       Errors: 'errors',
       Feedback: 'feedback',
+      Slow: 'slow',
+      NeedsReview: 'needs_review',
     } as const;
 
     export type AiObservabilityTracesClustersRetrieveParams = {
@@ -149172,6 +149229,10 @@ export namespace Schemas {
      * Optional. Match against dashboard `name`, `description`, and tag names. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, transpositions, prefix-as-you-type) matches instead. Results are then ordered by relevance, then pinned status, then name; each result's `search_match_type` is `exact` or `similar`. When omitted, dashboards are ordered by pinned status then alphabetical name. Capped at 200 characters; longer queries return a 400 error.
      */
     search?: string;
+    /**
+     * Optional. Return only dashboards with at least one of these tags, as a JSON array, e.g. `["a","b"]`.
+     */
+    tags?: string;
     };
 
     export type DashboardsListFormat = typeof DashboardsListFormat[keyof typeof DashboardsListFormat];
@@ -152270,11 +152331,13 @@ export namespace Schemas {
 
     export type EvaluationsRunsRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string;
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string;
     /**
@@ -152307,11 +152370,13 @@ export namespace Schemas {
 
     export type EvaluationsScoreDistributionRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string;
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string;
     /**
@@ -152322,11 +152387,13 @@ export namespace Schemas {
 
     export type EvaluationsOverviewRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string;
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string;
     /**
