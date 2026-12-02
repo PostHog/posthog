@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from rest_framework import serializers, status, viewsets
@@ -8,6 +8,7 @@ from rest_framework.response import Response
 
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.models.user import User
 
 from products.workflows.backend.facade import email_inboxes
 from products.workflows.backend.facade.contracts import EmailInboxNotFound, EmailInboxRecord, ReceivedEmailRecord
@@ -69,7 +70,7 @@ class _InboxesEnabledMixin(TeamAndOrgViewSetMixin):
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
-        if not email_inboxes.inboxes_enabled(self.team_id):
+        if not email_inboxes.inboxes_enabled(self.team_id, str(cast(User, request.user).distinct_id)):
             raise NotFound()
 
 

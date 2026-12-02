@@ -21,8 +21,8 @@ _LINK_RE = re.compile(
 _UNTRUSTED_SOURCE = "an email that anyone could have sent to this inbox"
 
 
-def inboxes_enabled(team_id: int) -> bool:
-    return inbound_email_enabled(Team.objects.get(id=team_id))
+def inboxes_enabled(team_id: int, distinct_id: str) -> bool:
+    return inbound_email_enabled(Team.objects.get(id=team_id), distinct_id)
 
 
 def create_inbox(*, team_id: int, name: str, created_by_id: int | None) -> EmailInboxRecord:
