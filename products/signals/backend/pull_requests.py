@@ -1,15 +1,17 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from enum import StrEnum
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from django.core.cache import cache
-from django.db import transaction
+from django.db import router, transaction
 from django.utils import timezone
 
 import structlog
 
+from posthog.github.installations import installation_team_ids
+from posthog.ingress.dispatch.database import bounded_statement_timeout
 from posthog.models.github_integration_base import GitHubIntegrationBase
 
 from products.signals.backend.artefact_attribution import ArtefactAttribution
@@ -26,6 +28,8 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 PARTICIPANT_REFRESH_DEDUPE_SECONDS = 60
+# The comment write runs inside the webhook request, so a slow database must not hold the delivery.
+_COMMENT_WRITE_TIMEOUT_MS = 500
 
 
 class PullRequestStateSource(StrEnum):
@@ -429,3 +433,38 @@ def update_pull_request_review_decision(
         .filter(repository=repository.lower(), number=number)
         .update(review_decision=review_decision, updated_at=timezone.now())
     )
+
+
+def record_pull_request_comment(payload: Mapping[str, Any]) -> None:
+    """Count a person's conversation comment on a linked pull request as activity on it.
+
+    GitHub sends such a comment as an `issue_comment` event and never as a `pull_request` event.
+    Without this write the pull request looks untouched while people discuss it, and the inactivity
+    sweep in report_auto_close.py closes it.
+    """
+    if payload.get("action") != "created":
+        return
+    issue = payload.get("issue") or {}
+    # The event also covers plain issues, which share their number sequence with pull requests.
+    if not issue.get("pull_request"):
+        return
+    # CI and review bots comment on every push. Their comments do not show that a person still
+    # follows the work, and counting them would keep every pull request open.
+    author = (payload.get("comment") or {}).get("user") or {}
+    if (author.get("type") or "").lower() == "bot":
+        return
+    repository = (payload.get("repository") or {}).get("full_name")
+    number = issue.get("number")
+    if not repository or not isinstance(number, int):
+        return
+    try:
+        team_ids = installation_team_ids(dict(payload))
+        with bounded_statement_timeout(
+            _COMMENT_WRITE_TIMEOUT_MS, aliases=[router.db_for_write(SignalReportPullRequest)]
+        ):
+            for team_id in sorted(set(team_ids)):
+                SignalReportPullRequest.objects.for_team(team_id).filter(
+                    repository=repository.lower(), number=number
+                ).update(updated_at=timezone.now())
+    except Exception:
+        logger.exception("github_issue_comment_webhook_pull_request_touch_failed", pr_url=issue.get("html_url"))
