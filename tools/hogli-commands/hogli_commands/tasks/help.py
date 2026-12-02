@@ -12,13 +12,13 @@ FLOW = (
     ("tasks:run", "--smoke --wait"),
     ("tasks:logs", "<run-id>"),
 )
-USAGE_WIDTH = 34
+USAGE_WIDTH = 30
 
 
-@click.command(name="tasks", help="Show the tasks commands in the order you use them.")
+@click.command(name="tasks", help="List tasks commands.")
 def tasks_help() -> None:
     manifest = get_manifest()
-    _shared.echo("Local Tasks runs on Modal, in the order you use them:")
+    _shared.echo("Tasks commands, in order:")
     _shared.echo()
     for name, args in FLOW:
         config = manifest.get_command_config(name)
@@ -27,4 +27,4 @@ def tasks_help() -> None:
         usage = f"hogli {name} {args}".rstrip()
         _shared.echo(f"  {usage:<{USAGE_WIDTH}} {config.get('description', '')}")
     _shared.echo()
-    _shared.echo("Run `hogli <command> --help` for command-specific options.")
+    _shared.echo("Options: hogli <command> --help")

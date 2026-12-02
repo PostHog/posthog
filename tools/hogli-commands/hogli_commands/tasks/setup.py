@@ -46,20 +46,14 @@ from hogli_commands.tasks._shared import (
 ENV_EXAMPLE = ".env.example"
 
 SECRET_KEYS = frozenset({*MODAL_KEYS, TOKEN_KEY})
-MODAL_REASON = "shared Modal dev token"
-ALL_PRODUCTS_REASON = "routes every product (DEBUG-only)"
+MODAL_REASON = "shared dev token"
+ALL_PRODUCTS_REASON = "all products (DEBUG)"
 OP_MARKER = "op://"
 MODAL_OP_ITEM = f"{OP_MARKER}General/7gahz6lcjsaegkuiii4vy4o5hi"
 
-MODAL_STEP = (
-    "Fill in MODAL_TOKEN_ID and MODAL_TOKEN_SECRET from 'Modal Development Token' in the General vault of "
-    "PostHog's 1Password, or install the 1Password CLI (https://developer.1password.com/docs/cli/get-started/) and sign in, then re-run."
-)
-FUNNEL_STEP = (
-    "Set SANDBOX_API_URL and SANDBOX_MCP_URL: connect Tailscale and re-run, "
-    "or pass --funnel-host <machine>.<tailnet>.ts.net when the Funnel runs on another machine."
-)
-RESTART_TEXT = "Restart to pick these up: re-activate flox (this shell still holds the old .env values), then run:"
+MODAL_STEP = "Modal token: install the 1Password CLI and re-run, or copy 'Modal Development Token' (General)"
+FUNNEL_STEP = "Funnel URLs: connect Tailscale and re-run, or pass --funnel-host <host>"
+RESTART_TEXT = "Restart: re-activate flox, then run"
 VALUES_WIDTH = 60
 REASON_INDENT = " " * 11
 
@@ -79,7 +73,7 @@ SUMMARY_LABELS: dict[Action, str] = {
     "add": "to add",
     "update": "to update",
     "disable": "to disable",
-    "manual": "to fill in by hand",
+    "manual": "manual",
     "keep": "unchanged",
 }
 
@@ -142,7 +136,7 @@ def _validate_funnel_host(_context: click.Context, _param: click.Parameter, valu
         return None
     host = value.strip().rstrip(".").lower()
     if not _HOST_RE.match(host):
-        raise click.BadParameter(f"expected a DNS name like machine.tailnet.ts.net, got {value!r}")
+        raise click.BadParameter(f"not a DNS name: {value!r}")
     return host
 
 
@@ -151,44 +145,41 @@ def _validate_products(_context: click.Context, _param: click.Parameter, value: 
         return None
     entries = product_entries(value)
     if not entries:
-        raise click.BadParameter("expected product names like posthog_code,slack_app")
+        raise click.BadParameter("empty list")
     if ALL_PRODUCTS in entries and len(entries) > 1:
-        raise click.BadParameter(f"{ALL_PRODUCTS} already routes every product, so pass it alone")
+        raise click.BadParameter(f"pass {ALL_PRODUCTS} alone")
     products = ",".join(entries)
     if not env_file.is_safe_value(products):
-        raise click.BadParameter(f"product names may not contain spaces or quotes, got {value!r}")
+        raise click.BadParameter(f"bad product list: {value!r}")
     return products
 
 
-@click.command(name="tasks:setup", help="Configure your env files so local Tasks runs use Modal sandboxes.")
-@click.option("--dry-run", is_flag=True, help="Print the plan and change nothing.")
-@click.option("--yes", is_flag=True, help="Apply the plan without asking. Required without a terminal.")
-@click.option("--force", is_flag=True, help="Allow replacing values you set yourself.")
+@click.command(name="tasks:setup", help="Set up env for local Modal runs.")
+@click.option("--dry-run", is_flag=True, help="Show plan only.")
+@click.option("--yes", is_flag=True, help="Apply without asking.")
+@click.option("--force", is_flag=True, help="Replace your own values.")
 @click.option(
     "--non-interactive",
     is_flag=True,
-    help="Never prompt or open a browser, and exit 1 when manual steps remain.",
+    help="Never prompt; exit 1 if steps remain.",
 )
-@click.option("--refresh-token", is_flag=True, help="Mint a new gateway dev token even if the current one is live.")
+@click.option("--refresh-token", is_flag=True, help="Mint a new dev token.")
 @click.option(
     "--funnel-host",
     callback=_validate_funnel_host,
-    help="Tailscale Funnel host, for when the Funnel runs on another machine such as your laptop.",
+    help="Funnel host on another machine.",
 )
 @click.option(
     "--products",
     callback=_validate_products,
-    help="AI gateway products to route, comma-separated, to match production. Without it, every product (*).",
+    help="Gateway products to route (default *).",
 )
-@click.option("--verbose", is_flag=True, help="Also list the keys that stay unchanged.")
+@click.option("--verbose", is_flag=True, help="Show unchanged keys.")
 @click.option(
     "--json",
     "as_json",
     is_flag=True,
-    help=(
-        "Print the plan, checks and manual steps as JSON, with secrets masked. Never prompts or opens a "
-        "browser; pass --yes to apply. Usage errors exit 2 with no JSON."
-    ),
+    help="JSON output (add --yes to apply).",
 )
 def tasks_setup(
     dry_run: bool,
@@ -258,9 +249,9 @@ def build_plan(
     current = {key: effective(parsed, key) for key in (*MODAL_KEYS, TOKEN_KEY, "SANDBOX_AI_GATEWAY_PRODUCTS")}
     remaining: dict[str, str] = {}
 
-    desired: dict[str, Desired] = {"SANDBOX_PROVIDER": Desired(PROVIDER, "Modal sandboxes, like production")}
+    desired: dict[str, Desired] = {"SANDBOX_PROVIDER": Desired(PROVIDER, "like production")}
     desired.update(_modal_desired(current, remaining))
-    desired["SANDBOX_AI_GATEWAY_URL"] = Desired(GATEWAY_URL, "production AI gateway")
+    desired["SANDBOX_AI_GATEWAY_URL"] = Desired(GATEWAY_URL, "AI gateway")
     desired["SANDBOX_AI_GATEWAY_PRODUCTS"] = _products_desired(current["SANDBOX_AI_GATEWAY_PRODUCTS"], products)
     token = _token_desired(current[TOKEN_KEY], refresh_token, non_interactive, remaining)
     if token is not None:
@@ -281,9 +272,7 @@ def build_plan(
         if row.action not in NO_CHANGE_ACTIONS and row.new is not None and not env_file.is_safe_value(row.new)
     ]
     for row in unsafe:
-        remaining[f"unsafe:{row.key}"] = (
-            f"Set {row.key} in {row.file} by hand: it holds characters hogli does not write unquoted."
-        )
+        remaining[f"unsafe:{row.key}"] = f"Set {row.key} in {row.file} by hand"
     rows = [row for row in rows if row not in unsafe]
     rows.extend(_disable_rows(parsed))
     remaining.update(_shell_overrides(parsed, environ, desired))
@@ -317,13 +306,7 @@ def _shell_overrides(
         and exported[key] != want.value
     ]
     stale += [key for key in LEGACY_KEYS if key in exported and disable_reason(key, exported[key])]
-    return {
-        f"shell:{key}": (
-            f"{key} is exported in this shell but no env file sets it: re-activate flox, "
-            "or unset it in your shell profile if it is set there."
-        )
-        for key in stale
-    }
+    return {f"shell:{key}": (f"{key} is set only in your shell: re-activate flox or unset it") for key in stale}
 
 
 def _disable_rows(parsed: Mapping[str, Mapping[str, list[str]]]) -> list[Row]:
@@ -344,16 +327,14 @@ def _modal_desired(current: Mapping[str, str | None], remaining: dict[str, str])
         return {key: Desired(f"{MODAL_OP_ITEM}/{key}", "1Password ref", file=ENV_LOCAL) for key in MODAL_KEYS}
     remaining["modal"] = MODAL_STEP
     return {
-        key: Desired(current[key], MODAL_REASON)
-        if current[key]
-        else Desired(None, "missing: fill in from 'Modal Development Token' in 1Password", manual=True)
+        key: Desired(current[key], MODAL_REASON) if current[key] else Desired(None, "missing", manual=True)
         for key in MODAL_KEYS
     }
 
 
 def _products_desired(current: str | None, products: str | None) -> Desired:
     if products is not None:
-        return Desired(products, "the list passed with --products", overwrite_ok=True)
+        return Desired(products, "from --products", overwrite_ok=True)
     entries = product_entries(current)
     if entries == [ALL_PRODUCTS]:
         return Desired(current, ALL_PRODUCTS_REASON)
@@ -362,8 +343,8 @@ def _products_desired(current: str | None, products: str | None) -> Desired:
     if entries == [GATEWAY_PRODUCT]:
         return Desired(ALL_PRODUCTS, f"{ALL_PRODUCTS_REASON}, not only {GATEWAY_PRODUCT}", overwrite_ok=True)
     if routes_product(current, GATEWAY_PRODUCT):
-        return Desired(current, "your explicit list, left alone (--products changes it)", notable=True)
-    reason = f"your explicit list, left alone, but it lacks {GATEWAY_PRODUCT} (--products '*' routes it)"
+        return Desired(current, "your list, kept", notable=True)
+    reason = f"your list, kept, lacks {GATEWAY_PRODUCT}"
     return Desired(current, reason, notable=True)
 
 
@@ -372,16 +353,16 @@ def _token_desired(
 ) -> Desired | None:
     problem = token_refresh_reason(current, refresh_token)
     if problem is None:
-        return Desired(current, "dev token is live for more than a day")
+        return Desired(current, "live")
     if non_interactive:
         remaining["token"] = token_step(problem)
-        return Desired(current, f"needs a new dev token: {problem}") if current is not None else None
+        return Desired(current, f"needs refresh: {problem}") if current is not None else None
     replaceable = not current or current.startswith("phe_")
-    return Desired(None, f"new 7-day dev token after browser approval: {problem}", overwrite_ok=replaceable)
+    return Desired(None, f"mint in browser: {problem}", overwrite_ok=replaceable)
 
 
 def _print_plan(plan: Plan, *, verbose: bool) -> None:
-    echo(click.style("Plan for local Tasks runs on Modal", bold=True))
+    echo(click.style("Plan", bold=True))
     manual = [row for row in plan.rows if row.action == "manual"]
     kept = [row for row in plan.rows if row.action == "keep"]
     shown = [row for row in kept if verbose or row.notable]
@@ -460,18 +441,11 @@ def _confirm(changes: tuple[Row, ...], *, interactive: bool, yes: bool, force: b
         return
     if not interactive:
         if not yes:
-            raise click.UsageError(
-                "Nothing can confirm this plan here (no terminal, or --json/--non-interactive). "
-                "Re-run with --yes to apply it."
-            )
-        raise click.UsageError(
-            f"This would replace values you set yourself ({overwrites}). Re-run with --force to replace them."
-        )
-    prompt = (
-        f"Apply these changes, replacing your own values for {overwrites}?" if overwrites else "Apply these changes?"
-    )
+            raise click.UsageError("No terminal to confirm: re-run with --yes")
+        raise click.UsageError(f"Would replace your {overwrites}: re-run with --force")
+    prompt = f"Apply, replacing your {overwrites}?" if overwrites else "Apply?"
     if not click.confirm(prompt, default=False):
-        raise click.ClickException("Aborted. Nothing changed.")
+        raise click.ClickException("Aborted, nothing changed")
 
 
 def _edits(changes: tuple[Row, ...]) -> tuple[dict[str, dict[str, str]], dict[str, set[str]]]:
@@ -491,10 +465,10 @@ def _checks(
     modal_ok = all(effective(final, key) for key in MODAL_KEYS)
     token = effective(final, TOKEN_KEY)
     token_problem = None if token is not None and token == verified_token else token_refresh_reason(token, False)
-    token_label = "Gateway dev token live" + (f" ({token_problem})" if token_problem else "")
-    funnel_label = f"Tailscale Funnel host: {funnel_dns}" if funnel_dns else "Tailscale available"
+    token_label = "Dev token live" if not token_problem else f"Dev token: {token_problem}"
+    funnel_label = f"Funnel host {funnel_dns}" if funnel_dns else "Tailscale connected"
     return (
-        Check("Modal token present", "modal", None if modal_ok else MODAL_STEP),
+        Check("Modal token set", "modal", None if modal_ok else MODAL_STEP),
         Check(token_label, "token", None if token_problem is None else token_step(token_problem)),
         Check(funnel_label, "funnel", None if funnel_dns else FUNNEL_STEP),
     )

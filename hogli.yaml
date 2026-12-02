@@ -283,10 +283,10 @@ devbox:
 tasks:
     tasks:
         click: hogli_commands.tasks.help:tasks_help
-        description: Show the tasks commands in the order you use them
+        description: List tasks commands
     tasks:setup:
         click: hogli_commands.tasks.setup:tasks_setup
-        description: Configure your env files so local Tasks runs use Modal sandboxes (plans first, asks before writing)
+        description: Set up env for local Modal runs
 devenv:
     dev:setup:
         click: hogli_commands.devenv.cli:dev_setup
