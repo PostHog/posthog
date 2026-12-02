@@ -136,25 +136,27 @@ class TestRunQueries(SimpleTestCase):
         super().setUp()
         _clear_pool()
 
-    def test_two_teams_sharing_a_full_pool_both_finish_and_take_turns(self) -> None:
+    def test_two_teams_sharing_a_full_pool_both_get_tokens_and_finish(self) -> None:
         pool = _pool(limit=2)
-        started: list[int] = []
         in_flight = 0
         peak = 0
         lock = threading.Lock()
+        # Each team's first query holds its token until the other team's first query runs, so the
+        # run fails unless the second team gets a token while the first still holds one.
+        both_teams_running = threading.Barrier(2, timeout=10)
 
         def query_for(team_id: int):
             def query(index: int, timeout_seconds: float) -> None:
                 nonlocal in_flight, peak
                 with lock:
-                    started.append(team_id)
                     in_flight += 1
                     peak = max(peak, in_flight)
-                # Holds the token long enough that the other team is refused and waits.
-                # nosemgrep: no-fixed-sleeps-in-tests
-                time.sleep(0.05)
-                with lock:
-                    in_flight -= 1
+                try:
+                    if index == 0:
+                        both_teams_running.wait()
+                finally:
+                    with lock:
+                        in_flight -= 1
 
             return query
 
@@ -180,11 +182,12 @@ class TestRunQueries(SimpleTestCase):
                 daemon=True,
             ).start()
 
-        assert [runs[team_id].result(timeout=30).unstarted for team_id in (TEAM_A, TEAM_B)] == [0, 0]
+        results = [runs[team_id].result(timeout=30) for team_id in (TEAM_A, TEAM_B)]
+        assert [(run.unstarted, [started.error for started in run.started if started.error]) for run in results] == [
+            (0, []),
+            (0, []),
+        ]
         assert peak <= 2
-        # Neither team ran all its queries before the other started.
-        assert started.index(TEAM_B) < len(started) - 1 - started[::-1].index(TEAM_A)
-        assert started.index(TEAM_A) < len(started) - 1 - started[::-1].index(TEAM_B)
 
     def test_runs_up_to_the_concurrency_at_once_and_reports_each_error(self) -> None:
         pool = _pool(limit=10)
