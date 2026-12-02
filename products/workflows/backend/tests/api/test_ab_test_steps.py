@@ -23,8 +23,14 @@ from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.facade.contracts import WorkflowStale
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
+from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.presentation.views.hog_flow import set_workflow_enabled
-from products.workflows.backend.services.ab_tests import _goal_series, ab_test_judging_days, ab_test_metrics_hash
+from products.workflows.backend.services.ab_tests import (
+    _goal_series,
+    ab_test_judging_days,
+    ab_test_metrics_hash,
+    launch_ab_tests,
+)
 from products.workflows.backend.services.hog_flow_writes import update_workflow
 
 STEP_ID = "ab_1"
@@ -90,6 +96,12 @@ def _with(change) -> dict[str, Any]:
     graph = _graph()
     change(graph, graph["actions"][1]["config"])
     return graph
+
+
+_GOAL = {
+    "events": [{"filters": {"events": [{"id": "signed_up", "name": "signed_up", "type": "events"}]}}],
+    "window": "3d",
+}
 
 
 class TestABTestSteps(APIBaseTest):
@@ -212,7 +224,7 @@ class TestABTestSteps(APIBaseTest):
         if stored_published:
             assert HogFlow.objects.get(id=flow.id).actions[1]["config"] == {"experiment_id": 42}
         else:
-            assert "set when the workflow is published" in str(response.json())
+            assert "no such experiment" in str(response.json())
 
     @parameterized.expand(
         [("unchanged", False, "draft", 200), ("changed", True, "draft", 400), ("published", False, "active", 400)]
@@ -630,6 +642,65 @@ class TestABTestSteps(APIBaseTest):
 
         assert response.status_code == 400
         assert "Change its split, metric and goal in its experiment" in str(response.json())
+
+    @parameterized.expand(
+        [
+            ("conversion", {"metric": "conversion", "goal": _GOAL}, {"metric": "conversion", "goal": _GOAL}),
+            ("clicks", {}, {"metric": "clicks"}),
+        ]
+    )
+    def test_a_copied_workflow_gets_the_test_definition_without_the_experiment(
+        self, _name: str, change: dict, expected: dict
+    ):
+        flow_id, _ = self._publish(_with(lambda g, c: c.update(change)))
+        published = HogFlow.objects.get(id=flow_id)
+
+        with _flag(True):
+            response = self._create({"actions": published.actions, "edges": published.edges})
+
+        assert response.status_code == 201, response.json()
+        config = HogFlow.objects.get(id=response.json()["id"]).actions[1]["config"]
+        assert config["arms"] == [{"key": "control", "weight": 50}, {"key": "test", "weight": 50}]
+        assert config["metric"] == expected["metric"]
+        if "goal" in expected:
+            assert config["goal"]["events"][0]["filters"]["events"][0]["id"] == "signed_up"
+            assert config["goal"]["window"] == "3d"
+
+    @parameterized.expand(
+        [
+            ("tracked_email", lambda g, c: None, None),
+            ("engagement_events_off", None, "Capture email engagement events"),
+            ("holdout_that_sends", lambda g, c: c["arms"][1].update(holdout=True), "holdout arm"),
+            (
+                "email_without_clicks",
+                lambda g, c: g["actions"][3]["config"].update(click_tracking_enabled=False),
+                "click tracking off",
+            ),
+            ("sensitive_email", lambda g, c: g["actions"][3]["config"].update(sensitive=True), "click tracking off"),
+        ]
+    )
+    def test_going_live_refuses_a_test_it_could_not_judge(self, _name: str, change, error: str | None):
+        graph = _graph()
+        graph["actions"][3] = {"id": "exit_b", "name": "Email", "type": "function_email", "config": {}}
+        graph["actions"].append({"id": "exit_c", "name": "Exit C", "type": "exit", "config": {}})
+        graph["edges"].append({"from": "exit_b", "to": "exit_c", "type": "continue"})
+        if change is None:
+            TeamWorkflowsConfig.objects.filter(team=self.team).update(capture_workflows_engagement_events=False)
+        else:
+            change(graph, graph["actions"][1]["config"])
+
+        def launch():
+            return launch_ab_tests(
+                team_id=self.team.id, user_id=self.user.id, workflow_id="01a2390d-d9e6", workflow_name="Flow", **graph
+            )
+
+        if error is None:
+            assert "experiment_id" in launch()[1]["config"]
+            return
+        with self.assertRaises(ValidationError) as raised:
+            launch()
+        assert error in str(raised.exception.detail)
+        assert not Experiment.objects.filter(team=self.team).exists()
 
 
 _PURCHASE = {"id": "purchase", "name": "purchase", "type": "events"}

@@ -72,6 +72,7 @@ from .contracts import (
     EndedExperiment,
     Experiment,
     ExperimentAssistantContext,
+    ExperimentDefinition,
     ExperimentDetectableEffectCheckpoint,
     ExperimentFlagVariantSplit,
     ExperimentHealth,
@@ -443,6 +444,22 @@ async def aget_experiment_assistant_context(
     except ExperimentModel.DoesNotExist:
         return None
     return _to_assistant_context(experiment)
+
+
+def get_experiment_definition(*, team_id: int, experiment_id: int) -> ExperimentDefinition | None:
+    """The split and primary metric of this team's experiment. None when the team has no such experiment."""
+    experiment = (
+        ExperimentModel.objects.filter(team_id=team_id, pk=experiment_id, deleted=False)
+        .select_related("feature_flag")
+        .first()
+    )
+    if experiment is None:
+        return None
+    variants = ((experiment.feature_flag.filters or {}).get("multivariate") or {}).get("variants") or []
+    return ExperimentDefinition(
+        variant_rollouts={variant["key"]: variant.get("rollout_percentage", 0) for variant in variants},
+        primary_metric=(experiment.metrics or [None])[0],
+    )
 
 
 def get_experiment_team_id(experiment_id: int) -> int | None:
