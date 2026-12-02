@@ -1,8 +1,8 @@
-//! Incremental SCD2 history upsert.
+//! Incremental SCD2 upsert.
 //!
 //! The table holds one row per version of a key. Open versions (`valid_to` null) live in
 //! the `current` partition; a closed version lives in the `%Y-%m` (UTC) month partition of
-//! its `valid_to`. [`history_upsert`] applies a source batch of versions in one data commit:
+//! its `valid_to`. [`scd2_upsert`] applies a source batch of versions in one data commit:
 //!
 //! 1. Rows with the same (key, order value) collapse to the one with the highest tie-break
 //!    value.
@@ -100,7 +100,7 @@ use crate::writer::StreamingWriter;
 pub const KEY_BUCKET_SEED: u64 = 0x6465_6c74_616c_6974;
 
 #[derive(Clone)]
-pub struct HistoryUpsertOptions {
+pub struct Scd2UpsertOptions {
     /// Columns that identify a key, in order. Compared null-safely.
     pub key_columns: Vec<String>,
     /// Columns that order the versions of a key, compared as a tuple. Must not be null.
@@ -149,7 +149,7 @@ pub struct HistoryUpsertOptions {
     pub limits: Arc<ProcessLimits>,
 }
 
-impl Default for HistoryUpsertOptions {
+impl Default for Scd2UpsertOptions {
     fn default() -> Self {
         Self {
             key_columns: Vec::new(),
@@ -177,7 +177,7 @@ impl Default for HistoryUpsertOptions {
     }
 }
 
-/// What [`history_upsert`] does with a source row older than its key's open row.
+/// What [`scd2_upsert`] does with a source row older than its key's open row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LateRows {
     /// Drop it and count it in `rows_backwards`.
@@ -201,14 +201,14 @@ impl std::str::FromStr for LateRows {
     }
 }
 
-impl HistoryUpsertOptions {
+impl Scd2UpsertOptions {
     fn reads_closed_versions(&self) -> bool {
         self.late_rows == LateRows::Insert || self.dedupe_column.is_some()
     }
 }
 
 #[derive(Default, Debug, Clone)]
-pub struct HistoryUpsertStats {
+pub struct Scd2UpsertStats {
     /// The committed table version, or the version the call read when it made no commit.
     pub version: i64,
     /// Whether the call made a data commit. False when the source kept no row.
@@ -266,14 +266,14 @@ pub struct HistoryUpsertStats {
     pub maintenance_ms: u64,
 }
 
-/// Apply `source_batches` to the history table `table`. See the module docs.
-pub async fn history_upsert(
+/// Apply `source_batches` to the SCD2 table `table`. See the module docs.
+pub async fn scd2_upsert(
     table: &DeltaTable,
     source_batches: Vec<RecordBatch>,
     source_schema: SchemaRef,
-    opts: HistoryUpsertOptions,
-) -> Result<HistoryUpsertStats> {
-    history_upsert_with_state(
+    opts: Scd2UpsertOptions,
+) -> Result<Scd2UpsertStats> {
+    scd2_upsert_with_state(
         table,
         source_batches,
         source_schema,
@@ -284,30 +284,30 @@ pub async fn history_upsert(
     .map(|(stats, _)| stats)
 }
 
-/// [`history_upsert`] that also returns the table state after the call, for a handle to
+/// [`scd2_upsert`] that also returns the table state after the call, for a handle to
 /// adopt. `None` when the table did not move.
-pub async fn history_upsert_with_state(
+pub async fn scd2_upsert_with_state(
     table: &DeltaTable,
     source_batches: Vec<RecordBatch>,
     source_schema: SchemaRef,
-    opts: HistoryUpsertOptions,
+    opts: Scd2UpsertOptions,
     relax_cache: &mut RelaxCache,
-) -> Result<(HistoryUpsertStats, Option<DeltaTableState>)> {
+) -> Result<(Scd2UpsertStats, Option<DeltaTableState>)> {
     let started = Instant::now();
-    let result = history_with_relax(table, source_batches, source_schema, opts, relax_cache).await;
-    histogram!("deltalite_history_upsert_duration_seconds").record(started.elapsed().as_secs_f64());
+    let result = scd2_with_relax(table, source_batches, source_schema, opts, relax_cache).await;
+    histogram!("deltalite_scd2_upsert_duration_seconds").record(started.elapsed().as_secs_f64());
     match &result {
         Ok((stats, _)) => {
             let outcome = if stats.committed { "ok" } else { "noop" };
-            counter!("deltalite_history_upserts_total", "outcome" => outcome).increment(1);
-            counter!("deltalite_history_versions_closed_total")
+            counter!("deltalite_scd2_upserts_total", "outcome" => outcome).increment(1);
+            counter!("deltalite_scd2_versions_closed_total")
                 .increment((stats.versions_closed + stats.chain_rows_closed) as u64);
-            counter!("deltalite_history_versions_opened_total")
+            counter!("deltalite_scd2_versions_opened_total")
                 .increment(stats.versions_opened as u64);
         }
         Err(e) => {
             counter!(
-                "deltalite_history_upserts_total",
+                "deltalite_scd2_upserts_total",
                 "outcome" => "error",
                 "error_kind" => e.kind()
             )
@@ -317,15 +317,15 @@ pub async fn history_upsert_with_state(
     result
 }
 
-async fn history_with_relax(
+async fn scd2_with_relax(
     table: &DeltaTable,
     source_batches: Vec<RecordBatch>,
     source_schema: SchemaRef,
-    opts: HistoryUpsertOptions,
+    opts: Scd2UpsertOptions,
     relax_cache: &mut RelaxCache,
-) -> Result<(HistoryUpsertStats, Option<DeltaTableState>)> {
+) -> Result<(Scd2UpsertStats, Option<DeltaTableState>)> {
     // Before the relax, so an unsupported table or source never makes a metadata commit.
-    ensure_history_table(table, &opts.partition_column)?;
+    ensure_scd2_table(table, &opts.partition_column)?;
     validate_source(table, &source_batches, &source_schema, &opts)?;
     let relax_started = Instant::now();
     let mut relax =
@@ -335,7 +335,7 @@ async fn history_with_relax(
     if relax.is_empty() {
         let relax_ms = relax_started.elapsed().as_millis() as u64;
         let (mut stats, state) =
-            history_inner(table, source_batches, source_schema, &opts, false).await?;
+            scd2_inner(table, source_batches, source_schema, &opts, false).await?;
         stats.relax_ms = relax_ms;
         if stats.committed {
             if let Ok(committed) = u64::try_from(stats.version) {
@@ -346,7 +346,7 @@ async fn history_with_relax(
     }
 
     // Plan first, so a call that keeps no row makes no commit at all, not even the relax.
-    let (planned, _) = history_inner(
+    let (planned, _) = scd2_inner(
         table,
         source_batches.clone(),
         source_schema.clone(),
@@ -362,7 +362,7 @@ async fn history_with_relax(
     fresh.update_incremental(None).await?;
     let relax_ms = relax_started.elapsed().as_millis() as u64;
     let (mut stats, state) =
-        history_inner(&fresh, source_batches, source_schema, &opts, false).await?;
+        scd2_inner(&fresh, source_batches, source_schema, &opts, false).await?;
     stats.columns_relaxed = relax.len();
     stats.relax_ms = relax_ms;
     // A concurrent commit can still make the data a no-op after the relax landed.
@@ -373,7 +373,7 @@ fn validate_source(
     table: &DeltaTable,
     source_batches: &[RecordBatch],
     source_schema: &SchemaRef,
-    opts: &HistoryUpsertOptions,
+    opts: &Scd2UpsertOptions,
 ) -> Result<()> {
     // Every check below reads the declared schema, and the planner indexes columns by it.
     if let Some(i) = source_batches
@@ -400,20 +400,20 @@ fn validate_source(
             .sum();
         if nulls > 0 {
             return Err(Error::Generic(format!(
-                "{role} column '{column}' holds {nulls} null value(s); every history row needs one"
+                "{role} column '{column}' holds {nulls} null value(s); every SCD2 row needs one"
             )));
         }
     }
     Ok(())
 }
 
-pub(crate) fn ensure_history_table(table: &DeltaTable, partition_column: &str) -> Result<()> {
+pub(crate) fn ensure_scd2_table(table: &DeltaTable, partition_column: &str) -> Result<()> {
     ensure_supported_table(table)?;
     let snapshot = table.snapshot()?;
     let partition_columns = snapshot.metadata().partition_columns();
     if partition_columns.len() != 1 || partition_columns[0] != partition_column {
         return Err(Error::Unsupported(format!(
-            "a history table must be partitioned by exactly '{partition_column}', table is \
+            "an SCD2 table must be partitioned by exactly '{partition_column}', table is \
              partitioned by {partition_columns:?}"
         )));
     }
@@ -458,11 +458,11 @@ impl Columns {
     fn resolve(
         table_schema: &SchemaRef,
         source_schema: &SchemaRef,
-        opts: &HistoryUpsertOptions,
+        opts: &Scd2UpsertOptions,
     ) -> Result<Self> {
         if opts.key_columns.is_empty() {
             return Err(Error::Generic(
-                "key_columns must not be empty for a history upsert".into(),
+                "key_columns must not be empty for an SCD2 upsert".into(),
             ));
         }
         let (valid_to_idx, partition_idx) = resolve_validity(table_schema, opts)?;
@@ -475,7 +475,7 @@ impl Columns {
         let source_column = |name: &str, role: &str| -> Result<usize> {
             if set_by_operation.iter().any(|c| c.as_str() == name) {
                 return Err(Error::Generic(format!(
-                    "'{name}' is set by history_upsert and cannot be the {role} column"
+                    "'{name}' is set by scd2_upsert and cannot be the {role} column"
                 )));
             }
             source_schema.index_of(name).map_err(|_| {
@@ -490,7 +490,7 @@ impl Columns {
         }
         if opts.order_columns.is_empty() {
             return Err(Error::Generic(
-                "order_columns must not be empty for a history upsert".into(),
+                "order_columns must not be empty for an SCD2 upsert".into(),
             ));
         }
         let order_idx = opts
@@ -527,13 +527,13 @@ impl Columns {
         for c in set_by_operation {
             if source_schema.index_of(c).is_ok() {
                 return Err(Error::SchemaMismatch(format!(
-                    "source carries column '{c}', which history_upsert sets itself"
+                    "source carries column '{c}', which scd2_upsert sets itself"
                 )));
             }
         }
         if set_by_operation.contains(&&opts.tie_break_column) {
             return Err(Error::Generic(format!(
-                "tie-break column '{}' is set by history_upsert",
+                "tie-break column '{}' is set by scd2_upsert",
                 opts.tie_break_column
             )));
         }
@@ -566,7 +566,7 @@ impl Columns {
         if !extra.is_empty() {
             return Err(Error::SchemaMismatch(format!(
                 "source has columns not present in the table schema: {extra:?}. \
-                 Additive schema evolution must run before history_upsert."
+                 Additive schema evolution must run before scd2_upsert."
             )));
         }
         Ok(Self {
@@ -584,11 +584,8 @@ impl Columns {
 }
 
 /// The table indexes of the `valid_to` and partition columns, after checking the columns
-/// and `current_partition` can hold a history table's versions.
-fn resolve_validity(
-    table_schema: &SchemaRef,
-    opts: &HistoryUpsertOptions,
-) -> Result<(usize, usize)> {
+/// and `current_partition` can hold an SCD2 table's versions.
+fn resolve_validity(table_schema: &SchemaRef, opts: &Scd2UpsertOptions) -> Result<(usize, usize)> {
     if is_month_name(&opts.current_partition) || opts.current_partition.is_empty() {
         return Err(Error::Generic(format!(
             "current_partition '{}' must be non-empty and must not look like a month \
@@ -608,7 +605,7 @@ fn resolve_validity(
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
     ) {
         return Err(Error::Unsupported(format!(
-            "history partition column '{}' must be a string column, table has {}",
+            "SCD2 partition column '{}' must be a string column, table has {}",
             opts.partition_column,
             table_schema.field(partition_idx).data_type()
         )));
@@ -695,7 +692,7 @@ impl SourcePlan {
         source_batches: Vec<RecordBatch>,
         table_schema: &SchemaRef,
         cols: &Columns,
-        opts: &HistoryUpsertOptions,
+        opts: &Scd2UpsertOptions,
     ) -> Result<Self> {
         let work_schema = nullable_schema(table_schema);
         let mut batches = Vec::with_capacity(source_batches.len());
@@ -718,7 +715,7 @@ impl SourcePlan {
         }
         if rows_in > u32::MAX as usize {
             return Err(Error::Generic(format!(
-                "source has {rows_in} rows, more than a history upsert supports"
+                "source has {rows_in} rows, more than an SCD2 upsert supports"
             )));
         }
 
@@ -1091,7 +1088,7 @@ impl SourcePlan {
     fn decide_with_closed(
         &self,
         existing: &[Existing],
-        opts: &HistoryUpsertOptions,
+        opts: &Scd2UpsertOptions,
     ) -> Result<Decision> {
         #[derive(Clone, Copy)]
         enum Elem {
@@ -1662,7 +1659,7 @@ impl<'a> ProbeSpec<'a> {
     fn new(
         table_schema: &SchemaRef,
         cols: &Columns,
-        opts: &HistoryUpsertOptions,
+        opts: &Scd2UpsertOptions,
         times: Option<&'a [SourceTimes]>,
     ) -> Self {
         let field = |i: &usize| {
@@ -1702,7 +1699,7 @@ async fn probe_file(
     f: TargetFile,
     plan: &SourcePlan,
     spec: &ProbeSpec<'_>,
-    opts: &HistoryUpsertOptions,
+    opts: &Scd2UpsertOptions,
     budgets: &Budgets,
     retained: &Retained,
 ) -> Result<(FileProbe, Arc<ParquetMetaData>)> {
@@ -1892,7 +1889,7 @@ struct Retained {
 }
 
 impl Retained {
-    fn new(operation: &'static str, footprint: usize, opts: &HistoryUpsertOptions) -> Self {
+    fn new(operation: &'static str, footprint: usize, opts: &Scd2UpsertOptions) -> Self {
         Self {
             operation,
             bytes: AtomicUsize::new(0),
@@ -1954,7 +1951,7 @@ async fn probe_files(
     partition: &str,
     plan: &SourcePlan,
     spec: &ProbeSpec<'_>,
-    opts: &HistoryUpsertOptions,
+    opts: &Scd2UpsertOptions,
     budgets: &Budgets,
     probed: &mut Probed,
     retained: &Retained,
@@ -2050,7 +2047,7 @@ async fn close_file(
     pool: ArrayRef,
     cols: Arc<Columns>,
     table_schema: SchemaRef,
-    opts: Arc<HistoryUpsertOptions>,
+    opts: Arc<Scd2UpsertOptions>,
     budgets: Budgets,
     tx: mpsc::UnboundedSender<WriteMessage>,
 ) -> Result<CloseOutcome> {
@@ -2179,7 +2176,7 @@ struct SourceWriter<'a> {
     pool: &'a ArrayRef,
     cols: &'a Columns,
     table_schema: &'a SchemaRef,
-    opts: &'a HistoryUpsertOptions,
+    opts: &'a Scd2UpsertOptions,
     target_file_size: usize,
 }
 
@@ -2233,16 +2230,16 @@ impl SourceWriter<'_> {
     }
 }
 
-async fn history_inner(
+async fn scd2_inner(
     table: &DeltaTable,
     source_batches: Vec<RecordBatch>,
     source_schema: SchemaRef,
-    opts: &HistoryUpsertOptions,
+    opts: &Scd2UpsertOptions,
     plan_only: bool,
-) -> Result<(HistoryUpsertStats, Option<DeltaTableState>)> {
+) -> Result<(Scd2UpsertStats, Option<DeltaTableState>)> {
     // Again here: after a relax the snapshot is reloaded, and a concurrent commit may have
     // enabled a feature that makes a blind rewrite unsafe.
-    ensure_history_table(table, &opts.partition_column)?;
+    ensure_scd2_table(table, &opts.partition_column)?;
     let snapshot = table.snapshot()?;
     let table_schema: SchemaRef = RecordBatchWriter::for_table(table)?.arrow_schema();
     let cols = Columns::resolve(&table_schema, &source_schema, opts)?;
@@ -2254,7 +2251,7 @@ async fn history_inner(
 
     let plan_started = Instant::now();
     let plan = SourcePlan::build(source_batches, &table_schema, &cols, opts)?;
-    let mut stats = HistoryUpsertStats {
+    let mut stats = Scd2UpsertStats {
         version: read_version,
         rows_in: plan.rows_in,
         rows_deduped: plan.rows_in - plan.deduped.len() - plan.rows_redelivered,
@@ -2293,7 +2290,7 @@ async fn history_inner(
     let probe_started = Instant::now();
     stats.files_probed = candidates.len();
     let mut probed = Probed::default();
-    let retained = Retained::new("history upsert", plan.footprint_bytes, opts);
+    let retained = Retained::new("SCD2 upsert", plan.footprint_bytes, opts);
     let spec = ProbeSpec::new(&table_schema, &cols, opts, None);
     probe_files(
         &store,
@@ -2464,7 +2461,7 @@ async fn history_inner(
     stats.files_removed = removes.len();
     stats.bytes_written = adds.iter().map(|a| a.size.max(0) as u64).sum();
 
-    let committed = commit_history(table, snapshot, removes, adds, opts).await?;
+    let committed = commit_scd2(table, snapshot, removes, adds, opts).await?;
     stats.commit_ms = committed.commit_ms;
     stats.maintenance_ms = committed.maintenance_ms;
     stats.committed = true;
@@ -2483,17 +2480,17 @@ async fn history_inner(
         rows_redelivered = stats.rows_redelivered,
         files_added = stats.files_added,
         files_removed = stats.files_removed,
-        "history upsert committed"
+        "SCD2 upsert committed"
     );
     Ok((stats, Some(committed.state)))
 }
 
-async fn commit_history(
+async fn commit_scd2(
     table: &DeltaTable,
     snapshot: &DeltaTableState,
     removes: Vec<Action>,
     adds: Vec<Add>,
-    opts: &HistoryUpsertOptions,
+    opts: &Scd2UpsertOptions,
 ) -> Result<Committed> {
     let mut actions = removes;
     actions.extend(adds.into_iter().map(Action::Add));
@@ -2531,7 +2528,7 @@ async fn rewrite_files(
     pool: &ArrayRef,
     cols: &Arc<Columns>,
     table_schema: &SchemaRef,
-    opts: &HistoryUpsertOptions,
+    opts: &Scd2UpsertOptions,
     budgets: &Budgets,
     target_file_size: usize,
 ) -> Result<Rewritten> {
@@ -2639,7 +2636,7 @@ async fn rewrite_files(
     })
 }
 
-/// The keys one [`close_missing_keys`] call owns: those [`key_buckets`] puts in `bucket`.
+/// The keys one [`scd2_close_missing_keys`] call owns: those [`key_buckets`] puts in `bucket`.
 #[derive(Debug, Clone, Copy)]
 pub struct KeyBucket {
     pub bucket: u32,
@@ -2647,7 +2644,7 @@ pub struct KeyBucket {
 }
 
 #[derive(Default, Debug, Clone)]
-pub struct CloseMissingKeysStats {
+pub struct Scd2CloseMissingKeysStats {
     /// The committed table version, or the version the call read when it made no commit.
     pub version: i64,
     pub committed: bool,
@@ -2674,14 +2671,14 @@ pub struct CloseMissingKeysStats {
 /// bucket are closed, so `source_keys` only needs that bucket's keys. An empty
 /// `source_keys` closes every open row (of the bucket). A `close_at` before the
 /// `valid_from` of a row it would close is an error; equal makes a zero-length version.
-pub async fn close_missing_keys(
+pub async fn scd2_close_missing_keys(
     table: &DeltaTable,
     source_keys: Vec<RecordBatch>,
     close_at: ArrayRef,
     bucket: Option<KeyBucket>,
-    opts: &HistoryUpsertOptions,
-) -> Result<(CloseMissingKeysStats, Option<DeltaTableState>)> {
-    ensure_history_table(table, &opts.partition_column)?;
+    opts: &Scd2UpsertOptions,
+) -> Result<(Scd2CloseMissingKeysStats, Option<DeltaTableState>)> {
+    ensure_scd2_table(table, &opts.partition_column)?;
     if let Some(b) = bucket {
         if b.n_buckets == 0 {
             return Err(Error::Generic("n_buckets must be at least 1".into()));
@@ -2704,7 +2701,7 @@ pub async fn close_missing_keys(
     }
     if opts.key_columns.contains(&opts.valid_to_column) {
         return Err(Error::Generic(format!(
-            "'{}' is set by close_missing_keys and cannot be a key column",
+            "'{}' is set by scd2_close_missing_keys and cannot be a key column",
             opts.valid_to_column
         )));
     }
@@ -2779,7 +2776,7 @@ pub async fn close_missing_keys(
     }
     drop(source_keys);
     let retained = Retained::new(
-        "close_missing_keys",
+        "scd2_close_missing_keys",
         present.iter().map(|k| k.len() + 16).sum(),
         opts,
     );
@@ -2803,7 +2800,7 @@ pub async fn close_missing_keys(
     .into_iter()
     .next()
     .unwrap_or_default();
-    let mut stats = CloseMissingKeysStats {
+    let mut stats = Scd2CloseMissingKeysStats {
         version: snapshot.version() as i64,
         source_keys: finder.present.len(),
         files_probed: files.len(),
@@ -2879,7 +2876,7 @@ pub async fn close_missing_keys(
     stats.files_removed = removes.len();
     stats.bytes_written = adds.iter().map(|a| a.size.max(0) as u64).sum();
 
-    let committed = commit_history(table, snapshot, removes, adds, opts).await?;
+    let committed = commit_scd2(table, snapshot, removes, adds, opts).await?;
     stats.commit_ms = committed.commit_ms;
     stats.maintenance_ms = committed.maintenance_ms;
     stats.committed = true;
@@ -2890,7 +2887,7 @@ pub async fn close_missing_keys(
         rows_closed = stats.rows_closed,
         files_added = stats.files_added,
         files_removed = stats.files_removed,
-        "history missing keys closed"
+        "SCD2 missing keys closed"
     );
     Ok((stats, Some(committed.state)))
 }
@@ -2913,7 +2910,7 @@ impl MissingKeys {
         f: &TargetFile,
         budgets: &Budgets,
         retained: &Retained,
-        opts: &HistoryUpsertOptions,
+        opts: &Scd2UpsertOptions,
     ) -> Result<HashMap<u32, u32>> {
         let (builder, held_fetch) = open_builder(store, f, budgets).await?;
         let metadata = builder.metadata().clone();
@@ -3003,7 +3000,7 @@ impl MissingKeys {
 
 /// A bucket in `0..n` for every row of `batches`, from the values of `key_columns`.
 ///
-/// The key columns are cast to their types in `table`, the cast [`history_upsert`] matches
+/// The key columns are cast to their types in `table`, the cast [`scd2_upsert`] matches
 /// keys after, so source values that become one table key always share a bucket. Each key
 /// is then encoded with arrow-row (null-safe, so null key parts hash alike) and hashed with
 /// xxHash64 seeded with [`KEY_BUCKET_SEED`], reduced modulo `n`. The ids are the same in
@@ -3080,7 +3077,7 @@ mod tests {
             .await
             .unwrap();
         let source = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
-        let opts = HistoryUpsertOptions {
+        let opts = Scd2UpsertOptions {
             key_columns: vec!["v".into()],
             order_columns: vec!["v".into()],
             valid_from_column: "v".into(),
@@ -3090,7 +3087,7 @@ mod tests {
             tie_break_column: "v".into(),
             ..Default::default()
         };
-        let err = history_inner(
+        let err = scd2_inner(
             &table,
             vec![RecordBatch::new_empty(source.clone())],
             source,
@@ -3144,7 +3141,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let drop_opts = HistoryUpsertOptions {
+        let drop_opts = Scd2UpsertOptions {
             key_columns: vec!["id".into()],
             order_columns: vec!["v".into()],
             valid_from_column: "f".into(),
@@ -3154,12 +3151,12 @@ mod tests {
             tie_break_column: "seq".into(),
             ..Default::default()
         };
-        let insert_opts = HistoryUpsertOptions {
+        let insert_opts = Scd2UpsertOptions {
             late_rows: LateRows::Insert,
             dedupe_column: Some("e".into()),
             ..drop_opts.clone()
         };
-        let plan = |opts: &HistoryUpsertOptions| {
+        let plan = |opts: &Scd2UpsertOptions| {
             let cols = Columns::resolve(&table_schema, &source, opts).unwrap();
             SourcePlan::build(vec![batch.clone()], &table_schema, &cols, opts).unwrap()
         };

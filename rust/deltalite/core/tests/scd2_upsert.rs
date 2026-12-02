@@ -1,5 +1,5 @@
-//! `history_upsert` against real tables: the SCD2 rules, what it rewrites, and what it
-//! refuses. The Python suite (`python/tests/test_history.py`) runs the same rules against
+//! `scd2_upsert` against real tables: the SCD2 rules, what it rewrites, and what it
+//! refuses. The Python suite (`python/tests/test_scd2.py`) runs the same rules against
 //! a reference model over random inputs.
 
 use std::collections::HashMap;
@@ -26,10 +26,10 @@ use deltalake::DeltaResult;
 use deltalake::Path;
 use deltalite_core::errors::Error;
 use deltalite_core::handle::TableHandle;
-use deltalite_core::history::{
-    format_months, history_upsert, HistoryUpsertOptions, HistoryUpsertStats, LateRows,
-};
 use deltalite_core::limits::ProcessLimits;
+use deltalite_core::scd2::{
+    format_months, scd2_upsert, LateRows, Scd2UpsertOptions, Scd2UpsertStats,
+};
 use deltalite_core::table::MultipartConfig;
 use futures::stream::BoxStream;
 use object_store::local::LocalFileSystem;
@@ -116,8 +116,8 @@ async fn create(dir: &std::path::Path, partition_by: &[&str]) -> TableHandle {
         .unwrap()
 }
 
-fn opts() -> HistoryUpsertOptions {
-    HistoryUpsertOptions {
+fn opts() -> Scd2UpsertOptions {
+    Scd2UpsertOptions {
         key_columns: vec!["id".into()],
         order_columns: vec!["v".into()],
         valid_from_column: "valid_from".into(),
@@ -133,10 +133,10 @@ fn opts() -> HistoryUpsertOptions {
 async fn apply_with(
     handle: &mut TableHandle,
     rows: &[Src<'_>],
-    opts: HistoryUpsertOptions,
-) -> deltalite_core::Result<HistoryUpsertStats> {
+    opts: Scd2UpsertOptions,
+) -> deltalite_core::Result<Scd2UpsertStats> {
     handle
-        .history_upsert(
+        .scd2_upsert(
             vec![source(rows)],
             source_schema(),
             opts,
@@ -145,7 +145,7 @@ async fn apply_with(
         .await
 }
 
-async fn apply(handle: &mut TableHandle, rows: &[Src<'_>]) -> HistoryUpsertStats {
+async fn apply(handle: &mut TableHandle, rows: &[Src<'_>]) -> Scd2UpsertStats {
     apply_with(handle, rows, opts()).await.unwrap()
 }
 
@@ -519,12 +519,8 @@ async fn a_file_holding_only_reread_keys_is_not_rewritten() {
 #[tokio::test]
 async fn refuses_input_it_cannot_apply() {
     let dir = tempfile::tempdir().unwrap();
-    let mut history = create(dir.path(), &["p"]).await;
-    apply(
-        &mut history,
-        &[(Some("a"), 1, "2026-01-01T00:00:00Z", "a", 1)],
-    )
-    .await;
+    let mut scd2 = create(dir.path(), &["p"]).await;
+    apply(&mut scd2, &[(Some("a"), 1, "2026-01-01T00:00:00Z", "a", 1)]).await;
     // A null order value, and a null hidden in the dictionary of a dictionary-encoded
     // `valid_from`, which a plain null count does not see.
     let valid = source(&[(Some("a"), 2, "2026-02-01T00:00:00Z", "a", 2)]);
@@ -567,8 +563,8 @@ async fn refuses_input_it_cannot_apply() {
         let mut cols = valid.columns().to_vec();
         cols[column] = value;
         let batch = RecordBatch::try_new(schema.clone(), cols).unwrap();
-        let err = history
-            .history_upsert(vec![batch], schema, opts(), MultipartConfig::default())
+        let err = scd2
+            .scd2_upsert(vec![batch], schema, opts(), MultipartConfig::default())
             .await
             .unwrap_err();
         assert_eq!(err.kind(), kind, "{case}: {err}");
@@ -585,8 +581,8 @@ async fn refuses_input_it_cannot_apply() {
         .collect();
     fields[4] = Field::new("seq", DataType::Utf8, true);
     let undeclared = RecordBatch::try_new(Arc::new(Schema::new(fields)), cols).unwrap();
-    let err = history
-        .history_upsert(
+    let err = scd2
+        .scd2_upsert(
             vec![undeclared],
             source_schema(),
             opts(),
@@ -609,12 +605,12 @@ async fn refuses_input_it_cannot_apply() {
         assert!(matches!(err, Error::Unsupported(_)), "{case}: {err}");
     }
 
-    let month_named = HistoryUpsertOptions {
+    let month_named = Scd2UpsertOptions {
         current_partition: "2026-01".into(),
         ..opts()
     };
     let err = apply_with(
-        &mut history,
+        &mut scd2,
         &[(Some("a"), 3, "2026-03-01T00:00:00Z", "a", 3)],
         month_named,
     )
@@ -642,7 +638,7 @@ async fn a_concurrent_commit_on_the_same_file_is_retried_against_the_new_state()
     // A stale snapshot plans to remove the file another commit already removed.
     let stale = h.table().clone();
     apply(&mut h, &[(Some("a"), 2, "2026-02-01T00:00:00Z", "a2", 3)]).await;
-    let err = history_upsert(
+    let err = scd2_upsert(
         &stale,
         vec![source(&[(Some("b"), 2, "2026-02-01T00:00:00Z", "b2", 4)])],
         source_schema(),
@@ -655,7 +651,7 @@ async fn a_concurrent_commit_on_the_same_file_is_retried_against_the_new_state()
     // A concurrent commit that only adds files must not let a stale plan open a key twice.
     let stale = h.table().clone();
     apply(&mut h, &[(Some("c"), 1, "2026-02-01T00:00:00Z", "c1", 5)]).await;
-    let err = history_upsert(
+    let err = scd2_upsert(
         &stale,
         vec![source(&[(Some("c"), 2, "2026-02-02T00:00:00Z", "c2", 6)])],
         source_schema(),
@@ -792,7 +788,7 @@ async fn a_call_that_keeps_no_row_makes_no_relax_commit() {
 
     // A re-read with a null in the non-nullable column: nothing is kept, nothing commits.
     let reread = h
-        .history_upsert(
+        .scd2_upsert(
             vec![with_null_payload(1, "2026-01-01T00:00:00Z")],
             source_schema(),
             opts(),
@@ -813,7 +809,7 @@ async fn a_call_that_keeps_no_row_makes_no_relax_commit() {
 
     // A kept row with the same null relaxes the column and lands.
     let kept = h
-        .history_upsert(
+        .scd2_upsert(
             vec![with_null_payload(2, "2026-02-01T00:00:00Z")],
             source_schema(),
             opts(),
@@ -843,7 +839,7 @@ async fn closes_many_rows_under_tiny_budgets_and_returns_every_permit() {
     }
 
     let limits = Arc::new(ProcessLimits::with_fetch(1, 1, 1024, 1024));
-    let tiny = HistoryUpsertOptions {
+    let tiny = Scd2UpsertOptions {
         max_parallel_files: 4,
         probe_concurrency: 4,
         max_buffered_bytes: 1024,
@@ -1121,9 +1117,9 @@ fn register_race_scheme() {
     logstore_factories().insert(scheme, Arc::new(RaceFactory));
 }
 
-/// Options of a webhook history: late rows go into the past, and `payload` is the event id.
-fn late() -> HistoryUpsertOptions {
-    HistoryUpsertOptions {
+/// Options of an SCD2 table of webhook events: late rows go into the past, and `payload` is the event id.
+fn late() -> Scd2UpsertOptions {
+    Scd2UpsertOptions {
         late_rows: LateRows::Insert,
         dedupe_column: Some("payload".into()),
         ..opts()
@@ -1321,7 +1317,7 @@ async fn existing_versions_read_for_a_replay_count_against_the_source_guard() {
     let err = apply_with(
         &mut h,
         &replay,
-        HistoryUpsertOptions {
+        Scd2UpsertOptions {
             max_source_bytes: Some(300 << 10),
             ..late()
         },
