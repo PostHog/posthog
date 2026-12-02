@@ -2372,6 +2372,8 @@ export interface AccountEmailThreadApi {
     readonly message_count: number
     /** Participants included in the email thread. */
     readonly participants: readonly AccountEmailThreadParticipantApi[]
+    /** Participants who sent at least one captured message in the thread. */
+    readonly senders: readonly AccountEmailThreadParticipantApi[]
 }
 
 export interface PaginatedAccountEmailThreadListApi {
