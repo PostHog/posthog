@@ -609,16 +609,6 @@ describe('GuidanceEngine', () => {
             })
         })
 
-        it('offers the broadcast for a static cohort whose flag uses the camelCase name exec accepts', async () => {
-            const call = { ...cohortsCreate, args: { name: 'Churned', isStatic: true, query: staticQuery } }
-            await expect(
-                new GuidanceEngine(makeGuidanceRedis(), [messagingRule]).evaluate(
-                    messagingState('after_cohorts_create'),
-                    call
-                )
-            ).resolves.toMatchObject({ outcome: 'shown' })
-        })
-
         it.each([
             ['a roster without broadcasts-create', [{ name: 'cohorts-create' }], cohortsCreate],
             [
@@ -632,12 +622,9 @@ describe('GuidanceEngine', () => {
                 { ...cohortsCreate, args: { name: 'Free plan', filters: personFilters } },
             ],
             [
-                'a cohort whose canonical static flag is false',
+                'a static flag in camelCase only',
                 [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
-                {
-                    ...cohortsCreate,
-                    args: { name: 'Free plan', is_static: false, isStatic: true, filters: personFilters },
-                },
+                { ...cohortsCreate, args: { name: 'Free plan', isStatic: true, filters: personFilters } },
             ],
             [
                 'a call whose arguments did not parse',

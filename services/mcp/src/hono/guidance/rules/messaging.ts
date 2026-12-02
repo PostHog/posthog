@@ -4,7 +4,7 @@ import type { GuidanceCall } from '../engine'
 import type { GuidanceRule } from '../rule-schema'
 
 function createsStaticCohort({ args }: GuidanceCall): boolean {
-    return (args?.is_static ?? args?.isStatic) === true
+    return args?.is_static === true
 }
 
 const rules: GuidanceRule[] = [

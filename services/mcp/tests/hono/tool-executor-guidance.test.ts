@@ -192,15 +192,21 @@ describe('ToolExecutor guidance notices', () => {
             mode: string,
             engine: GuidanceEngine,
             flagValue: boolean | string | undefined,
-            exposures: string[] = []
+            exposures: string[] = [],
+            args: Record<string, unknown> = cohort,
+            received: unknown[] = []
         ): Promise<CohortCall> {
             const tools = [
                 {
-                    ...makeTool('cohorts-create', () => ({ id: 7, name: 'Churned' })),
+                    ...makeTool('cohorts-create', (input) => {
+                        received.push(input)
+                        return { id: 7, name: 'Churned' }
+                    }),
                     schema: z.object({
                         name: z.string(),
-                        is_static: z.boolean(),
-                        query: z.record(z.string(), z.unknown()),
+                        is_static: z.boolean().optional(),
+                        query: z.record(z.string(), z.unknown()).optional(),
+                        filters: z.record(z.string(), z.unknown()).optional(),
                     }),
                 },
                 makeTool('broadcasts-create', () => ({})),
@@ -224,8 +230,8 @@ describe('ToolExecutor guidance notices', () => {
             })
             const result = (await executor.handleToolCall(
                 mode === 'exec'
-                    ? { name: 'exec', arguments: { command: `call cohorts-create ${JSON.stringify(cohort)}` } }
-                    : { name: 'cohorts-create', arguments: cohort },
+                    ? { name: 'exec', arguments: { command: `call cohorts-create ${JSON.stringify(args)}` } }
+                    : { name: 'cohorts-create', arguments: args },
                 state
             )) as SqlResult
             await new Promise((resolve) => setImmediate(resolve))
@@ -265,6 +271,27 @@ describe('ToolExecutor guidance notices', () => {
                 mcp_guidance_rule: 'cohorts-create-messaging',
                 mcp_guidance_outcome: 'shown',
             })
+        })
+
+        it('offers no broadcast in exec mode when the tool dropped a camelCase static flag', async () => {
+            const exposures: string[] = []
+            const received: unknown[] = []
+            const { result } = await callCohortsCreate(
+                'exec',
+                new GuidanceEngine(makeGuidanceRedis()),
+                'after_cohorts_create',
+                exposures,
+                {
+                    name: 'Free plan',
+                    isStatic: true,
+                    filters: { properties: { type: 'AND', values: [{ key: 'plan', value: 'free', type: 'person' }] } },
+                },
+                received
+            )
+
+            expect(received).toEqual([expect.not.objectContaining({ is_static: expect.anything() })])
+            expect(result.content.map((part) => part.text).join('\n')).not.toContain('broadcasts-create')
+            expect(exposures).toEqual([])
         })
     })
 
