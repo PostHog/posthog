@@ -205,7 +205,7 @@ Both paths resolve policy through the same `resolve_call_decision` / `_gateway_d
 `needs_approval` and `do_not_use` tools are refused before any upstream request.
 
 A cloud run cannot wait for a person, so a `needs_approval` call from a sandbox token is refused too, and the proxy asks for an approval through the requesters registered in `backend/facade/tool_approval_hooks.py`.
-The Slack app registers one: it sends the run's person a private request in the task's thread, behind the `slack-app-mcp-tool-approval` flag.
+The Slack app registers one as a kind of its generic tool approval: it sends the run's person a private request in the task's thread, behind the `slack-app-tool-approval` flag.
 When a requester asked, the refusal tells the agent to end its turn.
 The person's answer reaches the agent as their reply.
 "Allow once" stores a single-use grant (`backend/run_tool_approvals.py`) for that run, tool, and arguments, so only the same call goes through, once.

@@ -19,10 +19,10 @@ from posthog.settings import SERVER_GATEWAY_INTERFACE
 from ee.hogai.utils.asgi import SyncIterableToAsync
 
 from .borrowed_credential import BORROWED_POSTHOG_CREDENTIAL_DETAIL, BorrowedCredentialRefused, is_posthog_connection
+from .facade.contracts import RunCaller
 from .models import MCPAuditEvent, MCPGatewayServer, MCPServerInstallation, MCPServerInstallationTool
 from .oauth import TokenRefreshError, TokenRefreshRejectedError, is_token_expiring, refresh_installation_token
 from .policy import GatewayCaller, PolicyContext, legacy_state_for_caller
-from .facade.contracts import RunCaller
 from .run_tool_approvals import HeldRunCallOutcome, RunToolCall, settle_held_run_call
 from .url_policy import resolve_mcp_url_policy, trust_environment_proxy
 

@@ -67,7 +67,7 @@ from products.slack_app.backend.feature_flags import (
     is_slack_app_onboarding_enabled,
 )
 from products.slack_app.backend.helpers import local_dev_slack_email
-from products.slack_app.backend.logic import interview_recruitment, mcp_tool_approval, reply_suggestions
+from products.slack_app.backend.logic import interview_recruitment, reply_suggestions, tool_approval
 from products.slack_app.backend.logic.connect_tool import (
     CONNECT_TOOL_SKIP_ACTION_ID,
     capture_connect_resolved,
@@ -4826,18 +4826,18 @@ def _handle_connect_tool_skip(payload: dict) -> HttpResponse:
     return HttpResponse(status=200)
 
 
-def _handle_mcp_tool_approval_click(payload: dict) -> HttpResponse:
+def _handle_tool_approval_click(payload: dict) -> HttpResponse:
     """Carry out the asked person's answer to a tool approval request, and send it to the agent as their reply."""
-    click = mcp_tool_approval.read_click(payload)
+    click = tool_approval.read_click(payload)
     slack_team_id = payload.get("team", {}).get("id", "")
     clicker_slack_user_id = payload.get("user", {}).get("id", "")
     response_url = payload.get("response_url") or ""
     if click is None or not slack_team_id or not clicker_slack_user_id:
         return HttpResponse(status=200)
-    pending = mcp_tool_approval.load_pending(click.request_id)
+    pending = tool_approval.load_pending(click.request_id)
     if pending is None:
         inbox_interactivity.post_response_url(
-            response_url, {"replace_original": True, "text": mcp_tool_approval.EXPIRED_TEXT}
+            response_url, {"replace_original": True, "text": tool_approval.EXPIRED_TEXT}
         )
         return HttpResponse(status=200)
     if (
@@ -4853,20 +4853,22 @@ def _handle_mcp_tool_approval_click(payload: dict) -> HttpResponse:
     posthog_user = _is_org_member(integration, clicker_slack_user_id)
     if (
         posthog_user is None
-        or posthog_user.id != pending.request.user_id
+        or posthog_user.id != pending.prompt.user_id
         or not _can_access_team(posthog_user, integration)
     ):
         inbox_interactivity.post_response_url(
-            response_url, {"replace_original": True, "text": mcp_tool_approval.NOT_YOURS_TEXT}
+            response_url, {"replace_original": True, "text": tool_approval.NOT_YOURS_TEXT}
         )
         return HttpResponse(status=200)
-    if not mcp_tool_approval.claim_pending(click.request_id):
+    if not tool_approval.claim_pending(click.request_id):
         return HttpResponse(status=200)
 
-    applied = mcp_tool_approval.apply_choice(pending, click.choice)
+    applied = tool_approval.apply_choice(pending, click.choice)
+    if applied is None:
+        return HttpResponse(status=200)
     inbox_interactivity.post_response_url(
         response_url,
-        {"replace_original": True, "text": mcp_tool_approval.answered_text(pending, click.choice, applied)},
+        {"replace_original": True, "text": tool_approval.answered_text(pending, click.choice, applied)},
     )
 
     client = SlackIntegration(integration).client
@@ -4878,12 +4880,12 @@ def _handle_mcp_tool_approval_click(payload: dict) -> HttpResponse:
             client,
             channel=pending.channel,
             thread_ts=pending.thread_ts,
-            text=mcp_tool_approval.thread_note(pending, applied),
+            text=tool_approval.thread_note(pending, applied),
         )
         if posted is not None and isinstance(posted.get("ts"), str):
             reply_ts = posted["ts"]
     except Exception:
-        logger.warning("slack_app_mcp_tool_approval_note_failed", integration_id=integration.id, exc_info=True)
+        logger.warning("slack_app_tool_approval_note_failed", integration_id=integration.id, exc_info=True)
 
     _start_mention_workflow(
         {
@@ -4892,7 +4894,7 @@ def _handle_mcp_tool_approval_click(payload: dict) -> HttpResponse:
             "channel": pending.channel,
             "ts": reply_ts,
             "thread_ts": pending.thread_ts,
-            "text": mcp_tool_approval.agent_message(pending, applied),
+            "text": tool_approval.agent_message(pending, applied),
         },
         integration,
         slack_team_id,
@@ -4901,7 +4903,7 @@ def _handle_mcp_tool_approval_click(payload: dict) -> HttpResponse:
         untagged_followup=True,
         untagged_followup_confirmed=True,
     )
-    mcp_tool_approval.capture_resolved(
+    tool_approval.capture_resolved(
         integration, pending, posthog_user=posthog_user, requested=click.choice, applied=applied
     )
     return HttpResponse(status=200)
@@ -6841,7 +6843,7 @@ def posthog_code_interactivity_handler(request: HttpRequest) -> HttpResponse:
     inbox_integration_id = inbox_interactivity.extract_inbox_hints(payload)
     project_picker_integration_id = project_picker.picked_integration_id(payload)
     registered_action_integration_id = _extract_registered_action_hints(payload)
-    tool_approval_integration_id = mcp_tool_approval.integration_hint(payload)
+    tool_approval_integration_id = tool_approval.integration_hint(payload)
     # Both controls a reply carries, the modal a thumbs-down opens, and the reply suggestions claim
     # the same workspace, so one hint serves all of them. The modal and the suggestions need their
     # own extractors: a view submission carries no action, and each suggestion has its own action id.
@@ -7019,8 +7021,8 @@ def posthog_code_interactivity_handler(request: HttpRequest) -> HttpResponse:
                 return _handle_daily_focus_off(payload)
             if action_id == CONNECT_TOOL_SKIP_ACTION_ID:
                 return _handle_connect_tool_skip(payload)
-            if mcp_tool_approval.is_tool_approval_action(action_id):
-                return _handle_mcp_tool_approval_click(payload)
+            if tool_approval.is_tool_approval_action(action_id):
+                return _handle_tool_approval_click(payload)
             if is_onboarding_action(action_id):
                 return onboarding_interactivity.handle_onboarding_action(payload)
             if reply_suggestions.is_reply_suggestion_action(action_id) and clicked_reply_suggestion:

@@ -16,20 +16,17 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 
 from products.mcp_store.backend.facade.contracts import ToolApprovalRequest
-from products.slack_app.backend.logic.mcp_tool_approval import (
-    ALLOW_ONCE_ACTION_ID,
-    ALWAYS_ALLOW_ACTION_ID,
-    DENY_ACTION_ID,
-    request_tool_approval,
-)
+from products.slack_app.backend.logic.mcp_tool_approval import request_mcp_tool_approval
+from products.slack_app.backend.logic.tool_approval import ALLOW_ONCE_ACTION_ID, ALWAYS_ALLOW_ACTION_ID, DENY_ACTION_ID
 from products.slack_app.backend.models import SlackThreadTaskMapping
 from products.slack_app.backend.tests.helpers import sign_slack_request
 
-APPROVAL = "products.slack_app.backend.logic.mcp_tool_approval"
+APPROVAL = "products.slack_app.backend.logic.tool_approval"
+MCP_APPROVAL = "products.slack_app.backend.logic.mcp_tool_approval"
 
 
 @override_settings(DEBUG=True)
-class TestMcpToolApproval(TestCase):
+class TestToolApproval(TestCase):
     signing_secret = "posthog-code-test-secret"
     slack_team_id = "T12345"
     channel = "C001"
@@ -82,12 +79,12 @@ class TestMcpToolApproval(TestCase):
 
     def _ask(self, request: ToolApprovalRequest, *, flag_on: bool = True) -> tuple[bool, MagicMock]:
         with (
-            patch(f"{APPROVAL}.is_slack_app_mcp_tool_approval_enabled", return_value=flag_on),
+            patch(f"{APPROVAL}.is_slack_app_tool_approval_enabled", return_value=flag_on),
             patch(f"{APPROVAL}.lookup_slack_user_id_by_email", return_value="U_OWNER"),
             patch(f"{APPROVAL}.SlackIntegration") as slack_cls,
             patch(f"{APPROVAL}.capture_slack_event"),
         ):
-            asked = request_tool_approval(request)
+            asked = request_mcp_tool_approval(request)
         return asked, slack_cls.return_value.client.chat_postEphemeral
 
     @parameterized.expand(
@@ -169,7 +166,7 @@ class TestMcpToolApproval(TestCase):
                 "products.slack_app.backend.api.get_slack_user_info",
                 return_value={"user": {"profile": {"email": clicker_email}}},
             ),
-            patch(f"{APPROVAL}.grant_tool_call_once") as grant,
+            patch(f"{MCP_APPROVAL}.grant_tool_call_once") as grant,
             patch("products.slack_app.backend.api._start_mention_workflow") as start,
             patch("products.slack_app.backend.services.inbox_interactivity.post_response_url"),
         ):
