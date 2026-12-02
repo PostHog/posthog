@@ -7,7 +7,6 @@ import pytest
 from unittest import mock
 
 import pyarrow as pa
-import requests
 
 from products.warehouse_sources.sources.gitea._config import GiteaSourceConfig
 from products.warehouse_sources.sources.gitea.gitea import (
@@ -367,7 +366,7 @@ class TestFanOut:
             # A reverse proxy gives up on a slow diff.
             ScriptedResponse(status=504, json={"message": ""}),
             # A huge diff outlasts the read timeout on every attempt.
-            requests.ReadTimeout("read timed out"),
+            TimeoutError("timed out"),
         ],
     )
     def test_pull_request_files_page_by_link_and_skip_a_pull_request_whose_diff_fails(

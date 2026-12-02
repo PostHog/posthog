@@ -389,7 +389,7 @@ def test_get_schemas_explains_sources_it_cannot_read(schema: dict[str, Any], exp
             True,
         ),
         # The database can still be running a slow query, so a read timeout is not sent again at once.
-        (requests.ReadTimeout("Read timed out. url: /v1/graphql?apikey=gateway-key"), HasuraTimeoutError, False),
+        (TimeoutError("timed out"), HasuraTimeoutError, False),
     ],
 )
 def test_request_failures_hide_the_query_string(

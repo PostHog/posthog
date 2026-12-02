@@ -435,7 +435,7 @@ class PublicIPOnlyHttpAdapter(HTTPAdapter):
     Intended as a second line of defense after the URL has been validated.
     """
 
-    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+    def init_poolmanager(self, connections: int, maxsize: int, block: bool = False, **pool_kwargs: Any) -> None:
         self.poolmanager = PoolManager(
             num_pools=connections,
             maxsize=maxsize,

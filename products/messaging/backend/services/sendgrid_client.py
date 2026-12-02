@@ -12,7 +12,7 @@ import tempfile
 import http.client
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import IO, Any
+from typing import IO, Any, cast
 from urllib.parse import parse_qs, urlparse
 
 from django.conf import settings
@@ -202,7 +202,9 @@ class SendGridClient:
                     # before its stated length.
                     # urllib3 waits for a whole chunk. The standard library's read1 returns what has arrived, so a server
                     # that trickles bytes still meets the deadline.
-                    while chunk := response.raw._original_response.read1(DOWNLOAD_CHUNK_BYTES):
+                    while chunk := cast(http.client.HTTPResponse, response.raw._original_response).read1(
+                        DOWNLOAD_CHUNK_BYTES
+                    ):
                         size += len(chunk)
                         if size > MAX_DOWNLOAD_BYTES:
                             raise SendGridResponseTooLarge(DOWNLOAD_TOO_LARGE_MESSAGE)

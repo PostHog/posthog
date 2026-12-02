@@ -186,7 +186,7 @@ class _TrinoServiceSession(requests.Session):
         verify: bool | str | None = None,
         proxies: MutableMapping[str, str] | None = None,
         cert: str | tuple[str, str] | None = None,
-        timeout: float | tuple[float, float] | tuple[float, None] | None = None,
+        timeout: float | tuple[float | None, float | None] | None = None,
         allow_redirects: bool = True,
         **kwargs: object,
     ) -> requests.Response:
@@ -251,7 +251,7 @@ class _TrinoServiceSession(requests.Session):
             request,
             stream=self.stream if stream is None else stream,
             verify=self.verify if verify is None else verify,
-            proxies=resolve_proxies(request, self.proxies, self.trust_env) if proxies is None else proxies,
+            proxies=resolve_proxies(request, dict(self.proxies), self.trust_env) if proxies is None else proxies,
             cert=self.cert if cert is None else cert,
             timeout=timeout,
             allow_redirects=False,

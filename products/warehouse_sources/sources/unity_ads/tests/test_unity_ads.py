@@ -5,8 +5,6 @@ from typing import Any
 import pytest
 import time_machine
 
-import requests
-
 from products.warehouse_sources.sources.sdk import RESTClientRetryableError
 from products.warehouse_sources.sources.sdk.testing import (
     DriveResult,
@@ -123,7 +121,7 @@ class TestWindows:
         # Unity's report for a large account can outlast the read timeout on every retry of the same window.
         def respond(request: RecordedRequest) -> ScriptedResponse:
             if _window_days(request) > 8:
-                raise requests.ReadTimeout("read timed out")
+                raise TimeoutError("timed out")
             return _rows({"timestamp": str(request.param("start"))[:10], "campaignId": "c1", "country": "AU"})
 
         result = _run(

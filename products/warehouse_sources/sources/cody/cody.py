@@ -4,7 +4,7 @@ import csv
 import dataclasses
 from collections.abc import Iterable, Iterator
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Optional
+from typing import IO, Any, Optional, cast
 from urllib.parse import urlencode
 
 import requests
@@ -163,7 +163,7 @@ def _rows_from_response(response: requests.Response, logger: FilteringBoundLogge
     # report can't exhaust worker memory. `.raw` bypasses requests' content decoding, so turn
     # it back on for gzipped responses; newline="" lets the csv module handle quoted newlines.
     response.raw.decode_content = True
-    yield from _parse_csv_rows(io.TextIOWrapper(response.raw, encoding="utf-8", newline=""), logger)
+    yield from _parse_csv_rows(io.TextIOWrapper(cast(IO[bytes], response.raw), encoding="utf-8", newline=""), logger)
 
 
 def validate_credentials(access_token: str, instance_url: str) -> bool:

@@ -81,6 +81,7 @@ class TestInstantly:
         paginator.update_state(_response({"items": items, "next_starting_after": "cur-1"}), items)
         paginator.update_request(request)
 
+        assert request.json is not None
         assert request.json["starting_after"] == "cur-1"
         assert "starting_after" not in (request.params or {})
 
