@@ -547,7 +547,7 @@ async fn run_gate(
         let collector = collector.clone();
         let state = state.clone();
         let (team_id, duration, prober_count) = (args.team_id, args.duration, args.probers);
-        let followed_within = followed_read_bound(args);
+        let followed = followed_read_bound(args).map(consistency::FollowedReads::ShownWithin);
         tokio::spawn(async move {
             consistency::run_probers(
                 &client,
@@ -558,7 +558,7 @@ async fn run_gate(
                 &collector,
                 &state,
                 Arc::new(AtomicBool::new(false)),
-                followed_within,
+                followed,
             )
             .await
         })
