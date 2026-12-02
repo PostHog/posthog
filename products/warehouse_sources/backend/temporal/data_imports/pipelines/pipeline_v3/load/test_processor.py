@@ -4,7 +4,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 import pytest
 import time_machine
@@ -2709,7 +2709,7 @@ class TestResumeRangeLoad:
 
     @staticmethod
     def _ids(table_path: str) -> list[int]:
-        return sorted(DeltaTable(table_path).to_pyarrow_table().column("id").to_pylist())
+        return sorted(cast(list[int], DeltaTable(table_path).to_pyarrow_table().column("id").to_pylist()))
 
     @staticmethod
     def _operations(table_path: str) -> list[str]:

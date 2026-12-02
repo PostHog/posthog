@@ -31,6 +31,15 @@ _MB = 1024 * 1024
 
 
 @frozen
+class ResumeRangeKey:
+    """The cursor range a resumed attempt replaces (see `resume_range.py`), as a key of its load shape."""
+
+    column: str
+    kind: str
+    value: str
+
+
+@frozen
 class LoadShape:
     """The load configuration every member of a set must share.
 
@@ -57,7 +66,7 @@ class LoadShape:
     replace_scope_manifest: str | None = None
     # A resumed attempt that replaces a cursor range writes its first batch with a predicate that
     # covers only its own rows, so it never shares a write with another attempt.
-    resume_range: tuple[str, str, str] | None = None
+    resume_range: ResumeRangeKey | None = None
 
 
 @frozen
@@ -181,11 +190,11 @@ def _manifest_path(raw: object) -> str | None:
     return path if isinstance(path, str) else None
 
 
-def _range_key(raw: object) -> tuple[str, str, str] | None:
+def _range_key(raw: object) -> ResumeRangeKey | None:
     # The metadata is free-form JSON. A malformed value still keys the batch apart from the others.
     if not isinstance(raw, dict):
         return None
-    return (str(raw.get("column")), str(raw.get("kind")), str(raw.get("value")))
+    return ResumeRangeKey(column=str(raw.get("column")), kind=str(raw.get("kind")), value=str(raw.get("value")))
 
 
 def _key_tuple(keys: Sequence[str] | None) -> tuple[str, ...] | None:
