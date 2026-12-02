@@ -32,6 +32,9 @@
         "auditing-experiments-flags": {
             "audience": "customer"
         },
+        "auditing-tracking-coverage": {
+            "audience": "customer"
+        },
         "auditing-warehouse-source-health": {
             "audience": "customer"
         },
