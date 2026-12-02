@@ -3,6 +3,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from io import StringIO
 from pathlib import Path
+from typing import Any
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -24,7 +25,12 @@ type TrialPassesByScenario = Mapping[str, Sequence[bool | None]]
 
 
 def _report(
-    results: TrialPassesByScenario, grader: str = "tool_errors", model: str = "model-a", effort: str | None = "low"
+    results: TrialPassesByScenario,
+    grader: str = "tool_errors",
+    model: str = "model-a",
+    effort: str | None = "low",
+    grader_model: str = "deterministic",
+    tool_names: tuple[str, ...] = ("tool-a", "tool-b"),
 ) -> GradedReport:
     grades = tuple(
         TrialGrade(
@@ -41,7 +47,8 @@ def _report(
         model=model,
         effort=effort,
         started_at="2000-01-01T00:00:00+00:00",
-        grader_models={grader: "deterministic"},
+        tool_names=tool_names,
+        grader_models={grader: grader_model},
         grades=grades,
     )
 
@@ -84,6 +91,24 @@ class TestCompareReports(SimpleTestCase):
         assert result.interval.low < 0 < result.interval.high
         assert result.verdict == "no detectable difference"
         assert (result.improved, result.regressed) == (("a", "b", "c"), ("d", "e", "f"))
+
+    @parameterized.expand(
+        [
+            ("three_of_six", 6, 3, "too few changed scenarios"),
+            ("five_of_forty", 40, 5, "too few changed scenarios"),
+            ("six_of_forty", 40, 6, "better"),
+        ]
+    )
+    def test_a_direction_needs_six_scenarios_that_changed(
+        self, _name: str, scenarios: int, improved: int, verdict: str
+    ) -> None:
+        baseline = {f"s{n}": (False,) for n in range(scenarios)}
+        candidate = {f"s{n}": (n < improved,) for n in range(scenarios)}
+
+        result = _only(compare_reports(_report(baseline), _report(candidate)))
+
+        assert result.interval.low > 0
+        assert result.verdict == verdict
 
     def test_a_scenario_counts_once_however_many_trials_it_has(self) -> None:
         baseline = {"big": (False,) * 20, "x": (True,), "y": (True,), "z": (True,)}
@@ -149,18 +174,31 @@ class TestCompareReports(SimpleTestCase):
         assert comparison.graders == ()
         assert comparison.notes == ("grader tool_errors graded no scenario in both reports, so it is not compared",)
 
+    def test_a_grader_run_on_different_models_is_noted_and_not_compared(self) -> None:
+        results = {"a": (True,)}
+        baseline = _report(results, grader="judge", grader_model="judge-a")
+        candidate = _report(results, grader="judge", grader_model="judge-b")
+
+        comparison = compare_reports(baseline, candidate)
+
+        assert comparison.graders == ()
+        assert comparison.notes == (
+            "grader judge ran on different models (baseline judge-a, candidate judge-b), so it is not compared",
+        )
+
     @parameterized.expand(
         [
-            ("model", "model-b", "low", "agent model differs: baseline model-a, candidate model-b"),
-            ("effort", "model-a", None, "agent effort differs: baseline low, candidate None"),
+            ("model", {"model": "model-b"}, "agent model differs: baseline model-a, candidate model-b"),
+            ("effort", {"effort": None}, "agent effort differs: baseline low, candidate None"),
+            ("tools", {"tool_names": ("tool-c", "tool-a")}, "offered tools differ. Only in baseline: tool-b. Only in candidate: tool-c."),
         ]
-    )
-    def test_a_different_agent_model_or_effort_is_a_note_not_an_error(
-        self, _name: str, model: str, effort: str | None, note: str
+    )  # fmt: skip
+    def test_a_different_agent_setup_is_a_note_not_an_error(
+        self, _name: str, candidate_setup: dict[str, Any], note: str
     ) -> None:
         results = {"a": (True,)}
 
-        comparison = compare_reports(_report(results), _report(results, model=model, effort=effort))
+        comparison = compare_reports(_report(results), _report(results, **candidate_setup))
 
         assert comparison.notes == (note,)
 

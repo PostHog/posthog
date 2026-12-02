@@ -96,6 +96,7 @@ class Command(BaseCommand):
             model=run.model,
             effort=run.effort,
             started_at=run.started_at,
+            tool_names=run.tool_names,
             grader_models={name: models[name] for name in graders},
             grades=asyncio.run(_grade_all(run.trials, scenarios, graders, concurrency)),
         )

@@ -108,6 +108,7 @@ class GradedReport:
     model: str
     effort: str | None
     started_at: str
+    tool_names: tuple[str, ...]
     grader_models: dict[str, str]
     grades: tuple[TrialGrade, ...]
 

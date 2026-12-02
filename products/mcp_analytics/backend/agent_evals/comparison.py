@@ -10,10 +10,12 @@ from products.mcp_analytics.backend.agent_evals.grading import GradedReport
 DEFAULT_RESAMPLES = 10_000
 DEFAULT_SEED = 0
 INTERVAL_TAIL = 0.025
-# With fewer paired scenarios a sign test cannot reach 5%, even when every scenario moves the same way.
+# With fewer scenarios that changed, a sign test cannot reach 5%, even when every one moves the same way.
 MIN_SCENARIOS_FOR_VERDICT = 6
 
-type Direction = Literal["better", "worse", "no detectable difference", "too few scenarios"]
+type Direction = Literal[
+    "better", "worse", "no detectable difference", "too few scenarios", "too few changed scenarios"
+]
 
 
 class MismatchedScenarios(ValueError):
@@ -62,6 +64,12 @@ def compare_reports(
             arm = "baseline" if name in baseline.grader_models else "candidate"
             notes.append(f"grader {name} is only in the {arm} report, so it is not compared")
             continue
+        if baseline.grader_models[name] != candidate.grader_models[name]:
+            notes.append(
+                f"grader {name} ran on different models (baseline {baseline.grader_models[name]}, "
+                f"candidate {candidate.grader_models[name]}), so it is not compared"
+            )
+            continue
         before, after = _pass_shares(baseline, name), _pass_shares(candidate, name)
         compared = sorted(before.keys() & after.keys())
         if not compared:
@@ -74,6 +82,8 @@ def compare_reports(
         notes.append(f"agent model differs: baseline {baseline.model}, candidate {candidate.model}")
     if baseline.effort != candidate.effort:
         notes.append(f"agent effort differs: baseline {baseline.effort}, candidate {candidate.effort}")
+    if set(baseline.tool_names) != set(candidate.tool_names):
+        notes.append(f"offered tools differ. {_only_in_one(set(baseline.tool_names), set(candidate.tool_names))}")
     return Comparison(graders=tuple(sorted(comparisons, key=lambda c: c.grader)), notes=tuple(sorted(notes)))
 
 
@@ -81,12 +91,15 @@ def _scenario_ids(baseline: GradedReport, candidate: GradedReport) -> set[str]:
     before = {grade.scenario_id for grade in baseline.grades}
     after = {grade.scenario_id for grade in candidate.grades}
     if before != after:
-        raise MismatchedScenarios(
-            "the reports cover different scenarios. "
-            f"Only in baseline: {', '.join(sorted(before - after)) or 'none'}. "
-            f"Only in candidate: {', '.join(sorted(after - before)) or 'none'}."
-        )
+        raise MismatchedScenarios(f"the reports cover different scenarios. {_only_in_one(before, after)}")
     return before
+
+
+def _only_in_one(baseline: set[str], candidate: set[str]) -> str:
+    return (
+        f"Only in baseline: {', '.join(sorted(baseline - candidate)) or 'none'}. "
+        f"Only in candidate: {', '.join(sorted(candidate - baseline)) or 'none'}."
+    )
 
 
 def _pass_shares(report: GradedReport, grader: str) -> dict[str, float]:
@@ -109,6 +122,8 @@ def _compare_grader(
 ) -> GraderComparison:
     differences = [after[scenario_id] - before[scenario_id] for scenario_id in compared]
     interval = _bootstrap_interval(differences, resamples, seed)
+    improved = tuple(s for s, d in zip(compared, differences, strict=True) if d > 0)
+    regressed = tuple(s for s, d in zip(compared, differences, strict=True) if d < 0)
     return GraderComparison(
         grader=name,
         scenarios=len(compared),
@@ -117,16 +132,21 @@ def _compare_grader(
         candidate_rate=statistics.fmean(after[scenario_id] for scenario_id in compared),
         difference=statistics.fmean(differences),
         interval=interval,
-        verdict=_verdict(interval, len(compared)),
-        improved=tuple(s for s, d in zip(compared, differences, strict=True) if d > 0),
-        regressed=tuple(s for s, d in zip(compared, differences, strict=True) if d < 0),
+        verdict=_verdict(interval, len(compared), len(improved) + len(regressed)),
+        improved=improved,
+        regressed=regressed,
     )
 
 
-def _verdict(interval: Interval, scenarios: int) -> Direction:
+def _verdict(interval: Interval, scenarios: int, changed: int) -> Direction:
     if scenarios < MIN_SCENARIOS_FOR_VERDICT:
         return "too few scenarios"
-    return "better" if interval.low > 0 else "worse" if interval.high < 0 else "no detectable difference"
+    if interval.low <= 0 <= interval.high:
+        return "no detectable difference"
+    # Unchanged scenarios narrow the interval without adding evidence of a direction.
+    if changed < MIN_SCENARIOS_FOR_VERDICT:
+        return "too few changed scenarios"
+    return "better" if interval.low > 0 else "worse"
 
 
 def _bootstrap_interval(differences: Sequence[float], resamples: int, seed: int) -> Interval:
