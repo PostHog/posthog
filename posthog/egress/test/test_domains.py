@@ -1,5 +1,4 @@
 import ast
-import ast
 import importlib
 from collections.abc import Callable
 from pathlib import Path
@@ -146,12 +145,13 @@ def test_only_reviewed_domains_run_a_flat_policy() -> None:
     assert flat == _FLAT_DOMAINS
 
 
-def _egress_domain_calls(domain: Path) -> Iterator[ast.Call]:
-    # Parsed rather than imported, so the check needs no import with a computed module name.
-    for source in sorted(domain.glob("*.py")):
-        for node in ast.walk(ast.parse(source.read_text())):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "EgressDomain":
-                yield node
+def _egress_domain_calls(domain: Path) -> list[ast.Call]:
+    return [
+        node
+        for tree in _domain_trees(domain)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "EgressDomain"
+    ]
 
 
 def test_every_declared_domain_is_named_after_its_directory() -> None:
