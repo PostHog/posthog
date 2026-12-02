@@ -168,7 +168,10 @@ WORKFLOW = replace(
     drive=DrivePolicy.AUDIENCE,
     mcp_agent="workflow",
     # Trusted unless the step picks a cloud environment, which can widen it as far as full.
-    network=NetworkPolicy(levels=(NetworkAccess.TRUSTED, NetworkAccess.CUSTOM, NetworkAccess.FULL)),
+    network=NetworkPolicy(
+        levels=(NetworkAccess.TRUSTED, NetworkAccess.CUSTOM, NetworkAccess.FULL),
+        picked_environment_network_only=True,
+    ),
     billing_product="workflows",
     agent_policy=AgentPolicy(ends_run=EndsRun.ON_REQUEST, finish_report_required=True),
 )
