@@ -113,8 +113,6 @@ class NetworkPolicy:
     levels: tuple[NetworkAccess, ...]
     allowed_domains: tuple[str, ...] = ()
     include_default_domains: bool = False
-    # False drops the shared `*.posthog.com` and direct provider hosts, keeping only the run's own endpoints.
-    shared_infrastructure: bool = True
 
     def __post_init__(self) -> None:
         if not self.levels:

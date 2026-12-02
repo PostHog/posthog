@@ -330,12 +330,10 @@ class InvalidateResumeSnapshotInput:
     snapshot_external_id: str | None = None
 
 
-def _compile_sandbox_network_policy(
-    allowed_domains: list[str], *, shared_infrastructure: bool = True
-) -> EffectiveNetworkPolicy:
+def _compile_sandbox_network_policy(allowed_domains: list[str]) -> EffectiveNetworkPolicy:
     return compile_network_policy(
         allowed_domains,
-        infrastructure_domains=enforced_egress_domains(shared_infrastructure=shared_infrastructure),
+        infrastructure_domains=enforced_egress_domains(),
         debug_domains=_get_debug_only_domains() if settings.DEBUG else [],
         debug_ports=_get_debug_only_ports() if settings.DEBUG else [],
     )
@@ -364,9 +362,7 @@ def _apply_modal_network_policy(
         return
     if ctx.modal_domain_allowlist is None or ctx.network_policy_fingerprint is None:
         try:
-            policy = _compile_sandbox_network_policy(
-                ctx.allowed_domains, shared_infrastructure=ctx.shared_infrastructure_egress
-            )
+            policy = _compile_sandbox_network_policy(ctx.allowed_domains)
         except NetworkPolicyValidationError as error:
             record_network_enforcement(
                 "configuration_validation", sandbox_runtime_label(use_vm_sandbox), "modal", "failure"

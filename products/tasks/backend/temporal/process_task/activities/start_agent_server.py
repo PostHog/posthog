@@ -36,7 +36,6 @@ from products.tasks.backend.exceptions import (
     SandboxExecutionError,
     SandboxMissingRepositoryError,
 )
-from products.tasks.backend.logic.services.agentsh import enforced_egress_domains
 from products.tasks.backend.logic.services.connection_token import (
     create_codex_subscription_run_token,
     create_sandbox_event_ingest_token,
@@ -413,10 +412,7 @@ def _launch_run_policy(task: Task, run_id: str, run_state: dict[str, Any] | None
 def _agentsh_domains_for(ctx: TaskProcessingContext) -> list[str] | None:
     if ctx.agentsh_domain_allowlist is not None:
         return list(ctx.agentsh_domain_allowlist)
-    if ctx.allowed_domains is None:
-        return None
-    infrastructure = enforced_egress_domains(shared_infrastructure=ctx.shared_infrastructure_egress)
-    return list(dict.fromkeys([*ctx.allowed_domains, *infrastructure]))
+    return ctx.allowed_domains
 
 
 def _network_enforcement_observation(ctx: TaskProcessingContext) -> str:
