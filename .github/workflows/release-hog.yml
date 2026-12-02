@@ -56,6 +56,7 @@ env:
         products/product_analytics/mcp
         products/posthog_ai/skills/querying-posthog-data/references/guidelines.md
         products/ai_observability/backend/prompts/parser_recipe_examples.yaml
+        products/signals/mcp/instructions
         package.json
         pnpm-lock.yaml
         pnpm-workspace.yaml
@@ -1174,6 +1175,7 @@ jobs:
                       /products/product_analytics/mcp/
                       /products/posthog_ai/skills/querying-posthog-data/references/guidelines.md
                       /products/ai_observability/backend/prompts/parser_recipe_examples.yaml
+                      /products/signals/mcp/instructions/
                       /.github/actions/pnpm-install/
                       /.github/actions/setup-pnpm/
                       /.github/actions/setup-rust/

@@ -152,6 +152,7 @@ function renderTabContent({
         return (
             <AccountViewComponent
                 kind={tab.systemKind}
+                projectId={projectId}
                 accountId={accountId}
                 externalId={externalId}
                 embedded={false}

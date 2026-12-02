@@ -19,7 +19,7 @@ Knowing where money is spent tells you which control can reduce it.
 
 There are two kinds of control:
 
-- **Volume controls** cut how much work happens: turning a source or scout off, running a scout less often, skipping its empty runs with a pre-check, starting it from a workflow instead of the clock, narrowing a source to some of its parts, and the limits. Their savings can be estimated from past spend, except for source steering, which you must measure after two weeks. For a pre-check, past spend gives only an upper limit.
+- **Volume controls** cut how much work happens: turning a source or scout off, running a scout less often, skipping its empty runs with a pre-check, starting it from a workflow instead of the clock, narrowing a source to some of its parts or with a source filter, and the limits. Their savings can be estimated from past spend, except for source steering, which you must measure after two weeks. For a pre-check, past spend gives only an upper limit. For a source filter, the preview gives a rough estimate.
 - **Focus controls** change what the agents spend effort on: project steering instructions. Their savings cannot be estimated in advance. Check them again after two weeks.
 
 ## Limits
@@ -45,10 +45,11 @@ The trial state shows in the Inbox. No tool reads it.
 
 ## Sources
 
-| Control           | How it works                                                                                                                                                              | How to change it                                                                                                                                                     | What the user loses                                          |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| Turn off a source | Stops new signals from that source. Reports that already exist stay in the inbox. Each signal type has its own config to turn off.                                        | `posthog:inbox-source-configs-partial-update` with `enabled: false`                                                                                                  | Everything that source would find                            |
-| Source steering   | Plain-language rules on what to skip in one source. A model checks each record against them and drops matches before they become signals. It applies to new records only. | `posthog:inbox-source-configs-partial-update` with `config_set.steering`, up to 2,000 characters. Read the current text with `posthog:inbox-source-configs-retrieve` | Records the rules exclude. A broad rule can hide real issues |
+| Control           | How it works                                                                                                                                                                                           | How to change it                                                                                                                                                     | What the user loses                                                             |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| Turn off a source | Stops new signals from that source. Reports that already exist stay in the inbox. Each signal type has its own config to turn off.                                                                     | `posthog:inbox-source-configs-partial-update` with `enabled: false`                                                                                                  | Everything that source would find                                               |
+| Source steering   | Plain-language rules on what to skip in one source. A model checks each record against them and drops matches before they become signals. It applies to new records only.                              | `posthog:inbox-source-configs-partial-update` with `config_set.steering`, up to 2,000 characters. Read the current text with `posthog:inbox-source-configs-retrieve` | Records the rules exclude. A broad rule can hide real issues                    |
+| Source filter     | An exact rule over a record's fields, such as `project_name = 'Core' AND NOT has(label_names, 'internal')`. Records that fail it are dropped before any AI processing. It applies to new records only. | See [Source filters](#source-filters)                                                                                                                                | Records the rule excludes. The rule does not judge, so it can drop a real issue |
 
 Prefer `config_set` and `config_remove` to `config` on every source update, because `config` replaces the whole object.
 
@@ -70,8 +71,31 @@ Before you turn off a whole source, check whether one of its parts drives the sp
 The `alert_firing` signal type has no config row of its own. The `anomaly_investigation` row controls it: its `enabled` flag, `alert_scope`, and patterns all apply.
 The `signals_check` source comes from report monitoring and has no config row.
 
-Other sources, such as support tickets and pganalyze, have no setting that selects a fixed part of the source, so use source steering to describe the records to skip.
-Search Console has neither, so the choice is to keep it or turn it off.
+A source can also take a source filter (see [Source filters](#source-filters)).
+When a source has no narrowing setting here and takes no filter, use source steering to describe the records to skip.
+When it reads no steering either, the choice is to keep it or turn it off.
+
+### Source filters
+
+A source filter is a boolean expression over fields of the source's records, for example a Linear issue's project, team, state, labels, or assignee, or a GitHub issue's labels, author, or milestone.
+The record is dropped before processing, so a filtered-out record costs nothing. Source steering still runs a model on every record.
+Prefer a filter to steering when a field can select the records to skip. Keep steering for judgments that no field can express.
+
+`posthog:inbox-source-filter-catalogs-list` is the source of truth for which sources take a filter. It lists each source's fields, their types, and example expressions.
+Do not assume that a source takes a filter, or that it does not, because the list grows.
+When the tool is not available, or the list is empty, this project cannot use source filters. Use source steering instead.
+
+1. Read the current filter: `config.hogql_filter` from `posthog:inbox-source-configs-retrieve`. It reads back as an object with the `expression` and the `catalog_version` it is pinned to.
+2. Write an expression with the fields from the catalog, and run `posthog:inbox-source-filter-preview` on it.
+   Saving replaces the whole filter, and the preview ignores the saved one. So write the full expression, including any saved conditions you keep.
+   The preview reads recent records and returns how many pass and how many it excludes, with the newest of each. Excluded records list the conditions they fail. It saves nothing, so you can run it before you ask the user.
+   When the catalog entry has `preview_supported` false, the preview cannot read that source. Say so, and ask the user to check the expression against records they know.
+3. Show the user the excluded count and some excluded records, so they can see what they would lose.
+4. Save it with `posthog:inbox-source-configs-partial-update` and `config_set: {"hogql_filter": "<expression>"}`. Remove it with `config_remove: ["hogql_filter"]`.
+5. Read it back. After the next sync, `filter_status` on the source config shows whether the filter ran. `failing` means records wait unread until the filter works again; they are not lost.
+
+A record with a value the filter cannot read is excluded. The preview counts these as unreadable.
+Narrowing settings, such as Linear teams, apply first, and the filter narrows further.
 
 ## Scouts
 
