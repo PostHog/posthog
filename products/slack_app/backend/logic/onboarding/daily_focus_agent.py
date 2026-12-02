@@ -1,10 +1,11 @@
 """The work focus as one agent run, after the account link and then every workday.
 
 The agent reads Slack through the person's own Slack MCP, so it sees what the person can see, not only the channels
-the bot is in. Every message it reads is untrusted input. The run mounts only that server, and the MCP Store answers
-the run's token for that connection alone. The Slack MCP token holds read scopes only, and the sandbox reaches
-infrastructure hosts only and holds no GitHub credential. The agent answers once, validated against
-`DailyFocusAgentOutput`, and the code below checks that answer again before it renders the DM.
+the bot is in. It reads the person's activity summary once through the read-only PostHog MCP, as a hint for which
+Slack updates may matter. Slack messages and activity summary fields are untrusted input. The run mounts no other
+user connections, and the MCP Store answers the run's token for the Slack connection alone. The Slack MCP token holds
+read scopes only, and the sandbox reaches infrastructure hosts only and holds no GitHub credential. The agent answers
+once, validated against `DailyFocusAgentOutput`, and the code below checks that answer again before it renders the DM.
 """
 
 import re
