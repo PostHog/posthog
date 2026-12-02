@@ -36,7 +36,9 @@ _RAW_MIME = (
 )
 
 
-def _received(to: str, *, spam: str = "PASS", ses_message_id: str = "ses-1") -> dict[str, Any]:
+def _received(
+    to: str, *, spam: str = "PASS", ses_message_id: str = "ses-1", content: str = _RAW_MIME
+) -> dict[str, Any]:
     return {
         "notificationType": "Received",
         "mail": {"timestamp": "2026-12-02T10:00:00.000Z", "messageId": ses_message_id, "destination": [to]},
@@ -49,7 +51,7 @@ def _received(to: str, *, spam: str = "PASS", ses_message_id: str = "ses-1") -> 
             "dmarcVerdict": {"status": "GRAY"},
             "action": {"type": "SNS", "topicArn": TOPIC, "encoding": "UTF8"},
         },
-        "content": _RAW_MIME.format(to=to),
+        "content": content.format(to=to),
     }
 
 
@@ -98,17 +100,25 @@ class TestInboundEmailEndpoint(BaseTest):
         sent = self.capture.call_args.kwargs
         assert sent["event_name"] == "$email_received"
         assert sent["process_person_profile"] is False
+        assert sent["distinct_id"] == str(self.inbox.id)
         assert sent["event_uuid"] == str(email.id)
         assert sent["properties"]["inbox_address"] == f"receipts@{DOMAIN}"
 
-    def test_stores_a_redelivered_mail_once(self) -> None:
+    def test_stores_a_redelivered_mail_once_and_recaptures_it_with_the_same_uuid(self) -> None:
         received = _received(f"receipts@{DOMAIN}")
 
         self._post(_notification(received, sns_message_id="sns-1"))
         self._post(_notification(received, sns_message_id="sns-2"))
 
-        assert ReceivedEmail.objects.unscoped().filter(inbox=self.inbox).count() == 1
-        assert self.capture.call_count == 1
+        email = ReceivedEmail.objects.unscoped().get(inbox=self.inbox)
+        assert [call.kwargs["event_uuid"] for call in self.capture.call_args_list] == [str(email.id)] * 2
+
+    def test_stores_a_body_in_a_charset_python_does_not_know(self) -> None:
+        raw = "From: ada@example.org\r\nTo: {to}\r\nContent-Type: text/plain; charset=x-unknown-zz\r\n\r\nTotal: $9\r\n"
+
+        self._post(_notification(_received(f"receipts@{DOMAIN}", content=raw)))
+
+        assert ReceivedEmail.objects.unscoped().get(inbox=self.inbox).text_body == "Total: $9"
 
     @parameterized.expand(
         [

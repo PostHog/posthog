@@ -14,6 +14,7 @@ from email.utils import parseaddr
 from typing import Any, cast
 
 from django.conf import settings
+from django.db import connection, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -94,30 +95,34 @@ def receive_inbound_email(sns_message: str) -> None:
     for inbox in inboxes:
         team = Team.objects.get(id=inbox.team_id)
         # No flag check here: only the flagged API creates inboxes, so mail reaches only flagged projects.
-        if _over_daily_cap(team.id):
-            logger.info("inbound_email_skipped", team_id=team.id, ses_message_id=ses_message_id)
-            continue
-        email, created = ReceivedEmail.objects.unscoped().get_or_create(
-            inbox=inbox,
-            ses_message_id=ses_message_id,
-            defaults={
-                "team_id": inbox.team_id,
-                "from_address": from_address[:320],
-                "from_name": from_name[:200],
-                "subject": str(message.get("Subject", ""))[:998],
-                "text_body": _text_body(message),
-                "verdicts": verdicts,
-                "received_at": received_at,
-            },
-        )
-        if created:
-            _capture_email_received(team, inbox, email)
+        with transaction.atomic():
+            # Two workers must not both take a project's last slot under the cap.
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", [f"inbound-email-cap:{team.id}"])
+            email = ReceivedEmail.objects.unscoped().filter(inbox=inbox, ses_message_id=ses_message_id).first()
+            if email is None:
+                if _over_daily_cap(team.id):
+                    logger.info("inbound_email_skipped", team_id=team.id, ses_message_id=ses_message_id)
+                    continue
+                email = ReceivedEmail.objects.unscoped().create(
+                    team_id=inbox.team_id,
+                    inbox=inbox,
+                    ses_message_id=ses_message_id,
+                    from_address=from_address[:320],
+                    from_name=from_name[:200],
+                    subject=str(message.get("Subject", ""))[:998],
+                    text_body=_text_body(message),
+                    verdicts=verdicts,
+                    received_at=received_at,
+                )
+        # Also on a redelivery or a retry, so a failed capture is not lost. The event uuid dedupes it.
+        _capture_email_received(team, inbox, email)
 
 
 def _raw_mime(content: Any, encoding: Any) -> bytes | None:
     if not isinstance(content, str):
         return None
-    if encoding == "BASE64":
+    if str(encoding).upper() == "BASE64":
         try:
             return base64.b64decode(content, validate=True)
         except binascii.Error:
@@ -147,7 +152,11 @@ def _text_body(message: EmailMessage) -> str:
     part = message.get_body(preferencelist=("plain", "html"))
     if part is None:
         return ""
-    content = str(part.get_content())
+    try:
+        content = str(part.get_content())
+    except LookupError:
+        # The sender declared a charset Python does not know.
+        content = (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
     if part.get_content_subtype() == "html":
         content = BeautifulSoup(content, "html.parser").get_text("\n")
     return content.strip()
@@ -166,7 +175,8 @@ def _capture_email_received(team: Team, inbox: EmailInbox, email: ReceivedEmail)
         token=team.api_token,
         event_name=EMAIL_RECEIVED_EVENT,
         event_source="workflows_inbound_email",
-        distinct_id=email.from_address or str(inbox.id),
+        # Never the sender: a forged From would attach the event to an existing person.
+        distinct_id=str(inbox.id),
         timestamp=email.received_at,
         properties=properties,
         event_uuid=str(email.id),
@@ -175,3 +185,4 @@ def _capture_email_received(team: Team, inbox: EmailInbox, email: ReceivedEmail)
     )
     if result.error is not None:
         logger.warning("inbound_email_capture_failed", team_id=team.id, status_code=result.status_code)
+        raise RuntimeError("inbound_email_capture_failed")
