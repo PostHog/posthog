@@ -313,13 +313,21 @@ async def test_logger_scrubs_credential_urls(log_capture: LogCapture) -> None:
         try:
             raise ValueError(f"404 for url: {url}")
         except ValueError as error:
-            logger.exception("Fetching %s", url, request={"url": url}, error=error, resource_name=url)
+            logger.exception(
+                "Fetching %s",
+                url,
+                request={"url": url, "headers": {"Authorization": "Bearer zyxwvutsrqponmlkjihgfedcba"}},
+                error=error,
+                resource_name=url,
+                password="fake-password-value",
+            )
 
     (entry,) = log_capture.write_entries
     entry_dict = json.loads(entry)
     assert entry_dict["msg"] == f"Fetching {scrubbed}"
-    assert entry_dict["request"] == {"url": scrubbed}
-    assert entry_dict["error"] == f"404 for url: {scrubbed}"
+    assert entry_dict["request"] == {"url": scrubbed, "headers": {"Authorization": "[REDACTED]"}}
+    assert entry_dict["password"] == "[REDACTED]"
+    assert entry_dict["error"] == f"ValueError('404 for url: {scrubbed}')"
     assert entry_dict["exception.message"] == f"404 for url: {scrubbed}"
     (produced_message,) = log_capture.produce_entries
     produced = cast(bytes, produced_message).decode()
@@ -351,7 +359,7 @@ def test_logger_scrubs_before_the_otel_mirror_and_on_the_console() -> None:
     assert record.body == f"Fetching {scrubbed}"
     assert record.attributes is not None
     assert record.attributes["url"] == scrubbed
-    assert "error" not in record.attributes
+    assert record.attributes["error"] == f"ValueError('404 for url: {scrubbed}')"
     output = console.getvalue()
     assert "\x1b[" in output
     assert f"ValueError: 404 for url: {scrubbed}" in output

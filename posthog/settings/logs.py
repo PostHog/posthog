@@ -7,7 +7,7 @@ from typing import Any
 import structlog
 from opentelemetry import trace
 
-from posthog.helpers.url_scrubbing import scrub_log_event, scrub_rendered_log
+from posthog.helpers.url_scrubbing import scrub_log_event
 from posthog.logging.exceptions import add_otel_exception_attributes
 from posthog.settings.base_variables import DEBUG, IS_INTERACTIVE_SHELL, TEST
 
@@ -102,8 +102,9 @@ LOGGING: dict[str, Any] = {
             # The default rich formatter prints local variables, which can contain secrets.
             "processors": [
                 structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+                structlog.processors.format_exc_info,
+                scrub_log_event,
                 structlog.dev.ConsoleRenderer(colors=DEBUG, exception_formatter=structlog.dev.plain_traceback),
-                scrub_rendered_log,
             ],
             "foreign_pre_chain": foreign_pre_chain,
         },

@@ -43,7 +43,7 @@ from structlog._frames import _find_first_app_frame_and_name
 from structlog._log_levels import LEVEL_TO_NAME, NAME_TO_LEVEL
 from structlog.processors import EventRenamer
 
-from posthog.helpers.url_scrubbing import scrub_log_event, scrub_rendered_log
+from posthog.helpers.url_scrubbing import scrub_log_event
 from posthog.kafka_client.topics import KAFKA_LOG_ENTRIES
 from posthog.logging.exceptions import add_otel_exception_attributes
 
@@ -612,9 +612,10 @@ def configure_logger(
     if is_test_or_tty:
         logger_factory = LoggerFactory(file=file, is_test_or_tty=is_test_or_tty)
         base_processors += [
+            structlog.processors.format_exc_info,
+            scrub_routed_log_event,
             EventRenamer("msg"),
             structlog.dev.ConsoleRenderer(event_key="msg"),
-            scrub_rendered_log,
         ]
     else:
         try:
