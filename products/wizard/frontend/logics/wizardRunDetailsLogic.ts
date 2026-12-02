@@ -12,11 +12,24 @@ import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { isUUIDLike } from 'lib/utils/guards'
 import { projectLogic } from 'scenes/projectLogic'
 import { urls } from 'scenes/urls'
+import { userLogic } from 'scenes/userLogic'
 
-import { wizardRunsPartialUpdate, wizardRunsRetrieve } from '../generated/api'
-import type { WizardRunApi, WizardRunArtifactApi, WizardRunGitDiffArtifactApi } from '../generated/api.schemas'
+import type { UserType } from '~/types'
+
+import { wizardRunsPartialUpdate, wizardRunsProjectSelectionCreate, wizardRunsRetrieve } from '../generated/api'
+import type {
+    WizardRunApi,
+    WizardRunArtifactApi,
+    WizardRunGitDiffArtifactApi,
+    WizardRunProjectSelectionApi,
+} from '../generated/api.schemas'
 import { wizardRunEventProperties } from '../lib/wizardAnalytics'
 import { loadWizardRunArtifactContent, loadWizardRunArtifacts } from '../lib/wizardApi'
+import {
+    wizardProjectSelectionInitialChoice,
+    wizardRunPendingProjectSelection,
+    wizardRunProjectPath,
+} from '../lib/wizardProjectSelection'
 import { wizardRunDiffCanRender, wizardRunIsActive } from '../lib/wizardRunDisplay'
 import { wizardRunsLogic } from './wizardRunsLogic'
 
@@ -40,6 +53,14 @@ function requestError(error: unknown, fallback: string): string {
     return error instanceof ApiError && error.detail ? error.detail : fallback
 }
 
+function projectAnswerError(error: unknown): string {
+    // The run stopped waiting between the page load and the click.
+    if (error instanceof ApiError && error.status === 409) {
+        return 'The run is no longer waiting for a project.'
+    }
+    return requestError(error, "Couldn't send your choice. Try again.")
+}
+
 // Rethrows the original error only when the request is still current; a superseded
 // rejection must not dispatch a failure action against newer data.
 async function rejectUnlessCurrent(breakpoint: BreakPointFunction, error: unknown): Promise<never> {
@@ -49,9 +70,16 @@ async function rejectUnlessCurrent(breakpoint: BreakPointFunction, error: unknow
 
 export interface wizardRunDetailsLogicValues {
     currentProjectId: number | null
+    user: UserType | null
     artifactRunIdsLoaded: string[]
     cancelRunRequest: WizardRunApi | null
     cancelRunRequestLoading: boolean
+    chosenProjectPath: string | null
+    pendingProjectSelection: WizardRunProjectSelectionApi | null
+    projectAnswer: WizardRunApi | null
+    projectAnswerError: string | null
+    projectAnswerLoading: boolean
+    projectChoice: string | null
     runArtifacts: WizardRunArtifactApi[]
     runArtifactsError: string | null
     runArtifactsLoading: boolean
@@ -67,6 +95,7 @@ export interface wizardRunDetailsLogicValues {
     selectedRunDiffArtifactId: string | null
     selectedRunDiffContent: string | null
     selectedRunId: string | null
+    selectedRunProjectPath: string | null
     selectedRunSummary: WizardRunApi | null
 }
 
@@ -82,6 +111,20 @@ export interface wizardRunDetailsLogicActions {
         cancelRunRequest: WizardRunApi | null
         payload?: { runId: string }
     }
+    chooseProject: (path: string) => { path: string }
+    answerProjectSelection: ({ runId, project }: { runId: string; project: string }) => {
+        runId: string
+        project: string
+    }
+    answerProjectSelectionFailure: (error: string, errorObject?: unknown) => { error: string; errorObject?: unknown }
+    answerProjectSelectionSuccess: (
+        projectAnswer: WizardRunApi | null,
+        payload?: { runId: string; project: string }
+    ) => {
+        projectAnswer: WizardRunApi | null
+        payload?: { runId: string; project: string }
+    }
+    submitProjectChoice: () => { value: true }
     closeRunDiff: () => { value: true }
     artifactClicked: (
         artifact: WizardRunArtifactApi,
@@ -135,6 +178,14 @@ export interface wizardRunDetailsLogicActions {
 
 export interface wizardRunDetailsLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
+        pendingProjectSelection: (
+            selectedRun: WizardRunApi | null,
+            user: UserType | null
+        ) => WizardRunProjectSelectionApi | null
+        projectChoice: (
+            chosenProjectPath: string | null,
+            pendingProjectSelection: WizardRunProjectSelectionApi | null
+        ) => string | null
         selectedRun: (runDetails: WizardRunApi | null, selectedRunSummary: WizardRunApi | null) => WizardRunApi | null
         selectedRunArtifacts: (
             selectedRunId: string | null,
@@ -150,6 +201,7 @@ export interface wizardRunDetailsLogicMeta {
             runDiff: WizardRunDiffContent | null
         ) => string | null
         selectedRunId: (selectedRunSummary: WizardRunApi | null) => string | null
+        selectedRunProjectPath: (selectedRun: WizardRunApi | null) => string | null
     }
 }
 
@@ -163,7 +215,7 @@ export type wizardRunDetailsLogicType = MakeLogicType<
 export const wizardRunDetailsLogic = kea<wizardRunDetailsLogicType>([
     path(['products', 'wizard', 'wizardRunDetailsLogic']),
     connect(() => ({
-        values: [projectLogic, ['currentProjectId']],
+        values: [projectLogic, ['currentProjectId'], userLogic, ['user']],
         actions: [wizardRunsLogic, ['refreshRuns']],
     })),
     actions({
@@ -175,6 +227,8 @@ export const wizardRunDetailsLogic = kea<wizardRunDetailsLogicType>([
         refreshSelectedRun: true,
         cancelRun: (run: WizardRunApi) => ({ run }),
         copyRunId: (runId: string, location: WizardRunIdLocation) => ({ runId, location }),
+        chooseProject: (path: string) => ({ path }),
+        submitProjectChoice: true,
     }),
     reducers({
         selectedRunSummary: [
@@ -183,6 +237,22 @@ export const wizardRunDetailsLogic = kea<wizardRunDetailsLogicType>([
                 selectRun: (_, { run }) => run,
                 cancelRunRequestSuccess: (state, { cancelRunRequest }) =>
                     state?.id === cancelRunRequest?.id ? cancelRunRequest : state,
+            },
+        ],
+        chosenProjectPath: [
+            null as string | null,
+            {
+                chooseProject: (_, { path }) => path,
+                selectRun: () => null,
+            },
+        ],
+        projectAnswerError: [
+            null as string | null,
+            {
+                answerProjectSelection: () => null,
+                answerProjectSelectionSuccess: () => null,
+                answerProjectSelectionFailure: (_, { errorObject }) => projectAnswerError(errorObject),
+                selectRun: () => null,
             },
         ],
         artifactRunIdsLoaded: [
@@ -296,6 +366,20 @@ export const wizardRunDetailsLogic = kea<wizardRunDetailsLogicType>([
                 },
             },
         ],
+        projectAnswer: [
+            null as WizardRunApi | null,
+            {
+                answerProjectSelection: async ({ runId, project }: { runId: string; project: string }) => {
+                    if (!values.currentProjectId) {
+                        return null
+                    }
+
+                    return await wizardRunsProjectSelectionCreate(String(values.currentProjectId), runId, {
+                        project,
+                    })
+                },
+            },
+        ],
         cancelRunRequest: [
             null as WizardRunApi | null,
             {
@@ -346,6 +430,29 @@ export const wizardRunDetailsLogic = kea<wizardRunDetailsLogicType>([
 
                 return summaryTime > detailsTime ? selectedRunSummary : runDetails
             },
+        ],
+        selectedRunProjectPath: [
+            (s) => [s.selectedRun],
+            (selectedRun: WizardRunApi | null): string | null =>
+                selectedRun ? wizardRunProjectPath(selectedRun) : null,
+        ],
+        pendingProjectSelection: [
+            (s) => [s.selectedRun, s.user],
+            // The server takes an answer only from the person who started the run.
+            (selectedRun: WizardRunApi | null, user: UserType | null): WizardRunProjectSelectionApi | null =>
+                selectedRun && selectedRun.created_by_id === user?.id
+                    ? wizardRunPendingProjectSelection(selectedRun)
+                    : null,
+        ],
+        projectChoice: [
+            (s) => [s.chosenProjectPath, s.pendingProjectSelection],
+            (
+                chosenProjectPath: string | null,
+                pendingProjectSelection: WizardRunProjectSelectionApi | null
+            ): string | null =>
+                pendingProjectSelection
+                    ? (chosenProjectPath ?? wizardProjectSelectionInitialChoice(pendingProjectSelection))
+                    : null,
         ],
         selectedRunArtifacts: [
             (s) => [s.selectedRunId, s.runArtifacts],
@@ -462,6 +569,27 @@ export const wizardRunDetailsLogic = kea<wizardRunDetailsLogicType>([
             if (cache.terminalArtifactFetchRunId !== runDetails.id) {
                 cache.terminalArtifactFetchRunId = runDetails.id
                 actions.loadRunArtifacts({ runId: runDetails.id })
+            }
+        },
+        submitProjectChoice: () => {
+            if (values.selectedRunId && values.projectChoice && !values.projectAnswerLoading) {
+                posthog.capture('wizard run project picked', {
+                    ...(values.selectedRun ? wizardRunEventProperties(values.selectedRun) : {}),
+                    kept_default: values.projectChoice === values.pendingProjectSelection?.default_project,
+                    project_count: values.pendingProjectSelection?.projects.length ?? null,
+                })
+                actions.answerProjectSelection({ runId: values.selectedRunId, project: values.projectChoice })
+            }
+        },
+        answerProjectSelectionSuccess: ({ payload }) => {
+            if (payload?.runId === values.selectedRunId) {
+                actions.loadRunDetails({ runId: payload.runId })
+            }
+        },
+        answerProjectSelectionFailure: () => {
+            // A refused answer means the selection changed, so show what the run holds now.
+            if (values.selectedRunId) {
+                actions.loadRunDetails({ runId: values.selectedRunId })
             }
         },
         cancelRun: ({ run }) => {

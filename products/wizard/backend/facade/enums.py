@@ -53,6 +53,7 @@ class WizardRunStage(LabeledStrEnum):
     DISPATCHING = "dispatching", "dispatching"
     PROVISIONING = "provisioning", "provisioning"
     PREPARING_WORKSPACE = "preparing_workspace", "preparing_workspace"
+    SELECTING_PROJECT = "selecting_project", "selecting_project"
     EXECUTING_WIZARD = "executing_wizard", "executing_wizard"
     CREATING_ARTIFACTS = "creating_artifacts", "creating_artifacts"
 
@@ -117,7 +118,7 @@ class WizardTraitSource(LabeledStrEnum):
 class WizardProjectPickedBy(LabeledStrEnum):
     """Who chose the project a run works in."""
 
-    # A person, on the wizard's project picker in the terminal.
+    # A person, on the project picker in the terminal or in PostHog.
     PERSON = "person", "person"
     # Whoever started the run, with `--project`.
     CALLER = "caller", "caller"

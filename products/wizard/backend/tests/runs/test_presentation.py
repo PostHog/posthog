@@ -99,6 +99,7 @@ class TestWizardRunViewSet(APIBaseTest):
                 "started_at": response.json()["started_at"],
                 "finished_at": None,
                 "deadline_at": None,
+                "project_selection": None,
             },
         )
 
@@ -539,6 +540,91 @@ class TestWizardRunViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["status"], "cancelled")
         cancel_workflow.assert_called_once_with(UUID(created["id"]))
+
+    def _waiting_cloud_run(self) -> str:
+        with (
+            patch(
+                "products.wizard.backend.logic.runs.repository_access.repo_selection.repository_accessible_via_integration",
+                return_value=True,
+            ),
+            patch(
+                "products.wizard.backend.logic.runs.repository_access.repo_selection.resolve_team_github_integration_id",
+                return_value=123,
+            ),
+        ):
+            created = self.client.post(
+                self._url(), self._cloud_payload(idempotency_key="pick-a-project"), format="json"
+            ).json()
+        option = {
+            "framework": "nextjs",
+            "framework_name": "Next.js",
+            "eligible": True,
+            "exclusion_reason": None,
+            "exclusion_label": None,
+            "is_main_app": False,
+            "pickable": False,
+            "is_run_project": False,
+        }
+        wizard_facade.record_discovery_result(
+            self.team.id,
+            UUID(created["id"]),
+            {
+                "program_id": "posthog-integration",
+                "selection": {
+                    "projects": [
+                        {**option, "path": "apps/web", "is_main_app": True},
+                        {**option, "path": "apps/api"},
+                        {**option, "path": "packages/ui", "eligible": False, "exclusion_reason": "library"},
+                    ],
+                    "default_project": "apps/web",
+                    "has_choice": True,
+                },
+                "nothing_to_set_up": None,
+            },
+        )
+        return created["id"]
+
+    def test_the_creator_picks_the_project_of_a_waiting_cloud_run(self) -> None:
+        run_id = self._waiting_cloud_run()
+        waiting = self.client.get(self._url(run_id)).json()["project_selection"]
+
+        with patch("products.wizard.backend.temporal.client.signal_project_picked") as signal:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(self._url(f"{run_id}/project_selection/"), {"project": "apps/api"})
+            again = self.client.post(self._url(f"{run_id}/project_selection/"), {"project": "apps/web"})
+
+        self.assertEqual((waiting["selected_project"], waiting["default_project"]), (None, "apps/web"))
+        self.assertIsNotNone(waiting["expires_at"])
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        selection = response.json()["project_selection"]
+        self.assertEqual(
+            (selection["selected_project"], selection["picked_by"], selection["expires_at"]),
+            ("apps/api", "person", None),
+        )
+        signal.assert_called_once_with(UUID(run_id))
+        self.assertEqual(again.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(again.json()["code"], "selection_not_pending")
+
+    @parameterized.expand(
+        [
+            ("a_project_the_program_cannot_use", "creator", "packages/ui", status.HTTP_400_BAD_REQUEST),
+            ("a_project_that_is_not_listed", "creator", "apps/admin", status.HTTP_400_BAD_REQUEST),
+            ("another_user", "teammate", "apps/api", status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_a_pick_is_refused_for(self, _name: str, who: str, project: str, expected: int) -> None:
+        run_id = self._waiting_cloud_run()
+        if who == "teammate":
+            self.client.force_login(User.objects.create_and_join(self.organization, "teammate@posthog.com", None))
+
+        with patch("products.wizard.backend.temporal.client.signal_project_picked") as signal:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(self._url(f"{run_id}/project_selection/"), {"project": project})
+
+        self.assertEqual(response.status_code, expected)
+        signal.assert_not_called()
+        run = WizardRun.objects.for_team(self.team.id).get(id=run_id)
+        self.assertIsNone(run.project_selection["selected_project"])
 
     @patch("products.wizard.backend.logic.artifacts.service.object_storage.write")
     def test_list_run_artifacts(self, _write) -> None:

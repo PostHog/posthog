@@ -5,6 +5,7 @@ from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema_fiel
 from rest_framework import serializers
 
 from products.wizard.backend.facade import api as wizard_facade
+from products.wizard.backend.facade.config import WIZARD_PROJECT_PATH_MAX_LENGTH
 from products.wizard.backend.facade.contracts import (
     CreateWizardRunInput,
     GitRepositoryWorkspace,
@@ -13,6 +14,7 @@ from products.wizard.backend.facade.contracts import (
     WizardWorkspace,
 )
 from products.wizard.backend.facade.enums import (
+    WizardProjectPickedBy,
     WizardRunEnvironment,
     WizardRunErrorCode,
     WizardRunStage,
@@ -267,6 +269,76 @@ class WizardRunTaskListSerializer(serializers.Serializer):
     tasks = WizardRunTaskSerializer(many=True, read_only=True, help_text="Complete task list in snapshot order.")
 
 
+class WizardRunProjectOptionSerializer(serializers.Serializer):
+    path = serializers.CharField(
+        read_only=True, help_text="Path of the project, from the repository root. `.` is that root."
+    )
+    framework = serializers.CharField(
+        read_only=True, allow_null=True, help_text="Framework the setup agent detected, or null."
+    )
+    framework_name = serializers.CharField(
+        read_only=True, allow_null=True, help_text="Display name of that framework, or null."
+    )
+    eligible = serializers.BooleanField(read_only=True, help_text="Whether the program can run in this project.")
+    pickable = serializers.BooleanField(
+        read_only=True,
+        help_text="Whether a person can pick this project although the program is not known to run in it.",
+    )
+    exclusion_reason = serializers.CharField(
+        read_only=True, allow_null=True, help_text="Why the project is not eligible, as a code. Null when eligible."
+    )
+    exclusion_label = serializers.CharField(
+        read_only=True, allow_null=True, help_text="Why the project is not eligible, in words. Null when eligible."
+    )
+    is_main_app = serializers.BooleanField(
+        read_only=True, help_text="Whether the setup agent ranked this project as the main app."
+    )
+    is_run_project = serializers.BooleanField(
+        read_only=True, help_text="Whether the run started in this project. For a cloud run it is the repository root."
+    )
+
+
+class WizardRunProjectSelectionSerializer(serializers.Serializer):
+    program_id = serializers.CharField(read_only=True, help_text="Program the options were worked out for.")
+    projects = WizardRunProjectOptionSerializer(
+        many=True, read_only=True, help_text="Projects the setup agent found, at most 25."
+    )
+    default_project = serializers.CharField(
+        read_only=True, allow_null=True, help_text="Project the run takes when nobody picks one."
+    )
+    selected_project = serializers.CharField(
+        read_only=True, allow_null=True, help_text="Project the run works in. Null until that is settled."
+    )
+    picked_by = serializers.ChoiceField(
+        read_only=True,
+        allow_null=True,
+        choices=[WizardProjectPickedBy.PERSON.value, WizardProjectPickedBy.DEFAULT.value],
+        help_text="Who picked the project: `person` in PostHog, or `default` when nobody picked.",
+    )
+    expires_at = serializers.DateTimeField(
+        read_only=True,
+        allow_null=True,
+        help_text="When the run stops waiting for a pick. Null when the run is not waiting.",
+    )
+    nothing_to_set_up_reason = serializers.CharField(
+        read_only=True,
+        allow_null=True,
+        help_text="Why the run has nothing to set up, as a code. Null when the run has a project.",
+    )
+    nothing_to_set_up_message = serializers.CharField(
+        read_only=True,
+        allow_null=True,
+        help_text="Why the run has nothing to set up, in words. Null when the run has a project.",
+    )
+
+
+class WizardRunProjectPickRequestSerializer(serializers.Serializer):
+    project = serializers.CharField(
+        max_length=WIZARD_PROJECT_PATH_MAX_LENGTH,
+        help_text="Path of the project to work in, as one of the run's project options gives it.",
+    )
+
+
 class WizardRunSerializer(serializers.Serializer):
     id = serializers.UUIDField(read_only=True, help_text="Unique ID of the Wizard run.")
     team_id = serializers.IntegerField(read_only=True, help_text="Project that owns the Wizard run.")
@@ -324,6 +396,11 @@ class WizardRunSerializer(serializers.Serializer):
         read_only=True,
         allow_null=True,
         help_text="Cloud execution deadline, or null for local runs.",
+    )
+    project_selection = WizardRunProjectSelectionSerializer(
+        read_only=True,
+        allow_null=True,
+        help_text="Project a cloud run works in and the projects its creator can pick from. Null when the run asks nothing.",
     )
 
 

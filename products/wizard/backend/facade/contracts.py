@@ -291,6 +291,37 @@ class WizardProjectDiscovery:
 
 
 @frozen
+class WizardRunProjectOption(WizardProjectOption):
+    """One project a cloud run can work in, as the wizard's discovery step described it."""
+
+    # Not eligible, yet a person can pick it: the run started in it, or the wizard's reason is a guess.
+    pickable: bool
+    # The wizard's words for `exclusion_reason`. Null when the project is eligible.
+    exclusion_label: str | None
+    # The folder the run started in, which is the repository root for a cloud run.
+    is_run_project: bool
+
+
+@frozen
+class WizardRunProjectSelectionDTO:
+    """
+    The project a cloud run works in, and the projects its creator can pick from.
+
+    The run waits for a pick while `expires_at` is set. After that it has a `selected_project`,
+    or it has nothing to set up and both are None.
+    """
+
+    program_id: str
+    projects: tuple[WizardRunProjectOption, ...]
+    default_project: str | None
+    selected_project: str | None
+    picked_by: WizardProjectPickedBy | None
+    expires_at: datetime | None
+    nothing_to_set_up_reason: str | None
+    nothing_to_set_up_message: str | None
+
+
+@frozen
 class WizardRunDTO:
     id: UUID
     team_id: int
@@ -309,6 +340,7 @@ class WizardRunDTO:
     deadline_at: datetime | None
     created_by: WizardRunCreatorDTO | None = None
     tasks: tuple[WizardRunTaskDTO, ...] = ()
+    project_selection: WizardRunProjectSelectionDTO | None = None
 
 
 @frozen

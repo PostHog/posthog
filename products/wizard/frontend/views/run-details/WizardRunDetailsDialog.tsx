@@ -22,11 +22,13 @@ import { lazyWithRetry } from 'lib/utils/retryImport'
 import { userLogic } from 'scenes/userLogic'
 
 import { WizardRunDetailsArtifacts } from '../../components/run-details/WizardRunDetailsArtifacts'
+import { WizardRunProjectPicker } from '../../components/run-details/WizardRunProjectPicker'
 import { WizardRunDiffStats } from '../../components/run-diff/WizardRunDiffStats'
 import { WizardRunEnvironmentTag } from '../../components/run-tags/WizardRunEnvironmentTag'
 import { WizardRunStatusTag } from '../../components/run-tags/WizardRunStatusTag'
 import { WizardRunProgress } from '../../components/run/WizardRunProgress'
 import type { WizardRunApi, WizardRunTaskApi } from '../../generated/api.schemas'
+import { wizardProjectPathLabel, wizardRunNothingToSetUp } from '../../lib/wizardProjectSelection'
 import {
     WIZARD_LOCAL_RUNS_VISIBLE,
     wizardGithubRepositoryUrl,
@@ -85,6 +87,10 @@ export function WizardRunDetailsDialog({
     const { user } = useValues(userLogic)
     const {
         cancelRunRequestLoading,
+        pendingProjectSelection,
+        projectAnswerError,
+        projectAnswerLoading,
+        projectChoice,
         runArtifactsError,
         runDetailsError,
         runDetailsLoading,
@@ -95,9 +101,19 @@ export function WizardRunDetailsDialog({
         selectedRunArtifactsInitialLoading: artifactsLoading,
         selectedRunDiffArtifactId: diffArtifactId,
         selectedRunDiffContent: diffContent,
+        selectedRunProjectPath: projectPath,
     } = useValues(wizardRunDetailsLogic)
-    const { artifactClicked, cancelRun, closeRunDiff, copyRunId, openRunDiff, refreshSelectedRun, selectRun } =
-        useActions(wizardRunDetailsLogic)
+    const {
+        artifactClicked,
+        cancelRun,
+        chooseProject,
+        closeRunDiff,
+        copyRunId,
+        openRunDiff,
+        refreshSelectedRun,
+        selectRun,
+        submitProjectChoice,
+    } = useActions(wizardRunDetailsLogic)
 
     const artifactsError = runArtifactsError
     const currentUserId = user?.id ?? null
@@ -127,7 +143,12 @@ export function WizardRunDetailsDialog({
                 <DialogHeader className="pr-8">
                     <DialogTitle className="flex items-center justify-between gap-2">
                         <span>{run?.program.name ?? 'Wizard run'}</span>
-                        {run && <WizardRunStatusTag status={run.status} />}
+                        {run && (
+                            <WizardRunStatusTag
+                                status={run.status}
+                                nothingToSetUp={wizardRunNothingToSetUp(run) !== null}
+                            />
+                        )}
                     </DialogTitle>
                 </DialogHeader>
 
@@ -178,6 +199,16 @@ export function WizardRunDetailsDialog({
                                 </div>
                             ) : (
                                 <div className="space-y-5">
+                                    {pendingProjectSelection && (
+                                        <WizardRunProjectPicker
+                                            selection={pendingProjectSelection}
+                                            choice={projectChoice}
+                                            error={projectAnswerError}
+                                            submitting={projectAnswerLoading}
+                                            onChoose={chooseProject}
+                                            onSubmit={submitProjectChoice}
+                                        />
+                                    )}
                                     <dl className="space-y-3 text-sm">
                                         <div className="grid grid-cols-[120px_1fr] items-center gap-3">
                                             <dt className="text-xs font-semibold uppercase text-muted">Workspace</dt>
@@ -205,6 +236,14 @@ export function WizardRunDetailsDialog({
                                                 )}
                                             </dd>
                                         </div>
+                                        {projectPath !== null && (
+                                            <div className="grid grid-cols-[120px_1fr] items-center gap-3">
+                                                <dt className="text-xs font-semibold uppercase text-muted">Project</dt>
+                                                <dd className="m-0 min-w-0 break-all px-2 font-mono text-xs">
+                                                    {wizardProjectPathLabel(projectPath)}
+                                                </dd>
+                                            </div>
+                                        )}
                                         <div className="grid grid-cols-[120px_1fr] items-center gap-3">
                                             <dt className="text-xs font-semibold uppercase text-muted">Environment</dt>
                                             <dd className="m-0">

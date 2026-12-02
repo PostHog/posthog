@@ -2,7 +2,9 @@ import type { WizardRunApi, WizardRunTaskApi } from '../generated/api.schemas'
 import {
     WizardRunProgressStep,
     wizardGithubRepositoryUrl,
+    wizardRunActivityLabel,
     wizardRunCanCancel,
+    wizardRunCurrentState,
     selectWizardInstallRun,
     wizardRunFailureStage,
     wizardRunProgressFraction,
@@ -217,5 +219,41 @@ describe('wizardRunCanCancel', () => {
         })
 
         expect(wizardRunCanCancel(run, currentUserId)).toBe(expected)
+    })
+})
+
+describe('wizardRunCurrentState', () => {
+    const selection = {
+        selected_project: null,
+        expires_at: null,
+        nothing_to_set_up_message: null,
+    } as WizardRunApi['project_selection']
+    const pendingSelection = { ...selection, expires_at: '2026-08-26T10:05:00Z' } as WizardRunApi['project_selection']
+
+    test.each([
+        [
+            'a run that waits for a project',
+            { status: 'running', project_selection: pendingSelection },
+            'Waiting for a project to be chosen',
+        ],
+        [
+            'a completed run with nothing to set up',
+            { status: 'completed', project_selection: selection },
+            'Nothing to set up',
+        ],
+        [
+            'a completed run that changed code',
+            { status: 'completed', project_selection: null },
+            'Completed successfully',
+        ],
+    ] as const)('labels %s', (_label, overrides, expected) => {
+        expect(wizardRunCurrentState(makeRun(overrides))).toBe(expected)
+    })
+
+    test('names the wait for a project over the task the agent paused in', () => {
+        const run = makeRun({ status: 'running', stage: 'executing_wizard', project_selection: pendingSelection })
+        const tasks = [{ name: 'Install SDK', status: 'running' }] as WizardRunTaskApi[]
+
+        expect(wizardRunActivityLabel(run, tasks)).toBe('Waiting for a project to be chosen')
     })
 })

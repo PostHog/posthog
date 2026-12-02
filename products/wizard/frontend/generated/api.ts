@@ -25,6 +25,7 @@ import type {
     WizardRegistryListParams,
     WizardRunApi,
     WizardRunCreateRequestApi,
+    WizardRunProjectPickRequestApi,
     WizardRunTaskListApi,
     WizardRunsArtifactsListParams,
     WizardRunsListParams,
@@ -302,6 +303,27 @@ export const wizardRunsArtifactsContentRetrieve = async (
     return apiMutator<string>(getWizardRunsArtifactsContentRetrieveUrl(projectId, runId, id), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getWizardRunsProjectSelectionCreateUrl = (projectId: string, runId: string) => {
+    return `/api/projects/${projectId}/wizard/runs/${runId}/project_selection/`
+}
+
+/**
+ * Pick the project a cloud Wizard run works in, while the run waits for that pick.
+ */
+export const wizardRunsProjectSelectionCreate = async (
+    projectId: string,
+    runId: string,
+    wizardRunProjectPickRequestApi: WizardRunProjectPickRequestApi,
+    options?: RequestInit
+): Promise<WizardRunApi> => {
+    return apiMutator<WizardRunApi>(getWizardRunsProjectSelectionCreateUrl(projectId, runId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(wizardRunProjectPickRequestApi),
     })
 }
 

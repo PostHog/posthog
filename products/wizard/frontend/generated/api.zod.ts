@@ -398,6 +398,18 @@ export const WizardRunsPartialUpdateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Pick the project a cloud Wizard run works in, while the run waits for that pick.
+ */
+export const wizardRunsProjectSelectionCreateBodyProjectMax = 512
+
+export const WizardRunsProjectSelectionCreateBody = /* @__PURE__ */ zod.object({
+    project: zod
+        .string()
+        .max(wizardRunsProjectSelectionCreateBodyProjectMax)
+        .describe("Path of the project to work in, as one of the run's project options gives it."),
+})
+
+/**
  * API endpoints for managing Wizard run tasks. Access is scoped to the Wizard only.
  *
  * The Wizard should be the only client that can update the tasks of a run.

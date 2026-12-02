@@ -46,3 +46,10 @@ class PreparedGitRepositoryWorkspace:
     use_local_wizard_source: bool = False
     # None means the repository's default branch.
     base_branch: str | None = None
+
+
+@frozen
+class WizardProjectStep:
+    # The run waits for its creator to pick a project.
+    waits: bool = False
+    nothing_to_set_up: bool = False

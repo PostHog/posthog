@@ -7,6 +7,7 @@ from django.db import transaction as database_transaction
 from django.utils import timezone
 
 import structlog
+from pydantic import JsonValue
 
 from posthog.models import Team, User
 from posthog.paging import Page, PageRequest
@@ -34,15 +35,20 @@ from products.wizard.backend.facade.errors import (
     InvalidWorkspaceEnvironmentError,
     MissingWizardRunIdempotencyKeyError,
     WizardProgramEnvironmentNotSupportedError,
+    WizardProjectSelectionNotPendingError,
     WizardRunIdempotencyConflictError,
 )
 from products.wizard.backend.logic import registry as registry_service
 from products.wizard.backend.logic.runs import (
     cancellation as cancellation_service,
+    project_selection,
     store,
 )
 from products.wizard.backend.logic.runs.admission import enforce_cloud_run_creation_policy, lock_cloud_run_creation
-from products.wizard.backend.logic.runs.dispatch import dispatch_created_cloud_wizard_run_to_temporal_worker
+from products.wizard.backend.logic.runs.dispatch import (
+    dispatch_created_cloud_wizard_run_to_temporal_worker,
+    signal_project_picked,
+)
 from products.wizard.backend.logic.runs.errors import WizardRunDispatchError
 from products.wizard.backend.logic.runs.fingerprints import create_run_request_fingerprint
 from products.wizard.backend.logic.runs.repository_access import authorize_git_repository_access
@@ -227,6 +233,42 @@ def update_run_stage(team_id: int, run_id: UUID, stage: WizardRunStage) -> Wizar
     run_observability.stage_changed(previous, run)
 
     return run
+
+
+_ACTIVE_STATUSES = (WizardRunStatus.CREATED, WizardRunStatus.RUNNING)
+
+
+def record_discovery_result(team_id: int, run_id: UUID, result: JsonValue) -> WizardRunDTO:
+    """Stores the selection the wizard's discovery step produced. Raises ValueError for a result it cannot read."""
+    selection = project_selection.selection_from_discovery(result, timezone.now())
+    with database_transaction.atomic():
+        run = store.get_run_for_update(team_id, run_id)
+        if run.status not in _ACTIVE_STATUSES:
+            raise IllegalStatusTransitionError
+        return store.set_run_project_selection(team_id, run_id, selection)
+
+
+def answer_project_selection(team_id: int, run_id: UUID, project: str) -> WizardRunDTO:
+    with database_transaction.atomic():
+        run = store.get_run_for_update(team_id, run_id)
+        if run.project_selection is None or run.status not in _ACTIVE_STATUSES:
+            raise WizardProjectSelectionNotPendingError
+        selection = project_selection.answer(run.project_selection, project)
+        run = store.set_run_project_selection(team_id, run_id, selection)
+        database_transaction.on_commit(partial(signal_project_picked, team_id, run_id))
+
+    return run
+
+
+def settle_project_selection(team_id: int, run_id: UUID) -> WizardRunDTO:
+    with database_transaction.atomic():
+        run = store.get_run_for_update(team_id, run_id)
+        if run.project_selection is None:
+            return run
+        settled = project_selection.settle(run.project_selection)
+        if settled == run.project_selection:
+            return run
+        return store.set_run_project_selection(team_id, run_id, settled)
 
 
 def transition_run(

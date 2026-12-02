@@ -93038,6 +93038,7 @@ export namespace Schemas {
      * * `dispatching` - dispatching
      * * `provisioning` - provisioning
      * * `preparing_workspace` - preparing_workspace
+     * * `selecting_project` - selecting_project
      * * `executing_wizard` - executing_wizard
      * * `creating_artifacts` - creating_artifacts
      */
@@ -93048,9 +93049,92 @@ export namespace Schemas {
       Dispatching: 'dispatching',
       Provisioning: 'provisioning',
       PreparingWorkspace: 'preparing_workspace',
+      SelectingProject: 'selecting_project',
       ExecutingWizard: 'executing_wizard',
       CreatingArtifacts: 'creating_artifacts',
     } as const;
+
+    export interface WizardRunProjectOption {
+      /** Path of the project, from the repository root. `.` is that root. */
+      readonly path: string;
+      /**
+         * Framework the setup agent detected, or null.
+         * @nullable
+         */
+      readonly framework: string | null;
+      /**
+         * Display name of that framework, or null.
+         * @nullable
+         */
+      readonly framework_name: string | null;
+      /** Whether the program can run in this project. */
+      readonly eligible: boolean;
+      /** Whether a person can pick this project although the program is not known to run in it. */
+      readonly pickable: boolean;
+      /**
+         * Why the project is not eligible, as a code. Null when eligible.
+         * @nullable
+         */
+      readonly exclusion_reason: string | null;
+      /**
+         * Why the project is not eligible, in words. Null when eligible.
+         * @nullable
+         */
+      readonly exclusion_label: string | null;
+      /** Whether the setup agent ranked this project as the main app. */
+      readonly is_main_app: boolean;
+      /** Whether the run started in this project. For a cloud run it is the repository root. */
+      readonly is_run_project: boolean;
+    }
+
+    /**
+     * * `person` - person
+     * * `default` - default
+     */
+    export type WizardRunProjectSelectionPickedByEnum = typeof WizardRunProjectSelectionPickedByEnum[keyof typeof WizardRunProjectSelectionPickedByEnum];
+
+
+    export const WizardRunProjectSelectionPickedByEnum = {
+      Person: 'person',
+      Default: 'default',
+    } as const;
+
+    export interface WizardRunProjectSelection {
+      /** Program the options were worked out for. */
+      readonly program_id: string;
+      /** Projects the setup agent found, at most 25. */
+      readonly projects: readonly WizardRunProjectOption[];
+      /**
+         * Project the run takes when nobody picks one.
+         * @nullable
+         */
+      readonly default_project: string | null;
+      /**
+         * Project the run works in. Null until that is settled.
+         * @nullable
+         */
+      readonly selected_project: string | null;
+      /** Who picked the project: `person` in PostHog, or `default` when nobody picked.
+       *
+       * * `person` - person
+       * * `default` - default */
+      readonly picked_by: WizardRunProjectSelectionPickedByEnum | null;
+      /**
+         * When the run stops waiting for a pick. Null when the run is not waiting.
+         * @nullable
+         */
+      readonly expires_at: string | null;
+      /**
+         * Why the run has nothing to set up, as a code. Null when the run has a project.
+         * @nullable
+         */
+      readonly nothing_to_set_up_reason: string | null;
+      /**
+         * Why the run has nothing to set up, in words. Null when the run has a project.
+         * @nullable
+         */
+      readonly nothing_to_set_up_message: string | null;
+    }
 
     export interface WizardRun {
       /** Unique ID of the Wizard run. */
@@ -93096,6 +93180,7 @@ export namespace Schemas {
        * * `dispatching` - dispatching
        * * `provisioning` - provisioning
        * * `preparing_workspace` - preparing_workspace
+       * * `selecting_project` - selecting_project
        * * `executing_wizard` - executing_wizard
        * * `creating_artifacts` - creating_artifacts */
       readonly stage: WizardRunStageEnum | null;
@@ -93121,6 +93206,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly deadline_at: string | null;
+      /** Project a cloud run works in and the projects its creator can pick from. Null when the run asks nothing. */
+      readonly project_selection: WizardRunProjectSelection | null;
     }
 
     export interface PaginatedWizardRunList {
@@ -137767,6 +137854,7 @@ export namespace Schemas {
        * * `dispatching` - dispatching
        * * `provisioning` - provisioning
        * * `preparing_workspace` - preparing_workspace
+       * * `selecting_project` - selecting_project
        * * `executing_wizard` - executing_wizard
        * * `creating_artifacts` - creating_artifacts */
       readonly stage: WizardRunStageEnum | null;
@@ -137836,6 +137924,14 @@ export namespace Schemas {
     export const WizardRunGitDiffArtifactArtifactTypeEnum = {
       GitDiff: 'git_diff',
     } as const;
+
+    export interface WizardRunProjectPickRequest {
+      /**
+         * Path of the project to work in, as one of the run's project options gives it.
+         * @maxLength 512
+         */
+      project: string;
+    }
 
     /**
      * * `pull_request` - pull_request

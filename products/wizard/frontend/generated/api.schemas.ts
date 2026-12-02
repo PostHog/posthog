@@ -343,6 +343,7 @@ export interface WizardRunErrorApi {
  * * `dispatching` - dispatching
  * * `provisioning` - provisioning
  * * `preparing_workspace` - preparing_workspace
+ * * `selecting_project` - selecting_project
  * * `executing_wizard` - executing_wizard
  * * `creating_artifacts` - creating_artifacts
  */
@@ -352,6 +353,7 @@ export const WizardRunStageEnumApi = {
     Dispatching: 'dispatching',
     Provisioning: 'provisioning',
     PreparingWorkspace: 'preparing_workspace',
+    SelectingProject: 'selecting_project',
     ExecutingWizard: 'executing_wizard',
     CreatingArtifacts: 'creating_artifacts',
 } as const
@@ -397,6 +399,7 @@ export interface WizardInstallStatusApi {
      * * `dispatching` - dispatching
      * * `provisioning` - provisioning
      * * `preparing_workspace` - preparing_workspace
+     * * `selecting_project` - selecting_project
      * * `executing_wizard` - executing_wizard
      * * `creating_artifacts` - creating_artifacts */
     readonly stage: WizardRunStageEnumApi | null
@@ -512,6 +515,88 @@ export interface GitRepositoryWorkspaceApi {
 
 export type WizardWorkspaceApi = LocalFolderWorkspaceApi | GitRepositoryWorkspaceApi
 
+export interface WizardRunProjectOptionApi {
+    /** Path of the project, from the repository root. `.` is that root. */
+    readonly path: string
+    /**
+     * Framework the setup agent detected, or null.
+     * @nullable
+     */
+    readonly framework: string | null
+    /**
+     * Display name of that framework, or null.
+     * @nullable
+     */
+    readonly framework_name: string | null
+    /** Whether the program can run in this project. */
+    readonly eligible: boolean
+    /** Whether a person can pick this project although the program is not known to run in it. */
+    readonly pickable: boolean
+    /**
+     * Why the project is not eligible, as a code. Null when eligible.
+     * @nullable
+     */
+    readonly exclusion_reason: string | null
+    /**
+     * Why the project is not eligible, in words. Null when eligible.
+     * @nullable
+     */
+    readonly exclusion_label: string | null
+    /** Whether the setup agent ranked this project as the main app. */
+    readonly is_main_app: boolean
+    /** Whether the run started in this project. For a cloud run it is the repository root. */
+    readonly is_run_project: boolean
+}
+
+/**
+ * * `person` - person
+ * * `default` - default
+ */
+export type WizardRunProjectSelectionPickedByEnumApi =
+    (typeof WizardRunProjectSelectionPickedByEnumApi)[keyof typeof WizardRunProjectSelectionPickedByEnumApi]
+
+export const WizardRunProjectSelectionPickedByEnumApi = {
+    Person: 'person',
+    Default: 'default',
+} as const
+
+export interface WizardRunProjectSelectionApi {
+    /** Program the options were worked out for. */
+    readonly program_id: string
+    /** Projects the setup agent found, at most 25. */
+    readonly projects: readonly WizardRunProjectOptionApi[]
+    /**
+     * Project the run takes when nobody picks one.
+     * @nullable
+     */
+    readonly default_project: string | null
+    /**
+     * Project the run works in. Null until that is settled.
+     * @nullable
+     */
+    readonly selected_project: string | null
+    /** Who picked the project: `person` in PostHog, or `default` when nobody picked.
+     *
+     * * `person` - person
+     * * `default` - default */
+    readonly picked_by: WizardRunProjectSelectionPickedByEnumApi | null
+    /**
+     * When the run stops waiting for a pick. Null when the run is not waiting.
+     * @nullable
+     */
+    readonly expires_at: string | null
+    /**
+     * Why the run has nothing to set up, as a code. Null when the run has a project.
+     * @nullable
+     */
+    readonly nothing_to_set_up_reason: string | null
+    /**
+     * Why the run has nothing to set up, in words. Null when the run has a project.
+     * @nullable
+     */
+    readonly nothing_to_set_up_message: string | null
+}
+
 export interface WizardRunApi {
     /** Unique ID of the Wizard run. */
     readonly id: string
@@ -556,6 +641,7 @@ export interface WizardRunApi {
      * * `dispatching` - dispatching
      * * `provisioning` - provisioning
      * * `preparing_workspace` - preparing_workspace
+     * * `selecting_project` - selecting_project
      * * `executing_wizard` - executing_wizard
      * * `creating_artifacts` - creating_artifacts */
     readonly stage: WizardRunStageEnumApi | null
@@ -581,6 +667,8 @@ export interface WizardRunApi {
      * @nullable
      */
     readonly deadline_at: string | null
+    /** Project a cloud run works in and the projects its creator can pick from. Null when the run asks nothing. */
+    readonly project_selection: WizardRunProjectSelectionApi | null
 }
 
 export interface PaginatedWizardRunListApi {
@@ -763,6 +851,14 @@ export interface PaginatedWizardRunArtifactListApi {
     /** @nullable */
     previous?: string | null
     results: WizardRunArtifactApi[]
+}
+
+export interface WizardRunProjectPickRequestApi {
+    /**
+     * Path of the project to work in, as one of the run's project options gives it.
+     * @maxLength 512
+     */
+    project: string
 }
 
 export interface WizardRunTaskApi {
