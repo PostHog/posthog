@@ -954,9 +954,8 @@ class TestNewEventsSchemaArraySubcolumnsClickhouse(_NewEventsSchemaArraySubcolum
         native_documents: list[str] | None = None,
     ) -> None:
         if legacy_documents is None:
-            legacy_documents = [
-                json.dumps(document) for document in ({key: "text"}, {key: 5}, {}, {key: {}}, {key: [5]})
-            ]
+            stored_values: list[dict[str, object]] = [{key: "text"}, {key: 5}, {}, {key: {}}, {key: [5]}]
+            legacy_documents = [json.dumps(document) for document in stored_values]
         sources = {
             "legacy": (
                 "events AS (SELECT 1 AS team_id, document AS properties, "
