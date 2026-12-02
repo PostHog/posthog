@@ -241,3 +241,11 @@ class BumpStuckCounterInput:
     # A run whose final failure was a killed worker (heartbeat / start-to-close timeout) quarantines
     # at once: it already took a pod down, and by the next envelope it will take another.
     killed_worker: bool = False
+
+
+@frozen
+class RecordingDeletionCertificate:
+    """A run's certificate as the JSON it returned, or why it cannot be shown."""
+
+    certificate_json: str | None
+    error: str | None

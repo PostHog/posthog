@@ -550,7 +550,7 @@ class RecordingDeletionsTool(ConsoleTool):
         workflow_id = request.GET.get("certificate", "")
         if key not in (CERTIFICATE_JSON, CERTIFICATE_HTML) or team is None or not workflow_id:
             return None
-        certificate_json, _error = recording_deletion_certificate(team.pk, workflow_id)
+        certificate_json = recording_deletion_certificate(team.pk, workflow_id).certificate_json
         if certificate_json is None:
             return None
         certificate = json.loads(certificate_json)

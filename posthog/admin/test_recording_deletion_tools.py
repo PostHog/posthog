@@ -14,7 +14,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from parameterized import parameterized
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
-from products.session_replay.backend.facade.contracts import DeletionRun
+from products.session_replay.backend.facade.contracts import DeletionRun, RecordingDeletionCertificate
 
 
 class TestRecordingDeletionTools(BaseTest):
@@ -336,8 +336,8 @@ class TestRecordingDeletionTools(BaseTest):
                 closed=datetime(2026, 11, 1, 10, 5, tzinfo=UTC),
             )
         ]
-        certificate.return_value = (
-            json.dumps(
+        certificate.return_value = RecordingDeletionCertificate(
+            certificate_json=json.dumps(
                 {
                     "workflow_type": "query",
                     "workflow_id": workflow_id,
@@ -352,7 +352,7 @@ class TestRecordingDeletionTools(BaseTest):
                     "total_failed": 0,
                 }
             ),
-            None,
+            error=None,
         )
         tool_url = f"/admin/console/projects/{self.team.pk}/tools/recording-deletions/"
         html_url = f"{tool_url}download/certificate-html/?certificate={workflow_id}"
