@@ -830,6 +830,9 @@ class TestScorerRecordsFacts(ClickhouseTestMixin, _ScorerTestMixin, BaseTest):
 
     def _signal(self, team_id: int, report_id: str, source_product: str) -> None:
         metadata = {"report_id": report_id, "source_product": source_product, "deleted": False}
+        # The signals table drops a row three months after its `timestamp`, by ClickHouse's own clock, which
+        # the fixed NOW does not move. A row dated from NOW therefore expires before the scorer reads it.
+        landed = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=2)).replace(microsecond=0, tzinfo=None)
         sync_execute(
             f"""
             INSERT INTO distributed_{self.signals_table} (
@@ -845,12 +848,12 @@ class TestScorerRecordsFacts(ClickhouseTestMixin, _ScorerTestMixin, BaseTest):
                     "signal",
                     "plain",
                     f"{team_id}-{report_id}",
-                    LANDED.replace(tzinfo=None),
-                    LANDED.replace(tzinfo=None),
+                    landed,
+                    landed,
                     "a signal",
                     json.dumps(metadata),
                     [0.0] * EMBEDDING_DIMENSIONS,
-                    LANDED.replace(tzinfo=None),
+                    landed,
                     0,
                     0,
                 )
