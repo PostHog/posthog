@@ -9,8 +9,9 @@ description: >
   down by signal source, scout, and day, links it to the reports it produced, recommends changes
   ranked by savings, and applies them only after the user confirms each one. Trigger terms:
   inbox spend, self-driving cost, scout cost, why is my bill high, reduce inbox spend, billing
-  limit, daily report limit, turn off a source, pause a scout, scout pre-check, scout schedule,
-  run a scout less often, trigger a scout from a workflow, Self-driving trial spend.
+  limit, daily report limit, turn off a source, source filter, filter Linear or GitHub issues,
+  pause a scout, scout pre-check, scout schedule, run a scout less often, trigger a scout from a
+  workflow, Self-driving trial spend.
 ---
 
 # Managing Self-driving spend
@@ -29,6 +30,7 @@ On a large project these tools can return more than fits in your context. If you
    Read `posthog:inbox-usage-get` and `posthog:billing-limits-get`.
    Use the returned canonical `project_id` for SQL reconciliation; child environments resolve to their parent and require access there.
 2. **Inventory.** List sources with `posthog:inbox-source-configs-list` and scouts with `posthog:scout-config-list`.
+   List the sources that take a source filter with `posthog:inbox-source-filter-catalogs-list`.
    Explain historical spend even for disabled items; recommend controls only where they still apply.
    For each scout, read `status` and `pause_reason` (see "Scout status" in [references/controls.md](references/controls.md)).
    Read `posthog:scout-metadata-get` for the project's run limits and `runs_today`.
@@ -79,6 +81,6 @@ Present the result with [references/report-template.md](references/report-templa
 - A schedule and a pre-check control scheduled runs only. Runs that a person, a report check, a Monitoring check, or a workflow starts are billed the same way, and neither control reduces them.
   Read "Spend by scout and trigger" before you promise a saving from either one.
 - Do not recommend pausing a scout that the system already paused or warned. Read its `status` and `pause_reason` first, and say what the system did instead.
-- Turn off a source only after you check its narrowing settings and source steering. [references/controls.md](references/controls.md) lists which sources read `steering`.
+- Turn off a source only after you check its narrowing settings, source filter, and source steering. [references/controls.md](references/controls.md) lists which sources read `steering`; the filter catalog tool lists which take a filter.
 - Never turn off error tracking ingestion or lower its rate limits to save Self-driving spend.
   That drops exception data permanently. Change the Self-driving source instead.
