@@ -1,7 +1,11 @@
 import { FacetOption } from 'lib/components/FacetRail/Facet'
 import { FacetGroupItem, mergeSelectedIntoOptions } from 'lib/components/FacetRail/facetGroups'
 
-import { PlatformAlertFacetsApi, PlatformAlertsListParams } from './generated/api.schemas'
+import {
+    PlatformAlertConfigurationSourceKindEnumApi,
+    PlatformAlertFacetsApi,
+    PlatformAlertsListParams,
+} from './generated/api.schemas'
 import { SOURCE_KINDS } from './platformAlertFormat'
 
 export type PlatformAlertFilterParam = 'source_kind'
@@ -34,7 +38,10 @@ export function platformAlertFacets(
             options: mergeSelectedIntoOptions(
                 facets.source_kinds.map(({ value, count }) => ({ value, count, label: value })),
                 filters.source_kind
-            ).map((option) => ({ ...option, label: SOURCE_KINDS[option.value]?.label ?? option.value })),
+            ).map((option) => ({
+                ...option,
+                label: SOURCE_KINDS[option.value as PlatformAlertConfigurationSourceKindEnumApi]?.label ?? option.value,
+            })),
         },
     ]
 }

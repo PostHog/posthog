@@ -350,6 +350,12 @@ class _SourceKindQueryField(RepeatedOrCommaSeparatedListField, JSONTolerantListF
         return [kind for kind in value if kind != ""] if isinstance(value, list) else value
 
 
+_SOURCE_KIND_FILTER_HELP = (
+    "Only alerts of these source kinds, such as metrics. Repeat the parameter for more than one kind. "
+    "A kind the caller cannot read returns no alerts."
+)
+
+
 class PlatformAlertConfigurationListQuerySerializer(serializers.Serializer):
     legacy_configuration_id = serializers.UUIDField(
         required=False,
@@ -358,8 +364,7 @@ class PlatformAlertConfigurationListQuerySerializer(serializers.Serializer):
     source_kind = _SourceKindQueryField(
         required=False,
         child=serializers.ChoiceField(choices=PlatformAlertConfigurationSourceKind.choices),
-        help_text="Only alerts of these source kinds, such as metrics. Repeat the parameter for more than one kind. "
-        "A kind the caller cannot read returns no alerts.",
+        help_text=_SOURCE_KIND_FILTER_HELP,
     )
     created_by = serializers.UUIDField(
         required=False,
@@ -367,8 +372,8 @@ class PlatformAlertConfigurationListQuerySerializer(serializers.Serializer):
     )
 
 
-# Overrides the serializer's `source_kind` to mark it explode: the generated client only repeats the
-# key for params the spec marks explode, and a comma-joined value matches no source kind.
+# Overrides the serializer's `source_kind` to mark it explode, so the generated client repeats the key
+# rather than joining the kinds with commas.
 _SOURCE_KIND_LIST_PARAMETER = OpenApiParameter(
     name="source_kind",
     type=OpenApiTypes.STR,
@@ -377,7 +382,7 @@ _SOURCE_KIND_LIST_PARAMETER = OpenApiParameter(
     required=False,
     enum=PlatformAlertConfigurationSourceKind.values,
     explode=True,
-    description=PlatformAlertConfigurationListQuerySerializer().fields["source_kind"].help_text,
+    description=_SOURCE_KIND_FILTER_HELP,
 )
 
 
