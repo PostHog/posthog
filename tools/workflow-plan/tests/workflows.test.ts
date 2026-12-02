@@ -481,6 +481,29 @@ const EXPECTATIONS: Expectation[] = [
         },
         { runs: ['select-stories'], skipped: ['vr-skip'] }
     ),
+    // A draft labeled no-ci skips everything but its gate. A ready PR and the merge queue ignore the label.
+    ...[
+        { file: 'ci-rust.yml', gates: ['rust_tests'], ready: ['changes', 'dynamic-ci-filter'], queued: ['changes'] },
+        { file: 'ci-python.yml', gates: ['python_tests'], ready: ['changes', 'dynamic-ci-filter'], queued: ['changes'] },
+        { file: 'ci-duplication.yml', gates: [], ready: ['duplication'], queued: undefined },
+    ].flatMap(({ file, gates, ready, queued }) => {
+        const gated = suite(file)
+        return [
+            gated(
+                { name: 'draft PR labeled no-ci', github: pullRequest({ draft: true, labels: ['no-ci'] }) },
+                { runs: gates, skipped: allJobsExcept(file, gates) }
+            ),
+            gated({ name: 'ready PR labeled no-ci', github: pullRequest({ labels: ['no-ci'] }) }, { runs: [...ready, ...gates] }),
+            ...(queued
+                ? [
+                      gated(
+                          { name: 'merge queue labeled no-ci', github: mergeQueue({ labels: ['no-ci'] }) },
+                          { runs: [...queued, ...gates] }
+                      ),
+                  ]
+                : []),
+        ]
+    }),
     ...RELEASE_WORKFLOWS.flatMap(releaseExpectations),
     ...[pullRequest(), pullRequest({ fork: true })].map((github, index) =>
         agentEgress(
