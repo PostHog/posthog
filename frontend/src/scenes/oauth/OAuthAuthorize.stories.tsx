@@ -1,5 +1,7 @@
+import { MOCK_ORGANIZATION_ID, MOCK_TEAM_ID } from 'lib/api.mock'
+
 import { Decorator, Meta, StoryObj } from '@storybook/react'
-import { waitFor } from '@testing-library/react'
+import { waitFor } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
 import { useEffect, useRef } from 'react'
 
@@ -306,6 +308,9 @@ const setupStepDecorators = (integrations: (typeof GITHUB_INTEGRATION)[]): Decor
     mswDecorator({
         get: {
             '/_preflight': { ...preflightJson, cloud: true, realm: 'cloud', wizard_cloud_run_available: true },
+            '/api/organizations/:organization_id/projects/': {
+                results: [{ id: MOCK_TEAM_ID, name: 'Default project', organization: MOCK_ORGANIZATION_ID }],
+            },
             '/api/projects/:team_id/integrations/': { results: integrations },
             '/api/projects/:team_id/integrations/:id/github_repos/': {
                 repositories: [

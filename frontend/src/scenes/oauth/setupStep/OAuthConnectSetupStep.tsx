@@ -1,4 +1,4 @@
-import { useActions, useValues } from 'kea'
+import { useActions, useMountedLogic, useValues } from 'kea'
 
 import { IconChevronRight, IconGithub, IconGlobe, IconTerminal } from '@posthog/icons'
 
@@ -9,6 +9,7 @@ import { GitHubPullRequestPanel } from './GitHubPullRequestPanel'
 import { HogSetupPromptPanel } from './HogSetupPromptPanel'
 import { NoCodebasePanel } from './NoCodebasePanel'
 import { type OAuthSetupStepOption, oauthConnectSetupStepLogic } from './oauthConnectSetupStepLogic'
+import { setupStepGitHubLogic } from './setupStepGitHubLogic'
 
 type SetupOption = {
     key: OAuthSetupStepOption
@@ -27,7 +28,7 @@ const SETUP_OPTIONS: SetupOption[] = [
         title: 'Set up with your coding agent',
         description: 'Copy a prompt to paste into the coding agent you use in your project.',
         heading: 'Set up with your coding agent',
-        intro: "Paste this prompt into your coding agent, in your project's folder. The agent runs the PostHog command line tool, which adds PostHog to your code and checks that events arrive.",
+        intro: "Paste this prompt into your coding agent, in your app's folder. The agent runs the PostHog command line tool, which adds PostHog to your code and checks that events arrive.",
         Panel: HogSetupPromptPanel,
     },
     {
@@ -54,6 +55,8 @@ export function OAuthConnectSetupStep(): JSX.Element {
     const { appName, selectedOption, pullRequestOptionAvailable, isOauthAuthorizationSubmitting } =
         useValues(oauthConnectSetupStepLogic)
     const { selectOption, showAllOptions, continueToClient, skip } = useActions(oauthConnectSetupStepLogic)
+    // Back unmounts the GitHub panel, and the run it started has to outlive it.
+    useMountedLogic(setupStepGitHubLogic)
 
     const options = SETUP_OPTIONS.filter((option) => option.key !== 'github' || pullRequestOptionAvailable)
     const selected = SETUP_OPTIONS.find((option) => option.key === selectedOption)

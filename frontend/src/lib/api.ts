@@ -6051,9 +6051,10 @@ const api = {
         },
         async githubRepositories(
             id: IntegrationType['id'],
-            params?: { limit?: number; offset?: number; search?: string }
+            params?: { limit?: number; offset?: number; search?: string },
+            projectId?: ProjectType['id']
         ): Promise<GitHubReposResponseApi> {
-            return await new ApiRequest().integrationGitHubRepositories(id).withQueryString(params).get()
+            return await new ApiRequest().integrationGitHubRepositories(id, projectId).withQueryString(params).get()
         },
         async githubBranches(
             id: IntegrationType['id'],

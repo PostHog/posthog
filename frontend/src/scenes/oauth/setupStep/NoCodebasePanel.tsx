@@ -4,7 +4,6 @@ import { LemonButton } from 'lib/lemon-ui/LemonButton'
 
 import { oauthConnectSetupStepLogic } from './oauthConnectSetupStepLogic'
 
-// Lists the website builders and other services PostHog has install guides for.
 const SITE_BUILDER_DOCS_URL = 'https://posthog.com/docs/services'
 
 export function NoCodebasePanel(): JSX.Element {
