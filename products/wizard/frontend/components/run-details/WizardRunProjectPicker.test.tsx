@@ -127,4 +127,38 @@ describe('WizardRunProjectPicker', () => {
         expect(screen.getByLabelText('./apps/app-10', { selector: '[role="radio"]' })).toBeChecked()
         expect(screen.getByText('Show 3 more projects')).toBeInTheDocument()
     })
+
+    it('keeps a main app the program cannot run in on screen, greyed and not pickable', () => {
+        initKeaTests()
+        const mainApp = option('apps/app', {
+            eligible: false,
+            is_main_app: true,
+            exclusion_reason: 'has-posthog',
+            exclusion_label: 'PostHog is already installed',
+        })
+        render(
+            <Provider>
+                <WizardRunProjectPicker
+                    selection={selection({
+                        projects: [ROOT, mainApp, option('apps/web')],
+                        default_project: 'apps/web',
+                    })}
+                    choice="apps/web"
+                    error={null}
+                    submitting={false}
+                    onChoose={jest.fn()}
+                    onSubmit={jest.fn()}
+                />
+            </Provider>
+        )
+
+        const radios = screen.getAllByRole('radio')
+        expect(radios).toHaveLength(3)
+        expect(screen.getByLabelText('./apps/app', { selector: '[role="radio"]' })).toHaveAttribute(
+            'aria-disabled',
+            'true'
+        )
+        expect(screen.getByText('Next.js · Main app · PostHog is already installed')).toBeInTheDocument()
+        expect(screen.queryByText(/Not available for this program/)).not.toBeInTheDocument()
+    })
 })

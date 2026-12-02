@@ -24,6 +24,7 @@ import {
     wizardPickableProjects,
     wizardProjectHints,
     wizardProjectPathLabel,
+    wizardUnpickableMainApp,
 } from '../../lib/wizardProjectSelection'
 
 // The picker shows this many projects at first, in the wizard's order, so the Continue button stays in view.
@@ -52,6 +53,10 @@ export function WizardRunProjectPicker({
     // A chosen project stays on screen even when it is past the first rows.
     const shown = showAll ? pickable : [...first, ...rest.filter((project) => project.path === choice)]
     const hiddenCount = pickable.length - shown.length
+    const mainApp = wizardUnpickableMainApp(selection)
+    // The greyed main app sits after the start folder, so it is in view before any other project.
+    const mainAppAt = shown[0]?.is_run_project ? 1 : 0
+    const rows = mainApp ? [...shown.slice(0, mainAppAt), mainApp, ...shown.slice(mainAppAt)] : shown
 
     return (
         <section className="space-y-3" data-attr="wizard-run-project-picker">
@@ -78,9 +83,19 @@ export function WizardRunProjectPicker({
                 </p>
             </div>
             <RadioGroup value={choice ?? ''} onValueChange={(value) => onChoose(String(value))}>
-                {shown.map((project, index) => (
-                    <Field orientation="horizontal" key={project.path}>
-                        <RadioGroupItem value={project.path} id={`wizard-run-project-${index}`} />
+                {rows.map((project, index) => (
+                    <Field
+                        orientation="horizontal"
+                        key={project.path}
+                        // A row the program cannot run in reads as disabled at a glance.
+                        className={project === mainApp ? 'cursor-not-allowed opacity-40' : undefined}
+                        data-attr={project === mainApp ? 'wizard-run-project-picker-unavailable-main-app' : undefined}
+                    >
+                        <RadioGroupItem
+                            value={project.path}
+                            id={`wizard-run-project-${index}`}
+                            disabled={project === mainApp}
+                        />
                         <FieldContent className="flex-row flex-wrap items-baseline gap-x-2 gap-y-0">
                             <FieldLabel htmlFor={`wizard-run-project-${index}`} className="break-all font-mono">
                                 {wizardProjectPathLabel(project.path)}

@@ -43,8 +43,13 @@ export function wizardPickableProjects(selection: WizardRunProjectSelectionApi):
     return selection.projects.filter(wizardProjectCanBePicked).sort((a, b) => rank(a) - rank(b))
 }
 
+// A main app the program cannot run in stays in view, greyed, so a person sees why it is not the default.
+export function wizardUnpickableMainApp(selection: WizardRunProjectSelectionApi): WizardRunProjectOptionApi | null {
+    return selection.projects.find((project) => project.is_main_app && !wizardProjectCanBePicked(project)) ?? null
+}
+
 export function wizardExcludedProjects(selection: WizardRunProjectSelectionApi): WizardRunProjectOptionApi[] {
-    return selection.projects.filter((project) => !wizardProjectCanBePicked(project))
+    return selection.projects.filter((project) => !wizardProjectCanBePicked(project) && !project.is_main_app)
 }
 
 // The picker opens on the default when the program runs there, as the wizard's own picker does.
