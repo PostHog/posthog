@@ -94,4 +94,37 @@ describe('WizardRunProjectPicker', () => {
 
         expect(onSubmit).toHaveBeenCalledTimes(1)
     })
+
+    it('shows the first 8 projects and the rest on request, keeping the chosen one in view', () => {
+        initKeaTests()
+        const many = selection({
+            projects: [ROOT, ...Array.from({ length: 11 }, (_, index) => option(`apps/app-${index}`))],
+            default_project: 'apps/app-0',
+        })
+        const renderPicker = (choice: string): void => {
+            cleanup()
+            render(
+                <Provider>
+                    <WizardRunProjectPicker
+                        selection={many}
+                        choice={choice}
+                        error={null}
+                        submitting={false}
+                        onChoose={jest.fn()}
+                        onSubmit={jest.fn()}
+                    />
+                </Provider>
+            )
+        }
+
+        renderPicker('apps/app-0')
+        expect(screen.getAllByRole('radio')).toHaveLength(8)
+        fireEvent.click(screen.getByText('Show 4 more projects'))
+        expect(screen.getAllByRole('radio')).toHaveLength(12)
+
+        renderPicker('apps/app-10')
+        expect(screen.getAllByRole('radio')).toHaveLength(9)
+        expect(screen.getByLabelText('./apps/app-10', { selector: '[role="radio"]' })).toBeChecked()
+        expect(screen.getByText('Show 3 more projects')).toBeInTheDocument()
+    })
 })

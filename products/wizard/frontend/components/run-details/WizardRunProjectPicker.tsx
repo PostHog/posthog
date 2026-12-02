@@ -1,3 +1,5 @@
+import { useState } from 'react'
+
 import {
     Button,
     Collapsible,
@@ -24,6 +26,9 @@ import {
     wizardProjectPathLabel,
 } from '../../lib/wizardProjectSelection'
 
+// The picker shows this many projects at first, in the wizard's order, so the Continue button stays in view.
+export const WIZARD_PROJECT_PICKER_VISIBLE_COUNT = 8
+
 export function WizardRunProjectPicker({
     selection,
     choice,
@@ -41,6 +46,12 @@ export function WizardRunProjectPicker({
 }): JSX.Element {
     const pickable = wizardPickableProjects(selection)
     const excluded = wizardExcludedProjects(selection)
+    const [showAll, setShowAll] = useState(false)
+    const first = pickable.slice(0, WIZARD_PROJECT_PICKER_VISIBLE_COUNT)
+    const rest = pickable.slice(WIZARD_PROJECT_PICKER_VISIBLE_COUNT)
+    // A chosen project stays on screen even when it is past the first rows.
+    const shown = showAll ? pickable : [...first, ...rest.filter((project) => project.path === choice)]
+    const hiddenCount = pickable.length - shown.length
 
     return (
         <section className="space-y-3" data-attr="wizard-run-project-picker">
@@ -67,7 +78,7 @@ export function WizardRunProjectPicker({
                 </p>
             </div>
             <RadioGroup value={choice ?? ''} onValueChange={(value) => onChoose(String(value))}>
-                {pickable.map((project, index) => (
+                {shown.map((project, index) => (
                     <Field orientation="horizontal" key={project.path}>
                         <RadioGroupItem value={project.path} id={`wizard-run-project-${index}`} />
                         <FieldContent className="flex-row flex-wrap items-baseline gap-x-2 gap-y-0">
@@ -81,22 +92,17 @@ export function WizardRunProjectPicker({
                     </Field>
                 ))}
             </RadioGroup>
-            {excluded.length > 0 && (
-                <Collapsible data-attr="wizard-run-project-picker-excluded">
-                    <CollapsibleTrigger className="text-muted">
-                        Not available for this program ({excluded.length})
-                    </CollapsibleTrigger>
-                    <CollapsibleContent>
-                        <ul className="m-0 mt-1 list-none space-y-1 p-0 text-xs text-muted">
-                            {excluded.map((project) => (
-                                <li key={project.path} className="break-all">
-                                    <span className="font-mono">{wizardProjectPathLabel(project.path)}</span>
-                                    {wizardProjectHints(project) && `: ${wizardProjectHints(project)}`}
-                                </li>
-                            ))}
-                        </ul>
-                    </CollapsibleContent>
-                </Collapsible>
+            {rest.length > 0 && (
+                <Button
+                    variant="link"
+                    size="sm"
+                    onClick={() => setShowAll(!showAll)}
+                    data-attr="wizard-run-project-picker-show-all"
+                >
+                    {showAll
+                        ? 'Show fewer projects'
+                        : `Show ${hiddenCount} more ${hiddenCount === 1 ? 'project' : 'projects'}`}
+                </Button>
             )}
             {error && (
                 <Item tone="destructive" variant="outline">
@@ -114,6 +120,23 @@ export function WizardRunProjectPicker({
             >
                 {choice ? `Continue with ${wizardProjectPathLabel(choice)}` : 'Continue'}
             </Button>
+            {excluded.length > 0 && (
+                <Collapsible data-attr="wizard-run-project-picker-excluded">
+                    <CollapsibleTrigger className="text-muted">
+                        Not available for this program ({excluded.length})
+                    </CollapsibleTrigger>
+                    <CollapsibleContent>
+                        <ul className="m-0 mt-1 list-none space-y-1 p-0 text-xs text-muted">
+                            {excluded.map((project) => (
+                                <li key={project.path} className="break-all">
+                                    <span className="font-mono">{wizardProjectPathLabel(project.path)}</span>
+                                    {wizardProjectHints(project) && `: ${wizardProjectHints(project)}`}
+                                </li>
+                            ))}
+                        </ul>
+                    </CollapsibleContent>
+                </Collapsible>
+            )}
         </section>
     )
 }
