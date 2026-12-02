@@ -9,11 +9,14 @@ Checking the code against each written rule is an [audit](audit.md), not a criti
 1. **Get the scope.** Run the scope script, per "Scope" in [SKILL.md](../SKILL.md). Name the main task a person comes to the surface for. If you cannot tell, ask once.
 2. **Render it**, from the stories the script lists, per "Look at the result" in SKILL.md, in the default, loading, empty and error states.
    For a `component` scope, look only at that part of the page, but judge it in the page around it.
-   A state with no story goes under "Not checked", unless you judge it from the code (step 4). Do not commit a story you wrote only to look.
-3. **Use it.** Do the main task with the mouse, then with the keyboard only. Click a row, hover each tooltip and open each menu once.
-4. **Run the checks.** Each one passes or fails. A fail needs a `file:line` in scope, and a screenshot when it shows on screen.
+   A state with no story goes under "Not checked", unless you judge it from the code (step 5).
+3. **Give it worst-case data.** Tidy demo data hides most breaks. Render the surface again with the hardest values a real person could produce:
+   the longest name the field accepts, an email or a URL with no spaces, a count of 0 and of 1, a missing optional field, and every status the list can show.
+   Use plausible values, never random characters. Put them in through the story's mock or args, not by editing the component. Do not commit a story you wrote only for this.
+4. **Use it.** Do the main task with the mouse, then with the keyboard only. Click a row, hover each tooltip and open each menu once.
+5. **Run the checks.** Each one passes or fails. A fail needs a `file:line` in scope, and a screenshot when it shows on screen.
    A state no story reaches, such as a failed load, can fail from the code alone. Mark that fail "from code".
-5. **Report.**
+6. **Report.**
 
 ## Checks
 
@@ -24,7 +27,7 @@ Checking the code against each written rule is an [audit](audit.md), not a criti
 | 3   | States     | Loading, empty, error, disabled (with a reason) and no-permission each show the right thing.                                                                                                                                                            | design.md §4                                                                                                                                                 |
 | 4   | Copy       | Every string says what happens or what to do next, and nothing is explained that the UI already makes clear.                                                                                                                                            | [content-design.md](content-design.md)                                                                                                                       |
 | 5   | Safe       | No click changes data by surprise. A destructive action asks to confirm, or can be undone.                                                                                                                                                              | content-design.md "Actions"                                                                                                                                  |
-| 6   | Holds up   | At about 520px nothing clips or scrolls sideways and the main action stays visible. In dark mode, no text or control loses contrast against its background. The keyboard reaches every action.                                                          | frontend/src/AGENTS.md Rule 6, [accessibility.md](accessibility.md)                                                                                          |
+| 6   | Holds up   | At about 520px, and with worst-case data, nothing clips or scrolls sideways and the main action stays visible. In dark mode, no text or control loses contrast against its background. The keyboard reaches every action.                               | frontend/src/AGENTS.md Rule 6, [accessibility.md](accessibility.md)                                                                                          |
 
 ## Report
 

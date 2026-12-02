@@ -64,8 +64,11 @@ Each one adds reading and hides the text that matters.
 ## Dynamic text
 
 - Handle 0, 1 and many for every count: "1 test passes", not "All 1 tests pass".
-- A long name truncates, and a tooltip on it shows the full value.
-  Check with the longest real value you can find, not a short sample.
+- Decide what a long value does for each field. Check with the longest real value you can find, not a short sample.
+  - A title or a name on its own page wraps.
+  - In a row or a card, text truncates at the end, and a tooltip shows the full value.
+  - Values that differ at the end, such as URLs, file names and IDs, lose their middle instead (`midEllipsis` in `lib/utils/strings`). Cutting the end makes them look the same.
+  - A number, a date or any other value people compare is never truncated.
 - Dates and times shown to a person go through `TZLabel` ([frontend/src/AGENTS.md](../../../../frontend/src/AGENTS.md) Rule 1).
 - A value that changes, next to static text, sits in its own element (frontend/src/AGENTS.md Rule 7).
 

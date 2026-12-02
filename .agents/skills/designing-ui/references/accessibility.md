@@ -15,7 +15,12 @@ Quill popups have more rules in [design.md](../../../../frontend/src/design.md) 
 
 - Every control has an accessible name, a drag handle included `[lint: ui-icon-button-needs-a-name]`.
   What the name says follows [content-design.md](content-design.md) "Actions": a repeated "Remove" names its object.
+- A control's accessible name contains the text people see on it. A button that shows "Added" is not named "Remove from dashboard".
 - Field labels follow [content-design.md](content-design.md) "Forms".
+
+## Color
+
+- Color is never the only signal. A status also has a word or an icon.
 
 ## Focus
 

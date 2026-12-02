@@ -22,6 +22,16 @@ Fix each finding at the narrowest level that removes its cause.
 | The design system lacks something the surface needs       | Stop and report it. A change to quill or LemonUI needs design review |
 | The flow or hierarchy differs from comparable surfaces    | Stop and report it. That is a redesign question for the owner        |
 
+When long or missing data breaks a layout, the cause is usually one of these:
+
+| What you see                                                       | Fix                                                         |
+| ------------------------------------------------------------------ | ----------------------------------------------------------- |
+| A long value pushes its neighbor off the row, or will not truncate | `min-w-0` on the element that holds the text                |
+| An icon, an avatar or a badge is squashed                          | `shrink-0` on it                                            |
+| An email or a URL runs past the edge                               | `wrap-anywhere` on it, because it has no spaces to break at |
+| A badge or a button label wraps onto two lines                     | `whitespace-nowrap` and `shrink-0` on it                    |
+| Numbers shift sideways as they change, or columns misalign         | `tabular-nums`                                              |
+
 ## 3. Fix in this order
 
 1. Broken or blocked tasks, misleading state, and paths a keyboard or screen reader user cannot finish.
