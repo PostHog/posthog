@@ -119,7 +119,8 @@ def _outcome_key(cache_key: str) -> str:
 def _remember_outcome(team: Team, result: _Cacheable, outcome: SeriesValuesOutcome) -> None:
     if not result.cache_key:
         return
-    remembered = "served" if outcome.mode == "served" else (outcome.reason.value if outcome.reason else "")
+    reason = outcome.reason.value if outcome.reason else ""
+    remembered = f"served:{reason}" if outcome.mode == "served" else reason
     try:
         cache.set(_outcome_key(result.cache_key), remembered, settings.CACHED_RESULTS_TTL)
     except Exception as err:
@@ -131,15 +132,16 @@ def _remember_outcome(team: Team, result: _Cacheable, outcome: SeriesValuesOutco
 def _remembered_outcome(team: Team, result: _Cacheable, unserved: SeriesValuesMode) -> SeriesValuesOutcome:
     try:
         remembered = cache.get(_outcome_key(result.cache_key)) if result.cache_key else None
-        if remembered is not None and remembered != "served":
-            return SeriesValuesOutcome(mode=unserved, reason=Blocker(remembered) if remembered else None)
+        if remembered is not None:
+            served = remembered == "served" or remembered.startswith("served:")
+            reason = remembered.removeprefix("served").removeprefix(":")
+            return SeriesValuesOutcome(
+                mode="served" if served else unserved, reason=Blocker(reason) if reason else None
+            )
     except Exception as err:
         if _stops_the_caller(err):
             raise
         capture_exception(err, {"feature": "series_values", "phase": "remembered_outcome", "team_id": team.pk})
-        remembered = None
-    if remembered == "served":
-        return SeriesValuesOutcome(mode="served")
     return SeriesValuesOutcome(mode="live", reason=Blocker.UNKNOWN_OUTCOME)
 
 
@@ -164,7 +166,7 @@ def _serve[R: _Cacheable](
             if result.is_cached:
                 return result, _remembered_outcome(team, result, unserved)
             outcome = (
-                SeriesValuesOutcome(mode="served")
+                SeriesValuesOutcome(mode="served", reason=request.unstored[0] if request.unstored else None)
                 if request.reads_stored_values
                 else SeriesValuesOutcome(mode=unserved, reason=request.declined[0] if request.declined else None)
             )
