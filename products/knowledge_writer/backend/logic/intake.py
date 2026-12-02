@@ -3,7 +3,6 @@ import dataclasses
 from uuid import UUID
 
 from django.db import IntegrityError, connection
-from django.utils import timezone
 
 import structlog
 from pydantic import TypeAdapter, ValidationError
@@ -14,7 +13,6 @@ from posthog.models.team import Team
 
 from products.tasks.backend.facade import api as tasks_facade
 
-from ...merge_check.sources import LandedChange
 from ..facade.contracts import AdapterVerdict, IntakeOutcome, InvalidAdapterVerdict
 from ..feature_flags import is_agent_launch_enabled
 from ..settings import WriterSettings, writer_settings
@@ -28,7 +26,7 @@ from .caps import (
     in_flight_routed_page_keys,
     in_flight_task_ids,
 )
-from .grounding import UNREAD_PULL_REQUEST_NUMBER, read_source_diff
+from .grounding import read_source_diff
 from .launch import docs_url_path_of, routed_page_keys_of, rules_file_paths, start_writer
 from .pull_requests import (
     BUSY_PAGES,
@@ -52,7 +50,6 @@ from .records import (
     stored_request,
     task_request,
 )
-from .releases import SHIPPED_AT_MERGE, ShipState, ship_state
 from .routing import route_request
 from .server_commit import DocsCommitFailed, base_tree, docs_branch_head
 from .writer_change import docs_folders_of
@@ -144,9 +141,6 @@ def launch_request(
     if daily_run_cap_reached(writer):
         alert_cap_reached("daily_run", team_id=team_id, dedupe_id=request.dedupe_id)
         return IntakeOutcome(status="capped")
-    ship = read_ship_state(request, writer, team_id=team_id)
-    if can_wait and (ship is None or not ship.is_shipped):
-        return IntakeOutcome(status="waiting")
     routing = route_request(request, team_id=team_id, github=source_repository_github(team_id))
     if routing.is_every_page_in_source_repository:
         return IntakeOutcome(status="docs_in_source_repo")
@@ -186,7 +180,6 @@ def launch_request(
             base_sha=writer_base_sha,
             source_diff=read_source_diff(source_github(team_id, source_change, writer.docs_repository), source_change),
             rules_text_by_path=rules_text_by_path,
-            shipped_releases=ship.releases if ship else (),
             before_task_create=lambda: admit_launch(
                 writer,
                 listed_open_count,
@@ -221,25 +214,6 @@ def claim_pages(
     if claim.joined is not None and claim.joined.pull_request.head_branch in in_flight_head_branches(writer, task_ids):
         return BUSY_PAGES
     return claim
-
-
-def read_ship_state(request: DocsRequest, writer: WriterSettings, *, team_id: int) -> ShipState | None:
-    source_change = source_change_of(request)
-    github = source_github(team_id, source_change, writer.docs_repository)
-    if github is None or source_change.repository is None or source_change.commit_sha is None:
-        return SHIPPED_AT_MERGE
-    merge = LandedChange(
-        repository=source_change.repository,
-        after=source_change.commit_sha,
-        pull_request_number=UNREAD_PULL_REQUEST_NUMBER,
-    )
-    try:
-        return ship_state(github, merge, now=timezone.now())
-    except GITHUB_READ_ERRORS as error:
-        logger.warning(
-            "knowledge_writer_ship_state_unreadable", dedupe_id=request.dedupe_id, error_type=type(error).__name__
-        )
-        return None
 
 
 def relaunch_run_without_base(task_run_id: UUID, *, team_id: int) -> bool:
