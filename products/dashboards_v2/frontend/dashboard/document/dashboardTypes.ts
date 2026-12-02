@@ -98,6 +98,12 @@ export interface Dashboard extends z.infer<typeof dashboardSchema> {}
 
 export type DashboardDocument = z.infer<typeof dashboardDocumentSchema>
 
+/** One tab with no tiles: nothing to filter, refresh or switch between yet. */
+export function isBlankDashboard(dashboard: Dashboard): boolean {
+    const [tab, ...rest] = dashboard.tabs
+    return rest.length === 0 && !!tab && 'tiles' in tab && tab.tiles.length === 0
+}
+
 export type SectionTile = Tile & { panel: SectionPanel }
 
 export function isSection(tile: Tile): tile is SectionTile {

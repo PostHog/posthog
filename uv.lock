@@ -6224,6 +6224,9 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+aeo-sentiment = [
+    { name = "sentencepiece" },
+]
 dev = [
     { name = "aioresponses" },
     { name = "autoevals" },
@@ -6527,6 +6530,7 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
+aeo-sentiment = [{ name = "sentencepiece", specifier = "==0.2.0" }]
 dev = [
     { name = "aioresponses", specifier = "==0.7.9" },
     { name = "autoevals", specifier = "==0.2.0" },
@@ -8180,6 +8184,12 @@ sdist = { url = "https://files.pythonhosted.org/packages/72/d1/d3159231aec234a59
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a6/24/4d91e05817e92e3a61c8a21e08fd0f390f5301f1c448b137c57c4bc6e543/semver-3.0.4-py3-none-any.whl", hash = "sha256:9c824d87ba7f7ab4a1890799cec8596f15c1241cb473404ea1cb0c55e4b04746", size = 17912, upload-time = "2025-01-24T13:19:24.949Z" },
 ]
+
+[[package]]
+name = "sentencepiece"
+version = "0.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/c9/d2/b9c7ca067c26d8ff085d252c89b5f69609ca93fb85a00ede95f4857865d4/sentencepiece-0.2.0.tar.gz", hash = "sha256:a52c19171daaf2e697dc6cbe67684e0fa341b1248966f6aebb541de654d15843", size = 2632106, upload-time = "2024-02-19T17:06:47.428Z" }
 
 [[package]]
 name = "setproctitle"

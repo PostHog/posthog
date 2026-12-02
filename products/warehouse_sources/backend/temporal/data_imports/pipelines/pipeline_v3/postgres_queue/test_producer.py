@@ -13,6 +13,12 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3 import BatchWriteResult
 from products.warehouse_sources.backend.temporal.data_imports.util import PostHogInternalDatabaseError
+from products.warehouse_sources_queue.backend.core.jobs_db import BATCH_TABLE
+from products.warehouse_sources_queue.backend.testing import (
+    ensure_queue_tables,
+    get_test_database_url,
+    truncate_queue_tables,
+)
 
 
 def _default_kwargs(**kwargs: Any) -> dict[str, Any]:
@@ -136,6 +142,24 @@ class TestPostgresProducerSendBatch:
         assert metadata["cdc_table_mode"] == "merge"
         assert metadata["replace_scope"] == {"column": "_file_name", "manifest_path": "s3://bucket/manifest.parquet"}
         assert metadata["timestamp_ns"] == 123456789
+
+    @pytest.mark.parametrize(
+        "source_type, expected_metadata",
+        [
+            ("Stripe", {"source_type": "Stripe"}),
+            (None, {}),
+        ],
+    )
+    def test_metadata_carries_the_source_type_when_known(
+        self, source_type: str | None, expected_metadata: dict[str, str]
+    ) -> None:
+        producer = _make_producer(source_type=source_type)
+
+        producer.send_batch_notification(_make_batch_result(batch_index=1))
+
+        params = _mock_conn(producer).execute.call_args[0][1]
+        metadata = json.loads(params["metadata"])
+        assert {key: value for key, value in metadata.items() if key == "source_type"} == expected_metadata
 
 
 class TestPostgresProducerFlush:
@@ -399,3 +423,39 @@ class TestPostgresProducerHeldBatch:
             producer._conn, job_id="job-1", current_run_uuid="run-1", spare_runs_with_progress=False
         )
         assert _inserted_rows(producer) == []
+
+
+@pytest.fixture
+def queue_db_url(django_db_setup: None) -> str:
+    url = get_test_database_url()
+    with psycopg.Connection.connect(url, autocommit=True) as conn:
+        ensure_queue_tables(conn)
+        truncate_queue_tables(conn)
+    return url
+
+
+@pytest.mark.django_db(transaction=True)
+class TestPostgresProducerResumedRunCopy:
+    @pytest.mark.parametrize("source_type", ["Stripe", None])
+    def test_the_final_copy_keeps_the_source_type_in_metadata(self, queue_db_url: str, source_type: str | None) -> None:
+        earlier = PostgresProducer(
+            **_default_kwargs(database_url=queue_db_url, is_resume=True, source_type=source_type)
+        )
+        try:
+            earlier.send_batch_notification(_make_batch_result(batch_index=0))
+        finally:
+            earlier.close()
+
+        continuation = PostgresProducer(
+            **_default_kwargs(database_url=queue_db_url, run_uuid="run-2", is_resume=True, source_type=source_type)
+        )
+        try:
+            continuation.send_final_batch_for_resumed_run("run-1")
+        finally:
+            continuation.close()
+
+        with psycopg.Connection.connect(queue_db_url, autocommit=True) as conn:
+            rows = conn.execute(
+                f"SELECT is_final_batch, metadata->>'source_type' FROM {BATCH_TABLE} ORDER BY is_final_batch"
+            ).fetchall()
+        assert rows == [(False, source_type), (True, source_type)]
