@@ -10702,10 +10702,7 @@ describe("SessionService", () => {
       async ({ missingFirst, beats }) => {
         vi.useFakeTimers();
         const service = getSessionService();
-        const mockSession = createMockSession({
-          status: "connected",
-          logUrl: "https://logs.example.com/run-123",
-        });
+        const mockSession = createMockSession({ status: "connected" });
         mockSessionStoreSetters.getSessionByTaskId.mockReturnValue(mockSession);
         mockSessionStoreSetters.getSessions.mockReturnValue({
           "run-123": mockSession,
