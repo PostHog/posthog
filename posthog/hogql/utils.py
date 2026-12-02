@@ -1,6 +1,9 @@
 from collections.abc import Sequence
 from dataclasses import fields
+from datetime import datetime
 from typing import Any, Union, get_args, get_origin
+
+import pytz
 
 from posthog.hogql import ast
 from posthog.hogql.ast import AST, AST_CLASSES, Constant, Expr, HogQLXAttribute, HogQLXTag
@@ -242,3 +245,16 @@ def alias_output_columns(query: ast.SelectQuery | ast.SelectSetQuery, names: Seq
         for union_type in union_types:
             union_type.columns = columns
     return True
+
+
+def is_integer_timezone(timezone: str) -> bool:
+    # we make an assumption that if the timezone offset at the current time is non-integer, it always is, and vice versa
+    # this is currently true for all timezones in the tz database
+    try:
+        parsed = pytz.timezone(timezone)
+    except pytz.UnknownTimeZoneError:
+        return False
+    # An aware datetime avoids pytz raising on a naive time in a DST transition hour.
+    offset = datetime.now(parsed).utcoffset()
+    assert offset is not None
+    return offset.total_seconds() % 3600 == 0

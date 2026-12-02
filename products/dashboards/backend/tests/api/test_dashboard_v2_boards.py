@@ -103,6 +103,11 @@ class TestDashboardV2Boards(APIBaseTest):
         assert self.client.get(self._url(uid)).status_code == status.HTTP_404_NOT_FOUND
         assert self.client.get(self._url()).json()["results"] == []
 
+        undeleted = self.client.post(f"{self._url(uid)}undelete/")
+        assert undeleted.status_code == status.HTTP_200_OK, undeleted.json()
+        assert self.client.get(self._url(uid)).json()["title"] == "Renamed"
+        assert self.client.post(f"{self._url(uid)}undelete/").status_code == status.HTTP_404_NOT_FOUND
+
     def test_create_update_and_delete_are_in_the_activity_log(self) -> None:
         uid = self._create(_board("First")).json()["uid"]
         self.client.put(self._url(uid), {"spec": _board("Second")}, format="json")
