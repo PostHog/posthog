@@ -82,7 +82,7 @@ class TestEmitObservationSignalActivity:
         observation = _make_observation(scanner)
 
         with (
-            patch(_EMIT_SIGNAL_PATCH, new_callable=AsyncMock) as mock_emit,
+            patch(_EMIT_SIGNAL_PATCH, new_callable=AsyncMock, return_value=True) as mock_emit,
             patch(_LOAD_LLM_INPUTS_PATCH, return_value=self._llm_inputs(observation)),
         ):
             assert _emitted_problem_types(self._inputs(observation)) == ["bug"]
@@ -94,6 +94,7 @@ class TestEmitObservationSignalActivity:
         assert kwargs["source_id"] == f"observation:{observation.id}:0"  # unique per finding (index 0)
         assert kwargs["description"] == "Broken checkout CTA on /cart"
         assert kwargs["weight"] == SIGNAL_WEIGHT
+        assert kwargs["observed_at"] == dt.datetime(2026, 5, 12, 10, 1, 18, tzinfo=dt.UTC)
         extra = kwargs["extra"]
         assert extra["scanner_id"] == str(scanner.id)
         assert extra["scanner_type"] == "monitor"
@@ -142,25 +143,31 @@ class TestEmitObservationSignalActivity:
         assert mock_emit.call_count == 1
 
     @pytest.mark.parametrize(
-        "llm_inputs",
+        "llm_inputs,has_recording_start",
         [
             # The Redis state expired, which reads back as a clean None.
-            pytest.param({"return_value": None}, id="state_lapsed"),
-            pytest.param({"side_effect": Exception("redis down")}, id="redis_error"),
+            pytest.param({"return_value": None}, True, id="state_lapsed"),
+            pytest.param({"side_effect": Exception("redis down")}, True, id="redis_error"),
+            pytest.param({"return_value": None}, False, id="no_recording_start"),
         ],
     )
-    def test_missing_session_enrichment_does_not_drop_signals(self, llm_inputs: dict[str, Any]) -> None:
+    def test_missing_session_enrichment_does_not_drop_signals(
+        self, llm_inputs: dict[str, Any], has_recording_start: bool
+    ) -> None:
         # Either way the signal must go out without the session fields, not be dropped.
         scanner = make_scanner(emits_signals=True)
-        observation = _make_observation(scanner)
+        recording_start = dt.datetime(2026, 5, 12, 10, tzinfo=dt.UTC)
+        observation = _make_observation(scanner, session_started_at=recording_start if has_recording_start else None)
 
         with (
-            patch(_EMIT_SIGNAL_PATCH, new_callable=AsyncMock) as mock_emit,
+            patch(_EMIT_SIGNAL_PATCH, new_callable=AsyncMock, return_value=True) as mock_emit,
             patch(_LOAD_LLM_INPUTS_PATCH, **llm_inputs),
         ):
             assert _emitted_problem_types(self._inputs(observation)) == ["bug"]
 
         assert mock_emit.await_args is not None
+        expected = recording_start + dt.timedelta(seconds=78) if has_recording_start else observation.created_at
+        assert mock_emit.await_args.kwargs["observed_at"] == expected
         extra = mock_emit.await_args.kwargs["extra"]
         assert extra["problem_type"] == "bug"
         assert "recording_start_time" not in extra
@@ -169,21 +176,27 @@ class TestEmitObservationSignalActivity:
     def test_emits_one_signal_per_finding_with_unique_source_ids(self) -> None:
         scanner = make_scanner(emits_signals=True)
         observation = _make_observation(scanner)
-        signals = [self._signal(url="/one"), self._signal(url="/two"), self._signal(confidence=0.2, url="/low")]
+        signals = [
+            self._signal(url="/one"),
+            self._signal(url="/declined", problem_type="crash"),
+            self._signal(url="/two", problem_type="ux_friction"),
+            self._signal(confidence=0.2, url="/low"),
+        ]
 
         with (
-            patch(_EMIT_SIGNAL_PATCH, new_callable=AsyncMock) as mock_emit,
+            patch(_EMIT_SIGNAL_PATCH, new_callable=AsyncMock, side_effect=[True, False, True]) as mock_emit,
             patch(_LOAD_LLM_INPUTS_PATCH, return_value=None),
         ):
             # Two emitted; the 0.2-confidence finding is below the floor and skipped.
-            assert _emitted_problem_types(self._inputs(observation, signals=signals)) == ["bug", "bug"]
+            assert _emitted_problem_types(self._inputs(observation, signals=signals)) == ["bug", "ux_friction"]
 
         calls = mock_emit.await_args_list
         assert [c.kwargs["source_id"] for c in calls] == [
             f"observation:{observation.id}:0",
             f"observation:{observation.id}:1",
+            f"observation:{observation.id}:2",
         ]
-        assert [c.kwargs["extra"]["url"] for c in calls] == ["/one", "/two"]
+        assert [c.kwargs["extra"]["url"] for c in calls] == ["/one", "/declined", "/two"]
 
     @pytest.mark.parametrize("confidence", [0.0, 0.39])
     def test_skips_findings_below_the_confidence_floor(self, confidence: float) -> None:
