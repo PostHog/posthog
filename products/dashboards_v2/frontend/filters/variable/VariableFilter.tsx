@@ -41,29 +41,48 @@ export function VariableFilter(props: Props): JSX.Element {
     return props.filter.config.source === 'textbox' ? <VariableTextbox {...props} /> : <VariableChoice {...props} />
 }
 
-function useOptions(config: VariableFilterConfig, loadOptions?: VariableOptionsLoader): string[] {
+type LoadedOptions = { options: string[]; failed: boolean; loading: boolean; retry: () => void }
+
+/** A `query` variable's options load only while its menu is open, so a hidden filter bar runs no queries. */
+function useOptions(config: VariableFilterConfig, open: boolean, loadOptions?: VariableOptionsLoader): LoadedOptions {
     const [loaded, setLoaded] = useState<string[]>([])
+    const [failed, setFailed] = useState(false)
+    const [loading, setLoading] = useState(false)
+    const [attempt, setAttempt] = useState(0)
     const { source } = config
     useEffect(() => {
-        if (source !== 'query' || !loadOptions) {
+        if (source !== 'query' || !loadOptions || !open) {
             return
         }
         const controller = new AbortController()
-        loadOptions(config, controller.signal).then(setLoaded, () => {
-            if (!controller.signal.aborted) {
-                setLoaded([])
+        setFailed(false)
+        setLoading(true)
+        loadOptions(config, controller.signal).then(
+            (options) => {
+                setLoaded(options)
+                setLoading(false)
+            },
+            () => {
+                if (!controller.signal.aborted) {
+                    setFailed(true)
+                    setLoading(false)
+                }
             }
-        })
+        )
         return () => controller.abort()
         // The options depend on the definition only, not on its object identity.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [loadOptions, JSON.stringify(config)])
-    return source === 'query' ? loaded : (config.options ?? [])
+    }, [loadOptions, open, attempt, JSON.stringify(config)])
+    const retry = (): void => setAttempt((count) => count + 1)
+    return source === 'query'
+        ? { options: loaded, failed, loading, retry }
+        : { options: config.options ?? [], failed: false, loading: false, retry }
 }
 
 function VariableChoice({ filter, value, onChange, defaultOpen, loadOptions, actions }: Props): JSX.Element {
     const { multi, includeAll, name } = filter.config
-    const options = useOptions(filter.config, loadOptions)
+    const [open, setOpen] = useState(!!defaultOpen)
+    const { options, failed, loading, retry } = useOptions(filter.config, open, loadOptions)
     const picked = value?.all ? [] : (value?.values ?? [])
     // A value picked before its option went away still shows, so it can be cleared.
     const choices = [...new Set([...options, ...picked])]
@@ -76,7 +95,7 @@ function VariableChoice({ filter, value, onChange, defaultOpen, loadOptions, act
         onChange(next.length > 0 ? { values: next } : clearedVariableValue(filter.config))
     }
     return (
-        <DropdownMenu defaultOpen={defaultOpen}>
+        <DropdownMenu open={open} onOpenChange={setOpen}>
             <DropdownMenuTrigger
                 render={<Button size="sm" variant="outline" data-attr="dashboard-v2-filter-variable" />}
             >
@@ -96,6 +115,18 @@ function VariableChoice({ filter, value, onChange, defaultOpen, loadOptions, act
                             </DropdownMenuCheckboxItem>
                             <DropdownMenuSeparator />
                         </>
+                    )}
+                    {failed && (
+                        <div className="VariableFilter__load-error">
+                            <span>Couldn't load the values.</span>
+                            <Button size="sm" variant="outline" onClick={retry}>
+                                Try again
+                            </Button>
+                        </div>
+                    )}
+                    {loading && choices.length === 0 && <span className="VariableFilter__status">Loading values…</span>}
+                    {!failed && !loading && choices.length === 0 && (
+                        <span className="VariableFilter__status">No values</span>
                     )}
                     <div className="VariableFilter__options">
                         {choices.map((option) => (

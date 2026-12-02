@@ -363,7 +363,7 @@ def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
                 "clauses": [],
                 "dateRange": {"date_from": date_from, "date_to": date_to},
                 "interval": interval,
-                **({"variables": named} if named else {}),
+                **({"variables": _metrics_variables(named)} if named else {}),
             },
             filters=None,
             variables=None,
@@ -444,8 +444,8 @@ def fill_named_variables(sql: str, named: dict[str, Any]) -> tuple[str, dict[str
 
 
 def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Optional[str | list[str]]:
-    """One value is a string and several, or All over a fixed list, are a list. All with no options can't be sent,
-    because the options come from a query the backend doesn't run."""
+    """One value is a string and several, All over a fixed list, or any pick of a multiselect variable, are a list. All
+    with no options can't be sent, because the options come from a query the backend doesn't run."""
     if not picked:
         return None
     options = [str(value) for value in picked["values"]]
@@ -455,7 +455,12 @@ def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Optional[str |
         )
     if not options:
         return None
-    return options[0] if len(options) == 1 and not picked.get("all") else options
+    return options[0] if len(options) == 1 and not picked.get("all") and not picked.get("multi") else options
+
+
+def _metrics_variables(named: dict[str, Any]) -> dict[str, Any]:
+    # `multi` only tells SQL to keep a list; a metrics query rejects keys it doesn't know.
+    return {name: {key: value for key, value in picked.items() if key != "multi"} for name, picked in named.items()}
 
 
 def named_variables(variables: Optional[dict[str, Any]]) -> dict[str, Any]:

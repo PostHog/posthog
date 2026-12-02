@@ -28,6 +28,17 @@ describe('appliedVariables', () => {
         expect(appliedVariables([{ ...service, value: { values: [] } }], 'select {variables.service}')).toBeUndefined()
     })
 
+    it('keeps a multiselect pick a list and sends a custom all value', () => {
+        const multi = { ...service, config: { ...service.config, multi: true } }
+        expect(appliedVariables([multi], 'select {variables.service}')).toEqual({
+            service: { values: ['api'], multi: true },
+        })
+        const prod = { ...region, config: { ...region.config, allValue: 'prod-.*' } }
+        expect(appliedVariables([prod], 'up{region=~"$region"}')).toEqual({
+            region: { values: ['eu', 'us'], all: true, allValue: 'prod-.*' },
+        })
+    })
+
     it.each([
         ['service', 'Another variable is already called service'],
         ['__interval', 'Names starting with two underscores are reserved'],

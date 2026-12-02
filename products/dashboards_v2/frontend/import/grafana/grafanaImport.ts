@@ -185,6 +185,7 @@ function variableFilter(variable: Json, taken: SavedFilter[]): Omit<SavedFilter,
         ...(options.length > 0 ? { options } : {}),
         ...(variable.multi || picked.length > 1 ? { multi: true } : {}),
         ...(variable.includeAll ? { includeAll: true } : {}),
+        ...(typeof variable.allValue === 'string' && variable.allValue ? { allValue: variable.allValue } : {}),
         ...(fallback ? { default: fallback } : {}),
     }
     const label = typeof variable.label === 'string' && variable.label ? variable.label : name

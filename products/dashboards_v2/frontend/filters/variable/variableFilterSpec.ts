@@ -55,6 +55,8 @@ export const variableConfigSchema = z.strictObject({
     query: z.string().optional(),
     multi: z.boolean().optional(),
     includeAll: z.boolean().optional(),
+    /** What All stands for in a query that can match a pattern, such as Grafana's custom all value `prod-.*`. */
+    allValue: z.string().optional(),
     /** The value until a viewer picks one, so queries that refer to the variable run from the start. */
     default: variableValueSchema.optional(),
 })
@@ -68,6 +70,14 @@ export type VariableFilterConfig = z.infer<typeof variableConfigSchema>
 /** Clearing stores an empty pick when there's a default, so the default doesn't come back. */
 export function clearedVariableValue(config: VariableFilterConfig): VariableFilterValue | undefined {
     return config.default ? { values: [] } : undefined
+}
+
+/** The filters without the variables a query never names, so picking one doesn't re-run or re-key charts that don't use it. */
+export function withoutUnusedVariables(filters: AppliedFilter[], queryText: string): AppliedFilter[] {
+    return filters.filter(
+        (filter) =>
+            filter.type !== VARIABLE_FILTER_TYPE || refersTo(queryText, (filter.config as VariableFilterConfig).name)
+    )
 }
 
 export function variableFilterSpec(): FilterSpec<VariableFilterConfig> {
@@ -84,15 +94,15 @@ export function variableFilterSpec(): FilterSpec<VariableFilterConfig> {
     }
 }
 
-/**
- * The picked variables by name, the shape a runner sends with each query. It matches `MetricsVariableValue`, so a
- * metrics query takes it as it is.
- */
+/** A picked variable as a runner sends it. `multi` keeps one pick a list, so SQL such as `has(...)` still gets an array. */
+export type AppliedVariable = VariableFilterValue & { multi?: true; allValue?: string }
+
+/** The picked variables by name, the shape a runner sends with each query. */
 export function appliedVariables(
     filters: AppliedFilter[],
     /** Keeps only the variables this query text names, so picking one doesn't re-run charts that never use it. */
     queryText?: string
-): Record<string, VariableFilterValue> | undefined {
+): Record<string, AppliedVariable> | undefined {
     const picked = filters
         .filter(
             (filter): filter is AppliedFilter<VariableFilterConfig, VariableFilterValue> =>
@@ -105,8 +115,11 @@ export function appliedVariables(
     const withOptions = ({
         config,
         value,
-    }: AppliedFilter<VariableFilterConfig, VariableFilterValue>): VariableFilterValue =>
-        value.all && config.options?.length ? { values: config.options, all: true } : value
+    }: AppliedFilter<VariableFilterConfig, VariableFilterValue>): AppliedVariable => ({
+        ...(value.all && config.options?.length ? { values: config.options, all: true } : value),
+        ...(config.multi ? { multi: true } : {}),
+        ...(value.all && config.allValue !== undefined ? { allValue: config.allValue } : {}),
+    })
     return picked.length > 0
         ? Object.fromEntries(picked.map((filter) => [filter.config.name, withOptions(filter)]))
         : undefined
