@@ -38,8 +38,8 @@ import {
 } from './dashboardCustomization'
 
 function dashboardUrl(logItem: ActivityLogItem): string {
-    // Only v2 boards log a `short_id`: their uid, which their URL uses in place of the row id.
-    if (logItem.detail.short_id) {
+    // A board's URL uses its uid, logged as `short_id`, in place of the row id.
+    if (logItem.detail.type === 'dashboard_v2' && logItem.detail.short_id) {
         return urls.dashboardV2(logItem.detail.short_id)
     }
     return urls.dashboard(logItem.item_id as string)
