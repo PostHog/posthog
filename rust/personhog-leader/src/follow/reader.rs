@@ -363,7 +363,13 @@ async fn read(shared: Arc<Shared>) {
             return;
         }
         match tokio::time::timeout(POLL_SLICE, shared.consumer.recv()).await {
-            Ok(Ok(message)) => shared.deliver(&message),
+            Ok(Ok(message)) => {
+                shared.deliver(&message);
+                drop(message);
+                // `recv` is ready for as long as records are queued and never yields, so a
+                // backlog would keep the worker from every other task.
+                tokio::task::coop::consume_budget().await;
+            }
             // librdkafka handles a non-fatal error itself and keeps its fetch positions. A
             // partition that stops moving because of one is stopped by the stall rule.
             Ok(Err(KafkaError::MessageConsumption(code))) => {
