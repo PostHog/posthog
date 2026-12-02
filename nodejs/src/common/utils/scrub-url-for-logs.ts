@@ -12,7 +12,7 @@ const CREDENTIAL_SUFFIX = /[_.-](?:secret|token|password|passwd|signature|creden
 
 // Every repeat a scan can restart inside is bounded, so each pass stays linear on adversarial text.
 const VALUE = /[^\s&#"'<>\\,;]+/y
-const USER_INFO = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/)[^\s/?#]*@/g
+const USER_INFO = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/)(?:\\[^\s/?#]|[^\s/?#"\\])*@/g
 const ASSIGNMENT =
     /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?(?:(?:bearer|basic|token|digest)\s+)?/gi
 const AMBIGUOUS_ASSIGNMENT = /([?&#;]|%3F|%26|%23)(code|key|sig|auth|appid)(=|%3D)[^\s&#"'<>\\,;]+/gi
@@ -61,17 +61,9 @@ export const scrubLogText = (text: string): string => {
         .replace(KEY_PREFIXES, `$1${REDACTED}`)
 }
 
-const ownEntries = (value: object): [string, unknown][] => {
-    const entries = Object.entries(value)
-    if (!(value instanceof Error)) {
-        return entries
-    }
-    const cause: [string, unknown][] = 'cause' in value ? [['cause', value.cause]] : []
-    const errors: [string, unknown][] = value instanceof AggregateError ? [['errors', value.errors]] : []
-    return [['name', value.name], ['message', value.message], ['stack', value.stack], ...cause, ...errors, ...entries]
-}
+const ERROR_FIELDS = ['message', 'stack', 'cause', 'errors'] as const
 
-const walk = (key: string, value: unknown, depth: number, serialized = false): unknown => {
+const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<object>, serialized = false): unknown => {
     if (depth > MAX_DEPTH || isCredentialName(key)) {
         return REDACTED
     }
@@ -84,26 +76,47 @@ const walk = (key: string, value: unknown, depth: number, serialized = false): u
     if (value === null || typeof value !== 'object') {
         return value
     }
+    if (ancestors.has(value)) {
+        return '[Circular]'
+    }
     try {
         const toJSON = (value as { toJSON?: unknown }).toJSON
         if (!serialized && typeof toJSON === 'function') {
-            return walk(key, toJSON.call(value, key), depth, true)
+            return walk(key, toJSON.call(value, key), depth, ancestors, true)
         }
-        if (Array.isArray(value)) {
-            return Array.from(value, (item) => walk('', item, depth + 1))
+        ancestors.add(value)
+        try {
+            if (Array.isArray(value)) {
+                return Array.from(value, (item) => walk('', item, depth + 1, ancestors))
+            }
+            const walked = Object.fromEntries(
+                Object.entries(value).map(([name, item]) => [
+                    scrubLogText(name),
+                    walk(name, item, depth + 1, ancestors),
+                ])
+            )
+            if (value instanceof Error && !serialized) {
+                Object.setPrototypeOf(walked, Object.getPrototypeOf(value))
+                for (const name of ERROR_FIELDS) {
+                    if (Object.hasOwn(value, name) && !Object.hasOwn(walked, name)) {
+                        Object.defineProperty(walked, name, {
+                            value: walk(name, value[name as keyof Error], depth + 1, ancestors),
+                            writable: true,
+                            configurable: true,
+                        })
+                    }
+                }
+            }
+            return walked
+        } finally {
+            ancestors.delete(value)
         }
-        const walked = Object.fromEntries(
-            ownEntries(value).map(([name, item]) => [scrubLogText(name), walk(name, item, depth + 1)])
-        )
-        return value instanceof Error && !serialized
-            ? Object.setPrototypeOf(walked, Object.getPrototypeOf(value))
-            : walked
     } catch {
         return REDACTED
     }
 }
 
 export const scrubLogFields = (fields: object): Record<string, unknown> => {
-    const scrubbed = walk('', fields, 0)
+    const scrubbed = walk('', fields, 0, new WeakSet())
     return typeof scrubbed === 'object' && scrubbed !== null ? (scrubbed as Record<string, unknown>) : {}
 }

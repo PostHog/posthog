@@ -155,7 +155,11 @@
             "GET https://example.com/reports?エラーcode=404&x=1 done",
             "GET https://example.com/reports?エラーcode=404&x=1 done"
         ],
-        ["GET https://user:pa\"ss@example.com/path done", "GET https://example.com/path done"],
+        ["{\"url\":\"https://user:pa\\\"ss@example.com/a\"}", "{\"url\":\"https://example.com/a\"}"],
+        [
+            "{\"url\":\"https://example.com\",\"email\":\"person@example.org\"}",
+            "{\"url\":\"https://example.com\",\"email\":\"person@example.org\"}"
+        ],
         [
             "GET https://example.com/?authorization=Bearer%20OnlyLetters&page=2 failed",
             "GET https://example.com/?authorization=[REDACTED]&page=2 failed"

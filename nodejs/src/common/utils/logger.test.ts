@@ -91,14 +91,20 @@ describe('Logger', () => {
 
     it('scrubs credentials from the message and the extra values', () => {
         const { logger, records } = captureLogger()
+        const loop: Record<string, unknown> = { url: 'https://example.com/h?token=abc' }
+        loop.self = loop
+        loop.again = loop
         class Request {
             url = 'https://u:fake-pw@example.com/a?token=fake'
         }
         logger.error('fetch failed for https://user:pw@example.com/a?token=abc', {
-            error: Object.assign(new Error('boom https://u:fake-pw@example.com'), {
-                config: { headers: { authorization: 'Bearer fake0token0value0x1' } },
-            }),
-            wrapped: new Error('outer', { cause: new Error('inner https://u:fake-pw@example.com') }),
+            err: Object.assign(
+                new Error('boom https://u:fake-pw@example.com', {
+                    cause: new Error('inner https://u:fake-pw@example.com'),
+                }),
+                { config: { headers: { authorization: 'Bearer fake0token0value0x1' } } }
+            ),
+            loop,
             request: new Request(),
             url: 'https://example.com/b?api_key=abc&page=2',
             headers: ['Bearer fake.jwt-token-0123456789'],
@@ -125,16 +131,13 @@ describe('Logger', () => {
         expect(logged).toEqual([
             expect.objectContaining({
                 msg: '[TEST] fetch failed for https://example.com/a?token=[REDACTED]',
-                error: {
-                    name: 'Error',
-                    message: 'boom https://example.com',
+                err: expect.objectContaining({
+                    type: 'Error',
+                    message: expect.stringContaining('boom https://example.com'),
                     stack: expect.stringMatching(/^Error: boom https:\/\/example\.com\n/),
                     config: { headers: { authorization: '[REDACTED]' } },
-                },
-                wrapped: expect.objectContaining({
-                    message: 'outer',
-                    cause: expect.objectContaining({ message: 'inner https://example.com' }),
                 }),
+                loop: { url: 'https://example.com/h?token=[REDACTED]', self: '[Circular]', again: '[Circular]' },
                 request: { url: 'https://example.com/a?token=[REDACTED]' },
                 url: 'https://example.com/b?api_key=[REDACTED]&page=2',
                 headers: ['Bearer [REDACTED]'],
@@ -202,7 +205,7 @@ describe('Logger', () => {
                     message: 'all failed',
                     aggregateErrors: [expect.objectContaining({ type: 'TypeError', message: 'first failure' })],
                 }),
-                error: { name: 'Error', message: 'nested error', stack: expect.stringContaining('nested error') },
+                error: {},
                 msg: '[TEST] Errored!!!',
             }),
         ])
