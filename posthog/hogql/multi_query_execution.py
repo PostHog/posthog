@@ -22,6 +22,7 @@ from posthog.hogql.query import HogQLQueryExecutor
 from posthog.hogql.sharing_rules import CountFusionRule, SameAggregationTopNRule
 from posthog.hogql.visitor import clone_expr
 
+from posthog.clickhouse.query_tagging import tags_context
 from posthog.dataclasses import frozen
 
 UNSUPPORTED_EXECUTOR_REASON = "This query type or connection does not support sharing."
@@ -137,18 +138,19 @@ class MultiQueryExecutor:
         # Without its own LIMIT the shared query would get the default page size and drop rows a member needs.
         if isinstance(query, ast.SelectQuery) and query.limit is None:
             query.limit = ast.Constant(value=row_cap)
-        shared = _CancellableExecutor(
-            cancelled=self.cancelled,
-            query=query,
-            team=executor.team,
-            user=executor.user,
-            user_access_control=executor.context.user_access_control,
-            modifiers=executor.query_modifiers,
-            settings=settings,
-            workload=executor.workload,
-            ch_user=executor.ch_user,
-            limit_context=executor.limit_context,
-        ).execute()
+        with tags_context(sharing_rule=group.rule, sharing_queries=len(group.query_ids)):
+            shared = _CancellableExecutor(
+                cancelled=self.cancelled,
+                query=query,
+                team=executor.team,
+                user=executor.user,
+                user_access_control=executor.context.user_access_control,
+                modifiers=executor.query_modifiers,
+                settings=settings,
+                workload=executor.workload,
+                ch_user=executor.ch_user,
+                limit_context=executor.limit_context,
+            ).execute()
         if (
             shared.error
             or shared.hasMore
@@ -164,6 +166,12 @@ class MultiQueryExecutor:
                 rows=tuple(tuple(row) for row in shared.results),
             )
         )
+
+    @staticmethod
+    def execute_separately(executor: HogQLQueryExecutor, reason: str) -> HogQLQueryResponse:
+        """Run one query alone, and record in the query log why it was not shared."""
+        with tags_context(sharing_reason=reason):
+            return executor.execute()
 
     def execute_group(self, executor: HogQLQueryExecutor, group: ExecutionGroup) -> dict[str, QueryOutcome]:
         """Run a group once. Every member is either shared, or falls back together if the shared result is unusable."""

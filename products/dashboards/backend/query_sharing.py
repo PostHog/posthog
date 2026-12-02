@@ -77,7 +77,7 @@ class DashboardQuerySharing:
         SHARING_EXECUTIONS.labels(outcome="separate").inc()
         if debug := sharing_debug.get():
             debug.record(outcome=DashboardSharingOutcome.SEPARATE, tile_ids=[debug.tile_id], reason=reason)
-        return executor.execute()
+        return self._multi_query.execute_separately(executor, reason)
 
     def execute(self, executor: HogQLQueryExecutor) -> HogQLQueryResponse:
         if self.cancelled.is_set():

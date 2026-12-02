@@ -12,6 +12,7 @@ from posthog.schema import HogQLQueryResponse
 from posthog.hogql.constants import LimitContext
 from posthog.hogql.multi_query import ExecutionGroup, SharingQuery
 from posthog.hogql.multi_query_execution import (
+    NO_SHARING_RULE_REASON,
     SHARED_EXECUTION_FAILED_REASON,
     FallbackOutcome,
     MultiQueryExecutor,
@@ -19,6 +20,8 @@ from posthog.hogql.multi_query_execution import (
 )
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import HogQLQueryExecutor
+
+from posthog.clickhouse.query_tagging import QueryTags, get_query_tags
 
 POSTHOG_AI_ROW_CAP = 500
 COLUMNS = ["a", "b", "c", "d"]
@@ -83,6 +86,27 @@ class TestMultiQueryExecutorExecuteGroup(SimpleTestCase):
                     for query_id in ("first", "second")
                 },
             )
+
+    def test_queries_carry_their_sharing_outcome_as_query_tags(self) -> None:
+        seen: list[QueryTags] = []
+
+        def run() -> HogQLQueryResponse:
+            seen.append(get_query_tags().model_copy())
+            return HogQLQueryResponse(results=[(7, 7, 7, 7)], columns=COLUMNS, types=TYPES)
+
+        shared, alone = Mock(), Mock()
+        shared.execute.side_effect = run
+        alone.execute.side_effect = run
+
+        self.execute_group(MultiQueryExecutor(), shared)
+        MultiQueryExecutor.execute_separately(alone, NO_SHARING_RULE_REASON)
+
+        self.assertEqual(
+            [(tags.sharing_rule, tags.sharing_queries, tags.sharing_reason) for tags in seen],
+            [("count_fusion", 2, None), (None, None, NO_SHARING_RULE_REASON)],
+        )
+        self.assertEqual(get_query_tags().sharing_rule, None)
+        self.assertEqual(get_query_tags().sharing_reason, None)
 
     @parameterized.expand([("before_run", True), ("during_run", False)])
     def test_cancellation_raises_instead_of_falling_back(self, _name: str, cancel_before: bool) -> None:
