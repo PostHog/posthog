@@ -265,6 +265,7 @@ class TestProjectTypeScopedFanOut:
         [
             ("secret_scanning_findings", "secret-scanning", "/api/v2/secret-scanning/findings", "findings"),
             ("secret_syncs", "secret-manager", "/api/v1/secret-syncs", "secretSyncs"),
+            ("secret_rotations", "secret-manager", "/api/v2/secret-rotations", "secretRotations"),
         ],
     )
     def test_only_matching_projects_are_queried_by_project_id(self, endpoint, project_type, path, data_key):
@@ -306,6 +307,33 @@ class TestProjectEnvironmentsFanOut:
             "/api/v1/projects",
             "/api/v1/projects/p1/environments/e1",
             "/api/v1/projects/p1/environments/e2",
+        ]
+
+    def test_folders_list_each_secret_manager_environment_recursively_from_the_root(self):
+        projects = ScriptedResponse(
+            json={
+                "projects": [
+                    {
+                        "id": "p1",
+                        "orgId": "org-123",
+                        "type": "secret-manager",
+                        "environments": [{"id": "e1", "slug": "dev"}, {"id": "e2"}, {"id": "e3", "slug": "prod"}],
+                    },
+                    {"id": "p2", "orgId": "org-123", "type": "kms", "environments": [{"id": "e4", "slug": "dev"}]},
+                ]
+            }
+        )
+        dev = ScriptedResponse(json={"folders": [{"id": "f1", "envId": "e1", "relativePath": "/api"}]})
+        prod = ScriptedResponse(json={"folders": [{"id": "f2", "envId": "e3", "relativePath": "/api/db"}]})
+        result = _driver().run("folders", [_scripted_login_response(), projects, dev, prod])
+
+        # The folders query takes the environment slug, so an environment without one is skipped,
+        # and other project types have no folders to list.
+        assert [r["id"] for r in result.rows] == ["f1", "f2"]
+        assert result.paths[1:] == ["/api/v1/projects", "/api/v2/folders", "/api/v2/folders"]
+        assert result.queries[2:] == [
+            {"projectId": ("p1",), "environment": ("dev",), "path": ("/",), "recursive": ("true",)},
+            {"projectId": ("p1",), "environment": ("prod",), "path": ("/",), "recursive": ("true",)},
         ]
 
 

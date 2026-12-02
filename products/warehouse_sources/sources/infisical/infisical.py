@@ -608,7 +608,9 @@ def _get_offset_paginated_rows(
             logger.warning(f"Infisical: hit MAX_PAGES={MAX_PAGES} for {config.name}, stopping pagination")
 
 
-def _list_org_projects(client: InfisicalClient, organization_id: str) -> list[dict[str, Any]]:
+def _list_org_projects(
+    client: InfisicalClient, organization_id: str, project_type: str | None = None
+) -> list[dict[str, Any]]:
     """List the configured org's projects.
 
     ``/api/v1/projects`` isn't scoped by org — it returns every project the machine identity
@@ -617,7 +619,11 @@ def _list_org_projects(client: InfisicalClient, organization_id: str) -> list[di
     than the one this source is configured for.
     """
     projects = client.get("/api/v1/projects").json().get("projects") or []
-    return [p for p in projects if p.get("orgId") == organization_id]
+    return [
+        p
+        for p in projects
+        if p.get("orgId") == organization_id and (project_type is None or p.get("type") == project_type)
+    ]
 
 
 def _extract_rows(body: Any, data_key: str | None, single_object: bool = False) -> list[dict[str, Any]]:
@@ -655,7 +661,9 @@ def _get_fan_out_child_pages(
 ) -> Iterator[list[dict[str, Any]]]:
     if not config.paginated:
         _check_fan_out_budget(fan_out_deadline, config.name)
-        rows = _extract_rows(client.get(path, params).json(), config.data_key, config.single_object)
+        rows = _extract_rows(
+            client.get(path, {**params, **config.extra_params}).json(), config.data_key, config.single_object
+        )
         if rows:
             yield rows
         return
@@ -690,16 +698,14 @@ def _get_fan_out_rows(
     elif config.fan_out_over == "environments":
         parents = [
             {**env, "projectId": project["id"]}
-            for project in _list_org_projects(client, organization_id)
+            for project in _list_org_projects(client, organization_id, config.fan_out_project_type)
             if project.get("id")
             for env in project.get("environments") or []
             if isinstance(env, dict)
         ]
         placeholder = "{environment_id}"
     else:
-        parents = _list_org_projects(client, organization_id)
-        if config.fan_out_project_type:
-            parents = [p for p in parents if p.get("type") == config.fan_out_project_type]
+        parents = _list_org_projects(client, organization_id, config.fan_out_project_type)
         placeholder = "{project_id}"
 
     if len(parents) > MAX_FAN_OUT_PARENTS:
@@ -731,6 +737,10 @@ def _get_fan_out_rows(
         if config.fan_out_over == "environments":
             path = path.replace("{project_id}", quote(str(parent["projectId"]), safe=""))
         params: dict[str, Any] = {config.parent_id_param: parent_id} if config.parent_id_param else {}
+        parent_values = {param: parent.get(key) for param, key in config.parent_params.items()}
+        if any(not value for value in parent_values.values()):
+            continue
+        params.update(parent_values)
         yielded = False
         try:
             for rows in _get_fan_out_child_pages(client, config, path, params, fan_out_deadline, logger):
