@@ -200,7 +200,13 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
             preview()
 
-    def test_a_cohort_with_a_negated_condition_reaches_its_members_once_calculated(self):
+    @parameterized.expand(
+        [
+            ("plain_cohort_before_its_first_calculation", [_SUBSCRIBED, _PAID], False),
+            ("negated_cohort_once_calculated", [_SUBSCRIBED, {**_FREE, "negation": True}], True),
+        ]
+    )
+    def test_a_cohort_reaches_only_its_eligible_people(self, _name, conditions, calculate):
         for index, plan in [(1, "free"), (2, "paid")]:
             _create_person(
                 team=self.team,
@@ -211,15 +217,11 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         flush_persons_and_events()
         cohort = Cohort.objects.create(
             team=self.team,
-            name="Subscribed, not free",
-            filters={
-                "properties": {
-                    "type": "OR",
-                    "values": [{"type": "AND", "values": [_SUBSCRIBED, {**_FREE, "negation": True}]}],
-                }
-            },
+            name="Subscribed, paid",
+            filters={"properties": {"type": "OR", "values": [{"type": "AND", "values": conditions}]}},
         )
-        cohort.calculate_people_ch(pending_version=0)
+        if calculate:
+            cohort.calculate_people_ch(pending_version=0)
         filters = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk, "operator": "in"}]}
 
         snapshot = get_batch_audience_person_ids_snapshot(
