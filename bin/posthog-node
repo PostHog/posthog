@@ -57,6 +57,9 @@ if [[ -n $DEBUG && -z $PLUGIN_SERVER_MODE ]]; then
 fi
 
 if [[ -n $DEBUG ]]; then
+  # Audit mode reports, without blocking, what the permission model would deny (see runtime-audit.ts).
+  RUNTIME_AUDIT_FLAGS="--permission-audit --allow-fs-read=* --allow-fs-write=* --allow-addons --allow-worker --allow-net --disable-warning=PERM0001 --disable-warning=PERM0006 --disable-warning=ExperimentalWarning"
+  export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }$RUNTIME_AUDIT_FLAGS"
   if [[ -n $NO_WATCH ]]; then
     cmd="pnpm start:devNoWatch"
   else

@@ -65,5 +65,6 @@ rules:
     - match:
           - '/common/utils/connection-rate-limiter.test.*'
           - '/common/utils/seal-intrinsics.test.*'
+          - '/common/utils/runtime-audit.test.*'
           - '/messaging/push-subscriptions/*.test.*'
       owners: team-workflows
