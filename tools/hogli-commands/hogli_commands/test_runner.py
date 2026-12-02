@@ -822,7 +822,13 @@ def _run_grouped(detected: list[tuple[str, TestRunConfig]], extra_args: list[str
                 click.secho(f"Running {len(configs)} Python test file(s) ({cfg.description})...", fg="cyan")
                 _run(command + extra_args, env=cfg.env_or_none, cwd=cfg.cwd)
         else:
+            # Go runs a whole package per file, so every test file of one package detects the same command.
+            already_run: set[tuple[tuple[str, ...], Path | None]] = set()
             for f, cfg in entries:
+                run_key = (tuple(cfg.command), cfg.cwd)
+                if run_key in already_run:
+                    continue
+                already_run.add(run_key)
                 click.secho(f"Running: {f}", fg="cyan")
                 _run(cfg.command + extra_args, env=cfg.env_or_none, cwd=cfg.cwd)
 
@@ -909,27 +915,31 @@ def _run_product_setup_script(product_dir: Path) -> None:
 
 
 def _run_product(config: TestRunConfig, extra_args: list[str]) -> None:
-    """Run a product's Python tests as CI does, then its Jest tests, so the folder stays fully covered.
+    """Run a product's Python tests as CI does, then each other test type in the folder (Jest, Go,
+    and the rest) through the grouped runner, so the folder stays fully covered.
 
-    Extra arguments go to pytest only, because Jest rejects pytest's flags. Both stages run even
-    when the first one fails, and the command then exits with the first failure.
+    Extra arguments go to pytest only, because the other runners reject pytest's flags. Every stage
+    runs even when an earlier one fails, and the command then exits with the first failure.
     """
     assert config.cwd is not None
-    test_files = _find_test_files(config.cwd.relative_to(REPO_ROOT).as_posix())
-    jest_files = [f for f in test_files if f.endswith((".test.ts", ".test.tsx"))]
-    has_python_tests = any(f.endswith(".py") for f in test_files)
+    detected = _detect_all(_find_test_files(config.cwd.relative_to(REPO_ROOT).as_posix()))
+    has_python_tests = any(file_config.test_type == "python" for _, file_config in detected)
+    other_types: dict[str, list[tuple[str, TestRunConfig]]] = {}
+    for test_file, file_config in detected:
+        if file_config.test_type != "python":
+            other_types.setdefault(file_config.test_type, []).append((test_file, file_config))
     failure: SystemExit | None = None
-    # A folder with only Jest tests skips pytest, which would exit 5 because it collects nothing.
+    # A folder with only other test types skips pytest, which would exit 5 because it collects nothing.
     # A folder with no tests at all still runs pytest, so that the command reports exit 5.
-    if has_python_tests or not jest_files:
+    if has_python_tests or not other_types:
         try:
             _run_product_setup_script(config.cwd)
             _run_config(config, extra_args)
         except SystemExit as error:
             failure = error
-    if jest_files:
+    for entries in other_types.values():
         try:
-            _run_grouped(_detect_all(jest_files), [])
+            _run_grouped(entries, [])
         except SystemExit as error:
             failure = failure or error
     if failure is not None:
@@ -962,6 +972,9 @@ def _run_watch(file_path: str, extra_args: list[str]) -> None:
             nodemon_cmd.extend(["-w", d])
         nodemon_cmd.extend(["--ext", "py", "--exec", inner_cmd])
 
+        if config.test_type == "product":
+            assert config.cwd is not None
+            _run_product_setup_script(config.cwd)
         click.secho(f"Watching: {config.description}", fg="cyan")
         _run(nodemon_cmd, cwd=config.cwd)
 
@@ -988,7 +1001,7 @@ def _run_watch(file_path: str, extra_args: list[str]) -> None:
         "Auto-detect test type and run the correct test runner.\n\n"
         "Accepts files, directories, and pytest node IDs. Detects Python "
         "(pytest), Jest, Playwright, Rust (cargo test), Go (go test), and "
-        "product directories (the pytest command CI runs, then the product's Jest tests; "
+        "product directories (the pytest command CI runs, then the product's other tests, such as Jest and Go; "
         "extra arguments go to pytest only) "
         "based on file extension or directory context.\n\n"
         "Extra arguments are passed through to the underlying test runner.\n\n"

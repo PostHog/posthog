@@ -668,16 +668,33 @@ class TestProductFolderRun:
         assert [call.args[0][0] for call in mock_run.call_args_list] == ["pytest", "pnpm"]
 
     @patch("hogli_commands.test_runner._run")
-    def test_product_setup_script_runs_before_pytest(self, mock_run: MagicMock, monkeypatch) -> None:
+    def test_product_with_go_tests_runs_each_go_package_once(self, mock_run: MagicMock, monkeypatch) -> None:
         monkeypatch.delenv("POSTHOG_TASK_RUN_ID", raising=False)
 
-        result = runner.invoke(cli, ["test", "products/canvas"])
+        result = runner.invoke(cli, ["test", "products/tasks"])
 
         assert result.exit_code == 0, result.output
-        setup_call, pytest_call = mock_run.call_args_list[:2]
+        assert mock_run.call_args_list[0].args[0][0] == "pytest"
+        go_calls = [call for call in mock_run.call_args_list if call.args[0][0] == "go"]
+        go_commands = [tuple(call.args[0]) for call in go_calls]
+        assert ("go", "test", "./internal/app/...") in go_commands
+        assert len(go_commands) == len(set(go_commands))
+        assert {call.kwargs["cwd"] for call in go_calls} == {REPO_ROOT / "products/tasks/services/egress-proxy"}
+
+    @parameterized.expand([("run", [], "pytest"), ("watch", ["--watch"], "nodemon")])
+    @patch("hogli_commands.test_runner._run")
+    def test_product_setup_script_runs_before_the_tests(
+        self, _name: str, flags: list[str], test_runner: str, mock_run: MagicMock
+    ) -> None:
+        with patch.dict("os.environ", clear=False) as environ:
+            environ.pop("POSTHOG_TASK_RUN_ID", None)
+            result = runner.invoke(cli, ["test", "products/canvas", *flags])
+
+        assert result.exit_code == 0, result.output
+        setup_call, test_call = mock_run.call_args_list[:2]
         assert setup_call.args[0] == ["pnpm", "run", "prebackend:test"]
         assert setup_call.kwargs["cwd"] == REPO_ROOT / "products" / "canvas"
-        assert pytest_call.args[0][0] == "pytest"
+        assert test_call.args[0][0] == test_runner
 
     @patch("hogli_commands.test_runner._run")
     def test_watch_runs_from_the_product_folder_and_watches_the_repo(self, mock_run: MagicMock) -> None:

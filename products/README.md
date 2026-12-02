@@ -318,8 +318,8 @@ There is **no fail-open redirect to `default`** — product tables don't exist t
 CI runs each product as one pytest over its whole folder, from `products/<product_name>/`, with the arguments in `PRODUCT_PYTEST_ARGV` (`.github/scripts/turbo-discover.js`).
 `products/conftest.py` skips the subtrees that other jobs run: each product's top-level `dags/`, `signals/backend/emission`, `signals/eval`, `stamphog/packages` and `warehouse_sources/sources`.
 
-`hogli test` runs the same command for a product folder, then the product's Jest tests.
-Extra arguments go to pytest only, and a folder with only Jest tests skips pytest:
+`hogli test` runs the same command for a product folder, then the product's other tests, such as Jest and Go, with their own runners.
+Extra arguments go to pytest only, and a folder without Python tests skips pytest:
 
 ```bash
 hogli test products/visual_review
