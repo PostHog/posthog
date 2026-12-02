@@ -570,21 +570,31 @@ class RedshiftClient(PostgreSQLClient):
 
         # The traced cursor from `self.connection.cursor()` records the query text, which holds the customer's
         # AWS keys. A cursor built directly is not traced. The span below records no query text and no error
-        # message, because a libpq error message can quote the query.
+        # message, because libpq adds the query line to the message of an error with a position. The error is
+        # re-raised without that line, as callers and the activity span record its message.
         async with self.connection.transaction():
             async with psycopg.AsyncCursor(self.connection) as cursor:
                 try:
                     with TRACER.start_as_current_span(
                         "COPY",
                         kind=trace.SpanKind.CLIENT,
-                        attributes={"db.system": "redshift", "db.operation": "COPY"},
+                        attributes={
+                            "db.system": "redshift",
+                            "db.operation": "COPY",
+                            "db.name": self.database,
+                            "db.user": self.user,
+                            "net.peer.name": self.host,
+                            "net.peer.port": self.port,
+                        },
                         record_exception=False,
                         set_status_on_exception=False,
                     ) as span:
                         try:
                             await cursor.execute(copy_query)
-                        except Exception as err:
+                        except BaseException as err:
                             span.set_status(trace.StatusCode.ERROR, type(err).__name__)
+                            if isinstance(err, psycopg.Error) and err.args:
+                                err.args = (str(err.args[0]).split("\nLINE ", 1)[0], *err.args[1:])
                             raise
                 except psycopg.errors.InternalError_ as err:
                     msg_detail = err.diag.message_detail
