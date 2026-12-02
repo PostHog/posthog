@@ -218,18 +218,20 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         const router = new PostgresRouter({ DATABASE_URL: proxy.url, POSTGRES_CONNECTION_POOL_SIZE: 1 })
         const admission = new OrganizationAdmission('shadow', router, 200)
         const lookup = proxy.hold(ORGANIZATION_ACTIVE_QUERY_TAG)
+        const countBefore = await deactivatedWorkCount()
 
+        let answeredWhileWithheld = false
         let lockedWhileWithheld = false
         let deadline: NodeJS.Timeout | undefined
         try {
             admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
-            await Promise.race([
-                lookup.answered,
-                new Promise<void>((resolve) => {
-                    deadline = setTimeout(resolve, 5_000)
+            answeredWhileWithheld = await Promise.race([
+                lookup.answered.then(() => true),
+                new Promise<boolean>((resolve) => {
+                    deadline = setTimeout(() => resolve(false), 5_000)
                 }),
             ])
-            lockedWhileWithheld = await lockOrganizationTableNow()
+            lockedWhileWithheld = answeredWhileWithheld && (await lockOrganizationTableNow())
         } finally {
             clearTimeout(deadline)
             lookup.release()
@@ -238,7 +240,10 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
             await router.end()
         }
 
+        expect(answeredWhileWithheld).toBe(true)
         expect(lockedWhileWithheld).toBe(true)
+        expect(proxy.errorCodes()).toEqual([])
+        expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
     })
 
     it('has Postgres cancel a lookup statement that runs past the lookup timeout', async () => {
@@ -252,7 +257,8 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
         )
         const slowUrl = new URL(hub.DATABASE_URL)
         slowUrl.searchParams.set('options', `-c search_path=${schema},public`)
-        const router = new PostgresRouter({ DATABASE_URL: slowUrl.toString(), POSTGRES_CONNECTION_POOL_SIZE: 1 })
+        const proxy = await startPostgresProxy(slowUrl.toString())
+        const router = new PostgresRouter({ DATABASE_URL: proxy.url, POSTGRES_CONNECTION_POOL_SIZE: 1 })
         const admission = new OrganizationAdmission('shadow', router, 200)
         const skippedBefore = await skippedCount()
 
@@ -270,9 +276,11 @@ describe('CdpCyclotronWorker in shadow mode while the organization table is lock
             lookupsStillRunning = rows[0].running
         } finally {
             await router.end()
+            await proxy.close()
             await hub.postgres.query(PostgresUse.COMMON_WRITE, `DROP SCHEMA ${schema} CASCADE`, [], 'dropSlowSchema')
         }
 
+        expect(proxy.errorCodes()).toEqual(['57014'])
         expect(lookupsStillRunning).toEqual(0)
         expect((await skippedCount()) - skippedBefore).toEqual(1)
     })

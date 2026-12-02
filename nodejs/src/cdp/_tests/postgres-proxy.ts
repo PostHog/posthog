@@ -10,6 +10,7 @@ export type PostgresProxy = {
     url: string
     connections: () => number
     hold: (fragment: string) => HeldConnection
+    errorCodes: () => string[]
     stall: () => Promise<void>
     resume: () => void
     close: () => Promise<void>
@@ -17,8 +18,22 @@ export type PostgresProxy = {
 
 type Connection = {
     sent: string
+    received: Buffer
+    parsed: number
     heldReplies?: Buffer[]
     downstream: Socket
+}
+
+const sqlState = (errorFields: Buffer): string | undefined => {
+    let offset = 0
+    while (offset < errorFields.length && errorFields[offset] !== 0) {
+        const end = errorFields.indexOf(0, offset + 1)
+        if (errorFields[offset] === 0x43) {
+            return errorFields.toString('latin1', offset + 1, end)
+        }
+        offset = end + 1
+    }
+    return undefined
 }
 
 const readyForQueryStatus = (replies: Buffer): string | undefined => {
@@ -50,9 +65,10 @@ export const startPostgresProxy = async (databaseUrl: string): Promise<PostgresP
     let stalled = false
     let requestWhileStalled: (() => void) | undefined
     let connections = 0
+    const errorCodes: string[] = []
     const server = createServer((downstream) => {
         connections++
-        const connection: Connection = { sent: '', downstream }
+        const connection: Connection = { sent: '', received: Buffer.alloc(0), parsed: 0, downstream }
         const upstream = createConnection(Number(target.port || 5432), target.hostname)
         sockets.push(downstream, upstream)
         downstream.on('data', (chunk: Buffer) => {
@@ -70,6 +86,22 @@ export const startPostgresProxy = async (databaseUrl: string): Promise<PostgresP
             }
         })
         upstream.on('data', (chunk: Buffer) => {
+            connection.received = Buffer.concat([connection.received, chunk])
+            while (connection.parsed + 5 <= connection.received.length) {
+                const length = connection.received.readInt32BE(connection.parsed + 1)
+                if (connection.parsed + 1 + length > connection.received.length) {
+                    break
+                }
+                if (connection.received[connection.parsed] === 0x45) {
+                    const code = sqlState(
+                        connection.received.subarray(connection.parsed + 5, connection.parsed + 1 + length)
+                    )
+                    if (code) {
+                        errorCodes.push(code)
+                    }
+                }
+                connection.parsed += 1 + length
+            }
             if (connection.heldReplies) {
                 connection.heldReplies.push(chunk)
                 const transactionStatus = readyForQueryStatus(Buffer.concat(connection.heldReplies))
@@ -102,6 +134,7 @@ export const startPostgresProxy = async (databaseUrl: string): Promise<PostgresP
     return {
         url: url.toString(),
         connections: () => connections,
+        errorCodes: () => [...errorCodes],
         hold: (fragment) => {
             const hold: Hold = { fragment, resolve: () => undefined, answer: () => undefined }
             const held = new Promise<void>((resolve) => {
