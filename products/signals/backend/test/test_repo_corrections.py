@@ -130,11 +130,38 @@ class TestSelectRepositoryPassesCorrections(BaseTest):
         )
         report = SignalReport.objects.create(team=self.team)
         scope = select_repo.repository_discovery_scope(self.team.id, str(report.pk), [], source)
-        allowed = select_repo.discovery_candidates(self.team.id, scope)
-        assert scope.require_private_destination
-        assert len(allowed) == 500
-        assert source in allowed
-        assert "example/public" not in allowed
+        targets = select_repo.discovery_targets(self.team.id, scope)
+        assert targets.scope.require_private_destination
+        assert len(targets.candidates) == 500
+        assert source in targets.candidates
+        assert "example/public" not in targets.candidates
+
+    def test_cache_entry_outside_github_grant_blocks_public_destination(self) -> None:
+        integration = Integration.objects.create(
+            team=self.team,
+            kind="github",
+            integration_id="321",
+            config={"installation_id": 321},
+            repository_cache=[{"id": 1, "full_name": "example/sdk", "name": "sdk", "private": False}],
+            repository_cache_updated_at=timezone.now(),
+        )
+        report = SignalReport.objects.create(team=self.team)
+        scope = select_repo.repository_discovery_scope(self.team.id, str(report.pk), [], "example/sdk")
+        allowed = select_repo.discovery_targets(self.team.id, scope)
+        assert allowed.candidates == ["example/sdk"]
+        assert not allowed.scope.require_private_destination
+        cached = integration.repository_cache_entries.create(
+            team=self.team,
+            full_name="example/removed",
+            readme="Private implementation notes",
+            default_branch="main",
+            default_branch_sha="sha",
+        )
+        restricted = select_repo.discovery_targets(self.team.id, allowed.scope)
+        assert restricted.candidates == []
+        assert restricted.scope.require_private_destination
+        cached.delete()
+        assert select_repo.discovery_candidates(self.team.id, restricted.scope) == []
 
     def test_implementation_selector_retries_transient_sandbox_failure(self) -> None:
         error = SandboxRunFailed("Temporarily unavailable", error_type="ProcessTaskTransientError")
