@@ -84,6 +84,7 @@ rules:
                               |AgentArtifact
                               |AgentIdentityCredential
                               |AgentIdentityLinkState
+                              |AgentRegistration
                               |AgentRevision
                               |AgentSandboxInstance
                               |AgentSession
@@ -659,6 +660,7 @@ rules:
                         |AgentArtifact
                         |AgentIdentityCredential
                         |AgentIdentityLinkState
+                        |AgentRegistration
                         |AgentRevision
                         |AgentSandboxInstance
                         |AgentSession

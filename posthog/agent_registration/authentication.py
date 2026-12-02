@@ -50,6 +50,7 @@ class AgentRegistrationAuthentication(ActivityCredentialMixin, authentication.Ba
             raise AuthenticationFailed(f"{e}. Exchange the identity assertion for a new access token.")
 
         registration = (
+            # nosemgrep: idor-lookup-without-team (the ID comes from a token this server signed for one registration)
             AgentRegistration.objects.unscoped()
             .select_related("team")
             .filter(id=claims.registration_id, status=AgentRegistration.Status.UNCLAIMED)

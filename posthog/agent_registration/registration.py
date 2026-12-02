@@ -372,6 +372,7 @@ def exchange_identity_assertion(assertion: str, requested_scope: str | None) -> 
         raise _invalid_grant(f"The identity assertion is not valid: {e}. Register again.")
 
     registration = (
+        # nosemgrep: idor-lookup-without-team (the ID comes from a token this server signed for one registration)
         AgentRegistration.objects.unscoped()
         .select_related("claimed_by", "team")
         .filter(id=claims.registration_id)
