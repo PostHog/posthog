@@ -7,11 +7,13 @@ import { LemonTableLink } from 'lib/lemon-ui/LemonTable/LemonTableLink'
 
 import type { ResourceReferenceApi } from 'products/event_definitions/frontend/generated/api.schemas'
 
-import { RESOURCE_REFERENCE_TYPE_LABELS } from './resourceReferenceRows'
+import { RESOURCE_REFERENCE_CAP, RESOURCE_REFERENCE_TYPE_LABELS } from './resourceReferenceRows'
 
 export interface ResourceReferencesTableProps {
     /** The rows to list, already filtered by `resourceReferenceRows`. */
     references: ResourceReferenceApi[]
+    /** Whether the endpoint returned its full cap, so the table may be missing matches. */
+    capped: boolean
     loading: boolean
     search: string
     onSearchChange: (search: string) => void
@@ -22,6 +24,7 @@ export interface ResourceReferencesTableProps {
 
 export function ResourceReferencesTable({
     references,
+    capped,
     loading,
     search,
     onSearchChange,
@@ -65,6 +68,13 @@ export function ResourceReferencesTable({
                 pagination={{ pageSize: 10 }}
                 loading={loading}
                 emptyState={search ? 'Nothing matches this search.' : emptyState}
+                footer={
+                    capped ? (
+                        <span className="text-secondary">
+                            {`Only the first ${RESOURCE_REFERENCE_CAP} are listed, so search covers only these.`}
+                        </span>
+                    ) : undefined
+                }
                 data-attr="resource-references-table"
             />
         </div>

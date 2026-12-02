@@ -3,6 +3,9 @@ import type {
     ResourceReferenceTypeEnumApi,
 } from 'products/event_definitions/frontend/generated/api.schemas'
 
+/** The most rows the action and event references endpoints return. A response this long may leave matches out. */
+export const RESOURCE_REFERENCE_CAP = 50
+
 export const RESOURCE_REFERENCE_TYPE_LABELS: Record<ResourceReferenceTypeEnumApi, string> = {
     insight: 'Insight',
     experiment: 'Experiment',

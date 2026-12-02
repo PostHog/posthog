@@ -13,7 +13,7 @@ export interface EventDefinitionReferencesProps {
 
 export function EventDefinitionReferences({ definitionId }: EventDefinitionReferencesProps): JSX.Element {
     const logic = eventDefinitionReferencesLogic({ definitionId })
-    const { referenceRows, referencesLoading, referencesFailed, search } = useValues(logic)
+    const { referenceRows, referencesCapped, referencesLoading, referencesFailed, search } = useValues(logic)
     const { setSearch } = useActions(logic)
 
     return (
@@ -28,6 +28,7 @@ export function EventDefinitionReferences({ definitionId }: EventDefinitionRefer
             ) : (
                 <ResourceReferencesTable
                     references={referenceRows}
+                    capped={referencesCapped}
                     loading={referencesLoading}
                     search={search}
                     onSearchChange={setSearch}

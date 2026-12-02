@@ -1,7 +1,7 @@
 import { MakeLogicType, actions, afterMount, connect, kea, key, path, props, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
 
-import { resourceReferenceRows } from 'lib/components/ResourceReferences/resourceReferenceRows'
+import { RESOURCE_REFERENCE_CAP, resourceReferenceRows } from 'lib/components/ResourceReferences/resourceReferenceRows'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { eventDefinitionsReferencesList } from 'products/event_definitions/frontend/generated/api'
@@ -16,6 +16,7 @@ export interface eventDefinitionReferencesLogicValues {
     currentProjectId: number | string // teamLogic
     referenceRows: ResourceReferenceApi[]
     references: ResourceReferenceApi[] | null
+    referencesCapped: boolean
     referencesFailed: boolean
     referencesLoading: boolean
     search: string
@@ -48,6 +49,7 @@ export interface eventDefinitionReferencesLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
         referenceRows: (references: ResourceReferenceApi[] | null, search: string) => ResourceReferenceApi[]
+        referencesCapped: (references: ResourceReferenceApi[] | null) => boolean
     }
 }
 
@@ -94,6 +96,10 @@ export const eventDefinitionReferencesLogic = kea<eventDefinitionReferencesLogic
             (s) => [s.references, s.search],
             (references: ResourceReferenceApi[] | null, search: string): ResourceReferenceApi[] =>
                 resourceReferenceRows(references ?? [], search),
+        ],
+        referencesCapped: [
+            (s) => [s.references],
+            (references: ResourceReferenceApi[] | null): boolean => (references?.length ?? 0) >= RESOURCE_REFERENCE_CAP,
         ],
     }),
     afterMount(({ actions }) => {

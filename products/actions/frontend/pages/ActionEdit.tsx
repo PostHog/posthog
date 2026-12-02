@@ -8,6 +8,7 @@ import { LemonCollapse } from '@posthog/lemon-ui'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { NotFound } from 'lib/components/NotFound'
+import { RESOURCE_REFERENCE_CAP } from 'lib/components/ResourceReferences/resourceReferenceRows'
 import { ResourceReferencesTable } from 'lib/components/ResourceReferences/ResourceReferencesTable'
 import { SceneFile } from 'lib/components/Scenes/SceneFile'
 import { SceneMenuBarFileItems } from 'lib/components/Scenes/SceneMenuBarFileItems'
@@ -561,12 +562,13 @@ function MatchingEvents({
 }
 
 function ReferencesList({ logicProps }: { logicProps: ActionEditLogicProps }): JSX.Element {
-    const { referenceRows, referencesSearch, referencesLoading } = useValues(actionEditLogic(logicProps))
+    const { references, referenceRows, referencesSearch, referencesLoading } = useValues(actionEditLogic(logicProps))
     const { setReferencesSearch } = useActions(actionEditLogic(logicProps))
 
     return (
         <ResourceReferencesTable
             references={referenceRows}
+            capped={references.length >= RESOURCE_REFERENCE_CAP}
             loading={referencesLoading}
             search={referencesSearch}
             onSearchChange={setReferencesSearch}
