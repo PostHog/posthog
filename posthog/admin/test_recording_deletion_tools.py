@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qsl
@@ -13,7 +14,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from parameterized import parameterized
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
-from products.session_replay.backend.temporal.delete_recordings.staff import DeletionRun, RecordingDeletions
+from products.session_replay.backend.facade.contracts import DeletionRun
 
 
 class TestRecordingDeletionTools(BaseTest):
@@ -299,7 +300,7 @@ class TestRecordingDeletionTools(BaseTest):
             ("pushed_off_the_recent_list", 600, False, "Not in the 20 most recent runs"),
         ]
     )
-    @patch.object(RecordingDeletions, "recent", return_value=[])
+    @patch("posthog.admin.console.recording_deletion_tools.recent_recording_deletions", return_value=[])
     def test_the_runs_list_waits_for_a_started_run_only_for_a_while(
         self, _name: str, seconds_ago: int, refreshes: bool, expected_status: str, _recent: MagicMock
     ) -> None:
@@ -319,8 +320,8 @@ class TestRecordingDeletionTools(BaseTest):
         assert expected_status in live
         assert f"/workflows/{workflow_id}" in live
 
-    @patch.object(RecordingDeletions, "recent")
-    @patch.object(RecordingDeletions, "certificate")
+    @patch("posthog.admin.console.recording_deletion_tools.recent_recording_deletions")
+    @patch("posthog.admin.console.recording_deletion_tools.recording_deletion_certificate")
     def test_a_completed_recording_deletion_links_to_its_certificate_downloads(
         self, certificate: MagicMock, recent: MagicMock
     ) -> None:
@@ -336,19 +337,21 @@ class TestRecordingDeletionTools(BaseTest):
             )
         ]
         certificate.return_value = (
-            {
-                "workflow_type": "query",
-                "workflow_id": workflow_id,
-                "team_id": self.team.pk,
-                "dry_run": True,
-                "reason": "GDPR request",
-                "query": 'date_from=-30d&having_predicates=[{"key": "duration", "operator": "lt", "value": 5}]',
-                "started_at": "2026-11-01T10:00:00+00:00",
-                "completed_at": "2026-11-01T10:05:00+00:00",
-                "total_recordings_found": 3,
-                "total_deleted": 0,
-                "total_failed": 0,
-            },
+            json.dumps(
+                {
+                    "workflow_type": "query",
+                    "workflow_id": workflow_id,
+                    "team_id": self.team.pk,
+                    "dry_run": True,
+                    "reason": "GDPR request",
+                    "query": 'date_from=-30d&having_predicates=[{"key": "duration", "operator": "lt", "value": 5}]',
+                    "started_at": "2026-11-01T10:00:00+00:00",
+                    "completed_at": "2026-11-01T10:05:00+00:00",
+                    "total_recordings_found": 3,
+                    "total_deleted": 0,
+                    "total_failed": 0,
+                }
+            ),
             None,
         )
         tool_url = f"/admin/console/projects/{self.team.pk}/tools/recording-deletions/"

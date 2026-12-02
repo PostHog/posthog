@@ -1,44 +1,9 @@
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-MAX_DELETE_BATCH_SIZE = 100
-
-
-class DeletionProgress(BaseModel):
-    """Accumulated state across continue-as-new executions."""
-
-    cursor: str | None = None
-    total_found: int = 0
-    total_deleted: int = 0
-    total_failed: int = 0
-    started_at: datetime | None = None
-
-
-class DeletionConfig(BaseModel):
-    deleted_by: str
-    dry_run: bool = False
-    batch_size: Annotated[int, Field(ge=1, le=MAX_DELETE_BATCH_SIZE)] = MAX_DELETE_BATCH_SIZE
-    max_deletions_per_second: float = 30
-    reason: str = ""
-
-
-class RecordingsWithPersonInput(BaseModel):
-    distinct_ids: list[str]
-    team_id: int
-    config: DeletionConfig
-    cursor: str | None = None
-    page_size: int = 10_000
-    progress: DeletionProgress | None = None
-
-
-class RecordingsWithTeamInput(BaseModel):
-    team_id: int
-    config: DeletionConfig
-    cursor: str | None = None
-    page_size: int = 10_000
-    progress: DeletionProgress | None = None
+from products.session_replay.backend.facade.contracts import DeletionConfig, DeletionProgress
 
 
 class RecordingsWithQueryInput(BaseModel):

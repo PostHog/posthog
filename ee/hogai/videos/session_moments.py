@@ -21,10 +21,7 @@ from posthog.temporal.common.client import async_connect
 from posthog.temporal.common.search_attributes import POSTHOG_SESSION_RECORDING_ID_KEY, POSTHOG_TEAM_ID_KEY
 
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.session_replay.backend.temporal.rasterize_recording.types import (
-    RASTERIZE_WORKFLOW_TIMEOUT,
-    RasterizeRecordingInputs,
-)
+from products.session_replay.backend.facade.contracts import RASTERIZE_WORKFLOW_TIMEOUT, RasterizeRecordingInputs
 
 from ee.hogai.videos.constants import (
     DEFAULT_VIDEO_UNDERSTANDING_MODEL,

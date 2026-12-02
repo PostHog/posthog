@@ -12,7 +12,7 @@ from products.exports.backend.facade.api import EXPORT_WORKFLOW_TIMEOUT
 from products.exports.backend.facade.exporters import is_product_export
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.exports.backend.tasks.failure_handler import FAILURE_TYPE_TIMEOUT_GENERATION
-from products.session_replay.backend.temporal.rasterize_recording.types import RASTERIZE_WORKFLOW_TIMEOUT
+from products.session_replay.backend.facade.contracts import RASTERIZE_WORKFLOW_TIMEOUT
 
 logger = structlog.get_logger(__name__)
 

@@ -23,6 +23,7 @@ from posthog.sync import database_sync_to_async
 from posthog.temporal.common.clickhouse import get_client
 from posthog.temporal.common.logger import get_write_only_logger
 
+from products.session_replay.backend.facade.contracts import RecordingsWithPersonInput, RecordingsWithTeamInput
 from products.session_replay.backend.temporal.delete_recordings import object_storage as chunk_storage
 from products.session_replay.backend.temporal.delete_recordings.types import (
     CleanupChunksInput,
@@ -31,9 +32,7 @@ from products.session_replay.backend.temporal.delete_recordings.types import (
     LoadChunkInput,
     LoadRecordingError,
     LoadRecordingsPage,
-    RecordingsWithPersonInput,
     RecordingsWithQueryInput,
-    RecordingsWithTeamInput,
 )
 
 LOGGER = get_write_only_logger()

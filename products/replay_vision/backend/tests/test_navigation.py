@@ -1,10 +1,8 @@
 from parameterized import parameterized
 
 from products.replay_vision.backend.temporal.navigation import navigation_timeline
-from products.session_replay.backend.temporal.rasterize_recording.types import (
-    NavigationChange,
-    navigation_from_export_context,
-)
+from products.session_replay.backend.facade.api import navigation_from_export_context
+from products.session_replay.backend.facade.contracts import NavigationChange
 
 
 def _change(video_s: float, url: str, window_number: int = 1) -> NavigationChange:

@@ -3,11 +3,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from parameterized import parameterized
 
+from products.session_replay.backend.facade.contracts import BumpStuckCounterInput
 from products.session_replay.backend.temporal.rasterize_recording.activities.stuck_counter import (
     _KILLED_WORKER_TTL_SECONDS,
     _STUCK_TTL_SECONDS,
     STUCK_SESSION_THRESHOLD,
-    BumpStuckCounterInput,
     bump_stuck_counter_activity,
     read_stuck_session_ids,
 )

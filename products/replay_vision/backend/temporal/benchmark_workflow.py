@@ -46,10 +46,7 @@ with wf.unsafe.imports_passed_through():
         SnapshotBenchmarkOutput,
         WriteBenchmarkManifestInputs,
     )
-    from products.session_replay.backend.temporal.rasterize_recording.types import (
-        RasterizationActivityOutput,
-        RasterizeRecordingInputs,
-    )
+    from products.session_replay.backend.facade.contracts import RasterizationActivityOutput, RasterizeRecordingInputs
 
 # Cases per run before continue-as-new. Each case adds about a dozen history events.
 CASES_PER_RUN = 200

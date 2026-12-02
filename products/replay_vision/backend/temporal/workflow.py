@@ -16,9 +16,9 @@ from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.errors import MAX_ERROR_MESSAGE_CHARS, truncate_for_temporal_payload, unwrap_temporal_cause
 from posthog.temporal.common.search_attributes import POSTHOG_SESSION_RECORDING_ID_KEY, POSTHOG_TEAM_ID_KEY
 
-from products.session_replay.backend.facade.contracts import BumpStuckCounterInput
-from products.session_replay.backend.temporal.rasterize_recording.types import (
+from products.session_replay.backend.facade.contracts import (
     RASTERIZE_WORKFLOW_SINGLE_ATTEMPT_TIMEOUT,
+    BumpStuckCounterInput,
     RasterizeRecordingInputs,
 )
 

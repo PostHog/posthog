@@ -7,6 +7,12 @@ from temporalio import common, workflow
 
 from posthog.temporal.common.base import PostHogWorkflow
 
+from products.session_replay.backend.facade.contracts import (
+    DeletionConfig,
+    DeletionProgress,
+    RecordingsWithPersonInput,
+    RecordingsWithTeamInput,
+)
 from products.session_replay.backend.temporal.delete_recordings.activities import (
     cleanup_session_id_chunks,
     delete_recordings,
@@ -24,14 +30,10 @@ from products.session_replay.backend.temporal.delete_recordings.types import (
     DeleteRecordingsInput,
     DeleteRecordingsResult,
     DeletionCertificate,
-    DeletionConfig,
-    DeletionProgress,
     LoadChunkInput,
     LoadRecordingsPage,
-    RecordingsWithPersonInput,
     RecordingsWithQueryInput,
     RecordingsWithSessionIdsInput,
-    RecordingsWithTeamInput,
 )
 
 # Back off on transient ClickHouse overload (Code 202); fail fast on deterministic errors that won't recover.

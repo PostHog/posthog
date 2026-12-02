@@ -21,23 +21,27 @@ from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.common import SearchAttributePair, TypedSearchAttributes, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
-from posthog.dataclasses import frozen
 from posthog.models.activity_logging.activity_log import ActivityContextBase, Detail, log_activity
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.temporal.common.client import async_connect, sync_connect
 from posthog.temporal.common.search_attributes import POSTHOG_TEAM_ID_KEY
 
+from products.session_replay.backend.facade.contracts import (
+    DeletionConfig,
+    DeletionRequest,
+    DeletionRun,
+    RecordingFilters,
+    RecordingsWithPersonInput,
+    RecordingsWithTeamInput,
+)
 from products.session_replay.backend.temporal.delete_recordings.object_storage import (
     discard_session_id_chunks,
     store_session_id_chunks,
 )
 from products.session_replay.backend.temporal.delete_recordings.types import (
-    DeletionConfig,
-    RecordingsWithPersonInput,
     RecordingsWithQueryInput,
     RecordingsWithSessionIdsInput,
-    RecordingsWithTeamInput,
 )
 
 logger = structlog.get_logger(__name__)
@@ -59,67 +63,6 @@ _QUERY_UNIT_SUFFIXES = {"duration": "s"}
 @dataclasses.dataclass(frozen=True)
 class ReplayActivityContext(ActivityContextBase):
     reason: str
-
-
-@frozen
-class DeletionRun:
-    workflow_id: str
-    run_id: str
-    workflow_type: str
-    status: str
-    started: datetime | None
-    closed: datetime | None
-
-
-@frozen
-class DeletionRequest:
-    """Who asked for a deletion, why, and under which workflow ID."""
-
-    team: Team
-    workflow_id: str
-    reason: str
-    dry_run: bool
-    requested_by: User
-
-
-@frozen
-class RecordingFilters:
-    date_from: str = ""
-    date_to: str = ""
-    duration_min: int | None = None
-    duration_max: int | None = None
-    person_uuid: str = ""
-    platform: str = ""
-
-    def is_empty(self) -> bool:
-        return (
-            not any((self.date_from, self.date_to, self.person_uuid, self.platform))
-            and self.duration_min is None
-            and self.duration_max is None
-        )
-
-    def query(self) -> str:
-        """The query string the delete-recordings-with-query workflow reads with parse_qsl."""
-        params: list[tuple[str, str]] = []
-        if self.date_from:
-            params.append(("date_from", self.date_from))
-        if self.date_to:
-            params.append(("date_to", self.date_to))
-        if self.person_uuid:
-            params.append(("person_uuid", self.person_uuid))
-        properties: list[dict[str, Any]] = []
-        if self.duration_min is not None:
-            properties.append({"type": "recording", "key": "duration", "operator": "gt", "value": self.duration_min})
-        if self.duration_max is not None:
-            properties.append({"type": "recording", "key": "duration", "operator": "lt", "value": self.duration_max})
-        if self.platform:
-            properties.append(
-                {"type": "recording", "key": "snapshot_source", "operator": "exact", "value": [self.platform]}
-            )
-        if properties:
-            params.append(("having_predicates", json.dumps(properties)))
-        # urlencode escapes "+" and "&", so a date such as 2024-01-01T00:00:00+00:00 reaches the workflow unchanged.
-        return parse.urlencode(params)
 
 
 def normalize_date_filter(value: str) -> str:
@@ -248,7 +191,7 @@ class RecordingDeletions:
     @classmethod
     def start_for_person(cls, request: DeletionRequest, distinct_ids: list[str]) -> None:
         workflow_input = RecordingsWithPersonInput(
-            team_id=request.team.pk, distinct_ids=distinct_ids, config=cls._config(request)
+            team_id=request.team_id, distinct_ids=distinct_ids, config=cls._config(request)
         )
         cls._start(
             request, "person", "delete-recordings-with-person", workflow_input, distinct_ids_count=len(distinct_ids)
@@ -256,13 +199,13 @@ class RecordingDeletions:
 
     @classmethod
     def start_for_team(cls, request: DeletionRequest) -> None:
-        workflow_input = RecordingsWithTeamInput(team_id=request.team.pk, config=cls._config(request))
+        workflow_input = RecordingsWithTeamInput(team_id=request.team_id, config=cls._config(request))
         cls._start(request, "team", "delete-recordings-with-team", workflow_input)
 
     @classmethod
     def start_for_filters(cls, request: DeletionRequest, filters: RecordingFilters) -> None:
         query = filters.query()
-        workflow_input = RecordingsWithQueryInput(team_id=request.team.pk, query=query, config=cls._config(request))
+        workflow_input = RecordingsWithQueryInput(team_id=request.team_id, query=query, config=cls._config(request))
         cls._start(request, "filters", "delete-recordings-with-query", workflow_input, query=query)
 
     @classmethod
@@ -273,7 +216,7 @@ class RecordingDeletions:
         attempt = f"{request.workflow_id}/{uuid.uuid4()}"
         s3_prefix, total_chunks = store_session_id_chunks(attempt, session_ids, SESSION_ID_CHUNK_SIZE)
         workflow_input = RecordingsWithSessionIdsInput(
-            team_id=request.team.pk,
+            team_id=request.team_id,
             s3_prefix=s3_prefix,
             total_chunks=total_chunks,
             chunk_size=SESSION_ID_CHUNK_SIZE,
@@ -300,14 +243,17 @@ class RecordingDeletions:
 
     @staticmethod
     def _config(request: DeletionRequest) -> DeletionConfig:
-        return DeletionConfig(reason=request.reason, dry_run=request.dry_run, deleted_by=request.requested_by.email)
+        return DeletionConfig(
+            reason=request.reason,
+            dry_run=request.dry_run,
+            deleted_by=User.objects.only("email").get(pk=request.requested_by_id).email,
+        )
 
     @staticmethod
     def _start(
         request: DeletionRequest, kind: str, workflow_name: str, workflow_input: BaseModel, **log_fields: object
     ) -> None:
         """Raises WorkflowAlreadyStartedError when a run with this workflow ID exists, so one form starts one run."""
-        team = request.team
         asyncio.run(
             sync_connect().start_workflow(
                 workflow_name,
@@ -316,7 +262,7 @@ class RecordingDeletions:
                 task_queue=settings.SESSION_REPLAY_TASK_QUEUE,
                 retry_policy=common.RetryPolicy(maximum_attempts=2, initial_interval=timedelta(minutes=1)),
                 search_attributes=TypedSearchAttributes(
-                    search_attributes=[SearchAttributePair(key=POSTHOG_TEAM_ID_KEY, value=team.pk)]
+                    search_attributes=[SearchAttributePair(key=POSTHOG_TEAM_ID_KEY, value=request.team_id)]
                 ),
                 # Temporal reuses a closed workflow's ID by default, so a resubmit after the run ended would run again.
                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
@@ -330,20 +276,21 @@ class RecordingDeletions:
 
     @staticmethod
     def _log_start(request: DeletionRequest, kind: str, **log_fields: object) -> None:
-        team = request.team
+        team = Team.objects.only("id", "organization_id").get(pk=request.team_id)
+        requested_by = User.objects.get(pk=request.requested_by_id)
         logger.info(
             f"delete_recordings_with_{kind}_triggered",
             team_id=team.pk,
             workflow_id=request.workflow_id,
             dry_run=request.dry_run,
             reason=request.reason,
-            triggered_by=request.requested_by.email,
+            triggered_by=requested_by.email,
             **log_fields,
         )
         log_activity(
             organization_id=team.organization_id,
             team_id=team.pk,
-            user=request.requested_by,
+            user=requested_by,
             was_impersonated=False,
             item_id=request.workflow_id,
             scope="Replay",

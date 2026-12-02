@@ -26,16 +26,20 @@ from posthog.admin.console.tools import Cell, ConsoleTool, Download, Live, Notic
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
-from products.session_replay.backend.temporal.delete_recordings.staff import (
+from products.session_replay.backend.facade.api import (
     RECENT_RUNS,
-    DeletionRequest,
-    DeletionRun,
-    RecordingDeletions,
-    RecordingFilters,
     describe_query,
     normalize_date_filter,
+    recent_recording_deletions,
+    recording_deletion_certificate,
+    recording_deletion_workflow_id,
     session_ids_from_csv,
+    start_recording_deletion_for_filters,
+    start_recording_deletion_for_person,
+    start_recording_deletion_for_session_ids,
+    start_recording_deletion_for_team,
 )
+from products.session_replay.backend.facade.contracts import DeletionRequest, DeletionRun, RecordingFilters
 
 logger = structlog.get_logger(__name__)
 
@@ -221,11 +225,11 @@ def recording_deletions_url(team: Team, **params: str) -> str:
 def _deletion_request(request: HttpRequest, team: Team, form: forms.Form, kind: str, scope: str) -> DeletionRequest:
     dry_run = form.cleaned_data["dry_run"]
     return DeletionRequest(
-        team=team,
-        workflow_id=RecordingDeletions.workflow_id(team.pk, _form_nonce(request), kind, dry_run, scope),
+        team_id=team.pk,
+        workflow_id=recording_deletion_workflow_id(team.pk, _form_nonce(request), kind, dry_run, scope),
         reason=form.cleaned_data["reason"],
         dry_run=dry_run,
-        requested_by=cast(User, request.user),
+        requested_by_id=cast(User, request.user).pk,
     )
 
 
@@ -248,19 +252,19 @@ class StartDeletion:
             if self.kind == "person":
                 distinct_ids = form.cleaned_data["distinct_ids"]
                 deletion = _deletion_request(request, obj, form, self.kind, "\n".join(distinct_ids))
-                RecordingDeletions.start_for_person(deletion, distinct_ids)
+                start_recording_deletion_for_person(deletion, distinct_ids)
             elif self.kind == "team":
                 deletion = _deletion_request(request, obj, form, self.kind, "")
-                RecordingDeletions.start_for_team(deletion)
+                start_recording_deletion_for_team(deletion)
             elif self.kind == "filters":
                 assert isinstance(form, FilterDeletionForm)
                 filters = form.filters()
                 deletion = _deletion_request(request, obj, form, self.kind, filters.query())
-                RecordingDeletions.start_for_filters(deletion, filters)
+                start_recording_deletion_for_filters(deletion, filters)
             else:
                 session_ids = form.cleaned_data["csv_file"]
                 deletion = _deletion_request(request, obj, form, self.kind, "\n".join(session_ids))
-                RecordingDeletions.start_for_session_ids(deletion, session_ids, form.cleaned_data["source_filename"])
+                start_recording_deletion_for_session_ids(deletion, session_ids, form.cleaned_data["source_filename"])
         except WorkflowAlreadyStartedError:
             messages.warning(
                 request,
@@ -513,7 +517,7 @@ class RecordingDeletionsTool(ConsoleTool):
         team = self._team(request)
         if key != "runs" or team is None:
             return None
-        runs = RecordingDeletions.recent(team.pk)
+        runs = recent_recording_deletions(team.pk)
         if runs is None:
             return Live(
                 key="runs",
@@ -546,9 +550,10 @@ class RecordingDeletionsTool(ConsoleTool):
         workflow_id = request.GET.get("certificate", "")
         if key not in (CERTIFICATE_JSON, CERTIFICATE_HTML) or team is None or not workflow_id:
             return None
-        certificate, _error = RecordingDeletions.certificate(team.pk, workflow_id)
-        if certificate is None:
+        certificate_json, _error = recording_deletion_certificate(team.pk, workflow_id)
+        if certificate_json is None:
             return None
+        certificate = json.loads(certificate_json)
         if key == CERTIFICATE_HTML:
             return Download(
                 filename=f"deletion-certificate-{workflow_id}.html",
@@ -558,7 +563,7 @@ class RecordingDeletionsTool(ConsoleTool):
         return Download(
             filename=f"deletion-certificate-{workflow_id}.json",
             content_type="application/json",
-            content=json.dumps(certificate, indent=2, default=str),
+            content=json.dumps(certificate, indent=2),
         )
 
 

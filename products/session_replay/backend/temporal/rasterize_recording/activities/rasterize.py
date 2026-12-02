@@ -15,16 +15,18 @@ from posthog.storage import object_storage
 from products.exports.backend.analytics import capture_export_event
 from products.exports.backend.models.exported_asset import ExportedAsset, is_valid_session_recording_id
 from products.exports.backend.source_authentication import assert_export_authorization
-
-from ..storage_keys import content_location_from_s3_uri
-from ..types import (
+from products.session_replay.backend.facade.contracts import (
     RASTERIZE_RENDER_MAX_ATTEMPTS,
     RASTERIZE_RENDER_TIMEOUT,
-    BuildRasterizationResult,
-    FinalizeRasterizationInput,
     InactivityPeriod,
     RasterizationActivityInput,
     RasterizationActivityOutput,
+)
+
+from ..storage_keys import content_location_from_s3_uri
+from ..types import (
+    BuildRasterizationResult,
+    FinalizeRasterizationInput,
     compute_params_fingerprint,
     navigation_from_export_context,
 )

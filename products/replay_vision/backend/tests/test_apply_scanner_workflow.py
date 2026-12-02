@@ -124,6 +124,8 @@ async def _run_workflow(
         # `wf.logger` requires a real workflow event loop, which this direct-call harness skips.
         patch("temporalio.workflow.logger"),
         patch("temporalio.workflow.now", return_value=dt.datetime(2026, 1, 1, tzinfo=dt.UTC)),
+        # A new execution takes every patched branch; outside a workflow `wf.patched` raises.
+        patch("temporalio.workflow.patched", return_value=True),
     ):
         await ApplyScannerWorkflow().run(inputs)
 

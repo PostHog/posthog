@@ -41,7 +41,7 @@ from products.replay_vision.backend.temporal.benchmark_types import (
 from products.replay_vision.backend.temporal.benchmark_workflow import BuildBenchmarkWorkflow
 from products.replay_vision.backend.temporal.errors import IneligibleSessionError
 from products.replay_vision.backend.temporal.types import EventTable, ScannerLlmInputs, SessionMetadata
-from products.session_replay.backend.temporal.rasterize_recording.types import (
+from products.session_replay.backend.facade.contracts import (
     RasterizationActivityInput,
     RasterizationActivityOutput,
     RasterizeRecordingInputs,

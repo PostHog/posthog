@@ -23,13 +23,15 @@ from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 from posthog.temporal.common.search_attributes import POSTHOG_SESSION_RECORDING_ID_KEY, POSTHOG_TEAM_ID_KEY
 
-from products.session_replay.backend.facade.contracts import BumpStuckCounterInput
-from products.session_replay.backend.temporal.rasterize_recording.types import (
-    BuildRasterizationResult,
-    FinalizeRasterizationInput,
+from products.session_replay.backend.facade.contracts import (
+    BumpStuckCounterInput,
     RasterizationActivityInput,
     RasterizationActivityOutput,
     RasterizeRecordingInputs,
+)
+from products.session_replay.backend.temporal.rasterize_recording.types import (
+    BuildRasterizationResult,
+    FinalizeRasterizationInput,
     RecordRasterizationFailureInput,
 )
 from products.session_replay.backend.temporal.rasterize_recording.workflow import (

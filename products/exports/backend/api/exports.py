@@ -54,10 +54,7 @@ from products.exports.backend.source_authentication import (
 from products.exports.backend.stuck_exports import STUCK_EXPORT_MESSAGE, is_stuck_export
 from products.exports.backend.url_security import is_heatmap_url_allowed
 from products.product_analytics.backend.facade.models import Insight
-from products.session_replay.backend.temporal.rasterize_recording.types import (
-    RASTERIZE_WORKFLOW_TIMEOUT,
-    RasterizeRecordingInputs,
-)
+from products.session_replay.backend.facade.contracts import RASTERIZE_WORKFLOW_TIMEOUT, RasterizeRecordingInputs
 
 # Full video exports per team per calendar month, tiered by plan.
 FULL_VIDEO_EXPORTS_LIMIT_BY_TIER: dict[Literal["free", "paid", "enterprise"], int] = {

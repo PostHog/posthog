@@ -32,7 +32,14 @@ from posthog.temporal.common.errors import (
     unwrap_temporal_cause,
 )
 
-from products.session_replay.backend.facade.contracts import BumpStuckCounterInput
+from products.session_replay.backend.facade.contracts import (
+    RASTERIZE_RENDER_MAX_ATTEMPTS,
+    RASTERIZE_RENDER_TIMEOUT,
+    BumpStuckCounterInput,
+    RasterizationActivityInput,
+    RasterizationActivityOutput,
+    RasterizeRecordingInputs,
+)
 
 from .activities import (
     build_rasterization_input,
@@ -41,16 +48,7 @@ from .activities import (
     finalize_rasterization,
     record_rasterization_failure,
 )
-from .types import (
-    RASTERIZE_RENDER_MAX_ATTEMPTS,
-    RASTERIZE_RENDER_TIMEOUT,
-    BuildRasterizationResult,
-    FinalizeRasterizationInput,
-    RasterizationActivityInput,
-    RasterizationActivityOutput,
-    RasterizeRecordingInputs,
-    RecordRasterizationFailureInput,
-)
+from .types import BuildRasterizationResult, FinalizeRasterizationInput, RecordRasterizationFailureInput
 
 # Gates the failure-recording activity added to the except branch. In-flight executions recorded
 # their history without it, so replaying them against an unconditional call fails as non-determinism.

@@ -99,10 +99,8 @@ from products.replay_vision.backend.temporal.types import (
     SessionIdentity,
 )
 from products.replay_vision.backend.temporal.video_clock import VideoClock, video_clock_from_export_context
-from products.session_replay.backend.temporal.rasterize_recording.types import (
-    NavigationChange,
-    navigation_from_export_context,
-)
+from products.session_replay.backend.facade.api import navigation_from_export_context
+from products.session_replay.backend.facade.contracts import NavigationChange
 
 logger = structlog.get_logger(__name__)
 

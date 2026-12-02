@@ -53,7 +53,7 @@ from products.exports.backend.tasks.failure_handler import FAILURE_TYPE_SYSTEM, 
 from products.exports.backend.tasks.image_exporter import export_image
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import InsightSerializer
-from products.session_replay.backend.temporal.rasterize_recording.types import RASTERIZE_WORKFLOW_TIMEOUT
+from products.session_replay.backend.facade.contracts import RASTERIZE_WORKFLOW_TIMEOUT
 
 TEST_ROOT_BUCKET = "test_exports"
 

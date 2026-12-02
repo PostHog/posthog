@@ -10,18 +10,20 @@ from temporalio.worker import Worker
 
 from posthog.tasks.tasks import _queue_delete_team_recordings
 
+from products.session_replay.backend.facade.contracts import (
+    DeletionConfig,
+    RecordingsWithPersonInput,
+    RecordingsWithTeamInput,
+)
 from products.session_replay.backend.temporal.delete_recordings.types import (
     CleanupChunksInput,
     DeleteRecordingsInput,
     DeleteRecordingsResult,
     DeletionCertificate,
-    DeletionConfig,
     LoadChunkInput,
     LoadRecordingsPage,
-    RecordingsWithPersonInput,
     RecordingsWithQueryInput,
     RecordingsWithSessionIdsInput,
-    RecordingsWithTeamInput,
 )
 from products.session_replay.backend.temporal.delete_recordings.workflow import (
     DeleteRecordingsWithPersonWorkflow,
