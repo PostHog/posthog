@@ -103,7 +103,7 @@ const hogqlVariableOptions: VariableOptionsLoader = async ({ query }, signal) =>
         return []
     }
     const node: HogQLQuery = { kind: NodeKind.HogQLQuery, query }
-    const response = await performQuery(node, { signal })
+    const response = await performQuery(node, { signal, queryTelemetry: 'metadata' })
     return [...new Set((response.results ?? []).map((row: unknown[]) => String(row[0])))]
 }
 
