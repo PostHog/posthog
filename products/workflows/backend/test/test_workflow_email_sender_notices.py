@@ -123,6 +123,12 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
                 },
             },
             step_sending_as(
+                "templated_id",
+                "Templated sender id email",
+                {"from": {"integrationId": "{42}", "integrationIds": [self.verified]}},
+            ),
+            step_sending_as("literal_from", "Literal sender email", {"from": "Sales"}),
+            step_sending_as(
                 "null_next_to_extend",
                 "Null sender next to merged email",
                 {"from": {"$$_extend_object": "{event.properties.sender}", "integrationId": None}},
@@ -178,6 +184,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             "Boolean rotation email : A sender can't be found. "
             "Null rotation email : A sender can't be found. "
             "Long rotation email : A sender can't be found. "
+            "Literal sender email : It has no sender. Choose a verified sender. "
             "Null sender next to merged email : It has no sender. Choose a verified sender. "
             "Null rotation next to merged email : It has no sender. Choose a verified sender. "
             "Stored sender email : It has no sender. Choose a verified sender. "
@@ -188,6 +195,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         assert "Runtime email" not in text
         assert "Runtime sender email" not in text
         assert "Templated sender email" not in text
+        assert "Templated sender id email" not in text
         assert "Wait a day" not in text
         assert "evil.com" not in body + message.subject
         assert f"/project/{self.team.id}/workflows/{broken.id}/workflow" in body

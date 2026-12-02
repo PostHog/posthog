@@ -101,16 +101,21 @@ def _sender_set_at_send(action: Mapping[str, Any]) -> bool:
     if (email.get("templating") or "hog") != "hog":
         return False
     value = email.get("value")
-    # A Hog template string renders to whatever object the send reads.
-    if isinstance(value, str):
+    if _is_hog_template(value):
         return True
     value = _mapping(value)
     if "from" not in value:
         return _EXTEND_OBJECT_KEY in value
     sender = value.get("from")
-    if isinstance(sender, str):
+    if _is_hog_template(sender):
         return True
     sender = _mapping(sender)
+    rotation = sender.get("integrationIds")
+    if any(
+        _is_hog_template(field)
+        for field in [sender.get("integrationId"), *(rotation if isinstance(rotation, list) else [rotation])]
+    ):
+        return True
     if _EXTEND_OBJECT_KEY not in sender:
         return False
     # Stored fields win over the merged object, so a stored sender field the queue refuses fails every send.
@@ -119,6 +124,11 @@ def _sender_set_at_send(action: Mapping[str, Any]) -> bool:
     if "integrationIds" in sender and not _is_queueable_rotation(sender["integrationIds"]):
         return False
     return not {"integrationId", "integrationIds"} <= sender.keys()
+
+
+def _is_hog_template(value: Any) -> bool:
+    # A placeholder can render to any value, such as "{42}" to the number 42. A string without one stays a string.
+    return isinstance(value, str) and "{" in value
 
 
 def _is_queueable_rotation(rotation: Any) -> bool:
