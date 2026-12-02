@@ -2,6 +2,7 @@ import { MakeLogicType, actions, connect, kea, key, listeners, path, props, redu
 import { loaders } from 'kea-loaders'
 
 import api from 'lib/api'
+import { LemonBannerProps } from 'lib/lemon-ui/LemonBanner'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { objectsEqual } from 'lib/utils/objects'
 import { isEmail } from 'lib/utils/url'
@@ -9,13 +10,17 @@ import { PreviewPerson } from 'scenes/hog-functions/email-templater/preview/emai
 import { teamLogic } from 'scenes/teamLogic'
 import { userLogic } from 'scenes/userLogic'
 
-import { UserType } from '~/types'
+import { CyclotronJobInvocationGlobals, UserType } from '~/types'
 
+import { readySandboxSender } from '../Channels/sandboxSender'
 import type { HogFlowApi } from '../generated/api.schemas'
+import { type OwnEmailAction, toSandboxAction } from '../Workflows/hogflows/steps/email/emailStepVariants'
+import { reportEmailTest } from '../Workflows/hogflows/steps/email/emailTestReport'
+import { sandboxTestBanner, sandboxTestOutcome } from '../Workflows/hogflows/steps/email/sandboxTestResult'
 import { findTestSendSkipReason } from '../Workflows/hogflows/steps/testSendSkipReason'
 import { HogflowTestResult } from '../Workflows/hogflows/steps/types'
 import { createExampleEvent } from '../Workflows/hogflows/testEventFactory'
-import type { HogFlow, HogFlowAction, HogFlowEdge } from '../Workflows/hogflows/types'
+import type { HogFlow, HogFlowAction } from '../Workflows/hogflows/types'
 import { EXIT_NODE_ID, NEW_WORKFLOW, TRIGGER_NODE_ID } from '../Workflows/workflowLogic'
 import { broadcastPreviewLogic } from './broadcastPreviewLogic'
 import { BroadcastChannel } from './broadcastsLogic'
@@ -33,6 +38,7 @@ import {
 // and it goes over as `current_action_id` so the worker runs just this node.
 const TEST_EMAIL_ACTION_ID = 'send_test_email'
 const TEST_PUSH_ACTION_ID = 'send_test_push'
+const SANDBOX_UNAVAILABLE = "Couldn't set up the PostHog test sender. Try again in a moment."
 
 // The push worker logs this once per app that took the notification
 // (nodejs/src/cdp/services/messaging/push-notification.service.ts).
@@ -78,6 +84,7 @@ export interface broadcastTestSendLogicValues {
     channel: BroadcastChannel // broadcastWizardLogic
     email: BroadcastEmailValue // broadcastWizardLogic
     emailSettings: BroadcastEmailSettings // broadcastWizardLogic
+    entrySource: string | null // broadcastWizardLogic
     name: string // broadcastWizardLogic
     push: BroadcastPushValue // broadcastWizardLogic
     currentTeamId: number | null // teamLogic
@@ -90,6 +97,10 @@ export interface broadcastTestSendLogicValues {
     lastTestSentTo: string | null
     recipientDistinctId: string
     recipientEmail: string
+    sandboxTestBanner: LemonBannerProps | null
+    sandboxTestDisabledReason: string | undefined
+    sandboxTestResult: HogflowTestResult | null
+    sandboxTestResultLoading: boolean
     sendDisabledReason: string | undefined
     testSendPartialFailure: string | undefined
     testSendResult: HogflowTestResult | null
@@ -127,6 +138,21 @@ export interface broadcastTestSendLogicActions {
         content: TestedContent
         to: string
     }
+    sendSandboxTest: () => any
+    sendSandboxTestFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    sendSandboxTestSuccess: (
+        sandboxTestResult: HogflowTestResult,
+        payload?: any
+    ) => {
+        sandboxTestResult: HogflowTestResult
+        payload?: any
+    }
     sendTestEmail: () => any
     sendTestEmailFailure: (
         error: string,
@@ -157,6 +183,8 @@ export interface broadcastTestSendLogicActions {
 export interface broadcastTestSendLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
+        sandboxTestBanner: (sandboxTestResult: HogflowTestResult | null) => LemonBannerProps | null
+        sandboxTestDisabledReason: (email: BroadcastEmailValue, user: UserType | null) => string | undefined
         lastTestSentTo: (
             lastTestSent: {
                 content: TestedContent
@@ -201,7 +229,7 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
     connect((props: BroadcastWizardLogicProps) => ({
         values: [
             broadcastWizardLogic(props),
-            ['broadcast', 'email', 'emailSettings', 'name', 'channel', 'push'],
+            ['broadcast', 'email', 'emailSettings', 'name', 'channel', 'push', 'entrySource'],
             broadcastPreviewLogic(props),
             ['previewPerson'],
             teamLogic,
@@ -235,80 +263,15 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
             {
                 clearTestSendResult: () => null,
                 sendTestEmail: async (): Promise<HogflowTestResult> => {
-                    const { broadcast, email, emailSettings, name, previewPerson, recipientEmail, currentTeamId } =
-                        values
                     if (values.channel === 'push') {
                         return await sendTestPush(values, cache)
                     }
                     // The recipient field stays editable while the send runs, so remember what this send used.
-                    cache.pendingTest = { to: recipientEmail, content: email }
-
-                    const emailAction: HogFlowAction = {
-                        id: TEST_EMAIL_ACTION_ID,
-                        type: 'function_email',
-                        name: 'Send test email',
-                        description: '',
-                        created_at: 0,
-                        updated_at: 0,
-                        config: {
-                            template_id: 'template-email',
-                            // The test shows the links as the audience gets them.
-                            utm_tags_enabled: emailSettings.utmTagsEnabled,
-                            // The default content tag is the email step's name, so the test uses the real step's name.
-                            utm_params: {
-                                utm_content:
-                                    broadcast?.actions?.find((action) => action.type === 'function_email')?.name ??
-                                    'Send email',
-                                ...emailSettings.utmParams,
-                            },
-                            inputs: {
-                                email: {
-                                    value: {
-                                        ...email,
-                                        // One visible recipient on a test, whatever the broadcast carries.
-                                        cc: '',
-                                        bcc: '',
-                                        to: { email: recipientEmail, name: '' },
-                                    },
-                                    templating: 'liquid',
-                                },
-                            },
-                        },
-                    }
-
-                    const edges: HogFlowEdge[] = [
-                        { from: TRIGGER_NODE_ID, to: TEST_EMAIL_ACTION_ID, type: 'continue' },
-                        { from: TEST_EMAIL_ACTION_ID, to: EXIT_NODE_ID, type: 'continue' },
-                    ]
-
-                    const configuration: HogFlow = {
-                        ...NEW_WORKFLOW,
-                        team_id: currentTeamId ?? NEW_WORKFLOW.team_id,
-                        name: name || 'Test broadcast',
-                        actions: [NEW_WORKFLOW.actions[0], emailAction, NEW_WORKFLOW.actions[1]],
-                        edges,
-                    }
-
-                    const globals = createExampleEvent(
-                        currentTeamId ?? undefined,
-                        configuration.name,
-                        '$pageview',
-                        recipientEmail
-                    )
-                    if (previewPerson) {
-                        // Render against the person the preview is showing, so the test email that
-                        // lands is the one that person would have received.
-                        globals.person = {
-                            id: previewPerson.id,
-                            properties: previewPerson.properties,
-                            name: previewPerson.displayName,
-                            url: globals.person?.url ?? '',
-                        }
-                    }
-
+                    cache.pendingTest = { to: values.recipientEmail, content: values.email }
+                    const configuration = testFlow(values, ownEmailTestAction(values, values.recipientEmail))
                     return await api.hogFlows.createTestInvocation('new', {
                         configuration,
-                        globals,
+                        globals: testGlobals(values, configuration.name, values.recipientEmail),
                         // A test send is a real send. Mocking it would defeat the point.
                         mock_async_functions: false,
                         current_action_id: TEST_EMAIL_ACTION_ID,
@@ -316,9 +279,57 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                 },
             },
         ],
+        sandboxTestResult: [
+            null as HogflowTestResult | null,
+            {
+                sendSandboxTest: async (): Promise<HogflowTestResult> => {
+                    if (!(await readySandboxSender(String(values.currentTeamId), 'broadcast_test'))) {
+                        throw new Error(SANDBOX_UNAVAILABLE)
+                    }
+                    const to = values.user?.email ?? ''
+                    const configuration = testFlow(values, toSandboxAction(ownEmailTestAction(values, to)))
+                    // nosemgrep: prefer-codegen-api-namespaced-workflows -- The generated hogFlowsInvocationsCreate returns void, and this caller needs the test result.
+                    const result = await api.hogFlows.createTestInvocation('new', {
+                        configuration,
+                        globals: { ...testGlobals(values, configuration.name, to), variables: sampleVariables(values) },
+                        mock_async_functions: false,
+                        current_action_id: TEST_EMAIL_ACTION_ID,
+                    })
+                    reportEmailTest(configuration, TEST_EMAIL_ACTION_ID, result, {
+                        surface: 'broadcast',
+                        source: values.entrySource ?? undefined,
+                    })
+                    return result
+                },
+            },
+        ],
     })),
 
     selectors({
+        sandboxTestBanner: [
+            (s) => [s.sandboxTestResult],
+            (result: HogflowTestResult | null): LemonBannerProps | null => {
+                const outcome = sandboxTestOutcome(result)
+                if (outcome) {
+                    return sandboxTestBanner(outcome)
+                }
+                return result
+                    ? { type: 'error', children: result.errors?.join(', ') || "Couldn't send the test email." }
+                    : null
+            },
+        ],
+        sandboxTestDisabledReason: [
+            (s) => [s.email, s.user],
+            (email: BroadcastEmailValue, user: UserType | null): string | undefined => {
+                if (!email.subject) {
+                    return 'Add a subject first'
+                }
+                if (!email.html && !email.text) {
+                    return 'Add email content first'
+                }
+                return user?.email ? undefined : 'Your account has no email address'
+            },
+        ],
         // Only vouches for the email as it was tested. Any later change, typed or from another editor, clears it.
         lastTestSentTo: [
             (s) => [s.lastTestSent, s.email, s.push, s.channel],
@@ -417,6 +428,9 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                 lemonToast.error(`Could not send the test ${values.channel === 'push' ? 'notification' : 'email'}`)
             }
         },
+        sendSandboxTestFailure: ({ error }) => {
+            lemonToast.error(error)
+        },
         sendTestEmailFailure: () => {
             lemonToast.error(`Could not send the test ${values.channel === 'push' ? 'notification' : 'email'}`)
         },
@@ -428,7 +442,7 @@ async function sendTestPush(
     values: broadcastTestSendLogicType['values'],
     cache: Record<string, any>
 ): Promise<HogflowTestResult> {
-    const { push, name, currentTeamId } = values
+    const { push } = values
     const distinctId = values.recipientDistinctId.trim()
     cache.pendingTest = { to: distinctId, content: push }
     const pushAction: HogFlowAction = {
@@ -447,26 +461,8 @@ async function sendTestPush(
             },
         },
     } as HogFlowAction
-    const configuration: HogFlow = {
-        ...NEW_WORKFLOW,
-        team_id: currentTeamId ?? NEW_WORKFLOW.team_id,
-        name: name || 'Test broadcast',
-        actions: [NEW_WORKFLOW.actions[0], pushAction, NEW_WORKFLOW.actions[1]],
-        edges: [
-            { from: TRIGGER_NODE_ID, to: TEST_PUSH_ACTION_ID, type: 'continue' },
-            { from: TEST_PUSH_ACTION_ID, to: EXIT_NODE_ID, type: 'continue' },
-        ],
-    }
-    const globals = createExampleEvent(currentTeamId ?? undefined, configuration.name, '$pageview')
-    if (values.previewPerson) {
-        // Variables render as they do in the preview.
-        globals.person = {
-            id: values.previewPerson.id,
-            properties: values.previewPerson.properties,
-            name: values.previewPerson.displayName,
-            url: globals.person?.url ?? '',
-        }
-    }
+    const configuration = testFlow(values, pushAction)
+    const globals = testGlobals(values, configuration.name)
     // nosemgrep: prefer-codegen-api-namespaced-workflows -- The generated hogFlowsInvocationsCreate returns void, and this caller needs the test result.
     return await api.hogFlows.createTestInvocation('new', {
         configuration,
@@ -474,4 +470,71 @@ async function sendTestPush(
         mock_async_functions: false,
         current_action_id: TEST_PUSH_ACTION_ID,
     })
+}
+
+function ownEmailTestAction(values: broadcastTestSendLogicType['values'], to: string): OwnEmailAction {
+    const { broadcast, email, emailSettings } = values
+    return {
+        id: TEST_EMAIL_ACTION_ID,
+        type: 'function_email',
+        name: 'Send test email',
+        description: '',
+        created_at: 0,
+        updated_at: 0,
+        config: {
+            template_id: 'template-email',
+            // The test shows the links as the audience gets them.
+            utm_tags_enabled: emailSettings.utmTagsEnabled,
+            // The default content tag is the email step's name, so the test uses the real step's name.
+            utm_params: {
+                utm_content:
+                    broadcast?.actions?.find((action) => action.type === 'function_email')?.name ?? 'Send email',
+                ...emailSettings.utmParams,
+            },
+            inputs: {
+                email: {
+                    // One visible recipient on a test, whatever the broadcast carries.
+                    value: { ...email, cc: '', bcc: '', to: { email: to, name: '' } },
+                    templating: 'liquid',
+                },
+            },
+        },
+    } as OwnEmailAction
+}
+
+function testFlow(values: broadcastTestSendLogicType['values'], action: HogFlowAction): HogFlow {
+    return {
+        ...NEW_WORKFLOW,
+        team_id: values.currentTeamId ?? NEW_WORKFLOW.team_id,
+        name: values.name || 'Test broadcast',
+        actions: [NEW_WORKFLOW.actions[0], action, NEW_WORKFLOW.actions[1]],
+        edges: [
+            { from: TRIGGER_NODE_ID, to: action.id, type: 'continue' },
+            { from: action.id, to: EXIT_NODE_ID, type: 'continue' },
+        ],
+    }
+}
+
+function testGlobals(
+    values: broadcastTestSendLogicType['values'],
+    flowName: string,
+    to?: string
+): CyclotronJobInvocationGlobals {
+    const globals = createExampleEvent(values.currentTeamId ?? undefined, flowName, '$pageview', to)
+    const { previewPerson } = values
+    if (previewPerson) {
+        // Render against the person the preview is showing, so the test email that
+        // lands is the one that person would have received.
+        globals.person = {
+            id: previewPerson.id,
+            properties: previewPerson.properties,
+            name: previewPerson.displayName,
+            url: globals.person?.url ?? '',
+        }
+    }
+    return globals
+}
+
+function sampleVariables(values: broadcastTestSendLogicType['values']): Record<string, unknown> {
+    return Object.fromEntries((values.broadcast?.variables ?? []).map((variable) => [variable.key, variable.default]))
 }
