@@ -24,7 +24,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
-from structlog.contextvars import bind_contextvars, clear_contextvars, unbind_contextvars
+from structlog.contextvars import bind_contextvars, bound_contextvars, clear_contextvars
 
 from posthog.exceptions_capture import _ambient_exception_properties, bind_exception_context, exception_context
 
@@ -77,14 +77,6 @@ class JobContext:
 
 _current_job_context: contextvars.ContextVar[JobContext | None] = contextvars.ContextVar(
     "data_imports_job_context", default=None
-)
-
-
-_BOUND_LOG_FIELD_NAMES: tuple[str, ...] = (
-    "source_type",
-    "external_data_source_id",
-    "external_data_schema_id",
-    "external_data_job_id",
 )
 
 
@@ -174,8 +166,8 @@ def scoped_job_context(
 ) -> Iterator[JobContext]:
     """Context-manager variant for tests / synthetic call sites.
 
-    Resets the contextvar, unbinds structlog contextvars, and clears the exception context on exit
-    so test isolation isn't dependent on subsequent activities overwriting state.
+    Restores the previous job context, structlog contextvars and exception context on exit, so a
+    caller's own log fields survive a nested sync and test isolation doesn't depend on later activities.
     """
     ctx = _make_context(
         team_id=team_id,
@@ -189,18 +181,19 @@ def scoped_job_context(
         workflow_run_id=workflow_run_id,
     )
     token = _current_job_context.set(ctx)
-    bind_contextvars(
-        source_type=ctx.source_type,
-        external_data_source_id=ctx.external_data_source_id,
-        external_data_schema_id=ctx.external_data_schema_id,
-        external_data_job_id=ctx.external_data_job_id,
-    )
     try:
-        with exception_context(**ctx.as_exception_properties()):
+        with (
+            bound_contextvars(
+                source_type=ctx.source_type,
+                external_data_source_id=ctx.external_data_source_id,
+                external_data_schema_id=ctx.external_data_schema_id,
+                external_data_job_id=ctx.external_data_job_id,
+            ),
+            exception_context(**ctx.as_exception_properties()),
+        ):
             yield ctx
     finally:
         _current_job_context.reset(token)
-        unbind_contextvars(*_BOUND_LOG_FIELD_NAMES)
 
 
 @contextmanager

@@ -3,7 +3,7 @@ import socket
 import asyncio
 import dataclasses
 from collections.abc import Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, ExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -151,6 +151,7 @@ from products.warehouse_sources.backend.temporal.data_imports.row_tracking impor
 from products.warehouse_sources.backend.temporal.data_imports.schema_flags import is_schema_flag_enabled
 from products.warehouse_sources.backend.temporal.data_imports.sources import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.cursor import merge_cursor_payloads
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.job_context import scoped_job_context
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_s3 import (
     delete_consumed_webhook_files,
 )
@@ -1605,6 +1606,7 @@ def _process_message_reported(
         warehouse_is_a_destination,
     )
 
+    job_scope = ExitStack()
     try:
         # Build the helper early so the idempotency check can use it as a
         # delta-history fallback when the Redis dedup flag is missing — the case
@@ -1615,6 +1617,17 @@ def _process_message_reported(
         schema = job.schema
         if schema is None:
             raise ValueError(f"ExternalDataJob {export_signal.job_id} has no schema")
+        # Customer log lines written during the load go to this job's sync log.
+        job_scope.enter_context(
+            scoped_job_context(
+                team_id=export_signal.team_id,
+                source_type=schema.source.source_type,
+                external_data_source_id=export_signal.source_id,
+                external_data_schema_id=export_signal.schema_id,
+                external_data_job_id=export_signal.job_id,
+                workflow_run_id=job.workflow_run_id,
+            )
+        )
 
         delta_table_ref = DeltaTableRef(
             resource_name=export_signal.resource_name,
@@ -2080,3 +2093,5 @@ def _process_message_reported(
             },
         )
         raise
+    finally:
+        job_scope.close()
