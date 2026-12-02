@@ -499,19 +499,14 @@ def update_channel_settings(
         "slack_channel_id": slack_channel_id,
         "organization_id": organization_id,
     }
-    # Every task in the channel follows the instructions with its requester's permissions, so only the people who
-    # can change the workspace settings may change them. Others can still save the channel's other settings. A
-    # task's own token never may, so text that a task read cannot become a standing instruction for later tasks.
-    stored_instructions = (
-        SlackChannelSettingsRow.objects.filter(**lookup).values_list("task_instructions", flat=True).first()
-    )
-    if instructions != stored_instructions:
-        if from_agent_task:
-            raise SlackSettingsInvalid("Change the task instructions in PostHog. A task can't change them.")
-        if not _can_change_workspace_row(integration, user):
-            raise SlackSettingsInvalid(
-                "Only people who can change the workspace settings can change the task instructions."
-            )
+    # Every later task in the channel follows the instructions, so a task must not change them: text that a task
+    # read would otherwise become a standing instruction for other people's tasks.
+    if (
+        from_agent_task
+        and instructions
+        != SlackChannelSettingsRow.objects.filter(**lookup).values_list("task_instructions", flat=True).first()
+    ):
+        raise SlackSettingsInvalid("Change the task instructions in PostHog. A task can't change them.")
     approval = _approvals(slack_workspace_id, [slack_channel_id]).get(slack_channel_id)
     if all(value is None for value in settings.values()):
         SlackChannelSettingsRow.objects.filter(**lookup).delete()

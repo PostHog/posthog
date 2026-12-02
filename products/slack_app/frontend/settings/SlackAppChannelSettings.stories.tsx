@@ -14,7 +14,7 @@ const REACTIONS = { working: REACTION, done: REACTION, error: REACTION, polite: 
 const SETTINGS = {
     integration_id: 7,
     slack_workspace_name: 'Hedgebox',
-    can_edit_workspace: true,
+    can_edit_workspace: false,
     workspace: {
         reactions: REACTIONS,
         external_channels_enabled: false,
