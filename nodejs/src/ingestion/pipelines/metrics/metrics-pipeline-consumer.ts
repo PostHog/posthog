@@ -85,6 +85,7 @@ export class MetricsPipelineConsumer {
             quotaLimiting: deps.quotaLimiting,
             rateLimiter: new MetricsRateLimiterService(config, redis),
             isAggregationEnabled: buildIntegerMatcher(config.METRICS_AGGREGATION_ENABLED_TEAMS, true),
+            isLabelWarningEnabled: buildIntegerMatcher(config.METRICS_LABEL_WARNINGS_ENABLED_TEAMS, true),
             unknownTokens: new UnknownTokenRecorder(redis),
         })
     }
