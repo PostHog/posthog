@@ -19,7 +19,11 @@ from posthog.exceptions import as_drf_validation_error
 from posthog.models.user import User
 from posthog.permissions import OrganizationAdminReadPermissions, PostHogFeatureFlagPermission
 
-from products.alerts_platform.backend.facade.contracts import AlertDestinationValidationError, InvalidPlatformAlertEdit
+from products.alerts_platform.backend.facade.contracts import (
+    AlertDestinationValidationError,
+    InvalidPlatformAlertEdit,
+    PlatformAlertCreateRefused,
+)
 from products.billing_alerts.backend.facade import api as billing_alerts_api
 from products.billing_alerts.backend.facade.contracts import (
     BillingAlertCheckFailed,
@@ -65,7 +69,12 @@ def _write_errors(write: Callable[[], T]) -> T:
         raise ValidationError({error.field_name: str(error)})
     except AlertDestinationValidationError as error:
         raise as_drf_validation_error(error)
-    except (BillingAlertDestinationRefused, BillingAlertHomeTeamUnavailable, BillingAlertCheckFailed) as error:
+    except (
+        BillingAlertDestinationRefused,
+        BillingAlertHomeTeamUnavailable,
+        BillingAlertCheckFailed,
+        PlatformAlertCreateRefused,
+    ) as error:
         raise ValidationError(str(error))
 
 

@@ -21,7 +21,12 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertConfigurationView,
     SourceKind,
 )
-from products.billing_alerts.backend.presentation.serializers import BillingAlertDestinationCreateDataSerializer
+from products.billing_alerts.backend.facade.contracts import MAX_DESTINATIONS_PER_ALERT
+from products.billing_alerts.backend.platform_source_config import MAX_ALERTS_PER_TEAM
+from products.billing_alerts.backend.presentation.serializers import (
+    BillingAlertDestinationChangesSerializer,
+    BillingAlertDestinationCreateDataSerializer,
+)
 
 _FETCH = "products.billing_alerts.backend.platform_source_cycle.fetch_billing_status"
 _WEBHOOK = {"type": "webhook", "webhook_url": "https://example.com/billing-alert"}
@@ -104,6 +109,20 @@ class TestBillingAlertAPI(APIBaseTest):
         body = self._create()
 
         assert body["home_team_id"] == self.team.id
+
+    def test_create_over_the_per_project_cap_is_refused(self) -> None:
+        for index in range(MAX_ALERTS_PER_TEAM):
+            platform_api.create_organization_configuration(
+                organization_id=self.organization.id,
+                team_id=self.team.id,
+                source_kind=SourceKind.BILLING,
+                settings=_settings(f"Alert {index}"),
+                created_by_id=None,
+            )
+
+        response = self.client.post(self.url, self._payload(), format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
 
     def test_list_is_scoped_to_the_organization(self) -> None:
         mine = self._create()
@@ -293,3 +312,11 @@ class TestBillingAlertDestinationValidation(SimpleTestCase):
         assert serializer.is_valid() is valid, serializer.errors
         if not valid:
             assert "webhook_url" in serializer.errors
+
+    def test_destination_creates_are_bounded_per_request(self) -> None:
+        serializer = BillingAlertDestinationChangesSerializer(
+            data={"create": [_WEBHOOK] * (MAX_DESTINATIONS_PER_ALERT + 1)}
+        )
+
+        assert serializer.is_valid() is False
+        assert "create" in serializer.errors

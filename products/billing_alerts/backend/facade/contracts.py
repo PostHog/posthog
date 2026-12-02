@@ -2,13 +2,16 @@
 
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Final
 from uuid import UUID
 
 from posthog.dataclasses import frozen
 
 from products.alerts_platform.backend.facade.contracts import DestinationType, PlatformAlertConfigurationView
 from products.alerts_platform.backend.facade.enums import PlatformAlertCheckStatus, PlatformAlertState
+
+# Each destination is another message every time the alert fires, so one alert has only a few.
+MAX_DESTINATIONS_PER_ALERT: Final = 5
 
 
 def threshold_of(source_config: dict[str, Any]) -> Decimal:

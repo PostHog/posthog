@@ -36,6 +36,7 @@ from products.alerts_platform.backend.facade.contracts import (
     StoredAlertDestination,
 )
 from products.billing_alerts.backend.facade.contracts import (
+    MAX_DESTINATIONS_PER_ALERT,
     BillingAlert,
     BillingAlertCheck,
     BillingAlertCheckFailed,
@@ -57,7 +58,6 @@ SOURCE_KIND: Final = SourceKind.BILLING
 # A billing alert announces a firing and its resolve. A failed billing call is transient, so errors
 # have nothing to tell a destination.
 DESTINATION_EVENT_KINDS: Final = (AlertEventKind.FIRING, AlertEventKind.RESOLVED)
-MAX_DESTINATIONS_PER_ALERT: Final = 5
 EVENTS_LOOKBACK: Final = timedelta(days=30)
 
 

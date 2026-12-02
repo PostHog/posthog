@@ -18,6 +18,9 @@ from products.alerts_platform.backend.facade.contracts import (
 # Billing totals change slowly, so an hourly check catches a crossing soon enough and keeps billing-service calls low.
 CHECK_INTERVAL_MINUTES: Final = 60
 
+# Each alert is a check every hour against the billing service, so a project holds only a few.
+MAX_ALERTS_PER_TEAM: Final = 20
+
 BillingMetric = Literal["spend", "projected_spend"]
 
 
@@ -51,5 +54,9 @@ def _validate_edit(edit: PlatformAlertConfigurationEdit) -> None:
 BILLING_ALERT_CONFIG: Final = SourceConfigSpec(
     model=BillingPlatformAlertConfig,
     validate=_validate_edit,
-    native=NativeAlertLifecycle(check_interval_minutes=CHECK_INTERVAL_MINUTES, platform_destinations=True),
+    native=NativeAlertLifecycle(
+        check_interval_minutes=CHECK_INTERVAL_MINUTES,
+        platform_destinations=True,
+        max_per_team=MAX_ALERTS_PER_TEAM,
+    ),
 )

@@ -19,7 +19,7 @@ from products.alerts_platform.backend.facade.contracts import (
     DestinationType,
 )
 from products.alerts_platform.backend.facade.enums import PlatformAlertState
-from products.billing_alerts.backend.facade.contracts import BillingAlert
+from products.billing_alerts.backend.facade.contracts import MAX_DESTINATIONS_PER_ALERT, BillingAlert
 
 MAX_DESTINATION_IDS_PER_DELETE_REQUEST = 100
 
@@ -79,8 +79,12 @@ class BillingAlertDestinationChangesSerializer(serializers.Serializer):
     def get_fields(self) -> dict[str, serializers.Field]:
         # Declared here because a class attribute named `create` would shadow `Serializer.create`.
         fields = super().get_fields()
-        fields["create"] = BillingAlertDestinationCreateDataSerializer(
-            many=True, required=False, default=list, help_text="Destinations to add."
+        fields["create"] = serializers.ListSerializer(
+            child=BillingAlertDestinationCreateDataSerializer(),
+            required=False,
+            default=list,
+            max_length=MAX_DESTINATIONS_PER_ALERT,
+            help_text=f"Destinations to add, at most {MAX_DESTINATIONS_PER_ALERT} per alert.",
         )
         return fields
 
