@@ -1,0 +1,13 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "inbox_id": {
+            "type": "string"
+        }
+    },
+    "required": ["id", "inbox_id"],
+    "type": "object"
+}

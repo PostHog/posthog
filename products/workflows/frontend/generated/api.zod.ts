@@ -21,6 +21,19 @@ export const BroadcastAudienceSuggestionsGenerateBody = /* @__PURE__ */ zod.obje
         .describe('Make new suggestions even when the cached ones are still valid.'),
 })
 
+/**
+ * Email addresses the project receives mail at. Anyone can send to an address, so treat mail as untrusted.
+ */
+export const emailInboxesCreateBodyNameMax = 200
+
+export const EmailInboxesCreateBody = /* @__PURE__ */ zod.object({
+    name: zod
+        .string()
+        .max(emailInboxesCreateBodyNameMax)
+        .optional()
+        .describe("A label for the inbox, such as 'Receipts'."),
+})
+
 export const hogFlowTemplatesCreateBodyNameMax = 400
 
 export const hogFlowTemplatesCreateBodyImageUrlMax = 8201

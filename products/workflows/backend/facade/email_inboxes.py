@@ -1,0 +1,80 @@
+"""Email inboxes: addresses a project, or an agent working for it, receives mail at."""
+
+import re
+from datetime import datetime
+from uuid import UUID
+
+from posthog.models.team import Team
+
+from products.workflows.backend.facade.contracts import EmailInboxNotFound, EmailInboxRecord, ReceivedEmailRecord
+from products.workflows.backend.models import EmailInbox, ReceivedEmail
+from products.workflows.backend.services.inbound_email import inbound_email_enabled
+
+from ee.hogai.utils.untrusted import as_untrusted_data
+
+_LINK_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+_UNTRUSTED_SOURCE = "an email that anyone could have sent to this inbox"
+
+
+def inboxes_enabled(team_id: int) -> bool:
+    return inbound_email_enabled(Team.objects.get(id=team_id))
+
+
+def create_inbox(*, team_id: int, name: str, created_by_id: int | None) -> EmailInboxRecord:
+    return _inbox_record(EmailInbox.objects.create(team_id=team_id, name=name, created_by_id=created_by_id))
+
+
+def list_inboxes(*, team_id: int) -> list[EmailInboxRecord]:
+    return [_inbox_record(inbox) for inbox in EmailInbox.objects.filter(team_id=team_id).order_by("-created_at")]
+
+
+def get_inbox(*, team_id: int, inbox_id: UUID) -> EmailInboxRecord:
+    return _inbox_record(_inbox(team_id, inbox_id))
+
+
+def delete_inbox(*, team_id: int, inbox_id: UUID) -> None:
+    _inbox(team_id, inbox_id).delete()
+
+
+def list_emails(
+    *, team_id: int, inbox_id: UUID, received_after: datetime | None, limit: int
+) -> list[ReceivedEmailRecord]:
+    emails = ReceivedEmail.objects.filter(team_id=team_id, inbox=_inbox(team_id, inbox_id)).order_by("-received_at")
+    if received_after is not None:
+        emails = emails.filter(received_at__gt=received_after)
+    return [_email_record(email, content="") for email in emails.defer("text_body")[:limit]]
+
+
+def get_email(*, team_id: int, inbox_id: UUID, email_id: UUID) -> ReceivedEmailRecord | None:
+    email = ReceivedEmail.objects.filter(team_id=team_id, inbox_id=inbox_id, id=email_id).first()
+    if email is None:
+        return None
+    lines = [f"From: {email.from_name} <{email.from_address}>", f"Subject: {email.subject}", "", email.text_body]
+    content = as_untrusted_data(
+        "email", [_LINK_RE.sub("[link removed]", line) for line in lines], source=_UNTRUSTED_SOURCE
+    )
+    return _email_record(email, content=content)
+
+
+def _inbox(team_id: int, inbox_id: UUID) -> EmailInbox:
+    inbox = EmailInbox.objects.filter(team_id=team_id, id=inbox_id).first()
+    if inbox is None:
+        raise EmailInboxNotFound(str(inbox_id))
+    return inbox
+
+
+def _inbox_record(inbox: EmailInbox) -> EmailInboxRecord:
+    return EmailInboxRecord(id=inbox.id, name=inbox.name, address=inbox.address, created_at=inbox.created_at)
+
+
+def _email_record(email: ReceivedEmail, *, content: str) -> ReceivedEmailRecord:
+    return ReceivedEmailRecord(
+        id=email.id,
+        inbox_id=email.inbox_id,
+        from_address=email.from_address,
+        from_name=email.from_name,
+        subject=email.subject,
+        verdicts=dict(email.verdicts),
+        received_at=email.received_at,
+        content=content,
+    )

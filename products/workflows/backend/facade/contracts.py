@@ -1572,3 +1572,29 @@ class ConversionGoalBackfill:
     workflows_read: int
     revisions_read: int
     goals_found: int
+
+
+@frozen
+class EmailInboxRecord:
+    id: UUID
+    name: str
+    address: str
+    created_at: datetime
+
+
+@frozen
+class ReceivedEmailRecord:
+    id: UUID
+    inbox_id: UUID
+    from_address: str
+    from_name: str
+    subject: str
+    # SES verdict name (spf, dkim, dmarc, spam, virus) to PASS, FAIL, GRAY or PROCESSING_FAILED.
+    verdicts: dict[str, str]
+    received_at: datetime
+    # The sender, subject and body fenced as untrusted data, with links removed. Empty on list reads.
+    content: str = ""
+
+
+class EmailInboxNotFound(Exception):
+    pass

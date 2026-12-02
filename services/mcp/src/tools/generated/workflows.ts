@@ -1261,6 +1261,85 @@ const workflowsVersionStats = (): ToolBase<
     },
 })
 
+const EmailInboxCreateSchema = () => {
+    const EmailInboxesCreateBody = orvalSchemas.EmailInboxesCreateBody()
+    return EmailInboxesCreateBody
+}
+
+const emailInboxCreate = (): ToolBase<ReturnType<typeof EmailInboxCreateSchema>, Schemas.EmailInbox> => ({
+    name: 'email-inbox-create',
+    schema: EmailInboxCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof EmailInboxCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.name !== undefined) {
+            body['name'] = params.name
+        }
+        const result = await context.api.request<Schemas.EmailInbox>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/email_inboxes/`,
+            body,
+        })
+        return result
+    },
+})
+
+const EmailInboxesListSchema = () => z.object({})
+
+const emailInboxesList = (): ToolBase<ReturnType<typeof EmailInboxesListSchema>, Schemas.EmailInbox[]> => ({
+    name: 'email-inboxes-list',
+    schema: EmailInboxesListSchema(),
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof EmailInboxesListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.EmailInbox[]>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/email_inboxes/`,
+        })
+        return result
+    },
+})
+
+const EmailInboxEmailsListSchema = () => {
+    const EmailInboxesEmailsListParams = orvalSchemas.EmailInboxesEmailsListParams()
+    const EmailInboxesEmailsListQueryParams = orvalSchemas.EmailInboxesEmailsListQueryParams()
+    return EmailInboxesEmailsListParams.omit({ project_id: true }).extend(EmailInboxesEmailsListQueryParams.shape)
+}
+
+const emailInboxEmailsList = (): ToolBase<ReturnType<typeof EmailInboxEmailsListSchema>, Schemas.ReceivedEmail[]> => ({
+    name: 'email-inbox-emails-list',
+    schema: EmailInboxEmailsListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof EmailInboxEmailsListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.ReceivedEmail[]>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/email_inboxes/${encodeURIComponent(String(params.inbox_id))}/emails/`,
+            query: {
+                limit: params.limit,
+                received_after: params.received_after,
+            },
+        })
+        return result
+    },
+})
+
+const EmailInboxEmailGetSchema = () => {
+    const EmailInboxesEmailsRetrieveParams = orvalSchemas.EmailInboxesEmailsRetrieveParams()
+    return EmailInboxesEmailsRetrieveParams.omit({ project_id: true })
+}
+
+const emailInboxEmailGet = (): ToolBase<ReturnType<typeof EmailInboxEmailGetSchema>, Schemas.ReceivedEmailDetail> => ({
+    name: 'email-inbox-email-get',
+    schema: EmailInboxEmailGetSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof EmailInboxEmailGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.ReceivedEmailDetail>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/email_inboxes/${encodeURIComponent(String(params.inbox_id))}/emails/${encodeURIComponent(String(params.id))}/`,
+        })
+        return result
+    },
+})
+
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'broadcasts-create': broadcastsCreate,
     'workflows-convert-to-broadcast': workflowsConvertToBroadcast,
@@ -1298,4 +1377,8 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'workflows-update': workflowsUpdate,
     'workflows-update-schedule': workflowsUpdateSchedule,
     'workflows-version-stats': workflowsVersionStats,
+    'email-inbox-create': emailInboxCreate,
+    'email-inboxes-list': emailInboxesList,
+    'email-inbox-emails-list': emailInboxEmailsList,
+    'email-inbox-email-get': emailInboxEmailGet,
 }

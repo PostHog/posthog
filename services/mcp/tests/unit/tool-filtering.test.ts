@@ -1149,6 +1149,7 @@ describe('Tool Filtering - Feature Flags', () => {
             'metrics-dashboard-import',
             'managed-warehouse-trino-query',
             'workflows-destination-suggestion',
+            'workflows-inbound-email',
             'marketing-analytics-conversion-setup-ai',
             'marketing-analytics-recommendations',
             'insight-data-checks',

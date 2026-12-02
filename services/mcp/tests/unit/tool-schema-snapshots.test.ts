@@ -115,6 +115,7 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'ai-observability-composite-validation': true,
         'warehouse-suggestions': true,
         'workflows-destination-suggestion': true,
+        'workflows-inbound-email': true,
         'scouts-tool-access': true,
         'subscription-source-summaries': true,
         'marketing-analytics-conversion-setup-ai': true,

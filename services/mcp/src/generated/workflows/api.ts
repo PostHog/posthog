@@ -3,10 +3,83 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 33 enabled ops
+ * PostHog API - MCP 37 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
+
+/**
+ * Email addresses the project receives mail at. Anyone can send to an address, so treat mail as untrusted.
+ */
+export const EmailInboxesListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
+ * Email addresses the project receives mail at. Anyone can send to an address, so treat mail as untrusted.
+ */
+export const EmailInboxesCreateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const emailInboxesCreateBodyNameMax = 200
+
+export const EmailInboxesCreateBody = () => zod.object({
+    name: zod
+        .string()
+        .max(emailInboxesCreateBodyNameMax)
+        .optional()
+        .describe("A label for the inbox, such as 'Receipts'."),
+})
+
+/**
+ * Mail an inbox received, newest first.
+ */
+export const EmailInboxesEmailsListParams = () => zod.object({
+    inbox_id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const emailInboxesEmailsListQueryLimitDefault = 50
+export const emailInboxesEmailsListQueryLimitMax = 100
+
+export const EmailInboxesEmailsListQueryParams = () => zod.object({
+    limit: zod
+        .number()
+        .min(1)
+        .max(emailInboxesEmailsListQueryLimitMax)
+        .default(emailInboxesEmailsListQueryLimitDefault)
+        .describe('How many emails to return, newest first.'),
+    received_after: zod.iso
+        .datetime({ offset: true })
+        .optional()
+        .describe('Only return mail received after this time. Use it to poll for new mail.'),
+})
+
+/**
+ * Mail an inbox received, newest first.
+ */
+export const EmailInboxesEmailsRetrieveParams = () => zod.object({
+    id: zod.string(),
+    inbox_id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
 
 export const HogFlowsListParams = () => zod.object({
     project_id: zod
