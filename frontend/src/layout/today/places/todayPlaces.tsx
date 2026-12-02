@@ -535,7 +535,9 @@ function validDragItem(value: unknown): TodayPlaceDragItem | null {
         return null
     }
     const iconColor = Array.isArray(draft.iconColor)
-        ? draft.iconColor.filter((color): color is string => typeof color === 'string').slice(0, 2)
+        ? draft.iconColor
+              .filter((color): color is string => typeof color === 'string' && color.length <= MAX_PLACE_TEXT_LENGTH)
+              .slice(0, 2)
         : undefined
     return {
         item: definedOnly({
@@ -626,6 +628,11 @@ function itemFromApi(item: PlaceItemApi): TodayPlaceItem {
 
 const MAX_PLACE_TEXT_LENGTH = 200
 
+function apiIconColor(colors: readonly string[] | undefined): string[] | null {
+    const valid = colors?.filter((color) => color.length <= MAX_PLACE_TEXT_LENGTH).slice(0, 2)
+    return valid?.length ? valid : null
+}
+
 function nonBlank(value: string | undefined | null): string | null {
     const trimmed = value?.trim().slice(0, MAX_PLACE_TEXT_LENGTH).trim()
     return trimmed ? trimmed : null
@@ -642,7 +649,7 @@ function itemToApi(item: TodayPlaceItem): PlaceItemApi {
         href: item.href,
         type: item.type ?? null,
         icon_type: item.iconType ?? null,
-        icon_color: item.iconColor ? [...item.iconColor] : null,
+        icon_color: apiIconColor(item.iconColor),
         name: nonBlank(item.name),
         icon: item.icon ?? null,
     }
@@ -684,7 +691,7 @@ export function placeToApi(place: TodayPlace): PlaceApi {
                   label: nonBlank(place.link.label) ?? place.link.href,
                   type: place.link.type ?? null,
                   icon_type: place.link.iconType ?? null,
-                  icon_color: place.link.iconColor ? [...place.link.iconColor] : null,
+                  icon_color: apiIconColor(place.link.iconColor),
               }
             : null,
         items: place.items.map(itemToApi),
