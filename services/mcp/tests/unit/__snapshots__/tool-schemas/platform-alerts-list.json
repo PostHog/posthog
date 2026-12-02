@@ -21,15 +21,14 @@
         "source_kind": {
             "description": "Only alerts of these source kinds, such as metrics. Repeat the parameter for more than one kind. A kind the caller cannot read returns no alerts.",
             "items": {
-                "description": "* `logs` - Logs\n* `insight` - Insight\n* `warehouse_source` - Warehouse source\n* `warehouse_destination` - Warehouse destination\n* `metrics` - Metrics\n* `traces` - Traces\n* `error_tracking` - Error tracking",
                 "enum": [
-                    "logs",
+                    "error_tracking",
                     "insight",
-                    "warehouse_source",
-                    "warehouse_destination",
+                    "logs",
                     "metrics",
                     "traces",
-                    "error_tracking"
+                    "warehouse_destination",
+                    "warehouse_source"
                 ],
                 "type": "string"
             },
