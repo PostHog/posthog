@@ -28,6 +28,7 @@ logger = structlog.get_logger(__name__)
 
 UPSTREAM_TIMEOUT = 180
 MAX_PROXY_BODY_SIZE = 1_048_576  # 1 MB
+MAX_PROXY_BATCH_ITEMS = 100
 MAX_UPSTREAM_RESPONSE_SIZE = 8 * 1024 * 1024
 MAX_LOGGED_MISSING_TOOLS = 20
 REDIRECT_STATUS_CODES = {301, 302, 307, 308}
@@ -315,15 +316,24 @@ def _borrower_may_send(item: Any) -> bool:
     return method == "resources/read" and isinstance(uri, str) and uri.startswith("ui://")
 
 
-def _non_tool_verdicts(data: dict[str, Any] | list[Any], *, borrowed: bool, refuse_all: bool) -> list[tuple[Any, bool]]:
+def _read_only_may_send(item: Any) -> bool:
+    method = _method(item)
+    return method in _BORROWER_METHODS or method in _CONTENT_READ_METHODS or method.startswith("notifications/")
+
+
+def _non_tool_verdicts(
+    data: dict[str, Any] | list[Any], *, borrowed: bool, may_run_write_tools: bool, refuse_all: bool
+) -> list[tuple[Any, bool]]:
     """The non-tool items to audit, each with whether it is refused."""
     verdicts: list[tuple[Any, bool]] = []
     for item in data if isinstance(data, list) else [data]:
         if _is_tools_call(item):
             continue
-        borrower_refused = borrowed and not _borrower_may_send(item)
-        if borrower_refused or _method(item) in _CONTENT_READ_METHODS:
-            verdicts.append((item, refuse_all or borrower_refused))
+        refused = (borrowed and not _borrower_may_send(item)) or (
+            not may_run_write_tools and not _read_only_may_send(item)
+        )
+        if refused or _method(item) in _CONTENT_READ_METHODS:
+            verdicts.append((item, refuse_all or refused))
     return verdicts
 
 
@@ -680,6 +690,13 @@ def proxy_mcp_request(
             status=400,
         )
 
+    if isinstance(data, list) and len(data) > MAX_PROXY_BATCH_ITEMS:
+        return HttpResponse(
+            json.dumps({"error": f"A batch can hold at most {MAX_PROXY_BATCH_ITEMS} requests"}),
+            content_type="application/json",
+            status=413,
+        )
+
     body = json.dumps(data).encode()
 
     if len(body) > MAX_PROXY_BODY_SIZE:
@@ -703,7 +720,9 @@ def proxy_mcp_request(
             installation=installation,
         )
 
-    read_verdicts = _non_tool_verdicts(data, borrowed=borrowed, refuse_all=refusal_detail is not None)
+    read_verdicts = _non_tool_verdicts(
+        data, borrowed=borrowed, may_run_write_tools=may_run_write_tools, refuse_all=refusal_detail is not None
+    )
     enforcement_response: HttpResponse | None = None
     if refusal_detail is not None:
         # The tool policy is skipped because resolving an unregistered tool lists tools upstream with the
@@ -711,7 +730,11 @@ def proxy_mcp_request(
         audit_entries = [(tool_name, "blocked") for tool_name in sorted(_requested_tool_names(data))]
     elif any(refused for _, refused in read_verdicts):
         audit_entries = [(tool_name, "blocked") for tool_name in sorted(_requested_tool_names(data))]
-        message = "Only the person who connected this server can read its resources and prompts"
+        message = (
+            "Only the person who connected this server can read its resources and prompts"
+            if borrowed
+            else "This token is read-only, so it can only send read requests"
+        )
         refusal = (
             [
                 _jsonrpc_error(item.get("id") if isinstance(item, dict) else None, TOOL_DISABLED_CODE, message)

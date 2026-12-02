@@ -1307,6 +1307,29 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
         audited = sorted(MCPAuditEvent.objects.for_team(self.team.id).values_list("tool_name", "decision"))
         assert (mock_client.send.called, audited) == (forwarded, audit)
 
+    @patch("products.mcp_store.backend.proxy.pinned_client")
+    def test_oversized_batch_is_refused_before_any_audit(self, mock_client_cls):
+        teammate_owner = User.objects.create_and_join(self.organization, "batch-owner@example.com", "pw")
+        url = f"https://mcp-{uuid.uuid4().hex[:8]}.example.com/mcp"
+        server = MCPGatewayServer.objects.for_team(self.team.id).create(team=self.team, name="Notes", url=url)
+        installation = self._create_installation(
+            self.team, teammate_owner, scope="shared", url=url, gateway_server=server
+        )
+        mock_client = self._mock_client_with_response(mock_client_cls, MagicMock())
+        batch = [{"jsonrpc": "2.0", "id": i, "method": "prompts/get", "params": {"name": str(i)}} for i in range(101)]
+
+        response = self.client.post(self._proxy_url(installation.id), data=batch, format="json")
+
+        assert (
+            response.status_code,
+            mock_client.send.called,
+            MCPAuditEvent.objects.for_team(self.team.id).count(),
+        ) == (
+            413,
+            False,
+            0,
+        )
+
     def test_proxy_rejects_get_and_other_http_methods(self):
         installation = self._create_installation(self.team, self.user)
         url = self._proxy_url(installation.id)

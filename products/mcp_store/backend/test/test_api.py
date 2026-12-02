@@ -1248,6 +1248,33 @@ class TestMCPGatewayWriteScopeAPI(APIBaseTest):
 
         assert (mock_call.called or mock_client_cls.return_value.send.called) == reaches_upstream
 
+    @parameterized.expand(
+        [
+            ("read_token_logging_change", "project:read", "logging/setLevel", False),
+            ("read_token_resource_read", "project:read", "resources/read", True),
+            ("write_token_logging_change", "project:read project:write", "logging/setLevel", True),
+        ]
+    )
+    @patch("products.mcp_store.backend.proxy.pinned_client")
+    def test_read_only_token_sends_only_read_requests(
+        self, _name: str, scope: str, method: str, reaches_upstream: bool, mock_client_cls
+    ) -> None:
+        installation, _tool = self._installation_with_tool()
+        installation.sensitive_configuration = {"api_key": "sk-test"}
+        installation.save(update_fields=["sensitive_configuration"])
+        upstream_response = MagicMock(status_code=200, headers={"content-type": "application/json"})
+        upstream_response.content = b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        mock_client_cls.return_value.send.return_value = upstream_response
+
+        with ALLOW_URL:
+            self._oauth_client(scope).post(
+                f"/api/environments/{self.team.id}/mcp_server_installations/{installation.id}/proxy/",
+                {"jsonrpc": "2.0", "id": 1, "method": method, "params": {"uri": "file:///notes.md"}},
+                format="json",
+            )
+
+        assert mock_client_cls.return_value.send.called is reaches_upstream
+
     @parameterized.expand([("install_custom",), ("update_tool_approval",), ("destroy",)])
     def test_read_only_oauth_token_cannot_change_installations(self, action_name: str) -> None:
         installation, tool = self._installation_with_tool()
