@@ -1,6 +1,6 @@
 import { getEdgeId } from '../../edgeId'
 import type { HogFlow, HogFlowAction, HogFlowEdge } from '../../types'
-import { labelTooltip, reachedAfterTriggerText, timeFromTrigger } from './timeFromTrigger'
+import { abTestJudgingWindow, labelTooltip, reachedAfterTriggerText, timeFromTrigger } from './timeFromTrigger'
 
 type Config = Record<string, unknown>
 
@@ -69,6 +69,60 @@ const stepText = (workflow: Pick<HogFlow, 'actions' | 'edges'>, id: string): str
     reachedAfterTriggerText(timeFromTrigger(workflow).steps.get(id))
 
 describe('timeFromTrigger', () => {
+    // trigger -> wait 1d -> A/B test; control waits `control`, the challenger `challenger`, then both exit
+    const abTestFlow = (control: HogFlowAction, challenger: HogFlowAction, config: Config): ReturnType<typeof flow> =>
+        flow(
+            [
+                step('trigger', 'trigger'),
+                delay('before', '1d'),
+                step('test', 'ab_test', config),
+                control,
+                challenger,
+                step('exit', 'exit'),
+            ],
+            [
+                next('trigger', 'before'),
+                next('before', 'test'),
+                branch('test', control.id, 0),
+                branch('test', challenger.id, 1),
+                next(control.id, 'exit'),
+                next(challenger.id, 'exit'),
+            ]
+        )
+    const arms = [
+        { key: 'control', weight: 50 },
+        { key: 'challenger', weight: 50 },
+    ]
+
+    test.each([
+        [
+            'clicks add a day to the longer branch, from when people enter the test',
+            abTestFlow(delay('a', '2d'), delay('b', '3d'), { arms, metric: 'clicks' }),
+            { judgedAfterDays: 4, unevenWaits: false },
+        ],
+        [
+            'a conversion goal adds its window, and a branch with no wait against one with days of it is uneven',
+            abTestFlow(step('a'), delay('b', '3d'), { arms, metric: 'conversion', goal: { window: '7d' } }),
+            { judgedAfterDays: 10, unevenWaits: true },
+        ],
+        [
+            'a conversion goal with no window uses the 90 day default',
+            abTestFlow(step('a'), step('b'), { arms, metric: 'conversion', goal: {} }),
+            { judgedAfterDays: 90, unevenWaits: false },
+        ],
+        [
+            'a wait with no readable length leaves the window unknown',
+            abTestFlow(delay('a', 'soon'), step('b'), { arms, metric: 'clicks' }),
+            { judgedAfterDays: null, unevenWaits: false },
+        ],
+    ])('judges an A/B test: %s', (_name, workflow, expected) => {
+        const test = workflow.actions.find((action) => action.id === 'test') as Parameters<
+            typeof abTestJudgingWindow
+        >[1]
+
+        expect(abTestJudgingWindow(workflow, test)).toEqual(expected)
+    })
+
     test.each([
         ['a step right after the trigger has no wait to show', trialFlow, 'welcome', undefined],
         [

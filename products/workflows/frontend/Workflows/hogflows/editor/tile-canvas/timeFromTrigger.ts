@@ -218,6 +218,54 @@ export function timeFromTrigger(workflow: FlowGraph): TimesFromTrigger {
     return { steps, edges }
 }
 
+const CLICK_WINDOW = '1d'
+const DEFAULT_CONVERSION_WINDOW = '90d'
+
+export interface ABTestJudgingWindow {
+    /** How long after entering the test each person is judged, or null when a wait on a branch has no end the editor can read. */
+    judgedAfterDays: number | null
+    /** One branch waits much longer than the other, so the arms differ in when they send as well as what. */
+    unevenWaits: boolean
+}
+
+/** The longest a person waits on one arm's branch, timed as if the test step were the trigger. */
+function branchWaitSeconds(workflow: FlowGraph, stepId: string, index: number): number | null {
+    const actions = workflow.actions.map((action) =>
+        action.id === stepId
+            ? ({ ...action, type: 'trigger' } as HogFlowAction)
+            : action.type === 'trigger'
+              ? ({ ...action, type: 'exit' } as HogFlowAction)
+              : action
+    )
+    const edges = workflow.edges.filter(
+        (edge) => edge.from !== stepId || (edge.type === 'branch' && edge.index === index)
+    )
+    let longest = 0
+    for (const time of timeFromTrigger({ actions, edges }).steps.values()) {
+        if (time.maxSeconds === null) {
+            return null
+        }
+        longest = Math.max(longest, time.maxSeconds)
+    }
+    return longest
+}
+
+/** The A/B test is judged once the longer branch's waits and the goal window have passed for each person. */
+export function abTestJudgingWindow(workflow: FlowGraph, step: ActionOf<'ab_test'>): ABTestJudgingWindow {
+    const armWaits = step.config.arms.map((_, index) => branchWaitSeconds(workflow, step.id, index))
+    const goalWindow = step.config.metric === 'clicks' ? CLICK_WINDOW : step.config.goal?.window
+    const goalSeconds = durationSeconds(goalWindow ?? DEFAULT_CONVERSION_WINDOW, DELAY_CEILINGS)
+    if (goalSeconds === null || armWaits.some((wait) => wait === null)) {
+        return { judgedAfterDays: null, unevenWaits: false }
+    }
+    const longest = Math.max(...(armWaits as number[]))
+    const shortest = Math.min(...(armWaits as number[]))
+    return {
+        judgedAfterDays: Math.ceil((longest + goalSeconds) / DAY_SECONDS),
+        unevenWaits: longest >= 2 * shortest && longest - shortest >= DAY_SECONDS,
+    }
+}
+
 const UNIT_NAMES: [seconds: number, one: string, many: string][] = [
     [SECONDS_PER_UNIT.d, 'day', 'days'],
     [SECONDS_PER_UNIT.h, 'hour', 'hours'],

@@ -2,13 +2,14 @@ import { Node } from '@xyflow/react'
 import { useActions, useValues } from 'kea'
 
 import { IconArrowRight } from '@posthog/icons'
-import { LemonSegmentedButton, LemonSelect, LemonSlider } from '@posthog/lemon-ui'
+import { LemonBanner, LemonSegmentedButton, LemonSelect, LemonSlider } from '@posthog/lemon-ui'
 
 import { LemonField, LemonFieldError } from 'lib/lemon-ui/LemonField'
 import { LemonRadio } from 'lib/lemon-ui/LemonRadio'
 
 import { workflowLogic } from '../../workflowLogic'
 import { pathColor } from '../editor/tile-canvas/tileCanvasModel'
+import { abTestJudgingWindow } from '../editor/tile-canvas/timeFromTrigger'
 import { hogFlowEditorLogic } from '../hogFlowEditorLogic'
 import { HogFlowAction } from '../types'
 import { abTestArmLabel } from '../workflowBranches'
@@ -28,6 +29,7 @@ export function StepABTestConfiguration({ node }: { node: Node<ABTestAction> }):
     const armsError = issues.find((issue) => issue.path[1] === 'arms')?.message
     const metricError = issues.find((issue) => issue.path[1] === 'metric')?.message
     const goalError = issues.find((issue) => issue.path[1] === 'goal')?.message
+    const { judgedAfterDays, unevenWaits } = abTestJudgingWindow(workflow, action)
 
     const firstStepName = (index: number): string => {
         if (index === 1 && challenger.holdout) {
@@ -149,7 +151,18 @@ export function StepABTestConfiguration({ node }: { node: Node<ABTestAction> }):
             )}
 
             <LemonField.Pure label="How it's judged">
+                {unevenWaits && (
+                    <LemonBanner type="warning" className="mb-2">
+                        One branch waits much longer than the other, so the result compares when messages arrive as well
+                        as what they say.
+                    </LemonBanner>
+                )}
                 <div className="flex flex-col gap-1 rounded border bg-surface-secondary p-3 text-xs text-secondary">
+                    <span className="font-semibold text-primary" data-attr="workflow-ab-test-judged-after">
+                        {judgedAfterDays === null
+                            ? "A wait on one branch has no fixed end, so the judging time can't be worked out."
+                            : `Judged ${judgedAfterDays} ${judgedAfterDays === 1 ? 'day' : 'days'} after each person enters: the longer branch's waits plus the goal window.`}
+                    </span>
                     <span>
                         Checked every hour. A winner needs 95% confidence and either 7 days with 100 people per arm, or
                         1 day with 1,000 people per arm.
