@@ -10,8 +10,10 @@ from products.mcp_analytics.backend.agent_evals.grading import GradedReport
 DEFAULT_RESAMPLES = 10_000
 DEFAULT_SEED = 0
 INTERVAL_TAIL = 0.025
+# With fewer paired scenarios a sign test cannot reach 5%, even when every scenario moves the same way.
+MIN_SCENARIOS_FOR_VERDICT = 6
 
-type Direction = Literal["better", "worse", "no detectable difference"]
+type Direction = Literal["better", "worse", "no detectable difference", "too few scenarios"]
 
 
 class MismatchedScenarios(ValueError):
@@ -82,7 +84,6 @@ def _scenario_ids(baseline: GradedReport, candidate: GradedReport) -> set[str]:
 
 
 def _pass_shares(report: GradedReport, grader: str) -> dict[str, float]:
-    """Per scenario, the share of its graded trials that passed. A trial with no verdict to count is left out."""
     passes: dict[str, list[bool]] = {}
     for grade in report.grades:
         for verdict in grade.verdicts:
@@ -110,10 +111,16 @@ def _compare_grader(
         candidate_rate=statistics.fmean(after[scenario_id] for scenario_id in compared),
         difference=statistics.fmean(differences),
         interval=(low, high),
-        verdict="better" if low > 0 else "worse" if high < 0 else "no detectable difference",
+        verdict=_verdict(low, high, len(compared)),
         improved=tuple(s for s, d in zip(compared, differences, strict=True) if d > 0),
         regressed=tuple(s for s, d in zip(compared, differences, strict=True) if d < 0),
     )
+
+
+def _verdict(low: float, high: float, scenarios: int) -> Direction:
+    if scenarios < MIN_SCENARIOS_FOR_VERDICT:
+        return "too few scenarios"
+    return "better" if low > 0 else "worse" if high < 0 else "no detectable difference"
 
 
 def _bootstrap_interval(differences: Sequence[float], resamples: int, seed: int) -> tuple[float, float]:

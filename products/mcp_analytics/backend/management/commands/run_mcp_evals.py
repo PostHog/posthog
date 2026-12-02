@@ -68,6 +68,10 @@ class Command(BaseCommand):
             if cast(int, options[name]) <= 0:
                 raise CommandError(f"--{name.replace('_', '-')} must be a positive integer")
 
+        tools = cast(list[str], options["tool"])
+        if not all(name.strip() for name in tools):
+            raise CommandError("--tool must name a tool")
+
         scenario_file = load_scenarios(cast(Path, options["scenarios"]))
         only = cast(list[str], options["only"])
         unknown = sorted(set(only) - {scenario.id for scenario in scenario_file.scenarios})
@@ -84,7 +88,7 @@ class Command(BaseCommand):
             model=cast(str, options["model"]),
             effort=cast(Effort | None, options["effort"]),
             max_turns=cast(int, options["max_turns"]),
-            tool_allowlist=tuple(cast(list[str], options["tool"])),
+            tool_allowlist=tuple(tools) or None,
         )
         try:
             with quiet_transport_logs():

@@ -90,6 +90,10 @@ async def tool_errors_grader(scenario: Scenario, trial: AgentTrial) -> Judgment:
     )
 
 
+# These read the tool calls, so a trial that never answered is still theirs to grade.
+GRADES_WITHOUT_AN_ANSWER: frozenset[Grader] = frozenset({tool_errors_grader})
+
+
 @frozen
 class TrialGrade:
     scenario_id: str
@@ -113,18 +117,16 @@ class GradedReport:
 
 async def grade_trial(scenario: Scenario, trial: AgentTrial, graders: Mapping[str, Grader]) -> TrialGrade:
     """The outcome gate: only an answered trial reaches a grader, because only it has an answer to grade."""
-    if trial.outcome == "answered":
-        verdicts = await asyncio.gather(
-            *(_run_grader(name, grader, scenario, trial) for name, grader in graders.items())
-        )
-    elif trial.outcome == "mcp_error":
-        verdicts = [
-            Verdict(grader=name, passed=None, score=None, rationale="mcp_error: infrastructure failure")
-            for name in graders
-        ]
-    else:
-        verdicts = [Verdict(grader=name, passed=False, score=None, rationale=trial.outcome) for name in graders]
+    verdicts = await asyncio.gather(*(_gated(name, grader, scenario, trial) for name, grader in graders.items()))
     return TrialGrade(scenario_id=scenario.id, trial=trial.trial, outcome=trial.outcome, verdicts=tuple(verdicts))
+
+
+async def _gated(name: str, grader: Grader, scenario: Scenario, trial: AgentTrial) -> Verdict:
+    if trial.outcome == "mcp_error":
+        return Verdict(grader=name, passed=None, score=None, rationale="mcp_error: infrastructure failure")
+    if trial.outcome == "answered" or grader in GRADES_WITHOUT_AN_ANSWER:
+        return await _run_grader(name, grader, scenario, trial)
+    return Verdict(grader=name, passed=False, score=None, rationale=trial.outcome)
 
 
 async def _run_grader(name: str, grader: Grader, scenario: Scenario, trial: AgentTrial) -> Verdict:

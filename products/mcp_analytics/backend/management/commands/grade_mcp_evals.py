@@ -65,6 +65,8 @@ class Command(BaseCommand):
 
         try:
             run = TypeAdapter(AgentRunReport).validate_json(report_path.read_bytes())
+        except OSError as unreadable:
+            raise CommandError(f"cannot read {report_path}: {unreadable.strerror}") from None
         except ValidationError as invalid:
             raise CommandError(f"{report_path} is not a run_mcp_evals report: {invalid}") from invalid
         scenarios = {scenario.id: scenario for scenario in run.scenarios}

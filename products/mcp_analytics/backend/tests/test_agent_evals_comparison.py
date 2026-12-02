@@ -18,13 +18,12 @@ from products.mcp_analytics.backend.agent_evals.comparison import (
 )
 from products.mcp_analytics.backend.agent_evals.grading import GradedReport, TrialGrade, Verdict
 
-type Results = dict[str, tuple[bool | None, ...]]
+type TrialPassesByScenario = dict[str, tuple[bool | None, ...]]
 
 
 def _report(
-    results: Results, grader: str = "tool_errors", model: str = "model-a", effort: str | None = "low"
+    results: TrialPassesByScenario, grader: str = "tool_errors", model: str = "model-a", effort: str | None = "low"
 ) -> GradedReport:
-    """One trial per entry, so `{"a": (True, False)}` is scenario `a` with a passing and a failing trial."""
     grades = tuple(
         TrialGrade(
             scenario_id=scenario_id,
@@ -53,13 +52,20 @@ def _only(comparison: Comparison) -> GraderComparison:
 class TestCompareReports(SimpleTestCase):
     @parameterized.expand(
         [
-            ("identical_arms", {"a": (True, False), "b": (True,), "c": (False,)}, {"a": (True, False), "b": (True,), "c": (False,)}, 0.0, "no detectable difference"),
-            ("every_scenario_improves_by_the_same_amount", {"a": (False,), "b": (False,), "c": (False,)}, {"a": (True,), "b": (True,), "c": (True,)}, 1.0, "better"),
-            ("the_mirror_is_worse", {"a": (True,), "b": (True,), "c": (True,)}, {"a": (False,), "b": (False,), "c": (False,)}, -1.0, "worse"),
+            ("identical_arms", dict.fromkeys("abcdef", (True, False)), dict.fromkeys("abcdef", (True, False)), 0.0, "no detectable difference"),
+            ("every_scenario_improves_by_the_same_amount", dict.fromkeys("abcdef", (False,)), dict.fromkeys("abcdef", (True,)), 1.0, "better"),
+            ("the_mirror_is_worse", dict.fromkeys("abcdef", (True,)), dict.fromkeys("abcdef", (False,)), -1.0, "worse"),
+            ("five_scenarios_cannot_carry_a_verdict", dict.fromkeys("abcde", (False,)), dict.fromkeys("abcde", (True,)), 1.0, "too few scenarios"),
+            ("one_scenario_cannot_carry_a_verdict", {"a": (False,)}, {"a": (True,)}, 1.0, "too few scenarios"),
         ]
     )  # fmt: skip
     def test_a_uniform_change_has_a_degenerate_interval(
-        self, _name: str, baseline: Results, candidate: Results, difference: float, verdict: str
+        self,
+        _name: str,
+        baseline: TrialPassesByScenario,
+        candidate: TrialPassesByScenario,
+        difference: float,
+        verdict: str,
     ) -> None:
         result = _only(compare_reports(_report(baseline), _report(candidate)))
 
@@ -94,7 +100,13 @@ class TestCompareReports(SimpleTestCase):
         ]
     )  # fmt: skip
     def test_verdicts_without_a_pass_are_not_graded(
-        self, _name: str, baseline: Results, candidate: Results, scenarios: int, ungraded: int, baseline_rate: float
+        self,
+        _name: str,
+        baseline: TrialPassesByScenario,
+        candidate: TrialPassesByScenario,
+        scenarios: int,
+        ungraded: int,
+        baseline_rate: float,
     ) -> None:
         result = _only(compare_reports(_report(baseline), _report(candidate)))
 
@@ -112,7 +124,7 @@ class TestCompareReports(SimpleTestCase):
         ]
     )  # fmt: skip
     def test_reports_over_different_scenarios_are_refused(
-        self, _name: str, baseline: Results, candidate: Results, message: str
+        self, _name: str, baseline: TrialPassesByScenario, candidate: TrialPassesByScenario, message: str
     ) -> None:
         with self.assertRaisesMessage(MismatchedScenarios, message):
             compare_reports(_report(baseline), _report(candidate))
@@ -207,18 +219,18 @@ class TestCompareCommand(SimpleTestCase):
         return stdout.getvalue()
 
     def test_compares_two_graded_reports_from_disk_and_writes_json(self) -> None:
-        baseline = self._write("base.json", _report({"a": (False,), "b": (False,), "c": (False,)}))
-        candidate = self._write("cand.json", _report({"a": (True,), "b": (True,), "c": (True,)}))
+        baseline = self._write("base.json", _report(dict.fromkeys("abcdef", (False,))))
+        candidate = self._write("cand.json", _report(dict.fromkeys("abcdef", (True,))))
         out = self.directory / "nested" / "comparison.json"
 
         printed = self._run(baseline, candidate, out)
 
         assert printed.splitlines()[0] == (
-            "tool_errors: 0.0% -> 100.0% (+100.0 points, 95% interval +100.0 to +100.0) over 3 scenarios: better"
+            "tool_errors: 0.0% -> 100.0% (+100.0 points, 95% interval +100.0 to +100.0) over 6 scenarios: better"
         )
         written = json.loads(out.read_text())
         assert [(g["grader"], g["verdict"], g["improved"]) for g in written["graders"]] == [
-            ("tool_errors", "better", ["a", "b", "c"])
+            ("tool_errors", "better", list("abcdef"))
         ]
 
     @parameterized.expand(
@@ -243,3 +255,15 @@ class TestCompareCommand(SimpleTestCase):
 
         with self.assertRaisesMessage(CommandError, "--out would overwrite a report being compared"):
             self._run(baseline, self._write("cand.json", _report({"a": (True,)})), out=baseline)
+
+    def test_out_may_not_overwrite_a_report_through_a_hard_link(self) -> None:
+        baseline = self._write("base.json", _report({"a": (True,)}))
+        link = self.directory / "link.json"
+        link.hardlink_to(baseline)
+
+        with self.assertRaisesMessage(CommandError, "--out would overwrite a report being compared"):
+            self._run(baseline, self._write("cand.json", _report({"a": (True,)})), out=link)
+
+    def test_a_missing_report_fails_with_a_message(self) -> None:
+        with self.assertRaisesMessage(CommandError, "cannot read"):
+            self._run(self.directory / "gone.json", self._write("cand.json", _report({"a": (True,)})))

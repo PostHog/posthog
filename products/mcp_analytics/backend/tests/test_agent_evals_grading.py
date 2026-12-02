@@ -145,6 +145,22 @@ class TestGradeTrial(SimpleTestCase):
 
         assert grade.verdicts == (expected,)
 
+    @parameterized.expand(
+        [
+            ("clean_calls_pass_without_an_answer", "turn_limit", (_call("flag-list"),), True),
+            ("an_errored_call_fails_without_an_answer", "truncated", (_call("flag-list", is_error=True),), False),
+            ("no_calls_is_not_graded", "model_error", (), None),
+        ]
+    )
+    def test_tool_errors_grades_the_calls_whatever_the_outcome(
+        self, _name: str, outcome: str, calls: tuple[ToolCallRecord, ...], passed: bool | None
+    ) -> None:
+        grade = asyncio.run(
+            grade_trial(SCENARIO, _trial(calls, outcome=outcome), {"tool_errors": tool_errors_grader, "g": _passing})
+        )
+
+        assert [verdict.passed for verdict in grade.verdicts] == [passed, False]
+
     def test_a_crashing_grader_becomes_an_error_verdict_and_the_others_still_count(self) -> None:
         grade = asyncio.run(grade_trial(SCENARIO, _trial(), {"ok": _passing, "boom": _crashing}))
 
@@ -332,6 +348,10 @@ class TestGradeCommand(SimpleTestCase):
     ) -> None:
         with self.assertRaisesMessage(CommandError, message):
             self._run(report, graders, out)
+
+    def test_a_missing_report_fails_with_a_message(self) -> None:
+        with self.assertRaisesMessage(CommandError, "cannot read"):
+            call_command("grade_mcp_evals", report=self.directory / "gone.json", out=self.directory / "graded.json")
 
     @override_settings(ANTHROPIC_API_KEY=None)
     def test_by_default_jev_stays_off_and_a_grader_without_credentials_is_skipped(self) -> None:

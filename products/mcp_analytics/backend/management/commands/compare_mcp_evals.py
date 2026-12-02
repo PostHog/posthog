@@ -37,11 +37,13 @@ class Command(BaseCommand):
     def handle(self, *args: object, **options: object) -> None:
         baseline_path, candidate_path = cast(Path, options["baseline"]), cast(Path, options["candidate"])
         out = cast(Path | None, options["out"])
-        if out and out.resolve() in (baseline_path.resolve(), candidate_path.resolve()):
+        baseline, candidate = _load(baseline_path), _load(candidate_path)
+        # samefile, because a hard link to a report has a different path.
+        if out and out.exists() and (out.samefile(baseline_path) or out.samefile(candidate_path)):
             raise CommandError("--out would overwrite a report being compared")
 
         try:
-            comparison = compare_reports(_load(baseline_path), _load(candidate_path))
+            comparison = compare_reports(baseline, candidate)
         except MismatchedScenarios as mismatch:
             raise CommandError(str(mismatch)) from None
 
@@ -55,5 +57,7 @@ class Command(BaseCommand):
 def _load(path: Path) -> GradedReport:
     try:
         return TypeAdapter(GradedReport).validate_json(path.read_bytes())
+    except OSError as unreadable:
+        raise CommandError(f"cannot read {path}: {unreadable.strerror}") from None
     except ValidationError as invalid:
         raise CommandError(f"{path} is not a grade_mcp_evals report: {invalid}") from invalid
