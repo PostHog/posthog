@@ -11164,7 +11164,7 @@ Note (2026-11-19): Re-read the apidoc page. The new read endpoint is dependents.
 
 ## Paddle — gaps
 
-Today (12): `adjustments`, `customer_addresses`, `customer_businesses`, `customers`, `discount_groups`, `discounts`, `explore_metrics`, `prices`, `products`, `subscription_history`, `subscriptions`, `transactions`
+Today (15): `adjustments`, `customer_addresses`, `customer_businesses`, `customer_credit_balances`, `customer_payment_methods`, `customers`, `discount_groups`, `discounts`, `events`, `explore_metrics`, `prices`, `products`, `subscription_history`, `subscriptions`, `transactions`
 
 Diffed against: <https://developer.paddle.com/api-reference/metrics/run-explore-metrics-query>
 
@@ -11178,9 +11178,9 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/PaddleHQ/paddl
 - [x] `Customer businesses (GET /customers/{customer_id}/businesses)` — resolves business_id on subscriptions and transactions into the business name and tax identifier (high). Added as `customer_businesses` (fan-out over customers, active and archived, full refresh)
 - [x] `Subscription history (GET /subscriptions/{subscription_id}/history)` — state change history per subscription, for churn, pause and plan change analysis (medium). Added as `subscription_history` (fan-out over subscriptions, incremental on `occurred_at[GTE]`)
 - [x] `Discount groups (GET /discount-groups)` — lookup for the discount group that each synced discount belongs to (medium). Added as `discount_groups` (full refresh)
-- [ ] `Events (GET /events)` — account event log of entity changes, an audit trail of what changed and when (low)
-- [ ] `Customer payment methods (GET /customers/{customer_id}/payment-methods)` — saved payment method types per customer, for payment mix analysis (low)
-- [ ] `Customer credit balances (GET /customers/{customer_id}/credit-balances)` — current account credit per currency for each customer (low)
+- [x] `Events (GET /events)` — account event log of entity changes, an audit trail of what changed and when (low). Added as `events` (incremental on `occurred_at` via `from`, merge only; Paddle keeps 90 days)
+- [x] `Customer payment methods (GET /customers/{customer_id}/payment-methods)` — saved payment method types per customer, for payment mix analysis (low). Added as `customer_payment_methods` (fan-out over customers, active and archived, full refresh)
+- [x] `Customer credit balances (GET /customers/{customer_id}/credit-balances)` — current account credit per currency for each customer (low). Added as `customer_credit_balances` (fan-out over customers, active and archived, full refresh)
 
 Note (2026-11-19): Parsed the paths of the official paddle-openapi v1 spec (PaddleHQ/paddle-openapi on GitHub). Addresses, businesses, payment methods and credit balances are fan-outs under customers. Subscription history is a fan-out under subscriptions. Excluded: client tokens, notification settings and delivery logs, simulations, reports, checkout and tax settings, verifications, and preview or write endpoints. The metrics/\* endpoints are already covered by explore_metrics.
 
@@ -11996,9 +11996,9 @@ Note: Single-page reference; v1 covers catalog/shops/products/orders/uploads/web
 
 Re-audited 2026-11-19 against: <https://developers.printify.com/>
 
-- [ ] `Order support requests (GET /v1/shops/{shop_id}/orders/{order_id}/support-requests)` — Refund, reprint and address-change requests per order, to measure fulfilment problems on orders we already sync (medium)
-- [ ] `Blueprint size guide (GET /v1/catalog/blueprints/{blueprint_id}/size_guide.json)` — Size charts per blueprint in the catalog table we already sync (low)
-- [ ] `Product personalization options (GET /v1/shops/{shop_id}/products/{product_id}/personalization_options.json)` — Personalization fields per synced product (low)
+- [x] `Order support requests (GET /v1/shops/{shop_id}/orders/{order_id}/support-requests)` — Refund, reprint and address-change requests per order, to measure fulfilment problems on orders we already sync (medium)
+- [x] `Blueprint size guide (GET /v1/catalog/blueprints/{blueprint_id}/size_guide.json)` — Size charts per blueprint in the catalog table we already sync (low)
+- [x] `Product personalization options (GET /v1/shops/{shop_id}/products/{product_id}/personalization_options.json)` — Personalization fields per synced product (low)
 
 Note (2026-11-19): Parsed the single-page reference for GET routes. Catalog, shops, products, orders, uploads, webhooks, variants, shipping and gpsr are already synced. All gaps are fan-outs under a parent. Support requests fan out per order and may return 404 when an order has none. Mockup selection and personalization preview tasks are excluded as ephemeral or per-task.
 
