@@ -199,18 +199,14 @@ const MarketingAnalyticsContent = (): JSX.Element => {
     const { integrationSettingsModal } = useValues(marketingAnalyticsSettingsLogic)
     const { closeIntegrationSettingsModal } = useActions(marketingAnalyticsSettingsLogic)
 
-    const recommendations = featureFlags[FEATURE_FLAGS.MARKETING_ANALYTICS_RECOMMENDATIONS] ? (
-        <div className="mb-2">
-            <RecommendationsSection />
-        </div>
-    ) : null
-
     const dashboard = (
         <>
             {(hasSyncedMarketingSources || hasConnectedSearchSource) && (
                 <MarketingAnalyticsFilters tabs={<></>} searchOnly={!hasSyncedMarketingSources} />
             )}
-            {recommendations}
+            <div className="mb-2">
+                <RecommendationsSection />
+            </div>
             <MarketingAnalyticsDashboard />
             {/* The campaign breakdown's mapping menus open this modal. It sits in the tab content, because
                 Setup and Integration health mount their own copy off the same shared state. */}

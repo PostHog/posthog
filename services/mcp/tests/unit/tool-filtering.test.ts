@@ -1150,7 +1150,6 @@ describe('Tool Filtering - Feature Flags', () => {
             'managed-warehouse-trino-query',
             'workflows-destination-suggestion',
             'marketing-analytics-conversion-setup-ai',
-            'marketing-analytics-recommendations',
             'insight-data-checks',
             'activity-summary',
             'personal-inbox-ranking',
