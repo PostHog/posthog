@@ -12,6 +12,14 @@ DEFAULT_SEED = 0
 INTERVAL_TAIL = 0.025
 # With fewer scenarios that changed, a sign test cannot reach 5%, even when every one moves the same way.
 MIN_SCENARIOS_FOR_VERDICT = 6
+# What the agent was given besides the server. A difference in any of these can move a pass rate by itself.
+AGENT_SETUP = {
+    "model": "agent model",
+    "effort": "agent effort",
+    "trials_per_scenario": "trials per scenario",
+    "max_turns": "turn limit",
+    "max_tokens": "response token limit",
+}
 
 type Direction = Literal[
     "better", "worse", "no detectable difference", "too few scenarios", "too few changed scenarios"
@@ -64,10 +72,11 @@ def compare_reports(
             arm = "baseline" if name in baseline.grader_models else "candidate"
             notes.append(f"grader {name} is only in the {arm} report, so it is not compared")
             continue
-        if baseline.grader_models[name] != candidate.grader_models[name]:
+        baseline_models, candidate_models = _grader_models(baseline, candidate, name)
+        if baseline_models != candidate_models:
             notes.append(
-                f"grader {name} ran on different models (baseline {baseline.grader_models[name]}, "
-                f"candidate {candidate.grader_models[name]}), so it is not compared"
+                f"grader {name} ran on different models (baseline {', '.join(sorted(baseline_models))}, "
+                f"candidate {', '.join(sorted(candidate_models))}), so it is not compared"
             )
             continue
         before, after = _pass_shares(baseline, name), _pass_shares(candidate, name)
@@ -78,10 +87,10 @@ def compare_reports(
         comparisons.append(
             _compare_grader(name, before, after, compared, len(scenario_ids) - len(compared), resamples, seed)
         )
-    if baseline.model != candidate.model:
-        notes.append(f"agent model differs: baseline {baseline.model}, candidate {candidate.model}")
-    if baseline.effort != candidate.effort:
-        notes.append(f"agent effort differs: baseline {baseline.effort}, candidate {candidate.effort}")
+    for field, label in AGENT_SETUP.items():
+        before_setup, after_setup = getattr(baseline, field), getattr(candidate, field)
+        if before_setup != after_setup:
+            notes.append(f"{label} differs: baseline {before_setup}, candidate {after_setup}")
     if baseline.scenarios_digest != candidate.scenarios_digest:
         notes.append("scenario definitions differ between the reports, so the two arms were given different tasks")
     if set(baseline.tool_names) != set(candidate.tool_names):
@@ -95,6 +104,22 @@ def _scenario_ids(baseline: GradedReport, candidate: GradedReport) -> set[str]:
     if before != after:
         raise MismatchedScenarios(f"the reports cover different scenarios. {_only_in_one(before, after)}")
     return before
+
+
+def _grader_models(baseline: GradedReport, candidate: GradedReport, grader: str) -> tuple[set[str], set[str]]:
+    """The models that graded each arm.
+
+    A requested name can be an alias that resolves to another model on another day, so the models
+    that answered decide when both arms have them. An arm has none when no trial reached the grader.
+    """
+    answered = _answered_by(baseline, grader), _answered_by(candidate, grader)
+    if all(answered):
+        return answered
+    return {baseline.grader_models[grader]}, {candidate.grader_models[grader]}
+
+
+def _answered_by(report: GradedReport, grader: str) -> set[str]:
+    return {v.model for grade in report.grades for v in grade.verdicts if v.grader == grader and v.model}
 
 
 def _only_in_one(baseline: set[str], candidate: set[str]) -> str:

@@ -277,7 +277,8 @@ def _grade(scenario_id: str, trial: int, outcome: str = "answered", **passed: bo
 class TestSummary(SimpleTestCase):
     def test_pass_rates_errors_and_disagreement_over_answered_trials_only(self) -> None:
         report = GradedReport(
-            server_origin="u", model="m", effort="low", started_at="t", tool_names=(), scenarios_digest="",
+            server_origin="u", model="m", effort="low", trials_per_scenario=2, max_turns=3, max_tokens=10,
+            started_at="t", tool_names=(), scenarios_digest="",
             grader_models={"expected_tools": "deterministic", "judge": "claude-sonnet-5-5", "jev": "jev-latest"},
             grades=(
                 _grade("a", 1, expected_tools=True, judge=True, jev=False),
@@ -332,6 +333,7 @@ class TestGradeCommand(SimpleTestCase):
         ]
         assert written["grader_models"] == {"expected_tools": "deterministic"}
         assert written["tool_names"] == ["exec"]
+        assert (written["trials_per_scenario"], written["max_turns"], written["max_tokens"]) == (1, 3, 10)
         assert written["scenarios_digest"] == scenarios_digest((SCENARIO,))
         assert [(g["trial"], g["outcome"], [v["passed"] for v in g["verdicts"]]) for g in written["grades"]] == [
             (1, "answered", [True]),

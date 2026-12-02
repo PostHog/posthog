@@ -109,6 +109,9 @@ class GradedReport:
     server_origin: str
     model: str
     effort: str | None
+    trials_per_scenario: int
+    max_turns: int
+    max_tokens: int
     started_at: str
     tool_names: tuple[str, ...]
     scenarios_digest: str

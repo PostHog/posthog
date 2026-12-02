@@ -30,15 +30,19 @@ def _report(
     model: str = "model-a",
     effort: str | None = "low",
     grader_model: str = "deterministic",
+    answered_by: str | None = None,
     tool_names: tuple[str, ...] = ("tool-a", "tool-b"),
     scenarios_digest: str = "digest-a",
+    trials_per_scenario: int = 3,
+    max_turns: int = 20,
+    max_tokens: int = 1000,
 ) -> GradedReport:
     grades = tuple(
         TrialGrade(
             scenario_id=scenario_id,
             trial=trial,
             outcome="answered",
-            verdicts=(Verdict(grader=grader, passed=passed, score=None, rationale=""),),
+            verdicts=(Verdict(grader=grader, passed=passed, score=None, rationale="", model=answered_by),),
         )
         for scenario_id, passes in results.items()
         for trial, passed in enumerate(passes, start=1)
@@ -47,6 +51,9 @@ def _report(
         server_origin="http://baseline.invalid",
         model=model,
         effort=effort,
+        trials_per_scenario=trials_per_scenario,
+        max_turns=max_turns,
+        max_tokens=max_tokens,
         started_at="2000-01-01T00:00:00+00:00",
         tool_names=tool_names,
         scenarios_digest=scenarios_digest,
@@ -176,22 +183,48 @@ class TestCompareReports(SimpleTestCase):
         assert comparison.graders == ()
         assert comparison.notes == ("grader tool_errors graded no scenario in both reports, so it is not compared",)
 
-    def test_a_grader_run_on_different_models_is_noted_and_not_compared(self) -> None:
+    @parameterized.expand(
+        [
+            ("requested_by_different_names", ("judge-a", None), ("judge-b", None), "baseline judge-a, candidate judge-b"),
+            ("one_alias_answered_by_two_models", ("alias", "judge-1"), ("alias", "judge-2"), "baseline judge-1, candidate judge-2"),
+        ]
+    )  # fmt: skip
+    def test_a_grader_run_on_different_models_is_noted_and_not_compared(
+        self, _name: str, baseline_models: tuple[str, str | None], candidate_models: tuple[str, str | None], models: str
+    ) -> None:
         results = {"a": (True,)}
-        baseline = _report(results, grader="judge", grader_model="judge-a")
-        candidate = _report(results, grader="judge", grader_model="judge-b")
+        baseline = _report(results, grader="judge", grader_model=baseline_models[0], answered_by=baseline_models[1])
+        candidate = _report(results, grader="judge", grader_model=candidate_models[0], answered_by=candidate_models[1])
 
         comparison = compare_reports(baseline, candidate)
 
         assert comparison.graders == ()
-        assert comparison.notes == (
-            "grader judge ran on different models (baseline judge-a, candidate judge-b), so it is not compared",
-        )
+        assert comparison.notes == (f"grader judge ran on different models ({models}), so it is not compared",)
+
+    @parameterized.expand(
+        [
+            ("answered_by_the_same_model", "judge-1"),
+            # Every candidate trial ran out of turns, which is the regression a comparison must still show.
+            ("with_no_answer_in_one_arm", None),
+        ]
+    )
+    def test_a_grader_requested_by_one_alias_is_compared(self, _name: str, candidate_answered_by: str | None) -> None:
+        results = {"a": (True,)}
+        baseline = _report(results, grader="judge", grader_model="alias", answered_by="judge-1")
+        candidate = _report(results, grader="judge", grader_model="alias", answered_by=candidate_answered_by)
+
+        comparison = compare_reports(baseline, candidate)
+
+        assert _only(comparison).grader == "judge"
+        assert comparison.notes == ()
 
     @parameterized.expand(
         [
             ("model", {"model": "model-b"}, "agent model differs: baseline model-a, candidate model-b"),
             ("effort", {"effort": None}, "agent effort differs: baseline low, candidate None"),
+            ("trials", {"trials_per_scenario": 5}, "trials per scenario differs: baseline 3, candidate 5"),
+            ("turn_limit", {"max_turns": 40}, "turn limit differs: baseline 20, candidate 40"),
+            ("response_token_limit", {"max_tokens": 2000}, "response token limit differs: baseline 1000, candidate 2000"),
             ("tools", {"tool_names": ("tool-c", "tool-a")}, "offered tools differ. Only in baseline: tool-b. Only in candidate: tool-c."),
             ("scenario_definitions", {"scenarios_digest": "digest-b"}, "scenario definitions differ between the reports, so the two arms were given different tasks"),
         ]
