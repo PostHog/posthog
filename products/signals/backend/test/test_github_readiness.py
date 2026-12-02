@@ -54,7 +54,7 @@ class TestGitHubReadiness(BaseTest):
         client = Mock(start_workflow=AsyncMock())
         with (
             patch("products.signals.backend.github_readiness_tasks.async_connect", new=AsyncMock(return_value=client)),
-            patch("products.signals.backend.github_optional.feature_enabled_or_false", return_value=False),
+            patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=False),
             patch(
                 "posthog.models.integration.GitHubIntegration.sync_repository_cache",
                 return_value=[{"full_name": "example/app"}],
@@ -96,7 +96,7 @@ class TestGitHubReadiness(BaseTest):
         )
         with (
             patch("products.signals.backend.github_readiness_tasks.async_connect", new=AsyncMock(return_value=client)),
-            patch("products.signals.backend.github_optional.feature_enabled_or_false", return_value=True),
+            patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=True),
             patch.object(resume_github_blocked_reports, "apply_async") as retry,
         ):
             resume_github_blocked_reports(self.team.id)
@@ -122,7 +122,7 @@ class TestGitHubReadiness(BaseTest):
             research_blocked_at=timezone.now(),
         )
         with (
-            patch("products.signals.backend.github_optional.feature_enabled_or_false", return_value=False),
+            patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=False),
             patch(
                 "products.signals.backend.github_readiness_tasks.get_team_github_readiness",
                 return_value=GitHubReadiness(status=status),
@@ -219,7 +219,7 @@ class TestGitHubReadiness(BaseTest):
     @parameterized.expand([(False, False), (True, True)])
     def test_missing_github_blocks_only_ineligible_research(self, eligible: bool, expected: bool) -> None:
         report = SignalReport.objects.create(team=self.team, status=SignalReport.Status.CANDIDATE)
-        with patch("products.signals.backend.github_optional.feature_enabled_or_false", return_value=eligible):
+        with patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=eligible):
             assert check_report_github_readiness(self.team.id, str(report.id)) is expected
         report.refresh_from_db()
         assert report.status == SignalReport.Status.CANDIDATE
@@ -230,7 +230,7 @@ class TestGitHubReadiness(BaseTest):
         with time_machine.travel("2026-10-01T12:00:00Z", tick=False):
             report = SignalReport.objects.create(team=self.team, status=SignalReport.Status.CANDIDATE)
             historical = SignalReport.objects.create(team=self.team, status=SignalReport.Status.PENDING_INPUT)
-            with patch("products.signals.backend.github_optional.feature_enabled_or_false", return_value=False):
+            with patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=False):
                 assert not check_report_github_readiness(self.team.id, str(report.id))
             report.refresh_from_db()
             first_blocked_at = report.research_blocked_at
@@ -239,7 +239,7 @@ class TestGitHubReadiness(BaseTest):
                 report.id
             }
         with time_machine.travel("2026-10-02T12:00:00Z", tick=False):
-            with patch("products.signals.backend.github_optional.feature_enabled_or_false", return_value=False):
+            with patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=False):
                 assert not check_report_github_readiness(self.team.id, str(report.id))
             report.refresh_from_db()
             assert report.research_blocked_at == first_blocked_at
