@@ -9,6 +9,7 @@ import { createStyles, useColors } from '@/ui/theme'
 import { layout, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
 import { type ScrollTitleState, useScrollTitle } from '@/ui/useScrollTitle'
+import { dashboardStatusText } from '../freshness'
 import { PinButton } from '../PinButton'
 import { dashboardCompareRow } from '../range/compareRow'
 import { ViewRangeControl } from '../range/ViewRangeControl'
@@ -205,6 +206,7 @@ const NO_TILE = { itemKey: null, queryKey: null }
 
 function DashboardHeader({ screen, dashboard, dashboardRef, onTitleLayout }: DashboardHeaderProps): ReactElement {
     const styles = useStyles()
+    const { status, blocked, hint } = screen.refresh
     // The dashboard response has no resolved dates, so the header uses those of the first tile that follows the range.
     const rangeTile = screen.tiles.find((tile) => tile.view.kind === 'insight' && !tile.view.usesOwnRange)
     const { snapshot } = useTileData(rangeTile ?? NO_TILE)
@@ -234,7 +236,7 @@ function DashboardHeader({ screen, dashboard, dashboardRef, onTitleLayout }: Das
                         match={{ kind: 'dashboard', ref: dashboardRef }}
                     />
                 }
-                refresh={screen.refresh}
+                statusText={dashboardStatusText(status, blocked, hint !== null)}
                 range={
                     rangeTile ? (
                         <ViewRangeControl
@@ -248,7 +250,7 @@ function DashboardHeader({ screen, dashboard, dashboardRef, onTitleLayout }: Das
                 }
                 rangeDetail={detail ? <Text style={styles.rangeDetail}>{detail}</Text> : null}
             />
-            <RefreshFailedBanner status={screen.refresh.status} />
+            <RefreshFailedBanner status={status} />
         </View>
     )
 }
