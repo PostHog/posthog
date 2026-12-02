@@ -2,7 +2,7 @@ import os
 import hmac
 
 from django.conf import settings
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
@@ -55,7 +55,7 @@ def _verify_authorization(request):
 
 @csrf_exempt
 @require_http_methods(["POST", "OPTIONS"])
-def decode_payloads(request):
+def decode_payloads(request: HttpRequest) -> HttpResponse:
     """Decode encrypted Temporal payloads for the Temporal UI.
 
     This endpoint is used by the Temporal UI to decrypt workflow metadata
