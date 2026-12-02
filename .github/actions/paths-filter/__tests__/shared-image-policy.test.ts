@@ -64,9 +64,19 @@ describe('shared-image policy and legacy projection', () => {
     ['reference', (text: string): string => text.replace('filter: dataWarehouseMetadata', 'filter: missing')],
     ['hostname', (text: string): string => text.replace(repository, `registry.example.com/${repository}:latest`)],
     ['channel-key', (text: string): string => text.replace('dw-metadata:', 'Bad_Key:')],
-    ['bootstrap-digest', (text: string): string => text.replace('filter: dataWarehouseMetadata', 'filter: dataWarehouseMetadata\n        bootstrapPolicyDigest: bad')]
+    ['bootstrap-digest', (text: string): string => text.replace('filter: dataWarehouseMetadata', 'filter: dataWarehouseMetadata\n        bootstrapPolicyDigest: bad')],
+    ['image-prototype', (text: string): string => text.replace('posthog-cloud:', '__proto__:')],
+    ['image-traversal', (text: string): string => text.replace('posthog-cloud:', '"../../outside":')],
+    ['image-uppercase', (text: string): string => text.replace('posthog-cloud:', 'UPPER/image:')],
+    ['image-hostname', (text: string): string => text.replace('posthog-cloud:', '"registry.example.com/posthog-cloud:latest":')]
   ])('rejects invalid manifest %s', (_name, change) => {
     expect(() => loadPolicy(change(fixture))).toThrow()
+  })
+
+  test.each(['posthog/node', 'constructor'])('accepts valid image repository key %s on a null-prototype map', image => {
+    const loaded = loadPolicy(fixture.replace('posthog-cloud:', `${image}:`))
+    expect(Object.getPrototypeOf(loaded.images)).toBeNull()
+    expect(Object.keys(loaded.images)).toEqual([image])
   })
 
   test.each([

@@ -1,5 +1,5 @@
 import {createHash} from 'crypto'
-import {Paths, Policy} from '../../paths-filter/src/shared-image-policy'
+import {isEcrRepositoryPath, Paths, Policy} from '../../paths-filter/src/shared-image-policy'
 
 export const CANONICAL_SOURCE_REPOSITORY = 'PostHog/posthog'
 
@@ -17,17 +17,19 @@ export interface ImageBinding extends DestinationBinding {
 export type ChannelBindings = {[image: string]: {[channel: string]: DestinationBinding}}
 
 export function bindChannels(policy: Policy, sourceRepository: string): ChannelBindings {
+  if (!isEcrRepositoryPath(sourceRepository)) throw new Error(`Invalid source build repository: ${sourceRepository}`)
   const destinations = new Set<string>()
+  const sources = new Set<string>([sourceRepository, ...Object.keys(policy.images)])
   const resolved: ChannelBindings = Object.create(null)
   for (const [image, definition] of Object.entries(policy.images)) {
-    if (image !== sourceRepository) throw new Error(`images.${image}: unknown build input`)
-    resolved[image] = Object.create(null)
+    const selected = image === sourceRepository ? Object.create(null) as {[channel: string]: DestinationBinding} : undefined
+    if (selected) resolved[image] = selected
     for (const [name, channel] of Object.entries(definition.channels)) {
       const location = `images.${image}.channels.${name}`
-      if (channel.repository === sourceRepository) throw new Error(`${location}: destination conflicts with source build repository`)
+      if (sources.has(channel.repository)) throw new Error(`${location}: destination conflicts with source build repository`)
       if (destinations.has(channel.repository)) throw new Error(`${location}: conflicting destination ${channel.repository}`)
       destinations.add(channel.repository)
-      resolved[image][name] = {repository: channel.repository}
+      if (selected) selected[name] = {repository: channel.repository}
     }
   }
   return resolved

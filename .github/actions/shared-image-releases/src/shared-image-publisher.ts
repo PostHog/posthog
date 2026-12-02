@@ -5,7 +5,7 @@ import {
   copyAttemptSeconds, Outcome, Publication, publishTimeoutMs, readTimeoutMs, RegistryBudgets, ReleaseRegistry
 } from './shared-image-registry'
 import {
-  bindChannels, CANONICAL_SOURCE_REPOSITORY, Channel,
+  bindChannels, CANONICAL_SOURCE_REPOSITORY, Channel, ChannelBindings,
   Filter, ImageBinding, Policy, policyDigest, ORDERED_ALIAS, DIGEST, REVISION
 } from './shared-image'
 
@@ -49,27 +49,42 @@ export function channelKeys(policy: Policy): string[] {
   return Object.entries(policy.images).flatMap(([image, definition]) => Object.keys(definition.channels).map(channel => `${image}/${channel}`))
 }
 
-export function validateRequests(policy: Policy, force: unknown, bootstrap: unknown): {force: string[]; bootstrap?: Bootstrap[]} {
-  const keys = channelKeys(policy)
-  if (!Array.isArray(force) || force.some(key => typeof key !== 'string' || !keys.includes(key))) {
+function bindingKeys(bindings: ChannelBindings): string[] {
+  return Object.entries(bindings).flatMap(([image, channels]) => Object.keys(channels).map(channel => `${image}/${channel}`))
+}
+
+export function validateRequests(
+  policy: Policy, force: unknown, bootstrap: unknown, bindings: ChannelBindings
+): {force: string[]; bootstrap?: Bootstrap[]} {
+  const configured = new Set(channelKeys(policy))
+  const own = new Set(bindingKeys(bindings))
+  if (!Array.isArray(force) || force.some(key => typeof key !== 'string' || !configured.has(key))) {
     throw new Error(`Force requires explicit configured channel keys: ${JSON.stringify(force)}`)
   }
-  if (bootstrap === undefined) return {force}
+  const forceKeys = force as string[]
+  const foreignForce = forceKeys.find(key => !own.has(key))
+  if (foreignForce !== undefined) {
+    throw new Error(`Force channel ${foreignForce} belongs to another image's build`)
+  }
+  if (bootstrap === undefined) return {force: forceKeys}
   const seeds: unknown[] = Array.isArray(bootstrap) ? bootstrap : [bootstrap]
   if (!seeds.length) throw new Error('Bootstrap requires at least one seed')
-  if (force.length) throw new Error('Bootstrap requires an empty force list')
+  if (forceKeys.length) throw new Error('Bootstrap requires an empty force list')
   const named = new Set<string>()
   seeds.forEach((value, index) => {
     const seed = value as Bootstrap
     if (!seed || typeof seed !== 'object' || Object.keys(seed).sort().join(',') !== 'channel,digest,revision' ||
         typeof seed.channel !== 'string' || typeof seed.revision !== 'string' || typeof seed.digest !== 'string' ||
-        !keys.includes(seed.channel) || !REVISION.test(seed.revision) || !DIGEST.test(seed.digest)) {
+        !configured.has(seed.channel) || !REVISION.test(seed.revision) || !DIGEST.test(seed.digest)) {
       throw new Error(`Bootstrap requires one configured channel, full seed revision and digest in seed ${index}${typeof seed?.channel === 'string' ? ` (${seed.channel})` : ''}`)
+    }
+    if (!own.has(seed.channel)) {
+      throw new Error(`Bootstrap seed ${index} (${seed.channel}) belongs to another image's build`)
     }
     if (named.has(seed.channel)) throw new Error(`Bootstrap requires each channel once: seed ${index} repeats ${seed.channel}`)
     named.add(seed.channel)
   })
-  return {force, bootstrap: seeds as Bootstrap[]}
+  return {force: forceKeys, bootstrap: seeds as Bootstrap[]}
 }
 
 function selectedPolicy(policy: Policy | undefined, image: string, name: string, current: Channel): string | undefined {
@@ -187,10 +202,14 @@ export async function publishChannels(options: PublisherOptions): Promise<Channe
   if (await history.alias(options.revision) !== options.alias) throw new Error('Built ordered alias differs from verified source history')
   if (!DIGEST.test(options.digest)) throw new Error('Expected successful build digest')
   const policy = await history.current(options.revision)
-  const requests = validateRequests(policy, options.force, options.bootstrap)
   const bindings = bindChannels(policy, options.repository)
-  const channels = Object.entries(policy.images).flatMap(([image, definition]) =>
-    Object.entries(definition.channels).map(([name, channel]) => ({image, name, channel, key: `${image}/${name}`, destination: {...bindings[image][name], registry: options.registry}, source: {repository: options.repository, registry: options.registry}}))
+  const requests = validateRequests(policy, options.force, options.bootstrap, bindings)
+  const channels = Object.entries(bindings).flatMap(([image, imageBindings]) =>
+    Object.entries(imageBindings).map(([name, destination]) => ({
+      image, name, channel: policy.images[image].channels[name], key: `${image}/${name}`,
+      destination: {...destination, registry: options.registry},
+      source: {repository: options.repository, registry: options.registry}
+    }))
   )
   if (channels.length > budgets.maxChannels) throw new Error(`Channel fan-out ${channels.length} exceeds budget ${budgets.maxChannels}`)
   const seeds = new Map<string, Bootstrap>(requests.bootstrap?.map(seed => [seed.channel, seed]))

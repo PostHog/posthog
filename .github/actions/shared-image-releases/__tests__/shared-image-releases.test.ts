@@ -6,14 +6,24 @@ import {channelRegistryBudgetMs} from '../src/shared-image-publisher'
 import {copyAttemptSeconds, publishTimeoutMs, readTimeoutMs} from '../src/shared-image-registry'
 
 const destination = {repository: 'posthog-temporal-workers/data-warehouse-metadata'}
+const nodeDestination = {repository: 'posthog-node-workers/consumer'}
 const source = 'posthog-cloud'
+const nodeSource = 'posthog-node'
 const fixture = readFileSync(path.join(__dirname, '../../paths-filter/__tests__/fixtures/shared-image-policy.yaml'), 'utf8')
+const twoImageFixture = (nodeChannels: Record<string, {repository: string; filter: string}> = {'dw-metadata': {repository: nodeDestination.repository, filter: 'nodeWorker'}}): string => {
+  const document = yaml.load(fixture) as {version: number; filters: Record<string, unknown>; images: Record<string, {channels: Record<string, unknown>}>}
+  document.filters.nodeWorker = ['nodejs/**']
+  document.images[nodeSource] = {channels: nodeChannels}
+  return yaml.dump(document)
+}
 const literal = JSON.parse(readFileSync(path.join(__dirname, 'fixtures/shared-image-fingerprints.json'), 'utf8')) as
   {paths: Paths; bytes: string; sha256: string}[]
 describe('shared-image publication bindings and fingerprints', () => {
   test('binds every channel of the committed policy', () => {
     const repositoryRoot = path.join(__dirname, '../../../..')
     const policy = loadPolicy(readFileSync(path.join(repositoryRoot, POLICY_PATH), 'utf8'))
+    const committedImages = ['posthog-cloud']
+    expect(Object.keys(policy.images).sort()).toEqual([...committedImages].sort())
     const channels = policy.images['posthog-cloud'].channels
     const bindings = bindChannels(policy, 'posthog-cloud')['posthog-cloud']
     expect(Object.keys(bindings).sort()).toEqual(Object.keys(channels).sort())
@@ -66,8 +76,11 @@ describe('shared-image publication bindings and fingerprints', () => {
   })
 
   test.each([
-    ['unknown build', fixture.replace('posthog-cloud:', 'unknown-image:'), 'images.unknown-image: unknown build input'],
-    ['prototype build', fixture.replace('posthog-cloud:', '__proto__:'), 'images.__proto__: unknown build input'],
+    ['prototype build', fixture.replace('posthog-cloud:', '__proto__:'), 'images.__proto__: invalid ECR repository path'],
+    ['empty image key', fixture.replace('posthog-cloud:', '"":'), 'images.: invalid ECR repository path'],
+    ['traversal image key', fixture.replace('posthog-cloud:', '"../../outside":'), `images.${'../../outside'}: invalid ECR repository path`],
+    ['uppercase image key', fixture.replace('posthog-cloud:', 'UPPER/image:'), 'images.UPPER/image: invalid ECR repository path'],
+    ['tagged image key', fixture.replace('posthog-cloud:', 'registry.example.com/image:tag:'), 'invalid ECR repository path'],
     ['duplicate channel', fixture + '\n      another:\n        repository: posthog-temporal-workers/data-warehouse-metadata\n        filter: metadataAlias\n', 'conflicting destination'],
     ['source destination', fixture.replace(destination.repository, source), 'destination conflicts with source build repository'],
     ...['UPPER/image', 'registry.example.com/image:tag', '/image', 'image/', 'a', 'a'.repeat(257), 'image///name', 'image@digest', 'image___name'].map(repository =>
@@ -76,6 +89,55 @@ describe('shared-image publication bindings and fingerprints', () => {
     const authored = yaml.load(text) as {images: Record<string, unknown>}
     expect(Object.keys(authored.images)).toHaveLength(1)
     expect(() => bindChannels(loadPolicy(text), source)).toThrow(message)
+  })
+
+  test('binds only the requested image in a two-image policy, including shared channel names', () => {
+    const policy = loadPolicy(twoImageFixture())
+    expect(bindChannels(policy, source)).toEqual({[source]: {'dw-metadata': destination}})
+    expect(bindChannels(policy, nodeSource)).toEqual({[nodeSource]: {'dw-metadata': nodeDestination}})
+    const emptyOwn = loadPolicy(twoImageFixture())
+    emptyOwn.images[source].channels = {}
+    expect(bindChannels(emptyOwn, source)).toEqual({[source]: {}})
+  })
+
+  test('returns empty bindings when the policy does not name the build repository', () => {
+    const unknownBuild = loadPolicy(fixture.replace('posthog-cloud:', 'unknown-image:'))
+    expect(bindChannels(unknownBuild, source)).toEqual({})
+    expect(bindChannels(loadPolicy(twoImageFixture()), 'unlisted-image')).toEqual({})
+  })
+
+  test.each(['__proto__', '', '../escape', 'UPPER/image', 'registry.example.com/image:tag', 'toString', 'a', 'a'.repeat(257)])(
+    'rejects invalid source build repository %s', invalidSource => {
+      expect(() => bindChannels(loadPolicy(fixture), invalidSource)).toThrow(`Invalid source build repository: ${invalidSource}`)
+    }
+  )
+
+  test('keeps prototype-named and namespaced valid ECR image keys safe on null-prototype maps', () => {
+    const normal = loadPolicy(fixture)
+    const unlistedProtoProp = bindChannels(normal, 'constructor')
+    expect(Object.getPrototypeOf(unlistedProtoProp)).toBeNull()
+    expect(unlistedProtoProp).toEqual({})
+
+    const constructorPolicy = loadPolicy(fixture.replace('posthog-cloud:', 'constructor:'))
+    expect(Object.getPrototypeOf(constructorPolicy.images)).toBeNull()
+    const resolvedConstructor = bindChannels(constructorPolicy, 'constructor')
+    expect(Object.getPrototypeOf(resolvedConstructor)).toBeNull()
+    expect(Object.prototype.hasOwnProperty.call(resolvedConstructor, 'constructor')).toBe(true)
+    expect(resolvedConstructor.constructor).toEqual({'dw-metadata': destination})
+
+    const namespaced = loadPolicy(fixture.replace('posthog-cloud:', 'posthog/node:'))
+    expect(bindChannels(namespaced, 'posthog/node')).toEqual({'posthog/node': {'dw-metadata': destination}})
+  })
+
+  test.each([
+    ['cross-image duplicate destination while building first image', twoImageFixture({consumer: {repository: destination.repository, filter: 'nodeWorker'}}), source, 'images.posthog-node.channels.consumer: conflicting destination'],
+    ['cross-image duplicate destination while building second image', twoImageFixture({consumer: {repository: destination.repository, filter: 'nodeWorker'}}), nodeSource, 'images.posthog-node.channels.consumer: conflicting destination'],
+    ['cross-image duplicate destination while building unlisted image', twoImageFixture({consumer: {repository: destination.repository, filter: 'nodeWorker'}}), 'unlisted-image', 'images.posthog-node.channels.consumer: conflicting destination'],
+    ['channel destination equal to another image key', twoImageFixture({consumer: {repository: source, filter: 'nodeWorker'}}), source, 'images.posthog-node.channels.consumer: destination conflicts with source build repository'],
+    ['own channel destination equal to second image key', twoImageFixture().replace(destination.repository, nodeSource), source, 'images.posthog-cloud.channels.dw-metadata: destination conflicts with source build repository'],
+    ['channel destination equal to unlisted build repository', twoImageFixture({consumer: {repository: 'unlisted-image', filter: 'nodeWorker'}}), 'unlisted-image', 'images.posthog-node.channels.consumer: destination conflicts with source build repository']
+  ])('validates whole policy across images for %s', (_name, text, buildRepository, message) => {
+    expect(() => bindChannels(loadPolicy(text), buildRepository)).toThrow(message)
   })
 
   test.each(['dw-metadata', '__proto__'])('preserves authored channel key %s', name => {
