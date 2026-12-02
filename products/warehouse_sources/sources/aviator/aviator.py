@@ -85,6 +85,7 @@ def _fetch(
     params: Optional[dict[str, Any]] = None,
     json_body: Optional[dict[str, Any]] = None,
     none_on_not_found: bool = False,
+    as_text: bool = False,
 ) -> Any:
     response = session.get(url, headers=headers, params=params, json=json_body, timeout=60)
 
@@ -101,7 +102,7 @@ def _fetch(
         logger.error(f"Aviator API error: status={response.status_code}, url={url}")
         response.raise_for_status()
 
-    return response.json()
+    return response.text if as_text else response.json()
 
 
 def validate_credentials(api_token: str) -> bool:
@@ -317,6 +318,12 @@ def _extract_fan_out_rows(
                     pr.get("number") for pr in payload.get("pull_requests", []) if pr.get("number") is not None
                 ],
             }
+        return
+
+    if endpoint == "repository_configs":
+        # The endpoint returns the config as raw YAML text, not JSON.
+        config_yaml = _fetch(session, url, headers, logger, params={"org": org, "repo": name}, as_text=True)
+        yield {"org": org, "repo": name, "config": config_yaml}
         return
 
     if endpoint == "config_history":
