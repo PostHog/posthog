@@ -105,13 +105,13 @@ def mark_stale_snapshots_for_delete(task_id: UUID, *, cutoff: datetime) -> tuple
 
 
 def _pending_delete_runs(team_id: int | None) -> QuerySet[TaskRun]:
-    return _team_runs(team_id).filter(**{f"state__{SNAPSHOT_PENDING_DELETE_STATE_KEY}__isnull": False})
+    return _team_runs(team_id).filter(state__snapshot_pending_delete_external_id__isnull=False)
 
 
 def _forget_deleted_snapshot(snapshot_external_id: str) -> None:
     with transaction.atomic():
         runs = TaskRun.objects.select_for_update().filter(
-            **{f"state__{SNAPSHOT_PENDING_DELETE_STATE_KEY}": snapshot_external_id}
+            state__snapshot_pending_delete_external_id=snapshot_external_id
         )
         for run_id, state in runs.values_list("id", "state"):
             _write_state_without_save_signals(
@@ -120,7 +120,7 @@ def _forget_deleted_snapshot(snapshot_external_id: str) -> None:
 
 
 def _delete_pending_snapshots(team_id: int | None) -> tuple[str, ...]:
-    pending = _pending_delete_runs(team_id).values_list(f"state__{SNAPSHOT_PENDING_DELETE_STATE_KEY}", flat=True)
+    pending = _pending_delete_runs(team_id).values_list("state__snapshot_pending_delete_external_id", flat=True)
     failed: list[str] = []
     for snapshot_external_id in dict.fromkeys(pending):
         try:
@@ -147,7 +147,7 @@ def delete_stale_resume_snapshots(
         if found:
             stale_tasks.add(task_id)
             snapshot_external_ids.update(found)
-    pending = _pending_delete_runs(team_id).values_list("task_id", f"state__{SNAPSHOT_PENDING_DELETE_STATE_KEY}")
+    pending = _pending_delete_runs(team_id).values_list("task_id", "state__snapshot_pending_delete_external_id")
     for task_id, snapshot_external_id in pending:
         stale_tasks.add(task_id)
         snapshot_external_ids.add(snapshot_external_id)
