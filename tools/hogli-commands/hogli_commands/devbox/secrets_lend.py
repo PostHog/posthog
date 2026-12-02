@@ -11,17 +11,26 @@ import os
 import re
 import time
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import click
 
 from .cli import _targets_own_box, resolve_workspace_name, workspace_argument
-from .coder import _fail, _ssh_host_alias, coder_ssh_alias_configured, ensure_runtime_ready, get_workspace_shares
+from .coder import (
+    REMOTE_REPO_PATH,
+    _fail,
+    _ssh_host_alias,
+    coder_ssh_alias_configured,
+    ensure_runtime_ready,
+    get_workspace_shares,
+)
 
 REFERENCES_FILE = Path.home() / ".config" / "posthog" / "devbox-secrets.env"
 BOX_SCRIPT = Path(__file__).with_name("devbox-secrets.sh")
 REMOTE_SCRIPT = ".local/bin/devbox-secrets"
+LENT_RUNNER = (str(PurePosixPath(REMOTE_REPO_PATH).parent / REMOTE_SCRIPT), "run", "--")
 _SSH_TIMEOUT = 60
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -143,7 +152,29 @@ def devbox_secrets_push(workspace: str | None, hours: int, references_file: Path
     name = _box(workspace)
     _refuse_shared_box(name)
     references = _read_references(references_file)
-    values = _resolve(references)
+    _store(name, _resolve(references), hours)
+    names = ", ".join(r.name for r in references)
+    click.echo(f"Lent {names} to '{name}' for {hours}h. They're in memory only and go when the box stops.")
+    click.echo("On the box: devbox-secrets run -- <command>")
+
+
+def lend(
+    target: str, name: str, references: list[SecretReference], values: Mapping[str, str], *, hours: int
+) -> list[str]:
+    if not _targets_own_box(target):
+        _fail("Lend secrets only to your own devbox.")
+    _refuse_shared_box(name)
+    if any("\n" in value or "\r" in value for value in values.values()):
+        _fail("Lend single-line values only.")
+    names = {reference.name for reference in references} | set(values)
+    saved = _read_references(REFERENCES_FILE) if REFERENCES_FILE.exists() else []
+    own = [reference for reference in saved if reference.name not in names]
+    lent = _resolve([*own, *references]) if own or references else ""
+    _store(name, lent + "".join(f"{key}={value}\n" for key, value in values.items()), hours)
+    return sorted({reference.name for reference in own} | names)
+
+
+def _store(name: str, values: str, hours: int) -> None:
     _install_box_script(name)
     # The 1Password unlock can take a while, so check again right before the values reach the box.
     _refuse_shared_box(name)
@@ -151,9 +182,6 @@ def devbox_secrets_push(workspace: str | None, hours: int, references_file: Path
     result = _run_box_script(name, "store", str(expires), stdin=values)
     if result.returncode != 0:
         _fail(f"Couldn't store the secrets on '{name}': {result.stderr.strip()}")
-    names = ", ".join(r.name for r in references)
-    click.echo(f"Lent {names} to '{name}' for {hours}h. They're in memory only and go when the box stops.")
-    click.echo("On the box: devbox-secrets run -- <command>")
 
 
 @click.command(name="devbox:secrets:status", help="Show which secrets your devbox holds and for how long")

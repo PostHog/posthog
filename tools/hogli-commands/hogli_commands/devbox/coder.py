@@ -24,7 +24,7 @@ import contextlib
 import subprocess
 import webbrowser
 import urllib.parse
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
@@ -2138,9 +2138,9 @@ def run_in_workspace(
     )
 
 
-def remote_hogli(args: list[str]) -> list[str]:
+def remote_hogli(args: list[str], *, runner: Sequence[str] = ()) -> list[str]:
     script = f'cd {REMOTE_REPO_PATH} && for bin in .flox/run/*/bin; do PATH="$PWD/$bin:$PATH"; done && '
-    return ["bash", "-lc", script + shlex.join(["./bin/hogli", *args])]
+    return ["bash", "-lc", script + shlex.join([*runner, "./bin/hogli", *args])]
 
 
 def workspace_dotfiles_uri(name: str) -> str | None:

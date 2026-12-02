@@ -21,6 +21,8 @@ _DNS = "laptop.tail1234.ts.net"
 _BOX = "devbox-alice-work-eu"
 _TOKEN = "phe_laptoptokensecretvalue9"
 _MINTED = "phe_mintedtokensecretvalue8"
+_MODAL = {"MODAL_TOKEN_ID": "ak-laptopmodalid1", "MODAL_TOKEN_SECRET": "as-laptopmodalsecret2"}
+_DEVBOX_ENV = f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_TOKEN}\n" + "".join(f"{key}={value}\n" for key, value in _MODAL.items())
 _FORWARD_PID = 4242
 _GATE = "http://127.0.0.1:8011"
 _REMOTE_OK = json.dumps({"writes": [], "remaining": [], "restart": None})
@@ -59,6 +61,8 @@ class System:
     )
     funnel_status_fails: bool = False
     minted: int = 0
+    lent: list[str] = field(default_factory=list)
+    shares: list[str] = field(default_factory=list)
 
     def run(self, *args: str, input: str | None = None) -> Result:
         return CliRunner(mix_stderr=False).invoke(funnel.tasks_funnel, list(args), input=input)
@@ -85,7 +89,15 @@ class System:
             alive = int(argv[2]) == _FORWARD_PID and _FORWARD_PID not in self.killed
             command = f"/bin/coder port-forward {_BOX} --tcp=28011:8011" if alive else ""
             return subprocess.CompletedProcess(argv, 0 if alive else 1, command, "")
+        if argv[:2] == ["op", "inject"]:
+            lines = kwargs["input"].splitlines()
+            resolved = [f"{line.split('=', 1)[0]}=resolved-{line.split('=', 1)[0]}" for line in lines]
+            return subprocess.CompletedProcess(argv, 0, "".join(f"{line}\n" for line in resolved), "")
         assert argv[0] == "ssh", f"unexpected subprocess: {argv}"
+        if "tasks:setup" not in argv[-1]:
+            if " store " in argv[-1]:
+                self.lent.append(kwargs["input"])
+            return subprocess.CompletedProcess(argv, 0, "", "")
         return subprocess.CompletedProcess(argv, self.remote.returncode, self.remote.stdout, self.remote.stderr)
 
     def _tailscale(self, args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -138,6 +150,8 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
     monkeypatch.setattr(funnel.coder, "tailscale_cli", lambda: ("/bin/tailscale", None))
     monkeypatch.setattr(funnel.coder, "ensure_runtime_ready", lambda: None)
     monkeypatch.setattr(funnel.coder, "coder_ssh_alias_configured", lambda _name: True)
+    monkeypatch.setattr(funnel.secrets_lend, "REFERENCES_FILE", tmp_path / "no-references.env")
+    monkeypatch.setattr(funnel.secrets_lend, "get_workspace_shares", lambda _name: fake.shares)
     monkeypatch.setattr(funnel.coder, "_coder_bin", lambda: "/bin/coder")
     monkeypatch.setattr(funnel.coder, "list_user_workspaces", lambda: [{"name": _BOX}])
     monkeypatch.setattr(_shared.gateway, "token_status", token_status)
@@ -147,7 +161,7 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
 
 @pytest.mark.parametrize("args", [(), ("--devbox", _BOX)])
 def test_dry_run_changes_nothing(system: System, args: tuple[str, ...]) -> None:
-    (system.root / ".env").write_text(f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_TOKEN}\n")
+    (system.root / ".env").write_text(_DEVBOX_ENV)
 
     result = system.run("up", *args, "--dry-run")
 
@@ -244,7 +258,7 @@ def test_down_with_nothing_recorded_needs_no_tailscale(system: System, monkeypat
 
 
 def test_down_dry_run_changes_nothing(system: System) -> None:
-    (system.root / ".env").write_text(f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_TOKEN}\n")
+    (system.root / ".env").write_text(_DEVBOX_ENV)
     system.run("up", "--devbox", _BOX)
     serve, state = copy.deepcopy(system.serve), system.state()
 
@@ -255,7 +269,7 @@ def test_down_dry_run_changes_nothing(system: System) -> None:
 
 
 def test_devbox_up_forwards_the_gate_and_down_stops_only_that_forward(system: System) -> None:
-    (system.root / ".env").write_text(f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_TOKEN}\n")
+    (system.root / ".env").write_text(_DEVBOX_ENV)
 
     up = system.run("up", "--devbox", _BOX)
     down = system.run("down")
@@ -275,34 +289,66 @@ def test_devbox_up_forwards_the_gate_and_down_stops_only_that_forward(system: Sy
         (subprocess.CompletedProcess([], 1, "", f"Traceback: bad token {_TOKEN}\n"), 1),
     ],
 )
-def test_devbox_token_travels_on_stdin_and_never_in_argv_or_output(
+def test_devbox_lends_the_tokens_in_memory_and_never_in_argv_or_output(
     system: System, remote: subprocess.CompletedProcess[str], exit_code: int
 ) -> None:
-    (system.root / ".env").write_text(f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_TOKEN}\n")
+    (system.root / ".env").write_text(_DEVBOX_ENV)
     system.remote = remote
 
     result = system.run("up", "--devbox", _BOX)
 
     assert result.exit_code == exit_code, result.output
-    ssh = next(argv for argv in system.argv if argv[0] == "ssh")
-    assert "--token-stdin" in ssh[-1] and f"--funnel-host {_DNS}" in ssh[-1]
-    assert system.stdin == [f"{_TOKEN}\n"]
-    assert not [argv for argv in [*system.argv, *system.spawned] if any(_TOKEN in arg for arg in argv)]
-    assert _TOKEN not in result.stdout + result.stderr
+    assert system.lent == [
+        f"MODAL_TOKEN_ID={_MODAL['MODAL_TOKEN_ID']}\nMODAL_TOKEN_SECRET={_MODAL['MODAL_TOKEN_SECRET']}\nSANDBOX_AI_GATEWAY_DEV_TOKEN={_TOKEN}\n"
+    ]
+    setup = next(argv for argv in system.argv if argv[0] == "ssh" and "tasks:setup" in argv[-1])
+    assert "devbox-secrets run -- ./bin/hogli tasks:setup --yes --json --funnel-host" in setup[-1]
+    secrets = [_TOKEN, *_MODAL.values()]
+    assert not [
+        argv for argv in [*system.argv, *system.spawned] if any(secret in arg for arg in argv for secret in secrets)
+    ]
+    assert not [secret for secret in secrets if secret in result.stdout + result.stderr]
+
+
+def test_devbox_resolves_1password_refs_on_the_laptop(system: System) -> None:
+    refs = {key: f"op://General/item/{key}" for key in _MODAL}
+    (system.root / ".env.local").write_text(
+        f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_TOKEN}\n" + "".join(f"{key}={value}\n" for key, value in refs.items())
+    )
+
+    result = system.run("up", "--devbox", _BOX)
+
+    assert result.exit_code == 0, result.output
+    assert system.lent == [
+        f"MODAL_TOKEN_ID=resolved-MODAL_TOKEN_ID\nMODAL_TOKEN_SECRET=resolved-MODAL_TOKEN_SECRET\nSANDBOX_AI_GATEWAY_DEV_TOKEN={_TOKEN}\n"
+    ]
+
+
+def test_devbox_refuses_to_lend_to_a_shared_box(system: System) -> None:
+    (system.root / ".env").write_text(_DEVBOX_ENV)
+    system.shares = ["bob"]
+
+    result = system.run("up", "--devbox", _BOX)
+
+    assert result.exit_code == 1
+    assert system.lent == []
+    assert not [argv for argv in system.argv if argv[0] == "ssh" and "tasks:setup" in argv[-1]]
 
 
 def test_devbox_mints_a_token_once_and_keeps_it_on_the_laptop(system: System) -> None:
+    (system.root / ".env").write_text("".join(f"{key}={value}\n" for key, value in _MODAL.items()))
+
     first = system.run("up", "--devbox", _BOX)
     second = system.run("up", "--devbox", _BOX)
 
     assert (first.exit_code, second.exit_code) == (0, 0), first.output + second.output
     assert system.minted == 1
-    assert system.stdin == [f"{_MINTED}\n", f"{_MINTED}\n"]
+    assert [f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_MINTED}" in lent for lent in system.lent] == [True, True]
     assert f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_MINTED}" in (system.root / ".env.local").read_text()
 
 
 def test_devbox_setup_steps_and_restart_come_back_as_remaining_steps(system: System) -> None:
-    (system.root / ".env").write_text(f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_TOKEN}\n")
+    (system.root / ".env").write_text(_DEVBOX_ENV)
     report = {
         "writes": [{"file": ".env.local", "backup": None}],
         "remaining": [{"topic": "modal", "step": "Fill in the Modal token."}],
@@ -315,12 +361,12 @@ def test_devbox_setup_steps_and_restart_come_back_as_remaining_steps(system: Sys
     output = " ".join(result.stdout.split())
     assert result.exit_code == 1
     assert f"On {_BOX}: Fill in the Modal token." in output
-    assert f"On {_BOX}: re-activate flox, then hogli stop && hogli up -d" in output
+    assert f"Next, on {_BOX}: re-activate flox, then hogli stop && devbox-secrets run -- hogli up -d" in output
 
 
 @pytest.mark.parametrize("stderr", ["Error: No such option: --json\n", "Error: No such command 'tasks:setup'.\n"])
 def test_devbox_with_an_outdated_checkout_asks_to_update_it(system: System, stderr: str) -> None:
-    (system.root / ".env").write_text(f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_TOKEN}\n")
+    (system.root / ".env").write_text(_DEVBOX_ENV)
     system.remote = subprocess.CompletedProcess([], 2, "", stderr)
 
     result = system.run("up", "--devbox", _BOX)
