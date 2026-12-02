@@ -8,6 +8,7 @@ from products.signals.backend.facade import api as signals
 
 from ..feature_flags import (
     is_enabled_for as is_enabled_for,
+    is_places_enabled_for as is_places_enabled_for,
     is_seasonal_checklist_enabled_for,
     may_ask_jev as may_ask_jev,
 )
@@ -124,3 +125,4 @@ add_place_items = places.add_items
 update_place_item = places.update_item
 remove_place_item = places.remove_item
 move_place_item = places.move_item
+set_place_icon = places.set_icon

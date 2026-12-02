@@ -20,6 +20,7 @@ import type {
     PatchedUpdatePlaceApi,
     PatchedUpdatePlaceItemApi,
     PlaceApi,
+    PlaceIconsApi,
     PlacesApi,
     PulsePinsApi,
     RailDisplayApi,
@@ -29,6 +30,7 @@ import type {
     SeasonalChecklistApi,
     SeasonalProgressApi,
     SetHiddenPulseNumbersApi,
+    SetPlaceIconApi,
     TodayHighlightsRetrieveParams,
     TodayReportsKeyClausesRetrieveParams,
 } from './api.schemas'
@@ -179,6 +181,28 @@ export const todayPlacesDestroy = async (
     })
 }
 
+export const getTodayPlacesIconUpdateUrl = (projectId: string, placeId: string) => {
+    return `/api/projects/${projectId}/today/places/${placeId}/icon/`
+}
+
+/**
+ * Sets the icon of a place's tile on the rail, or of one link in its sidebar when item_id is given. Leave icon out to go back to the default icon.
+ * @summary Change the icon of a place or a link
+ */
+export const todayPlacesIconUpdate = async (
+    projectId: string,
+    placeId: string,
+    setPlaceIconApi?: SetPlaceIconApi,
+    options?: RequestInit
+): Promise<PlaceApi> => {
+    return apiMutator<PlaceApi>(getTodayPlacesIconUpdateUrl(projectId, placeId), {
+        ...options,
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(setPlaceIconApi),
+    })
+}
+
 export const getTodayPlacesItemsCreateUrl = (projectId: string, placeId: string) => {
     return `/api/projects/${projectId}/today/places/${placeId}/items/`
 }
@@ -306,6 +330,21 @@ export const todayPlacesDisplayUpdate = async (
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(railDisplayApi),
+    })
+}
+
+export const getTodayPlacesIconsRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/today/places/icons/`
+}
+
+/**
+ * Every icon key with what it shows. Pick a key from here before you set an icon.
+ * @summary List the icons a place or link can show
+ */
+export const todayPlacesIconsRetrieve = async (projectId: string, options?: RequestInit): Promise<PlaceIconsApi> => {
+    return apiMutator<PlaceIconsApi>(getTodayPlacesIconsRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
     })
 }
 

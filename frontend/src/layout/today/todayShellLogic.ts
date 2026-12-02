@@ -435,7 +435,7 @@ export interface todayShellLogicMeta {
             paneHasSidebar: boolean
         ) => boolean
         dockedSidebarWidth: (sidebarVisible: boolean, mobileLayout: boolean, sidebarWidth: number) => number
-        railIconOnly: (railDisplay: TodayRailDisplay) => boolean
+        railIconOnly: (railDisplay: TodayRailDisplay, featureFlags: FeatureFlagsSet) => boolean
         railWidth: (railIconOnly: boolean) => number
         leftNavWidth: (phoneLayout: boolean, railWidth: number, dockedSidebarWidth: number) => number
         framedLayoutEnabled: (todayRailEnabled: boolean, phoneLayout: boolean) => boolean
@@ -541,7 +541,6 @@ export const todayShellLogic = kea<todayShellLogicType>([
         ],
         railDisplay: [
             'icons-labels' as TodayRailDisplay,
-            { persist: true },
             {
                 setRailDisplay: (_, { display }) => display,
             },
@@ -636,7 +635,11 @@ export const todayShellLogic = kea<todayShellLogicType>([
             (sidebarVisible: boolean, mobileLayout: boolean, sidebarWidth: number): number =>
                 sidebarVisible && !mobileLayout ? sidebarWidth : 0,
         ],
-        railIconOnly: [(s) => [s.railDisplay], (railDisplay: TodayRailDisplay): boolean => railDisplay === 'icons'],
+        railIconOnly: [
+            (s) => [s.railDisplay, s.featureFlags],
+            (railDisplay: TodayRailDisplay, featureFlags: FeatureFlagsSet): boolean =>
+                railDisplay === 'icons' && !!featureFlags[FEATURE_FLAGS.TODAY_CUSTOM_PLACES],
+        ],
         railWidth: [
             (s) => [s.railIconOnly],
             (railIconOnly: boolean): number => (railIconOnly ? TODAY_RAIL_ICON_ONLY_WIDTH : TODAY_RAIL_WIDTH),

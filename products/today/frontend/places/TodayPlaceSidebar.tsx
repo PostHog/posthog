@@ -68,15 +68,16 @@ import { TodayPlaceSectionTitle } from './TodayPlaceSectionTitle'
 
 const RECENTS_SHOWN = 8
 const PLACES_WRITE_TOOLS = [
-    'today-places-create',
-    'today-places-update',
-    'today-places-delete',
-    'today-places-items-add',
-    'today-places-items-update',
-    'today-places-items-remove',
-    'today-places-items-move',
-    'today-places-display-update',
-    'today-places-reset',
+    'places-create',
+    'places-update',
+    'places-delete',
+    'places-items-add',
+    'places-items-update',
+    'places-items-remove',
+    'places-items-move',
+    'places-icon-update',
+    'places-display-update',
+    'places-reset',
 ]
 
 function stopRowMouseDown(event: React.MouseEvent | React.PointerEvent): void {

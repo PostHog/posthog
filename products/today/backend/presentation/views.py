@@ -38,6 +38,7 @@ from .serializers import (
     HighlightsSerializer,
     KeyClausesQuerySerializer,
     MovePlaceItemSerializer,
+    PlaceIconsSerializer,
     PlaceSerializer,
     PlacesSerializer,
     PulsePinsSerializer,
@@ -48,6 +49,7 @@ from .serializers import (
     SeasonalChecklistSerializer,
     SeasonalProgressSerializer,
     SetHiddenPulseNumbersSerializer,
+    SetPlaceIconSerializer,
     UpdatePlaceItemSerializer,
     UpdatePlaceSerializer,
 )
@@ -105,10 +107,11 @@ PLACES_WRITE_ACTIONS = (
     "add_place_items",
     "place_item",
     "move_place_item",
+    "set_place_icon",
     "set_places_display",
     "reset_places",
 )
-PLACE_ID = r"(?P<place_id>(?!(?:display|reset|create)(?:/|$))[A-Za-z0-9_-]{1,64})"
+PLACE_ID = r"(?P<place_id>(?!(?:display|reset|create|icons)(?:/|$))[A-Za-z0-9_-]{1,64})"
 ITEM_ID = r"(?P<item_id>[A-Za-z0-9_-]{1,64})"
 _PLACES_LIST = TypeAdapter(list[contracts.Place])
 _LINK_TARGET = TypeAdapter(contracts.PlaceLinkTarget)
@@ -144,7 +147,14 @@ def _jev_errors_as_responses(team_id: int) -> Iterator[None]:
 
 class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "today"
-    scope_object_read_actions = ["excerpt_choice", "highlights", "pulse_pins", "seasonal_checklist", "places"]
+    scope_object_read_actions = [
+        "excerpt_choice",
+        "highlights",
+        "pulse_pins",
+        "seasonal_checklist",
+        "places",
+        "place_icons",
+    ]
     scope_object_write_actions = [
         "set_pulse_pins",
         "set_hidden_pulse_numbers",
@@ -170,7 +180,7 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
     def _places_user(self) -> User:
         user = cast(User, self.request.user)
-        if not api.is_enabled_for(user, self.team):
+        if not api.is_places_enabled_for(user, self.team):
             raise NotFound()
         return user
 
@@ -571,6 +581,42 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 to_place_id=data.get("to_place_id"),
                 position=data.get("position"),
                 copy=data["copy"],
+            )
+        return Response(PlaceSerializer(place).data)
+
+    @validated_request(
+        responses={200: OpenApiResponse(response=PlaceIconsSerializer), 404: PLACES_NOT_FOUND},
+        summary="List the icons a place or link can show",
+        description="Every icon key with what it shows. Pick a key from here before you set an icon.",
+    )
+    @action(detail=False, methods=["get"], url_path="places/icons")
+    def place_icons(self, request: Request, **kwargs) -> Response:
+        self._places_user()
+        icons = [{"key": icon.value, "label": icon.label} for icon in PlaceIcon]
+        return Response(PlaceIconsSerializer({"icons": icons}).data)
+
+    @validated_request(
+        request_serializer=SetPlaceIconSerializer,
+        responses={
+            200: OpenApiResponse(response=PlaceSerializer),
+            400: OpenApiResponse(description="Invalid input."),
+            404: PLACES_NOT_FOUND,
+        },
+        summary="Change the icon of a place or a link",
+        description="Sets the icon of a place's tile on the rail, or of one link in its sidebar when item_id is given. Leave icon out to go back to the default icon.",
+    )
+    @action(detail=False, methods=["put"], url_path=f"places/{PLACE_ID}/icon")
+    def set_place_icon(self, request: Request, place_id: str, **kwargs) -> Response:
+        user = self._places_user()
+        data = request.validated_data
+        icon = data.get("icon")
+        with _place_errors():
+            place = api.set_place_icon(
+                team=self.team,
+                user_id=user.id,
+                place_id=place_id,
+                item_id=data.get("item_id"),
+                icon=PlaceIcon(icon) if icon else None,
             )
         return Response(PlaceSerializer(place).data)
 

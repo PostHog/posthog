@@ -5,12 +5,12 @@ import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/today/api'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 
-const TodayPlacesListSchema = () => z.object({})
+const PlacesListSchema = () => z.object({})
 
-const todayPlacesList = (): ToolBase<ReturnType<typeof TodayPlacesListSchema>, Schemas.Places> => ({
-    name: 'today-places-list',
-    schema: TodayPlacesListSchema(),
-    handler: async (context: Context, _params: z.infer<ReturnType<typeof TodayPlacesListSchema>>) => {
+const placesList = (): ToolBase<ReturnType<typeof PlacesListSchema>, Schemas.Places> => ({
+    name: 'places-list',
+    schema: PlacesListSchema(),
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof PlacesListSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
         const result = await context.api.request<Schemas.Places>({
             method: 'GET',
@@ -20,15 +20,15 @@ const todayPlacesList = (): ToolBase<ReturnType<typeof TodayPlacesListSchema>, S
     },
 })
 
-const TodayPlacesCreateSchema = () => {
+const PlacesCreateSchema = () => {
     const TodayPlacesCreateCreateBody = orvalSchemas.TodayPlacesCreateCreateBody()
     return TodayPlacesCreateCreateBody
 }
 
-const todayPlacesCreate = (): ToolBase<ReturnType<typeof TodayPlacesCreateSchema>, Schemas.Place> => ({
-    name: 'today-places-create',
-    schema: TodayPlacesCreateSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof TodayPlacesCreateSchema>>) => {
+const placesCreate = (): ToolBase<ReturnType<typeof PlacesCreateSchema>, Schemas.Place> => ({
+    name: 'places-create',
+    schema: PlacesCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof PlacesCreateSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
         const body: Record<string, unknown> = {}
         if (params.name !== undefined) {
@@ -64,16 +64,16 @@ const todayPlacesCreate = (): ToolBase<ReturnType<typeof TodayPlacesCreateSchema
     },
 })
 
-const TodayPlacesUpdateSchema = () => {
+const PlacesUpdateSchema = () => {
     const TodayPlacesPartialUpdateBody = orvalSchemas.TodayPlacesPartialUpdateBody()
     const TodayPlacesPartialUpdateParams = orvalSchemas.TodayPlacesPartialUpdateParams()
     return TodayPlacesPartialUpdateParams.omit({ project_id: true }).extend(TodayPlacesPartialUpdateBody.shape)
 }
 
-const todayPlacesUpdate = (): ToolBase<ReturnType<typeof TodayPlacesUpdateSchema>, Schemas.Place> => ({
-    name: 'today-places-update',
-    schema: TodayPlacesUpdateSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof TodayPlacesUpdateSchema>>) => {
+const placesUpdate = (): ToolBase<ReturnType<typeof PlacesUpdateSchema>, Schemas.Place> => ({
+    name: 'places-update',
+    schema: PlacesUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof PlacesUpdateSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
         const body: Record<string, unknown> = {}
         if (params.name !== undefined) {
@@ -103,15 +103,15 @@ const todayPlacesUpdate = (): ToolBase<ReturnType<typeof TodayPlacesUpdateSchema
     },
 })
 
-const TodayPlacesDeleteSchema = () => {
+const PlacesDeleteSchema = () => {
     const TodayPlacesDestroyParams = orvalSchemas.TodayPlacesDestroyParams()
     return TodayPlacesDestroyParams.omit({ project_id: true })
 }
 
-const todayPlacesDelete = (): ToolBase<ReturnType<typeof TodayPlacesDeleteSchema>, Schemas.Place> => ({
-    name: 'today-places-delete',
-    schema: TodayPlacesDeleteSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof TodayPlacesDeleteSchema>>) => {
+const placesDelete = (): ToolBase<ReturnType<typeof PlacesDeleteSchema>, Schemas.Place> => ({
+    name: 'places-delete',
+    schema: PlacesDeleteSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof PlacesDeleteSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
         const result = await context.api.request<Schemas.Place>({
             method: 'DELETE',
@@ -121,16 +121,16 @@ const todayPlacesDelete = (): ToolBase<ReturnType<typeof TodayPlacesDeleteSchema
     },
 })
 
-const TodayPlacesItemsAddSchema = () => {
+const PlacesItemsAddSchema = () => {
     const TodayPlacesItemsCreateBody = orvalSchemas.TodayPlacesItemsCreateBody()
     const TodayPlacesItemsCreateParams = orvalSchemas.TodayPlacesItemsCreateParams()
     return TodayPlacesItemsCreateParams.omit({ project_id: true }).extend(TodayPlacesItemsCreateBody.shape)
 }
 
-const todayPlacesItemsAdd = (): ToolBase<ReturnType<typeof TodayPlacesItemsAddSchema>, Schemas.Place> => ({
-    name: 'today-places-items-add',
-    schema: TodayPlacesItemsAddSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof TodayPlacesItemsAddSchema>>) => {
+const placesItemsAdd = (): ToolBase<ReturnType<typeof PlacesItemsAddSchema>, Schemas.Place> => ({
+    name: 'places-items-add',
+    schema: PlacesItemsAddSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof PlacesItemsAddSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
         const body: Record<string, unknown> = {}
         if (params.items !== undefined) {
@@ -148,7 +148,7 @@ const todayPlacesItemsAdd = (): ToolBase<ReturnType<typeof TodayPlacesItemsAddSc
     },
 })
 
-const TodayPlacesItemsUpdateSchema = () => {
+const PlacesItemsUpdateSchema = () => {
     const TodayPlacesItemsPartialUpdateBody = orvalSchemas.TodayPlacesItemsPartialUpdateBody()
     const TodayPlacesItemsPartialUpdateParams = orvalSchemas.TodayPlacesItemsPartialUpdateParams()
     return TodayPlacesItemsPartialUpdateParams.omit({ project_id: true }).extend(
@@ -156,10 +156,10 @@ const TodayPlacesItemsUpdateSchema = () => {
     )
 }
 
-const todayPlacesItemsUpdate = (): ToolBase<ReturnType<typeof TodayPlacesItemsUpdateSchema>, Schemas.Place> => ({
-    name: 'today-places-items-update',
-    schema: TodayPlacesItemsUpdateSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof TodayPlacesItemsUpdateSchema>>) => {
+const placesItemsUpdate = (): ToolBase<ReturnType<typeof PlacesItemsUpdateSchema>, Schemas.Place> => ({
+    name: 'places-items-update',
+    schema: PlacesItemsUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof PlacesItemsUpdateSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
         const body: Record<string, unknown> = {}
         if (params.label !== undefined) {
@@ -177,15 +177,15 @@ const todayPlacesItemsUpdate = (): ToolBase<ReturnType<typeof TodayPlacesItemsUp
     },
 })
 
-const TodayPlacesItemsRemoveSchema = () => {
+const PlacesItemsRemoveSchema = () => {
     const TodayPlacesItemsDestroyParams = orvalSchemas.TodayPlacesItemsDestroyParams()
     return TodayPlacesItemsDestroyParams.omit({ project_id: true })
 }
 
-const todayPlacesItemsRemove = (): ToolBase<ReturnType<typeof TodayPlacesItemsRemoveSchema>, Schemas.Place> => ({
-    name: 'today-places-items-remove',
-    schema: TodayPlacesItemsRemoveSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof TodayPlacesItemsRemoveSchema>>) => {
+const placesItemsRemove = (): ToolBase<ReturnType<typeof PlacesItemsRemoveSchema>, Schemas.Place> => ({
+    name: 'places-items-remove',
+    schema: PlacesItemsRemoveSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof PlacesItemsRemoveSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
         const result = await context.api.request<Schemas.Place>({
             method: 'DELETE',
@@ -195,16 +195,16 @@ const todayPlacesItemsRemove = (): ToolBase<ReturnType<typeof TodayPlacesItemsRe
     },
 })
 
-const TodayPlacesItemsMoveSchema = () => {
+const PlacesItemsMoveSchema = () => {
     const TodayPlacesItemsMoveCreateBody = orvalSchemas.TodayPlacesItemsMoveCreateBody()
     const TodayPlacesItemsMoveCreateParams = orvalSchemas.TodayPlacesItemsMoveCreateParams()
     return TodayPlacesItemsMoveCreateParams.omit({ project_id: true }).extend(TodayPlacesItemsMoveCreateBody.shape)
 }
 
-const todayPlacesItemsMove = (): ToolBase<ReturnType<typeof TodayPlacesItemsMoveSchema>, Schemas.Place> => ({
-    name: 'today-places-items-move',
-    schema: TodayPlacesItemsMoveSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof TodayPlacesItemsMoveSchema>>) => {
+const placesItemsMove = (): ToolBase<ReturnType<typeof PlacesItemsMoveSchema>, Schemas.Place> => ({
+    name: 'places-items-move',
+    schema: PlacesItemsMoveSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof PlacesItemsMoveSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
         const body: Record<string, unknown> = {}
         if (params.to_place_id !== undefined) {
@@ -225,15 +225,15 @@ const todayPlacesItemsMove = (): ToolBase<ReturnType<typeof TodayPlacesItemsMove
     },
 })
 
-const TodayPlacesDisplayUpdateSchema = () => {
+const PlacesDisplayUpdateSchema = () => {
     const TodayPlacesDisplayUpdateBody = orvalSchemas.TodayPlacesDisplayUpdateBody()
     return TodayPlacesDisplayUpdateBody
 }
 
-const todayPlacesDisplayUpdate = (): ToolBase<ReturnType<typeof TodayPlacesDisplayUpdateSchema>, Schemas.Places> => ({
-    name: 'today-places-display-update',
-    schema: TodayPlacesDisplayUpdateSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof TodayPlacesDisplayUpdateSchema>>) => {
+const placesDisplayUpdate = (): ToolBase<ReturnType<typeof PlacesDisplayUpdateSchema>, Schemas.Places> => ({
+    name: 'places-display-update',
+    schema: PlacesDisplayUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof PlacesDisplayUpdateSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
         const body: Record<string, unknown> = {}
         if (params.rail_display !== undefined) {
@@ -248,12 +248,12 @@ const todayPlacesDisplayUpdate = (): ToolBase<ReturnType<typeof TodayPlacesDispl
     },
 })
 
-const TodayPlacesResetSchema = () => z.object({})
+const PlacesResetSchema = () => z.object({})
 
-const todayPlacesReset = (): ToolBase<ReturnType<typeof TodayPlacesResetSchema>, Schemas.Places> => ({
-    name: 'today-places-reset',
-    schema: TodayPlacesResetSchema(),
-    handler: async (context: Context, _params: z.infer<ReturnType<typeof TodayPlacesResetSchema>>) => {
+const placesReset = (): ToolBase<ReturnType<typeof PlacesResetSchema>, Schemas.Places> => ({
+    name: 'places-reset',
+    schema: PlacesResetSchema(),
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof PlacesResetSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
         const result = await context.api.request<Schemas.Places>({
             method: 'POST',
@@ -263,15 +263,59 @@ const todayPlacesReset = (): ToolBase<ReturnType<typeof TodayPlacesResetSchema>,
     },
 })
 
+const PlacesIconsListSchema = () => z.object({})
+
+const placesIconsList = (): ToolBase<ReturnType<typeof PlacesIconsListSchema>, Schemas.PlaceIcons> => ({
+    name: 'places-icons-list',
+    schema: PlacesIconsListSchema(),
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof PlacesIconsListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.PlaceIcons>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/today/places/icons/`,
+        })
+        return result
+    },
+})
+
+const PlacesIconUpdateSchema = () => {
+    const TodayPlacesIconUpdateBody = orvalSchemas.TodayPlacesIconUpdateBody()
+    const TodayPlacesIconUpdateParams = orvalSchemas.TodayPlacesIconUpdateParams()
+    return TodayPlacesIconUpdateParams.omit({ project_id: true }).extend(TodayPlacesIconUpdateBody.shape)
+}
+
+const placesIconUpdate = (): ToolBase<ReturnType<typeof PlacesIconUpdateSchema>, Schemas.Place> => ({
+    name: 'places-icon-update',
+    schema: PlacesIconUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof PlacesIconUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.item_id !== undefined) {
+            body['item_id'] = params.item_id
+        }
+        if (params.icon !== undefined) {
+            body['icon'] = params.icon
+        }
+        const result = await context.api.request<Schemas.Place>({
+            method: 'PUT',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/today/places/${encodeURIComponent(String(params.place_id))}/icon/`,
+            body,
+        })
+        return result
+    },
+})
+
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
-    'today-places-list': todayPlacesList,
-    'today-places-create': todayPlacesCreate,
-    'today-places-update': todayPlacesUpdate,
-    'today-places-delete': todayPlacesDelete,
-    'today-places-items-add': todayPlacesItemsAdd,
-    'today-places-items-update': todayPlacesItemsUpdate,
-    'today-places-items-remove': todayPlacesItemsRemove,
-    'today-places-items-move': todayPlacesItemsMove,
-    'today-places-display-update': todayPlacesDisplayUpdate,
-    'today-places-reset': todayPlacesReset,
+    'places-list': placesList,
+    'places-create': placesCreate,
+    'places-update': placesUpdate,
+    'places-delete': placesDelete,
+    'places-items-add': placesItemsAdd,
+    'places-items-update': placesItemsUpdate,
+    'places-items-remove': placesItemsRemove,
+    'places-items-move': placesItemsMove,
+    'places-display-update': placesDisplayUpdate,
+    'places-reset': placesReset,
+    'places-icons-list': placesIconsList,
+    'places-icon-update': placesIconUpdate,
 }

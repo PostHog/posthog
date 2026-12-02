@@ -624,11 +624,29 @@ class TestTodayPlacesAPI(TodayTeamScopedTestMixin, APIBaseTest):
         assert [item["label"] for item in rail["places"][0]["items"]] == ["Rollouts", "Surveys", "Feature flags"]
         assert [item["label"] for item in rail["places"][2]["items"]] == ["Experiments"]
 
+        assert {"key": "rocket", "label": "Rocket"} in self._call("get", "icons/").json()["icons"]
+        assert self._call("put", f"{growth['id']}/icon/", {"icon": "bolt"}).json()["icon"] == "bolt"
+        assert self._call("put", f"{growth['id']}/icon/", {}).json()["icon"] == "star"
+        surveys = rail["places"][0]["items"][1]
+        with_icon = self._call("put", f"{growth['id']}/icon/", {"item_id": surveys["id"], "icon": "heart"}).json()
+        assert with_icon["items"][1]["icon"] == "heart"
+        heading = self._call("put", f"{growth['id']}/icon/", {"item_id": with_icon["items"][0]["id"], "icon": "heart"})
+        assert heading.status_code == status.HTTP_400_BAD_REQUEST
+
         assert self._call("put", "display/", {"rail_display": "icons"}).json()["rail_display"] == "icons"
         reset = self._call("post", "reset/")
         assert reset.status_code == status.HTTP_200_OK
         assert reset.json()["places"] is None
         assert reset.json()["rail_display"] == "icons"
+
+    def test_places_are_hidden_without_the_custom_places_flag(self) -> None:
+        with patch(
+            "products.today.backend.feature_flags.feature_enabled_or_false",
+            side_effect=lambda flag, *_args, **_kwargs: flag != "today-custom-places",
+        ):
+            response = self.client.get(self._url())
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
 
     def test_a_save_from_an_old_version_is_refused_with_the_current_rail(self) -> None:
         self._seed()

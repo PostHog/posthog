@@ -100,7 +100,7 @@
             "type": "array"
         },
         "place_id": {
-            "pattern": "^(?!display$|reset$|create$)[A-Za-z0-9_-]{1,64}$",
+            "pattern": "^(?!(?:display|reset|create|icons)(?:\\/|$))[A-Za-z0-9_-]{1,64}$",
             "type": "string"
         },
         "position": {

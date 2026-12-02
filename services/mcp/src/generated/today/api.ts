@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 10 enabled ops
+ * PostHog API - MCP 12 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -24,7 +24,9 @@ export const TodayPlacesRetrieveParams = () => zod.object({
  * PATCH renames a place, changes its icon or automatic sections, or moves it on the rail. DELETE removes it from the rail.
  * @summary Change or remove a place
  */
-export const todayPlacesPartialUpdatePathPlaceIdRegExp = new RegExp('^(?!display$|reset$|create$)[A-Za-z0-9_-]{1,64}$')
+export const todayPlacesPartialUpdatePathPlaceIdRegExp = new RegExp(
+    '^(?!(?:display|reset|create|icons)(?:\/|$))[A-Za-z0-9_-]{1,64}$'
+)
 
 export const TodayPlacesPartialUpdateParams = () => zod.object({
     place_id: zod.string().regex(todayPlacesPartialUpdatePathPlaceIdRegExp),
@@ -105,7 +107,9 @@ export const TodayPlacesPartialUpdateBody = () => zod.object({
  * PATCH renames a place, changes its icon or automatic sections, or moves it on the rail. DELETE removes it from the rail.
  * @summary Change or remove a place
  */
-export const todayPlacesDestroyPathPlaceIdRegExp = new RegExp('^(?!display$|reset$|create$)[A-Za-z0-9_-]{1,64}$')
+export const todayPlacesDestroyPathPlaceIdRegExp = new RegExp(
+    '^(?!(?:display|reset|create|icons)(?:\/|$))[A-Za-z0-9_-]{1,64}$'
+)
 
 export const TodayPlacesDestroyParams = () => zod.object({
     place_id: zod.string().regex(todayPlacesDestroyPathPlaceIdRegExp),
@@ -117,10 +121,93 @@ export const TodayPlacesDestroyParams = () => zod.object({
 })
 
 /**
+ * Sets the icon of a place's tile on the rail, or of one link in its sidebar when item_id is given. Leave icon out to go back to the default icon.
+ * @summary Change the icon of a place or a link
+ */
+export const todayPlacesIconUpdatePathPlaceIdRegExp = new RegExp(
+    '^(?!(?:display|reset|create|icons)(?:\/|$))[A-Za-z0-9_-]{1,64}$'
+)
+
+export const TodayPlacesIconUpdateParams = () => zod.object({
+    place_id: zod.string().regex(todayPlacesIconUpdatePathPlaceIdRegExp),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const todayPlacesIconUpdateBodyItemIdMax = 64
+
+export const TodayPlacesIconUpdateBody = () => zod.object({
+    item_id: zod
+        .string()
+        .max(todayPlacesIconUpdateBodyItemIdMax)
+        .nullish()
+        .describe("Id of a link inside the place. Leave out to change the icon of the place's tile on the rail."),
+    icon: zod
+        .union([
+            zod
+                .enum([
+                    'home',
+                    'chats',
+                    'analytics',
+                    'people',
+                    'release',
+                    'monitor',
+                    'automate',
+                    'data',
+                    'star',
+                    'bolt',
+                    'bug',
+                    'flask',
+                    'rocket',
+                    'heart',
+                    'target',
+                    'book',
+                    'globe',
+                    'letter',
+                    'sparkles',
+                    'folder',
+                    'bell',
+                    'code',
+                    'shield',
+                    'stack',
+                    'dashboard',
+                    'list',
+                    'graph',
+                    'pulse',
+                    'bulb',
+                    'calendar',
+                    'cake',
+                    'megaphone',
+                    'wrench',
+                    'testtube',
+                    'notebook',
+                    'piggy',
+                    'coffee',
+                    'puzzle',
+                    'lock',
+                    'headset',
+                ])
+                .describe(
+                    '\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
+                ),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            "Icon key from the icon list. Leave out to reset: a link or link tile shows its page's own icon, and a place shows the star.\n\n\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset"
+        ),
+})
+
+/**
  * Adds links and section headings to a place's sidebar. A section heading groups the links after it, up to the next heading, so add a heading and then its links in one call.
  * @summary Add links and sections to a place
  */
-export const todayPlacesItemsCreatePathPlaceIdRegExp = new RegExp('^(?!display$|reset$|create$)[A-Za-z0-9_-]{1,64}$')
+export const todayPlacesItemsCreatePathPlaceIdRegExp = new RegExp(
+    '^(?!(?:display|reset|create|icons)(?:\/|$))[A-Za-z0-9_-]{1,64}$'
+)
 
 export const TodayPlacesItemsCreateParams = () => zod.object({
     place_id: zod.string().regex(todayPlacesItemsCreatePathPlaceIdRegExp),
@@ -237,7 +324,7 @@ export const TodayPlacesItemsCreateBody = () => zod.object({
  */
 export const todayPlacesItemsPartialUpdatePathItemIdRegExp = new RegExp('^[A-Za-z0-9_-]{1,64}$')
 export const todayPlacesItemsPartialUpdatePathPlaceIdRegExp = new RegExp(
-    '^(?!display$|reset$|create$)[A-Za-z0-9_-]{1,64}$'
+    '^(?!(?:display|reset|create|icons)(?:\/|$))[A-Za-z0-9_-]{1,64}$'
 )
 
 export const TodayPlacesItemsPartialUpdateParams = () => zod.object({
@@ -319,7 +406,9 @@ export const TodayPlacesItemsPartialUpdateBody = () => zod.object({
  * @summary Change or remove a link or section
  */
 export const todayPlacesItemsDestroyPathItemIdRegExp = new RegExp('^[A-Za-z0-9_-]{1,64}$')
-export const todayPlacesItemsDestroyPathPlaceIdRegExp = new RegExp('^(?!display$|reset$|create$)[A-Za-z0-9_-]{1,64}$')
+export const todayPlacesItemsDestroyPathPlaceIdRegExp = new RegExp(
+    '^(?!(?:display|reset|create|icons)(?:\/|$))[A-Za-z0-9_-]{1,64}$'
+)
 
 export const TodayPlacesItemsDestroyParams = () => zod.object({
     item_id: zod.string().regex(todayPlacesItemsDestroyPathItemIdRegExp),
@@ -337,7 +426,7 @@ export const TodayPlacesItemsDestroyParams = () => zod.object({
  */
 export const todayPlacesItemsMoveCreatePathItemIdRegExp = new RegExp('^[A-Za-z0-9_-]{1,64}$')
 export const todayPlacesItemsMoveCreatePathPlaceIdRegExp = new RegExp(
-    '^(?!display$|reset$|create$)[A-Za-z0-9_-]{1,64}$'
+    '^(?!(?:display|reset|create|icons)(?:\/|$))[A-Za-z0-9_-]{1,64}$'
 )
 
 export const TodayPlacesItemsMoveCreateParams = () => zod.object({
@@ -618,6 +707,18 @@ export const TodayPlacesDisplayUpdateBody = () => zod.object({
         .describe('\* `icons-labels` - Icons and labels\n\* `icons` - Icons only')
         .describe(
             'icons-labels shows names under the icons. icons shows icons only, in a narrower rail.\n\n\* `icons-labels` - Icons and labels\n\* `icons` - Icons only'
+        ),
+})
+
+/**
+ * Every icon key with what it shows. Pick a key from here before you set an icon.
+ * @summary List the icons a place or link can show
+ */
+export const TodayPlacesIconsRetrieveParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
         ),
 })
 

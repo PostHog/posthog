@@ -267,6 +267,74 @@ export const TodayPlacesPartialUpdateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Sets the icon of a place's tile on the rail, or of one link in its sidebar when item_id is given. Leave icon out to go back to the default icon.
+ * @summary Change the icon of a place or a link
+ */
+export const todayPlacesIconUpdateBodyItemIdMax = 64
+
+export const TodayPlacesIconUpdateBody = /* @__PURE__ */ zod.object({
+    item_id: zod
+        .string()
+        .max(todayPlacesIconUpdateBodyItemIdMax)
+        .nullish()
+        .describe("Id of a link inside the place. Leave out to change the icon of the place's tile on the rail."),
+    icon: zod
+        .union([
+            zod
+                .enum([
+                    'home',
+                    'chats',
+                    'analytics',
+                    'people',
+                    'release',
+                    'monitor',
+                    'automate',
+                    'data',
+                    'star',
+                    'bolt',
+                    'bug',
+                    'flask',
+                    'rocket',
+                    'heart',
+                    'target',
+                    'book',
+                    'globe',
+                    'letter',
+                    'sparkles',
+                    'folder',
+                    'bell',
+                    'code',
+                    'shield',
+                    'stack',
+                    'dashboard',
+                    'list',
+                    'graph',
+                    'pulse',
+                    'bulb',
+                    'calendar',
+                    'cake',
+                    'megaphone',
+                    'wrench',
+                    'testtube',
+                    'notebook',
+                    'piggy',
+                    'coffee',
+                    'puzzle',
+                    'lock',
+                    'headset',
+                ])
+                .describe(
+                    '\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
+                ),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            "Icon key from the icon list. Leave out to reset: a link or link tile shows its page's own icon, and a place shows the star.\n\n\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset"
+        ),
+})
+
+/**
  * Adds links and section headings to a place's sidebar. A section heading groups the links after it, up to the next heading, so add a heading and then its links in one call.
  * @summary Add links and sections to a place
  */

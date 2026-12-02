@@ -106764,6 +106764,18 @@ export namespace Schemas {
       link?: PlaceLinkTarget | null;
     }
 
+    export interface PlaceIconOption {
+      /** Icon key to pass to the icon tool. */
+      key: string;
+      /** What the icon shows, for example Rocket. */
+      label: string;
+    }
+
+    export interface PlaceIcons {
+      /** Every icon a place or a link can show. */
+      icons: PlaceIconOption[];
+    }
+
     /**
      * * `icons-labels` - Icons and labels
      * * `icons` - Icons only
@@ -125746,6 +125758,58 @@ export namespace Schemas {
          * @items.maxLength 200
          */
       keys: string[];
+    }
+
+    export interface SetPlaceIcon {
+      /**
+         * Id of a link inside the place. Leave out to change the icon of the place's tile on the rail.
+         * @maxLength 64
+         * @nullable
+         */
+      item_id?: string | null;
+      /** Icon key from the icon list. Leave out to reset: a link or link tile shows its page's own icon, and a place shows the star.
+       *
+       * * `home` - Home
+       * * `chats` - Chats
+       * * `analytics` - Analytics
+       * * `people` - People
+       * * `release` - Release
+       * * `monitor` - Monitor
+       * * `automate` - Automate
+       * * `data` - Data
+       * * `star` - Star
+       * * `bolt` - Bolt
+       * * `bug` - Bug
+       * * `flask` - Flask
+       * * `rocket` - Rocket
+       * * `heart` - Heart
+       * * `target` - Target
+       * * `book` - Book
+       * * `globe` - Globe
+       * * `letter` - Letter
+       * * `sparkles` - Sparkles
+       * * `folder` - Folder
+       * * `bell` - Bell
+       * * `code` - Code
+       * * `shield` - Shield
+       * * `stack` - Stack
+       * * `dashboard` - Dashboard
+       * * `list` - List
+       * * `graph` - Graph
+       * * `pulse` - Pulse
+       * * `bulb` - Light bulb
+       * * `calendar` - Calendar
+       * * `cake` - Cake
+       * * `megaphone` - Megaphone
+       * * `wrench` - Wrench
+       * * `testtube` - Test tube
+       * * `notebook` - Notebook
+       * * `piggy` - Piggy bank
+       * * `coffee` - Coffee
+       * * `puzzle` - Puzzle
+       * * `lock` - Lock
+       * * `headset` - Headset */
+      icon?: PlaceIconEnum | null;
     }
 
     /**

@@ -10,7 +10,7 @@ from pydantic import TypeAdapter, ValidationError
 from posthog.models import Team
 
 from ..facade import contracts
-from ..facade.enums import PlaceItemKind, RailDisplay
+from ..facade.enums import PlaceIcon, PlaceItemKind, RailDisplay
 from ..models import TodayPlaces
 
 MAX_PLACES = 40
@@ -141,6 +141,21 @@ def remove_item(*, team: Team, user_id: int, place_id: str, item_id: str) -> con
     def apply(place: contracts.Place) -> contracts.Place:
         _find_item(place, item_id)
         return replace(place, items=[item for item in place.items if item.id != item_id])
+
+    return _change_place(team, user_id, place_id, apply)
+
+
+def set_icon(
+    *, team: Team, user_id: int, place_id: str, item_id: str | None, icon: PlaceIcon | None
+) -> contracts.Place:
+    def apply(place: contracts.Place) -> contracts.Place:
+        if item_id is None:
+            return replace(place, icon=icon.value if icon else ("" if place.link else PlaceIcon.STAR.value))
+        item = _find_item(place, item_id)
+        if item.kind != PlaceItemKind.LINK:
+            raise contracts.PlacesInvalid("A section heading has no icon. Pick a link.")
+        updated = replace(item, icon=icon.value if icon else None)
+        return replace(place, items=[updated if candidate.id == item_id else candidate for candidate in place.items])
 
     return _change_place(team, user_id, place_id, apply)
 

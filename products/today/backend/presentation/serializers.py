@@ -921,6 +921,30 @@ class MovePlaceItemSerializer(serializers.Serializer):
     copy = serializers.BooleanField(default=False, help_text="Keep the item in its place and add a copy to the target.")
 
 
+class PlaceIconOptionSerializer(serializers.Serializer):
+    key = serializers.CharField(help_text="Icon key to pass to the icon tool.")
+    label = serializers.CharField(help_text="What the icon shows, for example Rocket.")
+
+
+class PlaceIconsSerializer(serializers.Serializer):
+    icons = PlaceIconOptionSerializer(many=True, help_text="Every icon a place or a link can show.")
+
+
+class SetPlaceIconSerializer(serializers.Serializer):
+    item_id = serializers.CharField(
+        required=False,
+        allow_null=True,
+        max_length=64,
+        help_text="Id of a link inside the place. Leave out to change the icon of the place's tile on the rail.",
+    )
+    icon = serializers.ChoiceField(
+        choices=PlaceIcon.choices,
+        required=False,
+        allow_null=True,
+        help_text="Icon key from the icon list. Leave out to reset: a link or link tile shows its page's own icon, and a place shows the star.",
+    )
+
+
 class RailDisplaySerializer(serializers.Serializer):
     rail_display = serializers.ChoiceField(
         choices=RailDisplay.choices,
