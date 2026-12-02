@@ -17,7 +17,12 @@ import {
     waitForKafkaMessages,
 } from '~/tests/helpers/ingestion-e2e'
 import { PersonhogTestStack, startPersonhogTestStack } from '~/tests/helpers/personhog-stack'
-import { createUserTeamAndOrganization, fetchPostgresPersons, uniqueTestId } from '~/tests/helpers/sql'
+import {
+    createUserTeamAndOrganization,
+    fetchPostgresPersonByDistinctId,
+    fetchPostgresPersons,
+    uniqueTestId,
+} from '~/tests/helpers/sql'
 import { GroupTypeIndex, InternalPerson } from '~/types'
 
 // Mock the limiter so it always returns true
@@ -892,7 +897,7 @@ describe.each([
                 })
 
                 // Verify the final state of the person in the database
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual({
                     $browser: 'Safari',
@@ -959,7 +964,7 @@ describe.each([
                 })
 
                 // Verify the final state of the person in the database
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual({
                     $browser: 'Chrome',
@@ -1029,7 +1034,7 @@ describe.each([
                 })
 
                 // Verify the final state of the person in the database reflects the updates
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual({
                     $browser: 'Safari',
@@ -1108,7 +1113,7 @@ describe.each([
                 })
 
                 // Verify the final state of the person in the database reflects the updates
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual({
                     $creator_event_uuid: events[0].uuid,
@@ -4155,7 +4160,7 @@ describe.each([
 
             // Wait for person to be created
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4185,7 +4190,7 @@ describe.each([
             // BUG: With ASSERT_VERSION mode, properties_to_set is not merged into properties
             // before writing to database, so only the original properties are written
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 // This assertion will FAIL with the bug - email and name won't be set
                 expect(person!.properties).toEqual(
@@ -4237,7 +4242,7 @@ describe.each([
             )
 
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4264,7 +4269,7 @@ describe.each([
 
             // Verify the $set_once property was added
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4300,7 +4305,7 @@ describe.each([
             )
 
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4327,7 +4332,7 @@ describe.each([
 
             // Verify prop1 retains first value, prop2 is added
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4355,7 +4360,7 @@ describe.each([
 
             // Final verification
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4396,7 +4401,7 @@ describe.each([
             )
 
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4425,7 +4430,7 @@ describe.each([
 
             // Verify the property was removed
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4463,7 +4468,7 @@ describe.each([
             )
 
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, anonDistinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, anonDistinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4491,7 +4496,7 @@ describe.each([
 
             // Verify merged person has all properties
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, identifiedDistinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, identifiedDistinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4528,7 +4533,7 @@ describe.each([
             )
 
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
             })
 
@@ -4564,7 +4569,7 @@ describe.each([
 
             // Verify all properties from the batch were applied
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4602,7 +4607,7 @@ describe.each([
             )
 
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4631,7 +4636,7 @@ describe.each([
 
             // Verify the new property was added and the old one was removed
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4668,7 +4673,7 @@ describe.each([
             )
 
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4716,7 +4721,7 @@ describe.each([
 
             // Verify all unsets were applied correctly despite overlaps
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4773,7 +4778,7 @@ describe.each([
             )
 
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
@@ -4830,7 +4835,7 @@ describe.each([
             )
 
             await waitForExpect(async () => {
-                const person = await infra.personRepository.fetchPerson(team.id, distinctId)
+                const person = await fetchPostgresPersonByDistinctId(infra.postgres, team.id, distinctId)
                 expect(person).toBeDefined()
                 expect(person!.properties).toEqual(
                     expect.objectContaining({
