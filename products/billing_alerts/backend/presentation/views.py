@@ -47,6 +47,10 @@ logger = structlog.get_logger(__name__)
 T = TypeVar("T")
 
 
+class BillingAlertPagination(PrecountedLimitOffsetPagination):
+    max_limit = 100
+
+
 class ServiceUnavailable(APIException):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 
@@ -76,7 +80,7 @@ class BillingAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "organization"
     lookup_field = "id"
     serializer_class = BillingAlertConfigurationSerializer
-    pagination_class = PrecountedLimitOffsetPagination
+    pagination_class = BillingAlertPagination
     # Server-side rollout boundary: the flag is a hard boundary, not just a UI toggle.
     posthog_feature_flag = "billing-alerts"
     permission_classes = [OrganizationAdminReadPermissions, PostHogFeatureFlagPermission]
@@ -92,7 +96,7 @@ class BillingAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         description="List the organization's billing alerts, newest first.",
     )
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        paginator = PrecountedLimitOffsetPagination()
+        paginator = BillingAlertPagination()
         limit = paginator.get_limit(request)
         assert limit is not None
         page = billing_alerts_api.list_alerts(

@@ -219,7 +219,7 @@ class TestBillingAlertAPI(APIBaseTest):
         assert response.json() == {"current_value": f"{spend}.000000", "threshold_breached": breached}
         after = self._stored(body["id"])
         assert after is not None and before is not None
-        assert (after.next_check_at, after.alerts) == (before.next_check_at, before.alerts)
+        assert (after.next_check_at, after.consecutive_failures) == (before.next_check_at, before.consecutive_failures)
 
     def test_check_now_reports_a_failed_billing_call(self) -> None:
         body = self._create()

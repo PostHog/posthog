@@ -125,7 +125,7 @@ function BillingAlertHistoryContent({ alert }: { alert: BillingAlertConfiguratio
                 <LemonTable
                     columns={columns}
                     dataSource={events ?? []}
-                    rowKey={(event) => `${event.kind}-${event.occurred_at}`}
+                    rowKey={(event, index) => `${index}-${event.kind}-${event.occurred_at}`}
                     loading={eventsLoading}
                     size="small"
                     emptyState="No checks have changed this alert's state yet."

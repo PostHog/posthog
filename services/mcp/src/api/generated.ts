@@ -141766,7 +141766,7 @@ export namespace Schemas {
     export type BillingAlertsListParams = {
     /**
      * Number of results to return per page.
-     * @maximum 1000
+     * @maximum 100
      */
     limit?: number;
     /**

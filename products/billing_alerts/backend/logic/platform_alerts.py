@@ -26,6 +26,7 @@ from products.alerts_platform.backend.facade.contracts import (
     AlertDestinationData,
     AlertEventKind,
     DestinationType,
+    InvalidPlatformAlertEdit,
     NewAlertDestination,
     OrganizationAlertSettings,
     PlatformAlertConfigurationView,
@@ -48,6 +49,7 @@ from products.billing_alerts.backend.facade.contracts import (
     threshold_of,
 )
 from products.billing_alerts.backend.logic.evaluator import BillingAlertEvaluationError
+from products.billing_alerts.backend.platform_source_config import BillingPlatformAlertConfig
 from products.billing_alerts.backend.platform_source_cycle import check_alert_now
 
 SOURCE_KIND: Final = SourceKind.BILLING
@@ -77,6 +79,8 @@ def _source_config(metric: str, threshold_value: Decimal) -> dict:
 
 
 def _changed(current: OrganizationAlertSettings, write: BillingAlertWrite) -> OrganizationAlertSettings:
+    if (write.metric is None or write.threshold_value is None) and not _readable(current.source_config):
+        raise InvalidPlatformAlertEdit("threshold_value", "Set both the metric and the threshold to repair this alert.")
     return OrganizationAlertSettings(
         name=write.name if write.name is not None else current.name,
         enabled=write.enabled if write.enabled is not None else current.enabled,
@@ -85,6 +89,14 @@ def _changed(current: OrganizationAlertSettings, write: BillingAlertWrite) -> Or
             write.threshold_value if write.threshold_value is not None else threshold_of(current.source_config),
         ),
     )
+
+
+def _readable(source_config: dict) -> bool:
+    try:
+        BillingPlatformAlertConfig.model_validate(source_config)
+    except ValidationError:
+        return False
+    return True
 
 
 def _destination_data(destination: BillingAlertNewDestination) -> AlertDestinationData:
