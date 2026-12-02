@@ -13,9 +13,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), equals(events.event, '$pageview'), less(events.timestamp, toDateTime64('2020-01-12 23:59:59.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-12 00:00:00.000000', 6, 'UTC')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'UTC') ASC, events.uuid ASC
+                                                       ORDER BY events.timestamp ASC, events.uuid ASC
                                                        LIMIT 101)), and(equals(events.event, '$pageview'), less(events.timestamp, toDateTime64('2020-01-12 23:59:59.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-12 00:00:00.000000', 6, 'UTC'))))
-  ORDER BY toTimeZone(events.timestamp, 'UTC') ASC, events.uuid ASC
+  ORDER BY events.timestamp ASC,
+           events.uuid ASC
   LIMIT 101
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -47,9 +48,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), equals(events.event, '$pageview'), less(events.timestamp, toDateTime64('2020-01-12 23:59:59.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-12 00:00:00.000000', 6, 'America/Phoenix')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') ASC, events.uuid ASC
+                                                       ORDER BY events.timestamp ASC, events.uuid ASC
                                                        LIMIT 101)), and(equals(events.event, '$pageview'), less(events.timestamp, toDateTime64('2020-01-12 23:59:59.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-12 00:00:00.000000', 6, 'America/Phoenix'))))
-  ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') ASC, events.uuid ASC
+  ORDER BY events.timestamp ASC,
+           events.uuid ASC
   LIMIT 101
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -81,9 +83,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), equals(events.event, '$pageview'), less(events.timestamp, toDateTime64('2020-01-12 23:59:59.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-12 00:00:00.000000', 6, 'Asia/Tokyo')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') ASC, events.uuid ASC
+                                                       ORDER BY events.timestamp ASC, events.uuid ASC
                                                        LIMIT 101)), and(equals(events.event, '$pageview'), less(events.timestamp, toDateTime64('2020-01-12 23:59:59.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-12 00:00:00.000000', 6, 'Asia/Tokyo'))))
-  ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') ASC, events.uuid ASC
+  ORDER BY events.timestamp ASC,
+           events.uuid ASC
   LIMIT 101
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -272,9 +275,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-12 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-11 12:00:02.000000', 6, 'UTC')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'UTC') ASC, events.uuid ASC
+                                                       ORDER BY events.timestamp ASC, events.uuid ASC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-12 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-11 12:00:02.000000', 6, 'UTC'))))
-  ORDER BY toTimeZone(events.timestamp, 'UTC') ASC, events.uuid ASC
+  ORDER BY events.timestamp ASC,
+           events.uuid ASC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -301,9 +305,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-12 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-11 12:00:04.000000', 6, 'UTC')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'UTC') ASC, events.uuid ASC
+                                                       ORDER BY events.timestamp ASC, events.uuid ASC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-12 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-11 12:00:04.000000', 6, 'UTC'))))
-  ORDER BY toTimeZone(events.timestamp, 'UTC') ASC, events.uuid ASC
+  ORDER BY events.timestamp ASC,
+           events.uuid ASC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -330,9 +335,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-12 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'UTC')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'UTC') ASC, events.uuid ASC
+                                                       ORDER BY events.timestamp ASC, events.uuid ASC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-12 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'UTC'))))
-  ORDER BY toTimeZone(events.timestamp, 'UTC') ASC, events.uuid ASC
+  ORDER BY events.timestamp ASC,
+           events.uuid ASC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -359,9 +365,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-11 17:00:05.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-11 05:00:02.000000', 6, 'America/Phoenix')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') ASC, events.uuid ASC
+                                                       ORDER BY events.timestamp ASC, events.uuid ASC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-11 17:00:05.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-11 05:00:02.000000', 6, 'America/Phoenix'))))
-  ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') ASC, events.uuid ASC
+  ORDER BY events.timestamp ASC,
+           events.uuid ASC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -388,9 +395,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-11 17:00:05.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-11 05:00:04.000000', 6, 'America/Phoenix')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') ASC, events.uuid ASC
+                                                       ORDER BY events.timestamp ASC, events.uuid ASC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-11 17:00:05.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-11 05:00:04.000000', 6, 'America/Phoenix'))))
-  ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') ASC, events.uuid ASC
+  ORDER BY events.timestamp ASC,
+           events.uuid ASC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -417,9 +425,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-11 17:00:05.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'America/Phoenix')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') ASC, events.uuid ASC
+                                                       ORDER BY events.timestamp ASC, events.uuid ASC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-11 17:00:05.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'America/Phoenix'))))
-  ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') ASC, events.uuid ASC
+  ORDER BY events.timestamp ASC,
+           events.uuid ASC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -446,9 +455,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-12 09:00:05.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-11 21:00:02.000000', 6, 'Asia/Tokyo')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') ASC, events.uuid ASC
+                                                       ORDER BY events.timestamp ASC, events.uuid ASC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-12 09:00:05.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-11 21:00:02.000000', 6, 'Asia/Tokyo'))))
-  ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') ASC, events.uuid ASC
+  ORDER BY events.timestamp ASC,
+           events.uuid ASC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -475,9 +485,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-12 09:00:05.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-11 21:00:04.000000', 6, 'Asia/Tokyo')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') ASC, events.uuid ASC
+                                                       ORDER BY events.timestamp ASC, events.uuid ASC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-12 09:00:05.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-11 21:00:04.000000', 6, 'Asia/Tokyo'))))
-  ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') ASC, events.uuid ASC
+  ORDER BY events.timestamp ASC,
+           events.uuid ASC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -504,9 +515,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-12 09:00:05.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'Asia/Tokyo')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') ASC, events.uuid ASC
+                                                       ORDER BY events.timestamp ASC, events.uuid ASC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-12 09:00:05.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'Asia/Tokyo'))))
-  ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') ASC, events.uuid ASC
+  ORDER BY events.timestamp ASC,
+           events.uuid ASC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -533,9 +545,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-11 12:00:04.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'UTC')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'UTC') DESC, events.uuid DESC
+                                                       ORDER BY events.timestamp DESC, events.uuid DESC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-11 12:00:04.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'UTC'))))
-  ORDER BY toTimeZone(events.timestamp, 'UTC') DESC, events.uuid DESC
+  ORDER BY events.timestamp DESC,
+           events.uuid DESC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -562,9 +575,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-11 12:00:02.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'UTC')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'UTC') DESC, events.uuid DESC
+                                                       ORDER BY events.timestamp DESC, events.uuid DESC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-11 12:00:02.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'UTC'))))
-  ORDER BY toTimeZone(events.timestamp, 'UTC') DESC, events.uuid DESC
+  ORDER BY events.timestamp DESC,
+           events.uuid DESC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -591,9 +605,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-12 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'UTC')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'UTC') DESC, events.uuid DESC
+                                                       ORDER BY events.timestamp DESC, events.uuid DESC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-12 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'UTC'))))
-  ORDER BY toTimeZone(events.timestamp, 'UTC') DESC, events.uuid DESC
+  ORDER BY events.timestamp DESC,
+           events.uuid DESC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -620,9 +635,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-11 05:00:04.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'America/Phoenix')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') DESC, events.uuid DESC
+                                                       ORDER BY events.timestamp DESC, events.uuid DESC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-11 05:00:04.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'America/Phoenix'))))
-  ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') DESC, events.uuid DESC
+  ORDER BY events.timestamp DESC,
+           events.uuid DESC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -649,9 +665,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-11 05:00:02.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'America/Phoenix')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') DESC, events.uuid DESC
+                                                       ORDER BY events.timestamp DESC, events.uuid DESC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-11 05:00:02.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'America/Phoenix'))))
-  ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') DESC, events.uuid DESC
+  ORDER BY events.timestamp DESC,
+           events.uuid DESC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -678,9 +695,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-11 17:00:05.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'America/Phoenix')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') DESC, events.uuid DESC
+                                                       ORDER BY events.timestamp DESC, events.uuid DESC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-11 17:00:05.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'America/Phoenix'))))
-  ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') DESC, events.uuid DESC
+  ORDER BY events.timestamp DESC,
+           events.uuid DESC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -707,9 +725,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-11 21:00:04.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'Asia/Tokyo')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') DESC, events.uuid DESC
+                                                       ORDER BY events.timestamp DESC, events.uuid DESC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-11 21:00:04.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'Asia/Tokyo'))))
-  ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') DESC, events.uuid DESC
+  ORDER BY events.timestamp DESC,
+           events.uuid DESC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -736,9 +755,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-11 21:00:02.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'Asia/Tokyo')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') DESC, events.uuid DESC
+                                                       ORDER BY events.timestamp DESC, events.uuid DESC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-11 21:00:02.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'Asia/Tokyo'))))
-  ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') DESC, events.uuid DESC
+  ORDER BY events.timestamp DESC,
+           events.uuid DESC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -765,9 +785,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-12 09:00:05.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'Asia/Tokyo')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') DESC, events.uuid DESC
+                                                       ORDER BY events.timestamp DESC, events.uuid DESC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-12 09:00:05.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'Asia/Tokyo'))))
-  ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') DESC, events.uuid DESC
+  ORDER BY events.timestamp DESC,
+           events.uuid DESC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -799,9 +820,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-12 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'UTC')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'UTC') DESC, events.uuid DESC
+                                                       ORDER BY events.timestamp DESC, events.uuid DESC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-12 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'UTC'))))
-  ORDER BY toTimeZone(events.timestamp, 'UTC') DESC, events.uuid DESC
+  ORDER BY events.timestamp DESC,
+           events.uuid DESC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -833,9 +855,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-11 17:00:05.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'America/Phoenix')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') DESC, events.uuid DESC
+                                                       ORDER BY events.timestamp DESC, events.uuid DESC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-11 17:00:05.000000', 6, 'America/Phoenix')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'America/Phoenix'))))
-  ORDER BY toTimeZone(events.timestamp, 'America/Phoenix') DESC, events.uuid DESC
+  ORDER BY events.timestamp DESC,
+           events.uuid DESC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -867,9 +890,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-12 09:00:05.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'Asia/Tokyo')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') DESC, events.uuid DESC
+                                                       ORDER BY events.timestamp DESC, events.uuid DESC
                                                        LIMIT 3)), and(less(events.timestamp, toDateTime64('2020-01-12 09:00:05.000000', 6, 'Asia/Tokyo')), greater(events.timestamp, toDateTime64('2020-01-10 00:00:00.000000', 6, 'Asia/Tokyo'))))
-  ORDER BY toTimeZone(events.timestamp, 'Asia/Tokyo') DESC, events.uuid DESC
+  ORDER BY events.timestamp DESC,
+           events.uuid DESC
   LIMIT 3
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -901,9 +925,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), notILike(toString(events.elements_chain), '%div%'), equals(events.event, '$autocapture'), less(events.timestamp, toDateTime64('2021-01-21 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2021-01-20 00:00:00.000000', 6, 'UTC')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'UTC') ASC, events.uuid ASC
+                                                       ORDER BY events.timestamp ASC, events.uuid ASC
                                                        LIMIT 101)), and(notILike(toString(events.elements_chain), '%div%'), equals(events.event, '$autocapture'), less(events.timestamp, toDateTime64('2021-01-21 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2021-01-20 00:00:00.000000', 6, 'UTC'))))
-  ORDER BY toTimeZone(events.timestamp, 'UTC') ASC, events.uuid ASC
+  ORDER BY events.timestamp ASC,
+           events.uuid ASC
   LIMIT 101
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -935,9 +960,10 @@
                                                                                                                                      (SELECT events.uuid AS uuid
                                                                                                                                       FROM events_json AS events
                                                                                                                                       WHERE and(equals(events.team_id, 99999), ifNull(equals(CAST(events.properties.some_prop, 'Nullable(String)'), 'a'), 0), equals(events.event, '$pageview'), less(events.timestamp, toDateTime64('2021-01-21 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2021-01-14 00:00:00.000000', 6, 'UTC')))
-                                                                                                                                      ORDER BY toTimeZone(events.timestamp, 'UTC') ASC, events.uuid ASC
+                                                                                                                                      ORDER BY events.timestamp ASC, events.uuid ASC
                                                                                                                                       LIMIT 101)), equals(events.event, '$pageview'), less(events.timestamp, toDateTime64('2021-01-21 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2021-01-14 00:00:00.000000', 6, 'UTC')))
-  ORDER BY toTimeZone(events.timestamp, 'UTC') ASC, events.uuid ASC
+  ORDER BY events.timestamp ASC,
+           events.uuid ASC
   LIMIT 101
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,
@@ -969,10 +995,11 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), equals(events.event, '$pageview'), less(events.timestamp, toDateTime64('2021-01-21 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2021-01-14 00:00:00.000000', 6, 'UTC')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'UTC') DESC, events.event ASC, events.uuid DESC
+                                                       ORDER BY events.timestamp DESC, events.event ASC, events.uuid DESC
                                                        LIMIT 101)), and(equals(events.event, '$pageview'), less(events.timestamp, toDateTime64('2021-01-21 00:00:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2021-01-14 00:00:00.000000', 6, 'UTC'))))
-  ORDER BY toTimeZone(events.timestamp, 'UTC') DESC, events.event ASC,
-                                                     events.uuid DESC
+  ORDER BY events.timestamp DESC,
+           events.event ASC,
+           events.uuid DESC
   LIMIT 101
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,

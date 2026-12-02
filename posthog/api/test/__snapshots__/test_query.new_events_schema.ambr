@@ -193,7 +193,7 @@
          CAST(events.properties.key, 'Nullable(String)') AS key
   FROM events_json AS events
   WHERE equals(events.team_id, 99999)
-  ORDER BY toTimeZone(events.timestamp, 'UTC') ASC
+  ORDER BY events.timestamp ASC
   LIMIT 101
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=600,
@@ -253,7 +253,7 @@
             CAST(events.properties.key, 'Nullable(String)') AS key
      FROM events_json AS events
      WHERE equals(events.team_id, 99999)
-     ORDER BY toTimeZone(events.timestamp, 'UTC') ASC) AS event_view
+     ORDER BY events.timestamp ASC) AS event_view
   LIMIT 101
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=600,
@@ -495,9 +495,10 @@
                                                       (SELECT events.uuid AS uuid
                                                        FROM events_json AS events
                                                        WHERE and(equals(events.team_id, 99999), less(events.timestamp, toDateTime64('2020-01-10 12:14:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-09 12:14:00.000000', 6, 'UTC')))
-                                                       ORDER BY toTimeZone(events.timestamp, 'UTC') DESC, events.uuid DESC
+                                                       ORDER BY events.timestamp DESC, events.uuid DESC
                                                        LIMIT 101)), and(less(events.timestamp, toDateTime64('2020-01-10 12:14:05.000000', 6, 'UTC')), greater(events.timestamp, toDateTime64('2020-01-09 12:14:00.000000', 6, 'UTC'))))
-  ORDER BY toTimeZone(events.timestamp, 'UTC') DESC, events.uuid DESC
+  ORDER BY events.timestamp DESC,
+           events.uuid DESC
   LIMIT 101
   OFFSET 0 SETTINGS readonly=2,
                     max_execution_time=60,

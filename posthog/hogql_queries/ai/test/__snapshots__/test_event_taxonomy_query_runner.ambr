@@ -20,9 +20,9 @@
                                                                                                                                                                                                                                                 (SELECT toTimeZone(events.timestamp, 'UTC') AS timestamp
                                                                                                                                                                                                                                                  FROM events
                                                                                                                                                                                                                                                  WHERE and(equals(events.team_id, 99999), greaterOrEquals(events.timestamp, toDateTime64(minus(now64(6, 'UTC'), toIntervalDay(30)), 6, 'UTC')), equals(events.event, 'event1'))
-                                                                                                                                                                                                                                                 ORDER BY toTimeZone(events.timestamp, 'UTC') DESC
+                                                                                                                                                                                                                                                 ORDER BY events.timestamp DESC
                                                                                                                                                                                                                                                  LIMIT 100)), 6, 'UTC')))
-        ORDER BY toTimeZone(events.timestamp, 'UTC') DESC
+        ORDER BY events.timestamp DESC
         LIMIT 100) ARRAY
      JOIN (kv).1 AS key,
           (kv).2 AS value
@@ -107,9 +107,9 @@
                                                                                                                                                                                                                                                    (SELECT toTimeZone(events.timestamp, 'UTC') AS timestamp
                                                                                                                                                                                                                                                     FROM events
                                                                                                                                                                                                                                                     WHERE and(equals(events.team_id, 99999), greaterOrEquals(events.timestamp, toDateTime64(minus(now64(6, 'UTC'), toIntervalDay(30)), 6, 'UTC')), equals(events.event, '$pageview'))
-                                                                                                                                                                                                                                                    ORDER BY toTimeZone(events.timestamp, 'UTC') DESC
+                                                                                                                                                                                                                                                    ORDER BY events.timestamp DESC
                                                                                                                                                                                                                                                     LIMIT 100)), 6, 'UTC')))
-        ORDER BY toTimeZone(events.timestamp, 'UTC') DESC
+        ORDER BY events.timestamp DESC
         LIMIT 100) ARRAY
      JOIN (kv).1 AS key,
           (kv).2 AS value

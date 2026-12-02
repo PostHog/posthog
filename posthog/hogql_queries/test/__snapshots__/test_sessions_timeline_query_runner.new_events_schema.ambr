@@ -49,7 +49,7 @@
            GROUP BY person_distinct_id_overrides.distinct_id
            HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS event_source__override ON equals(event_source.distinct_id, event_source__override.distinct_id)
         WHERE and(equals(event_source.team_id, 99999), greater(event_source.timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')), less(event_source.timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')))
-        ORDER BY toTimeZone(event_source.timestamp, 'UTC') DESC
+        ORDER BY event_source.timestamp DESC
         LIMIT 1001)) AS e
   LEFT JOIN
     (SELECT session_replay_events.start_time AS start_time,
@@ -129,7 +129,7 @@
            GROUP BY person_distinct_id_overrides.distinct_id
            HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS event_source__override ON equals(event_source.distinct_id, event_source__override.distinct_id)
         WHERE and(equals(event_source.team_id, 99999), greater(event_source.timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')), less(event_source.timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')))
-        ORDER BY toTimeZone(event_source.timestamp, 'UTC') DESC
+        ORDER BY event_source.timestamp DESC
         LIMIT 1001)) AS e
   LEFT JOIN
     (SELECT session_replay_events.start_time AS start_time,
@@ -209,7 +209,7 @@
            GROUP BY person_distinct_id_overrides.distinct_id
            HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS event_source__override ON equals(event_source.distinct_id, event_source__override.distinct_id)
         WHERE and(equals(event_source.team_id, 99999), greater(event_source.timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')), less(event_source.timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')))
-        ORDER BY toTimeZone(event_source.timestamp, 'UTC') DESC
+        ORDER BY event_source.timestamp DESC
         LIMIT 3)) AS e
   LEFT JOIN
     (SELECT session_replay_events.start_time AS start_time,
@@ -289,7 +289,7 @@
            GROUP BY person_distinct_id_overrides.distinct_id
            HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS event_source__override ON equals(event_source.distinct_id, event_source__override.distinct_id)
         WHERE and(equals(event_source.team_id, 99999), greater(event_source.timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')), less(event_source.timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')))
-        ORDER BY toTimeZone(event_source.timestamp, 'UTC') DESC
+        ORDER BY event_source.timestamp DESC
         LIMIT 1001)) AS e
   LEFT JOIN
     (SELECT session_replay_events.start_time AS start_time,
@@ -369,7 +369,7 @@
            GROUP BY person_distinct_id_overrides.distinct_id
            HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS event_source__override ON equals(event_source.distinct_id, event_source__override.distinct_id)
         WHERE and(equals(event_source.team_id, 99999), greater(event_source.timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')), less(event_source.timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')))
-        ORDER BY toTimeZone(event_source.timestamp, 'UTC') DESC
+        ORDER BY event_source.timestamp DESC
         LIMIT 1001)) AS e
   LEFT JOIN
     (SELECT session_replay_events.start_time AS start_time,
@@ -449,7 +449,7 @@
            GROUP BY person_distinct_id_overrides.distinct_id
            HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS event_source__override ON equals(event_source.distinct_id, event_source__override.distinct_id)
         WHERE and(equals(event_source.team_id, 99999), greater(event_source.timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')), less(event_source.timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')), equals(if(not(empty(event_source__override.distinct_id)), event_source__override.person_id, event_source.person_id), 'd63e1ecf-f92f-1e50-71f9-501e16e9aebe'))
-        ORDER BY toTimeZone(event_source.timestamp, 'UTC') DESC
+        ORDER BY event_source.timestamp DESC
         LIMIT 1001)) AS e
   LEFT JOIN
     (SELECT session_replay_events.start_time AS start_time,
@@ -529,7 +529,7 @@
            GROUP BY person_distinct_id_overrides.distinct_id
            HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS event_source__override ON equals(event_source.distinct_id, event_source__override.distinct_id)
         WHERE and(equals(event_source.team_id, 99999), greater(event_source.timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')), less(event_source.timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')))
-        ORDER BY toTimeZone(event_source.timestamp, 'UTC') DESC
+        ORDER BY event_source.timestamp DESC
         LIMIT 1001)) AS e
   LEFT JOIN
     (SELECT session_replay_events.start_time AS start_time,
