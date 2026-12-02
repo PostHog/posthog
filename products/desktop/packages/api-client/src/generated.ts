@@ -10629,6 +10629,7 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
      * * `exposure_rows_left_out` - Exposure Rows Left Out
@@ -10663,6 +10664,7 @@ export namespace Schemas {
         | "early_significance"
         | "metrics_not_matured"
         | "result_ready"
+        | "secondary_significance"
         | "flag_shared"
         | "stale_experiment"
         | "exposure_rows_left_out";
@@ -10721,6 +10723,7 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `stale_experiment` - Stale Experiment
      * * `zero_exposures` - Zero Exposures
      * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -10753,6 +10756,7 @@ export namespace Schemas {
         | "early_significance"
         | "metrics_not_matured"
         | "result_ready"
+        | "secondary_significance"
         | "stale_experiment"
         | "zero_exposures"
         | "test_account_filter_removes_exposures"
@@ -10796,6 +10800,7 @@ export namespace Schemas {
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
          * * `result_ready` - Result Ready
+         * * `secondary_significance` - Secondary Significance
          * * `flag_shared` - Flag Shared
          * * `stale_experiment` - Stale Experiment
          * * `exposure_rows_left_out` - Exposure Rows Left Out
@@ -10860,6 +10865,7 @@ export namespace Schemas {
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
          * * `result_ready` - Result Ready
+         * * `secondary_significance` - Secondary Significance
          * * `stale_experiment` - Stale Experiment
          * * `zero_exposures` - Zero Exposures
          * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -11251,6 +11257,7 @@ export namespace Schemas {
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
          * * `result_ready` - Result Ready
+         * * `secondary_significance` - Secondary Significance
          * * `stale_experiment` - Stale Experiment
          * * `zero_exposures` - Zero Exposures
          * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
