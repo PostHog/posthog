@@ -1,6 +1,10 @@
 import time
+import hashlib
+from collections import Counter
 from collections.abc import Collection, Iterable
 from datetime import datetime, timedelta
+from enum import StrEnum
+from functools import partial
 from itertools import batched
 
 from django.conf import settings
@@ -12,6 +16,7 @@ import structlog
 import posthoganalytics
 from prometheus_client import Gauge
 from temporalio import activity
+from temporalio.converter import value_to_type
 from temporalio.exceptions import ApplicationError
 
 from posthog.clickhouse.client.execute import KillSwitchLevel, get_kill_switch_level
@@ -19,6 +24,7 @@ from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.dataclasses import frozen
 from posthog.email import EmailMessage, is_email_available
 from posthog.exceptions_capture import capture_exception
+from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.metrics import pushed_metrics_registry
 from posthog.models import Team
 from posthog.models.organization import Organization, OrganizationMembership
@@ -28,12 +34,13 @@ from posthog.sync import database_sync_to_async
 from posthog.tasks.email import NotificationSetting, NotificationSettingType, should_send_notification
 from posthog.temporal.common.digest import OrgBatchPageResult, paginate_index, paginate_keyset
 from posthog.temporal.common.heartbeat import Heartbeater
+from posthog.token_bucket import BucketDecision, Budget, consume
 from posthog.user_permissions import UserPermissions
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
-from products.web_analytics.backend import weekly_digest
+from products.web_analytics.backend import weekly_digest, weekly_digest_batch
 from products.web_analytics.backend.models import WebAnalyticsVisit
 from products.web_analytics.backend.recap import recap_url_for_team
 from products.web_analytics.backend.temporal.weekly_digest.types import (
@@ -50,6 +57,11 @@ logger = structlog.get_logger(__name__)
 
 _DIGEST_SETTING: NotificationSettingType = NotificationSetting.WEB_ANALYTICS_WEEKLY_DIGEST.value
 CAPACITY_RETRY_BUDGET_SECONDS = 600
+PARITY_MAX_TEAMS = 10
+ELIGIBILITY_CHECK_FAILED = "eligibility_check_failed"
+EMAIL_RATE_KEY = "wa_digest_email_rate"
+EMAIL_BURST = 500
+PACING_WAIT_SLICE_SECONDS = 60
 AUDIENCE_VISIT_LOOKBACK_DAYS = 90
 AUDIENCE_VISIT_USER_BATCH_SIZE = 500
 
@@ -102,13 +114,15 @@ def _get_org_batch_page(input: OrgBatchPageInput) -> OrgBatchPageResult:
         page_org_ids, next_cursor = paginate_keyset(qs, input.cursor, input.page_size)
         source = "keyset"
 
-    batches = [list(b) for b in batched(page_org_ids, workflow_input.batch_size, strict=False)]
+    batch_size = workflow_input.fast_path_batch_size if workflow_input.use_batch_path else workflow_input.batch_size
+    batches = [list(b) for b in batched(page_org_ids, batch_size, strict=False)]
     logger.info(
         "wa digest org batch page",
         source=source,
         count=len(page_org_ids),
         batch_count=len(batches),
-        batch_size=workflow_input.batch_size,
+        batch_size=batch_size,
+        use_batch_path=workflow_input.use_batch_path,
         cursor=input.cursor,
         next_cursor=next_cursor,
         active_since_days=workflow_input.active_since_days,
@@ -120,6 +134,86 @@ def _get_org_batch_page(input: OrgBatchPageInput) -> OrgBatchPageResult:
 @activity.defn(name="wa-digest-get-org-batch-page")
 async def get_org_batch_page(input: OrgBatchPageInput) -> OrgBatchPageResult:
     return await database_sync_to_async(_get_org_batch_page, thread_sensitive=False)(input)
+
+
+class ParityOutcome(StrEnum):
+    MATCHED = "matched"
+    MISMATCHED = "mismatched"
+    SKIPPED = "skipped"
+    ERROR = "error"
+
+
+_PARITY_FIELDS = (
+    "visitors",
+    "pageviews",
+    "sessions",
+    "bounce_rate",
+    "avg_session_duration",
+    "top_pages",
+    "top_sources",
+)
+
+
+def _parity_sample(team_ids: Iterable[int], rate: float, date_suffix: str) -> list[int]:
+    sampled = [
+        team_id
+        for team_id in sorted(team_ids)
+        if int.from_bytes(hashlib.sha256(f"{team_id}:{date_suffix}".encode()).digest()[:8], "big") / 2**64 < rate
+    ]
+    return sampled[:PARITY_MAX_TEAMS]
+
+
+def _check_parity(team: Team, fast_digest: dict) -> ParityOutcome:
+    try:
+        mode = ExecutionMode.CALCULATE_BLOCKING_ALWAYS
+        runner_digest = {
+            **weekly_digest.get_overview_for_team(team, execution_mode=mode, bypass_warehouse_access_control=True),
+            "top_pages": weekly_digest.get_top_pages(team, execution_mode=mode, bypass_warehouse_access_control=True),
+            "top_sources": weekly_digest.get_top_sources(
+                team, execution_mode=mode, bypass_warehouse_access_control=True
+            ),
+        }
+    except Exception as e:
+        logger.warning("wa digest parity check failed", team_id=team.pk, error=str(e))
+        capture_exception(e, {"team_id": team.pk})
+        return ParityOutcome.ERROR
+
+    if (runner_digest.get("date_from"), runner_digest.get("date_to")) != (
+        fast_digest.get("date_from"),
+        fast_digest.get("date_to"),
+    ):
+        return ParityOutcome.SKIPPED
+
+    mismatches = [field for field in _PARITY_FIELDS if fast_digest.get(field) != runner_digest.get(field)]
+    if not mismatches:
+        return ParityOutcome.MATCHED
+    logger.warning("wa digest parity mismatch", team_id=team.pk, mismatched_fields=mismatches)
+    return ParityOutcome.MISMATCHED
+
+
+def _check_parity_sample(
+    fast_digests: dict[int, dict], teams_by_id: dict[int, Team], *, rate: float, date_suffix: str
+) -> Counter[ParityOutcome]:
+    return Counter(
+        _check_parity(teams_by_id[team_id], fast_digests[team_id])
+        for team_id in _parity_sample(fast_digests.keys(), rate, date_suffix)
+    )
+
+
+@frozen
+class SendPacer:
+    per_hour: int | None
+
+    def wait(self) -> None:
+        if self.per_hour is None:
+            return
+        budget = Budget(burst=EMAIL_BURST, per_hour=self.per_hour)
+        while True:
+            decision = consume(EMAIL_RATE_KEY, budget)
+            if isinstance(decision, BucketDecision) and decision.allowed:
+                return
+            retry_after = decision.retry_after if isinstance(decision, BucketDecision) else PACING_WAIT_SLICE_SECONDS
+            time.sleep(min(retry_after, PACING_WAIT_SLICE_SECONDS))
 
 
 @frozen
@@ -327,11 +421,31 @@ def _is_user_recap_enabled(user: User, org_id: str) -> bool:
         return False
 
 
-def _build_and_send_for_org(
-    org_id: str, dry_run: bool = False, retry_budget: weekly_digest.CapacityRetryBudget | None = None
-) -> OrgDigestCounts:
-    close_old_connections()
+@frozen
+class _OrgPlan:
+    org: Organization
+    teams_by_id: dict[int, Team]
+    subscribed_memberships: list[OrganizationMembership]
+    locks_by_user: dict[int, dict[GovernedSetting, bool]]
+    accessible_team_ids_by_user: dict[int, list[int]]
+    visit_days_by_user: dict[int, dict[int, int]]
+    skipped_optout: int
 
+    @property
+    def accessible_team_ids(self) -> set[int]:
+        return {team_id for team_ids in self.accessible_team_ids_by_user.values() for team_id in team_ids}
+
+
+@frozen
+class _ResolvedOrg:
+    plan: _OrgPlan
+    recipients: list[_DigestRecipient]
+    skipped_no_data: int
+    needed_team_ids: frozenset[int]
+    zero_traffic_team_ids: frozenset[int]
+
+
+def _plan_org(org_id: str) -> _OrgPlan | OrgDigestCounts:
     counts = OrgDigestCounts()
 
     try:
@@ -341,7 +455,7 @@ def _build_and_send_for_org(
         counts.skipped_reason = "org_not_found"
         return counts
 
-    teams_by_id = {team.id: team for team in Team.objects.filter(organization_id=org.id)}
+    teams_by_id = {team.id: team for team in org.teams.all()}
     if not teams_by_id:
         counts.skipped_reason = "no_teams"
         return counts
@@ -363,73 +477,89 @@ def _build_and_send_for_org(
     if not subscribed_memberships:
         return counts
 
-    build_start = time.monotonic()
-    accessible_team_ids_by_user = {
-        m.user_id: [team.id for team in _accessible_teams(m.user, org, m, teams_by_id.values())]
-        for m in subscribed_memberships
-    }
-    accessible_team_ids = {team_id for team_ids in accessible_team_ids_by_user.values() for team_id in team_ids}
-    visitor_counts: dict[int, int] | None
-    try:
-        visitor_counts = weekly_digest.with_capacity_retry(
-            lambda: weekly_digest.get_visitor_counts(accessible_team_ids), retry_budget
-        )
-    except Exception as e:
-        logger.warning("wa digest visitor counts failed, building every needed project", org_id=org_id, error=str(e))
-        capture_exception(e, {"org_id": org_id})
-        visitor_counts = None
+    return _OrgPlan(
+        org=org,
+        teams_by_id=teams_by_id,
+        subscribed_memberships=subscribed_memberships,
+        locks_by_user=locks_by_user,
+        accessible_team_ids_by_user={
+            m.user_id: [team.id for team in _accessible_teams(m.user, org, m, teams_by_id.values())]
+            for m in subscribed_memberships
+        },
+        visit_days_by_user=visit_days_by_user,
+        skipped_optout=counts.skipped_optout,
+    )
+
+
+def _resolve_org(
+    plan: _OrgPlan,
+    visitor_counts: dict[int, int] | None,
+    retry_budget: weekly_digest.CapacityRetryBudget | None,
+) -> _ResolvedOrg:
     ranking_counts = None
     if visitor_counts is not None:
         ranked_team_ids = {
             team_id
-            for m in subscribed_memberships
-            if weekly_digest.needs_project_selection(m.user, org_team_ids=teams_by_id.keys())
-            for team_id in accessible_team_ids_by_user[m.user_id]
+            for m in plan.subscribed_memberships
+            if weekly_digest.needs_project_selection(m.user, org_team_ids=plan.teams_by_id.keys())
+            for team_id in plan.accessible_team_ids_by_user[m.user_id]
         }
         ranking_counts = weekly_digest.ranking_visitor_counts(
-            [teams_by_id[team_id] for team_id in ranked_team_ids], visitor_counts, retry_budget
+            [plan.teams_by_id[team_id] for team_id in ranked_team_ids], visitor_counts, retry_budget
         )
     recipients: list[_DigestRecipient] = []
-    for membership in subscribed_memberships:
+    skipped_no_data = 0
+    for membership in plan.subscribed_memberships:
         recipient = _resolve_recipient(
             user=membership.user,
-            accessible_team_ids=accessible_team_ids_by_user[membership.user_id],
-            teams_by_id=teams_by_id,
+            accessible_team_ids=plan.accessible_team_ids_by_user[membership.user_id],
+            teams_by_id=plan.teams_by_id,
             visitor_counts=ranking_counts,
-            visit_days=visit_days_by_user[membership.user_id],
-            locks=locks_by_user.get(membership.user_id, {}),
+            visit_days=plan.visit_days_by_user[membership.user_id],
+            locks=plan.locks_by_user.get(membership.user_id, {}),
         )
         if recipient is None:
-            counts.skipped_no_data += 1
+            skipped_no_data += 1
         else:
             recipients.append(recipient)
-
-    needed_team_ids = {team_id for recipient in recipients for team_id in recipient.enabled_team_ids}
-    zero_traffic_team_ids = needed_team_ids - visitor_counts.keys() if visitor_counts is not None else set()
-    build = weekly_digest.build_team_digests(
-        [teams_by_id[team_id] for team_id in needed_team_ids],
-        zero_traffic_team_ids=zero_traffic_team_ids,
-        probe_sessions=False,
-        retry_budget=retry_budget,
+    needed_team_ids = frozenset(team_id for recipient in recipients for team_id in recipient.enabled_team_ids)
+    return _ResolvedOrg(
+        plan=plan,
+        recipients=recipients,
+        skipped_no_data=skipped_no_data,
+        needed_team_ids=needed_team_ids,
+        zero_traffic_team_ids=needed_team_ids - visitor_counts.keys() if visitor_counts is not None else frozenset(),
     )
-    counts.build_duration = time.monotonic() - build_start
-    counts.team_count = len(build.digests)
-    counts.teams_failed = len(build.failed_teams)
 
-    date_suffix = timezone.now().strftime("%Y-%W")
+
+def _deliver_org(
+    resolved: _ResolvedOrg, digests: dict[int, dict], *, date_suffix: str, dry_run: bool, pacer: SendPacer | None
+) -> OrgDigestCounts:
+    plan = resolved.plan
+    needed_team_ids = resolved.needed_team_ids
+    counts = OrgDigestCounts(
+        skipped_optout=plan.skipped_optout,
+        skipped_no_data=resolved.skipped_no_data,
+        team_count=len(needed_team_ids & digests.keys()),
+        teams_failed=len(needed_team_ids - digests.keys()),
+        teams_zero_traffic=len(resolved.zero_traffic_team_ids),
+        teams_not_needed=len(plan.teams_by_id) - len(needed_team_ids),
+    )
 
     send_start = time.monotonic()
-    for planned in recipients:
-        recipient = planned
+    for planned in resolved.recipients:
+        recipient: _DigestRecipient | None = planned
         if not dry_run:
             auto_selected_team_id = planned.auto_selected_team_id
-            if auto_selected_team_id is not None and auto_selected_team_id in build.digests:
+            if auto_selected_team_id is not None and auto_selected_team_id in digests:
                 weekly_digest.save_project_selection(
-                    planned.user, auto_selected_team_id, org_team_ids=teams_by_id.keys()
+                    planned.user, auto_selected_team_id, org_team_ids=plan.teams_by_id.keys()
                 )
-            recipient = _current_recipient(planned.user.pk, org, teams_by_id)
+            if pacer is not None:
+                pacer.wait()
+            recipient = _current_recipient(planned.user.pk, plan.org, plan.teams_by_id)
         sections = (
-            [build.digests[team_id] for team_id in recipient.enabled_team_ids if team_id in build.digests]
+            [digests[team_id] for team_id in recipient.enabled_team_ids if team_id in digests]
             if recipient is not None
             else []
         )
@@ -441,11 +571,11 @@ def _build_and_send_for_org(
             continue
         sent = _send_digest_email(
             user=recipient.user,
-            org=org,
+            org=plan.org,
             sections=sections,
             disabled_team_names=recipient.disabled_team_names,
             unavailable_team_names=[
-                teams_by_id[team_id].name for team_id in recipient.enabled_team_ids if team_id not in build.digests
+                plan.teams_by_id[team_id].name for team_id in recipient.enabled_team_ids if team_id not in digests
             ],
             date_suffix=date_suffix,
         )
@@ -454,7 +584,10 @@ def _build_and_send_for_org(
         else:
             counts.failed += 1
     counts.send_duration = time.monotonic() - send_start
+    return counts
 
+
+def _log_org_counts(org_id: str, counts: OrgDigestCounts, *, teams_in_org: int) -> None:
     logger.info(
         "Sent WA weekly digest for org",
         org_id=org_id,
@@ -464,11 +597,60 @@ def _build_and_send_for_org(
         failed=counts.failed,
         team_count=counts.team_count,
         teams_failed=counts.teams_failed,
-        teams_in_org=len(teams_by_id),
-        teams_needed=len(needed_team_ids),
-        teams_zero_traffic=len(zero_traffic_team_ids),
+        teams_in_org=teams_in_org,
+        teams_not_needed=counts.teams_not_needed,
+        teams_zero_traffic=counts.teams_zero_traffic,
     )
+
+
+def _build_and_send_for_org(
+    org_id: str,
+    dry_run: bool = False,
+    retry_budget: weekly_digest.CapacityRetryBudget | None = None,
+    pacer: SendPacer | None = None,
+) -> OrgDigestCounts:
+    close_old_connections()
+
+    plan = _plan_org(org_id)
+    if isinstance(plan, OrgDigestCounts):
+        return plan
+
+    build_start = time.monotonic()
+    resolved = _resolve_org(plan, _org_visitor_counts(plan, retry_budget), retry_budget)
+    build = weekly_digest.build_team_digests(
+        [plan.teams_by_id[team_id] for team_id in resolved.needed_team_ids],
+        zero_traffic_team_ids=resolved.zero_traffic_team_ids,
+        probe_sessions=False,
+        retry_budget=retry_budget,
+    )
+    build_duration = time.monotonic() - build_start
+
+    counts = _deliver_org(resolved, build.digests, date_suffix=_date_suffix(), dry_run=dry_run, pacer=pacer)
+    counts.build_duration = build_duration
+    counts.teams_runner = len(resolved.needed_team_ids - resolved.zero_traffic_team_ids)
+    _log_org_counts(org_id, counts, teams_in_org=len(plan.teams_by_id))
     return counts
+
+
+def _date_suffix() -> str:
+    return timezone.now().strftime("%Y-%W")
+
+
+def _add_org_counts(totals: DigestBatchResult, counts: OrgDigestCounts) -> None:
+    if counts.skipped_reason is not None:
+        totals.orgs_skipped += 1
+        return
+    totals.orgs_processed += 1
+    totals.emails_sent += counts.sent
+    totals.emails_skipped_optout += counts.skipped_optout
+    totals.emails_skipped_no_data += counts.skipped_no_data
+    totals.emails_failed += counts.failed
+    totals.teams_failed += counts.teams_failed
+    totals.teams_runner += counts.teams_runner
+    totals.teams_zero_traffic += counts.teams_zero_traffic
+    totals.teams_not_needed += counts.teams_not_needed
+    totals.build_duration += counts.build_duration
+    totals.send_duration += counts.send_duration
 
 
 def _run_wa_digest_batch(input: DigestBatchInput) -> DigestBatchResult:
@@ -482,30 +664,172 @@ def _run_wa_digest_batch(input: DigestBatchInput) -> DigestBatchResult:
 
     totals = DigestBatchResult(batch_size=len(input.org_ids))
     retry_budget = weekly_digest.CapacityRetryBudget(seconds_left=CAPACITY_RETRY_BUDGET_SECONDS)
+    pacer = SendPacer(per_hour=input.emails_per_hour)
 
-    for org_id in input.org_ids:
-        try:
-            org_counts = _build_and_send_for_org(org_id, dry_run=input.dry_run, retry_budget=retry_budget)
-        except Exception as e:
-            logger.exception("WA digest failed for org", org_id=org_id, error=str(e))
-            capture_exception(e, {"org_id": org_id})
-            totals.orgs_failed += 1
-            continue
-
-        if org_counts.skipped_reason is not None:
-            totals.orgs_skipped += 1
-            continue
-
-        totals.orgs_processed += 1
-        totals.emails_sent += org_counts.sent
-        totals.emails_skipped_optout += org_counts.skipped_optout
-        totals.emails_skipped_no_data += org_counts.skipped_no_data
-        totals.emails_failed += org_counts.failed
-        totals.teams_failed += org_counts.teams_failed
-        totals.build_duration += org_counts.build_duration
-        totals.send_duration += org_counts.send_duration
+    if input.use_batch_path:
+        _run_fast_path(input, totals, retry_budget=retry_budget, pacer=pacer)
+    else:
+        for org_id in input.org_ids:
+            try:
+                org_counts = _build_and_send_for_org(
+                    org_id,
+                    dry_run=input.dry_run,
+                    retry_budget=retry_budget,
+                    pacer=pacer,
+                )
+            except Exception as e:
+                _log_org_failure(org_id, e)
+                totals.orgs_failed += 1
+                continue
+            _add_org_counts(totals, org_counts)
 
     return totals
+
+
+def _log_org_failure(org_id: str, e: Exception) -> None:
+    logger.exception("WA digest failed for org", org_id=org_id, error=str(e))
+    capture_exception(e, {"org_id": org_id})
+
+
+def _org_visitor_counts(
+    plan: _OrgPlan, retry_budget: weekly_digest.CapacityRetryBudget | None
+) -> dict[int, int] | None:
+    try:
+        return weekly_digest.with_capacity_retry(
+            partial(weekly_digest.get_visitor_counts, plan.accessible_team_ids), retry_budget
+        )
+    except Exception as e:
+        org_id = str(plan.org.id)
+        logger.warning("wa digest visitor counts failed, building every needed project", org_id=org_id, error=str(e))
+        capture_exception(e, {"org_id": org_id})
+        return None
+
+
+def _visitor_counts_for(
+    plans: list[_OrgPlan], retry_budget: weekly_digest.CapacityRetryBudget
+) -> list[tuple[_OrgPlan, dict[int, int] | None]]:
+    team_ids = {team_id for plan in plans for team_id in plan.accessible_team_ids}
+    try:
+        visitor_counts = weekly_digest.with_capacity_retry(
+            lambda: weekly_digest.get_visitor_counts(team_ids), retry_budget
+        )
+        return [(plan, visitor_counts) for plan in plans]
+    except Exception as e:
+        logger.warning("WA digest visitor counts failed for the batch, counting per org", error=str(e))
+    return [(plan, _org_visitor_counts(plan, retry_budget)) for plan in plans]
+
+
+def _run_fast_path(
+    input: DigestBatchInput,
+    totals: DigestBatchResult,
+    *,
+    retry_budget: weekly_digest.CapacityRetryBudget,
+    pacer: SendPacer,
+) -> None:
+    plans: list[_OrgPlan] = []
+    for org_id in input.org_ids:
+        try:
+            plan = _plan_org(org_id)
+        except Exception as e:
+            _log_org_failure(org_id, e)
+            totals.orgs_failed += 1
+            continue
+        if isinstance(plan, OrgDigestCounts):
+            _add_org_counts(totals, plan)
+        else:
+            plans.append(plan)
+
+    build_start = time.monotonic()
+    resolved_orgs: list[_ResolvedOrg] = []
+    for plan, visitor_counts in _visitor_counts_for(plans, retry_budget):
+        try:
+            resolved_orgs.append(_resolve_org(plan, visitor_counts, retry_budget))
+        except Exception as e:
+            _log_org_failure(str(plan.org.id), e)
+            totals.orgs_failed += 1
+
+    teams_by_id = {
+        team_id: resolved.plan.teams_by_id[team_id]
+        for resolved in resolved_orgs
+        for team_id in resolved.needed_team_ids
+    }
+    zero_traffic_team_ids = {team_id for resolved in resolved_orgs for team_id in resolved.zero_traffic_team_ids}
+    ineligibility: Counter[str] = Counter()
+    fast_teams: list[Team] = []
+    runner_team_ids: set[int] = set()
+    for team_id, team in teams_by_id.items():
+        if team_id in zero_traffic_team_ids:
+            continue
+        try:
+            reason: str | None = weekly_digest_batch.batch_eligibility(team)
+        except Exception as e:
+            logger.warning("WA digest could not check batch eligibility", team_id=team_id, error=str(e))
+            capture_exception(e, {"team_id": team_id})
+            reason = ELIGIBILITY_CHECK_FAILED
+        if reason is None:
+            fast_teams.append(team)
+        else:
+            ineligibility[reason] += 1
+            runner_team_ids.add(team_id)
+
+    batch = weekly_digest_batch.build_team_digests_batched(fast_teams, retry_budget=retry_budget)
+    runner_team_ids |= {team.pk for team in batch.fallback_teams}
+    date_suffix = _date_suffix()
+    parity = _check_parity_sample(batch.digests, teams_by_id, rate=input.parity_sample_rate, date_suffix=date_suffix)
+
+    digests: dict[int, dict] = dict(batch.digests)
+    unbatched_team_ids = runner_team_ids | zero_traffic_team_ids
+    for resolved in resolved_orgs:
+        org_team_ids = resolved.needed_team_ids & unbatched_team_ids
+        if not org_team_ids:
+            continue
+        try:
+            build = weekly_digest.build_team_digests(
+                [teams_by_id[team_id] for team_id in org_team_ids],
+                zero_traffic_team_ids=zero_traffic_team_ids,
+                probe_sessions=False,
+                retry_budget=retry_budget,
+            )
+        except Exception as e:
+            if not resolved.needed_team_ids & digests.keys():
+                _log_org_failure(str(resolved.plan.org.id), e)
+            continue
+        digests.update(build.digests)
+    totals.build_duration += time.monotonic() - build_start
+
+    totals.teams_fast_path += len(batch.digests)
+    totals.teams_runner += len(runner_team_ids)
+    totals.teams_fallback += len(batch.fallback_teams)
+    totals.parity_checked += parity[ParityOutcome.MATCHED] + parity[ParityOutcome.MISMATCHED]
+    totals.parity_mismatched += parity[ParityOutcome.MISMATCHED]
+    totals.parity_skipped += parity[ParityOutcome.SKIPPED]
+    totals.parity_errors += parity[ParityOutcome.ERROR]
+
+    for resolved in resolved_orgs:
+        org_id = str(resolved.plan.org.id)
+        if resolved.needed_team_ids and not resolved.needed_team_ids & digests.keys():
+            totals.orgs_failed += 1
+            continue
+        try:
+            counts = _deliver_org(resolved, digests, date_suffix=date_suffix, dry_run=input.dry_run, pacer=pacer)
+        except Exception as e:
+            _log_org_failure(org_id, e)
+            totals.orgs_failed += 1
+            continue
+        _log_org_counts(org_id, counts, teams_in_org=len(resolved.plan.teams_by_id))
+        _add_org_counts(totals, counts)
+
+    logger.info(
+        "WA digest fast path batch",
+        orgs=len(input.org_ids),
+        teams_fast_path=len(batch.digests),
+        teams_runner=len(runner_team_ids),
+        teams_zero_traffic=len(zero_traffic_team_ids),
+        teams_fallback=len(batch.fallback_teams),
+        teams_failed_in_batch=len(batch.failed_teams),
+        ineligibility=dict(ineligibility),
+        parity={outcome.value: count for outcome, count in parity.items()},
+    )
 
 
 @activity.defn(name="wa-digest-run-batch")
@@ -562,6 +886,42 @@ def _push_wa_digest_metrics(totals: DigestBatchResult, success: bool) -> None:
             ]:
                 emails_gauge.labels(outcome=outcome).set(value)
 
+            teams_gauge = Gauge(
+                "posthog_wa_digest_teams",
+                "Project sections in a WA weekly digest run, by how they were built",
+                labelnames=["path"],
+                registry=registry,
+            )
+            for path, value in [
+                ("fast_path", totals.teams_fast_path),
+                ("runner", totals.teams_runner),
+                ("zero_traffic", totals.teams_zero_traffic),
+                ("not_needed", totals.teams_not_needed),
+                ("fallback", totals.teams_fallback),
+                ("failed", totals.teams_failed),
+            ]:
+                teams_gauge.labels(path=path).set(value)
+
+            parity_gauge = Gauge(
+                "posthog_wa_digest_parity",
+                "Fast-path sections compared with the runners in a WA weekly digest run",
+                labelnames=["outcome"],
+                registry=registry,
+            )
+            for outcome, value in [
+                ("checked", totals.parity_checked),
+                ("mismatched", totals.parity_mismatched),
+                ("skipped", totals.parity_skipped),
+                ("error", totals.parity_errors),
+            ]:
+                parity_gauge.labels(outcome=outcome).set(value)
+
+            Gauge(
+                "posthog_wa_digest_wall_clock_seconds",
+                "Wall-clock duration of the WA weekly digest run",
+                registry=registry,
+            ).set(totals.wall_clock_duration)
+
             success_gauge = Gauge(
                 "posthog_wa_digest_success",
                 "1 if the WA weekly digest run completed within failure threshold, else 0",
@@ -589,7 +949,7 @@ def _push_wa_digest_metrics(totals: DigestBatchResult, success: bool) -> None:
 
 @activity.defn(name="wa-digest-push-metrics")
 async def push_wa_digest_metrics_activity(totals_dict: dict, success: bool) -> None:
-    totals = DigestBatchResult(**totals_dict)
+    totals = value_to_type(DigestBatchResult, totals_dict)
     await database_sync_to_async(_push_wa_digest_metrics, thread_sensitive=False)(totals, success)
 
 
