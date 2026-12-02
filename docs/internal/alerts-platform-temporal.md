@@ -601,11 +601,15 @@ Serving stored series values to checks is a separate rollout, behind the `series
 Product analytics owns both flags and decides for each check whether it is served, compared or run on events only.
 The alert code does what that decision says.
 A check is served only when the flag is on for its project and the flag's payload lists every filter kind its query uses.
-The payload also gives `settled_hours`, for example `{"kinds": ["event_name"], "settled_hours": 24}`.
+The payload also gives `settled_hours`, for example `{"kinds": ["event_name"], "settled_hours": 6}`.
 A stored day is read only when it was built at least that many hours after it ended.
 A check reads the stored days from the start of its range up to the first day that is missing or was built sooner, and reads the rest from events.
 It then records `partly_served`, and `not_served_reason` says why the rest was not stored: `not_ready` or `not_settled`.
 A partly served check is still compared, because the comparison is what builds the missing days.
+A check whose range reaches today reads the day that ended at the last midnight UTC.
+That day ended less than 24 hours ago, so a value of 24 or more always leaves it on events.
+With a lower value, a comparison must first rebuild that day at least `settled_hours` after midnight UTC.
+The check can then be served for its whole range until the next midnight UTC.
 A payload without `kinds` or without `settled_hours` serves nothing.
 Serving never builds stored values.
 Only a comparison builds them, so keep `alerts-series-values-precompute` on wherever serving is on.
@@ -621,6 +625,7 @@ A served check reads a stored day as it was last built.
 Events that arrive after that build are missing from the count until the day is rebuilt.
 Events deleted after that build stay in the count until then.
 Choose `settled_hours` from how late events arrive.
+With 24 or more, a check whose range reaches today is never served for its whole range, so it is still compared.
 
 1. Copy one internal team with `--team-id`, then a small sample with `--sample-percent`, for example 5. The sample is chosen by alert id, so a rerun copies the same alerts and a larger percentage only adds alerts.
 2. Watch the parallel run's ClickHouse cost in `query_log`: its `client_query_id` starts with `alerts-platform-insight:`.
