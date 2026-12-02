@@ -51,22 +51,31 @@ def is_project_admin(user_access_control: UserAccessControl, team: Team) -> bool
     return bool(user_access_control.check_access_level_for_object(team, "admin", explicit=True))
 
 
-def gateway_server_url_for_viewer(
-    server: MCPGatewayServer, *, viewer_id: int | None, viewer_is_admin: bool, grant_owner_id: int | None = None
-) -> str:
-    """The server URL as one viewer may see it.
+def mcp_url_for_viewer(url: str, *, may_see_full_url: bool) -> str:
+    """An MCP server URL as one viewer may see it.
 
     A custom server URL can carry a credential in its userinfo, path or query,
-    so only project admins, the member who registered the server, and the
-    member whose agent grant is shown get the full URL. Everyone else gets the
+    so a viewer who did not supply it and is not a project admin gets only the
     origin, which is enough to derive a brand icon."""
-    if viewer_is_admin or (viewer_id is not None and viewer_id in (server.created_by_id, grant_owner_id)):
-        return server.url
-    parts = urlsplit(server.url)
+    if may_see_full_url:
+        return url
+    parts = urlsplit(url)
     host = parts.hostname or ""
     if ":" in host:
         host = f"[{host}]"
     return f"{parts.scheme}://{host}"
+
+
+def gateway_server_url_for_viewer(
+    server: MCPGatewayServer, *, viewer_id: int | None, viewer_is_admin: bool, grant_owner_id: int | None = None
+) -> str:
+    """The full URL goes to project admins, the member who registered the
+    server, and the member whose agent grant is shown."""
+    return mcp_url_for_viewer(
+        server.url,
+        may_see_full_url=viewer_is_admin
+        or (viewer_id is not None and viewer_id in (server.created_by_id, grant_owner_id)),
+    )
 
 
 def members_can_manage_agent_access(team_id: int) -> bool:

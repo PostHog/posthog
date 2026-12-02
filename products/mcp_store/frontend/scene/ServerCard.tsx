@@ -7,7 +7,7 @@ import { TeamMembershipLevel } from 'lib/constants'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
 import type { MCPServerTemplateApi } from '../generated/api.schemas'
-import { mcpStoreLogic } from '../mcpStoreLogic'
+import { installationForTemplate, mcpStoreLogic } from '../mcpStoreLogic'
 import { ServerIcon } from './icons'
 import { QuillServerCard } from './QuillServerCard'
 
@@ -16,7 +16,7 @@ interface Props {
 }
 
 export function ServerCard({ server }: Props): JSX.Element {
-    const { installedServerUrls, installations } = useValues(mcpStoreLogic)
+    const { installations } = useValues(mcpStoreLogic)
     const { installTemplate, openAddCustomServerModalWithDefaults, selectServer, uninstallServer } =
         useActions(mcpStoreLogic)
     const restrictedReason = useRestrictedArea({
@@ -25,8 +25,7 @@ export function ServerCard({ server }: Props): JSX.Element {
     })
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
-    const isInstalled = installedServerUrls.has(server.url)
-    const installation = isInstalled ? installations.find((i) => i.url === server.url) : null
+    const installation = installationForTemplate(installations, server) ?? null
 
     const openDetail = (): void => {
         selectServer(installation ? installation.id : server.id)
@@ -50,7 +49,7 @@ export function ServerCard({ server }: Props): JSX.Element {
         return (
             <QuillServerCard
                 server={server}
-                installation={isInstalled ? installation : null}
+                installation={installation}
                 restrictedReason={restrictedReason}
                 onOpen={openDetail}
                 onConnect={handleConnect}
@@ -69,7 +68,7 @@ export function ServerCard({ server }: Props): JSX.Element {
                         <p className="text-sm text-secondary mt-1 mb-0 line-clamp-2">{server.description}</p>
                     )}
                 </div>
-                {isInstalled && installation ? (
+                {installation ? (
                     <LemonButton
                         size="small"
                         type="secondary"

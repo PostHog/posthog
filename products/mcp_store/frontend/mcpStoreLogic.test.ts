@@ -9,11 +9,11 @@ jest.mock('./generated/api')
 
 const mocked = jest.mocked(generated)
 
-function installation(id: string, url?: string): MCPServerInstallationApi {
+function installation(id: string, url: string, gatewayServerId: string | null = null): MCPServerInstallationApi {
     return {
         id,
         template_id: null,
-        gateway_server_id: null,
+        gateway_server_id: gatewayServerId,
         name: id,
         description: '',
         icon_key: '',
@@ -67,31 +67,47 @@ describe('mcpStoreLogic', () => {
         jest.restoreAllMocks()
     })
 
-    it('reloads only loaded installations for the shared server whose policy changed', async () => {
-        const installations = [
-            installation('source', 'https://shared.example.com/mcp'),
-            installation('same-server', 'https://shared.example.com/mcp'),
-            installation('other-server', 'https://other.example.com/mcp'),
-            installation('missing-url'),
-        ]
-        logic.actions.loadInstallationsSuccess(installations)
-        logic.actions.loadInstallationToolsSuccess(Object.fromEntries(installations.map(({ id }) => [id, [tool(id)]])))
-        mocked.mcpServerInstallationsToolsPartialUpdate.mockResolvedValue(tool('source'))
-        const listTools = mocked.mcpServerInstallationsToolsRetrieve.mockImplementation(
-            async (_projectId, installationId) => ({ count: 1, results: [tool(installationId)] })
-        )
+    it.each([
+        [
+            'gateway server',
+            [
+                installation('source', 'https://shared.example.com/mcp/tok_abc', 'server-a'),
+                installation('same-server', 'https://shared.example.com', 'server-a'),
+                installation('other-server', 'https://shared.example.com', 'server-b'),
+            ],
+        ],
+        [
+            'url for installations not linked to a gateway server',
+            [
+                installation('source', 'https://shared.example.com/mcp'),
+                installation('same-server', 'https://shared.example.com/mcp'),
+                installation('other-server', 'https://other.example.com/mcp'),
+            ],
+        ],
+    ])(
+        'reloads only loaded installations for the shared server whose policy changed, by %s',
+        async (_, installations) => {
+            logic.actions.loadInstallationsSuccess(installations)
+            logic.actions.loadInstallationToolsSuccess(
+                Object.fromEntries(installations.map(({ id }) => [id, [tool(id)]]))
+            )
+            mocked.mcpServerInstallationsToolsPartialUpdate.mockResolvedValue(tool('source'))
+            const listTools = mocked.mcpServerInstallationsToolsRetrieve.mockImplementation(
+                async (_projectId, installationId) => ({ count: 1, results: [tool(installationId)] })
+            )
 
-        await expectLogic(logic, () => {
-            logic.actions.setToolApprovalState({
-                installationId: 'source',
-                toolName: 'create_issue',
-                approvalState: 'needs_approval',
-            })
-        }).toFinishAllListeners()
+            await expectLogic(logic, () => {
+                logic.actions.setToolApprovalState({
+                    installationId: 'source',
+                    toolName: 'create_issue',
+                    approvalState: 'needs_approval',
+                })
+            }).toFinishAllListeners()
 
-        expect(listTools.mock.calls.map(([, installationId]) => installationId).sort()).toEqual([
-            'same-server',
-            'source',
-        ])
-    })
+            expect(listTools.mock.calls.map(([, installationId]) => installationId).sort()).toEqual([
+                'same-server',
+                'source',
+            ])
+        }
+    )
 })

@@ -899,8 +899,8 @@ export interface MCPServerInstallationApi {
     readonly icon_domain: string
     /** @maxLength 200 */
     display_name?: string
-    /** @maxLength 2048 */
-    url?: string
+    /** URL of the MCP server. Only the installation owner and project admins get the full URL, which can carry a credential. Everyone else gets its origin (scheme and host). Match an installation to its server by gateway_server_id or template_id, not by URL. */
+    readonly url: string
     /** Installation description, falling back to the linked template description. */
     readonly description: string
     auth_type?: MCPAuthTypeEnumApi

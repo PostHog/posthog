@@ -51,14 +51,6 @@ export function useMcpServers() {
     [installations],
   );
 
-  const installedUrls = useMemo(
-    () =>
-      new Set(
-        (installations ?? []).map((i) => i.url).filter((u): u is string => !!u),
-      ),
-    [installations],
-  );
-
   const invalidateInstallations = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: mcpKeys.installations });
   }, [queryClient]);
@@ -193,7 +185,6 @@ export function useMcpServers() {
     servers: servers as McpRecommendedServer[] | undefined,
     serversLoading,
     installedTemplateIds,
-    installedUrls,
     installingId,
     uninstallMutation,
     toggleEnabled,

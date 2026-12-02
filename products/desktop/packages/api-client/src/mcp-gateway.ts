@@ -221,6 +221,14 @@ export interface McpGatewayMemberSummary {
 }
 
 /**
+ * The server install_custom connects to: a URL for a new server, or the ID of
+ * one already registered in the gateway, whose full URL a member may not see.
+ */
+export type McpCustomServerReference =
+  | { url: string; gateway_server_id?: never }
+  | { gateway_server_id: string; url?: never };
+
+/**
  * Gateway options accepted by install_custom / install_template. Credentials
  * are always personal to the installer; every built-in agent is granted the
  * connection automatically when the installer may manage agent access.

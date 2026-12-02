@@ -55,6 +55,7 @@ from ..facade.api import check_mcp_url_policy, resolve_member_tool_states
 from ..gateway import (
     is_project_admin,
     link_installation_to_gateway,
+    mcp_url_for_viewer,
     members_can_manage_agent_access,
     server_disabled_reason,
 )
@@ -314,6 +315,11 @@ class MCPServerInstallationSerializer(serializers.ModelSerializer):
         help_text="Deprecated: use icon_domain instead. Lowercase key from the linked template for "
         "clients that still render bundled icon assets. Empty if custom install (no template).",
     )
+    url = serializers.SerializerMethodField(
+        help_text="URL of the MCP server. Only the installation owner and project admins get the full URL, "
+        "which can carry a credential. Everyone else gets its origin (scheme and host). "
+        "Match an installation to its server by gateway_server_id or template_id, not by URL."
+    )
     proxy_url = serializers.SerializerMethodField()
     tool_count = serializers.SerializerMethodField(
         help_text="Number of live (non-removed) tools exposed by this installation."
@@ -363,6 +369,12 @@ class MCPServerInstallationSerializer(serializers.ModelSerializer):
         if annotated is not None:
             return annotated
         return obj.tools.filter(removed_at__isnull=True).count()
+
+    @extend_schema_field(serializers.CharField())
+    def get_url(self, obj: MCPServerInstallation) -> str:
+        return mcp_url_for_viewer(
+            obj.url, may_see_full_url=self.get_is_owner(obj) or bool(self.context.get("is_admin"))
+        )
 
     def get_name(self, obj: MCPServerInstallation) -> str:
         if obj.display_name:
@@ -882,6 +894,12 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
 
     def _is_project_admin(self) -> bool:
         return is_project_admin(self.user_access_control, self.team)
+
+    def get_serializer_context(self) -> dict[str, Any]:
+        context = super().get_serializer_context()
+        if not getattr(self, "swagger_fake_view", False):
+            context["is_admin"] = self._is_project_admin()
+        return context
 
     def _require_admin_for_shared_scope(self, scope: str) -> None:
         """Creating a team-wide shared MCP server is admin-only.

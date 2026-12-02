@@ -5326,6 +5326,26 @@ class TestMCPInstallationScopeAccess(ClickhouseTestMixin, APIBaseTest, QueryMatc
         returned_ids = {r["id"] for r in response.json()["results"]}
         assert returned_ids == {str(own_personal.id), str(own_shared.id), str(other_shared.id)}
 
+    @parameterized.expand(
+        [
+            ("member", False, False, "https://mcp.redact.example.com"),
+            ("owner", False, True, SECRET_SERVER_URL),
+            ("admin", True, False, SECRET_SERVER_URL),
+        ]
+    )
+    def test_shared_installation_url_is_reduced_to_its_origin_for_teammates(
+        self, _name: str, is_admin: bool, owns_it: bool, expected_url: str
+    ) -> None:
+        if is_admin:
+            self._make_admin()
+        owner = self.user if owns_it else User.objects.create_and_join(self.organization, "owner@posthog.com", "pw")
+        shared = self._create_installation(user=owner, scope="shared", url=SECRET_SERVER_URL)
+
+        listed = self.client.get(self._api_url()).json()["results"]
+        retrieved = self.client.get(self._api_url(f"{shared.id}/")).json()
+
+        assert [listed[0]["url"], retrieved["url"]] == [expected_url, expected_url]
+
     def test_scope_returned_in_serializer(self) -> None:
         self._create_installation(scope="shared")
 

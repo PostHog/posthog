@@ -68,41 +68,53 @@ export function canSubmitGatewayConnect(
   return credentials.authType !== "api_key" || credentials.apiKey.trim() !== "";
 }
 
-export interface GatewayConnectTarget {
-  template_id: string | null;
-  name: string;
-  url: string;
-  description: string;
+function memberApiKey(
+  credentials: GatewayConnectCredentials,
+): string | undefined {
+  return credentials.authType === "api_key" && credentials.apiKey
+    ? credentials.apiKey
+    : undefined;
+}
+
+/** The backend materializes the gateway row of a template that has none yet. */
+export async function connectGatewayTemplate(
+  client: InstallFlowClient,
+  oauth: IOAuthCallback,
+  templateId: string,
+  credentials: GatewayConnectCredentials = GATEWAY_CONNECT_DEFAULTS,
+): Promise<OAuthCallbackResult> {
+  return installTemplateWithOAuth(client, oauth, {
+    template_id: templateId,
+    api_key: memberApiKey(credentials),
+  });
 }
 
 /**
- * Connect the caller's own credential to a gateway server, or to a catalog
- * template with no row yet — the backend materializes the row. Honors the
- * chosen auth mechanism instead of assuming OAuth: API-key connects complete
- * inline, OAuth connects round-trip the host browser callback.
+ * Connect the caller's own credential to a gateway server. Honors the chosen
+ * auth mechanism instead of assuming OAuth: API-key connects complete inline,
+ * OAuth connects round-trip the host browser callback. A custom server is
+ * named by its ID because a member may see only the origin of its URL.
  */
 export async function connectGatewayServer(
   client: InstallFlowClient,
   oauth: IOAuthCallback,
-  target: GatewayConnectTarget,
+  server: Pick<McpGatewayServer, "id" | "template_id" | "name" | "description">,
   credentials: GatewayConnectCredentials = GATEWAY_CONNECT_DEFAULTS,
 ): Promise<OAuthCallbackResult> {
-  const apiKey =
-    credentials.authType === "api_key" && credentials.apiKey
-      ? credentials.apiKey
-      : undefined;
-  if (target.template_id) {
-    return installTemplateWithOAuth(client, oauth, {
-      template_id: target.template_id,
-      api_key: apiKey,
-    });
+  if (server.template_id) {
+    return connectGatewayTemplate(
+      client,
+      oauth,
+      server.template_id,
+      credentials,
+    );
   }
   return installCustomWithOAuth(client, oauth, {
-    name: target.name,
-    url: target.url,
-    description: target.description,
+    name: server.name,
+    gateway_server_id: server.id,
+    description: server.description,
     auth_type: credentials.authType,
-    api_key: apiKey,
+    api_key: memberApiKey(credentials),
     client_id:
       credentials.authType === "oauth" && credentials.clientId.trim()
         ? credentials.clientId.trim()
