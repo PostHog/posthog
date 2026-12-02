@@ -14,7 +14,7 @@ import { todayHomeClassicComposerLogic } from './todayHomeClassicComposerLogic'
 
 /** The home composer for people without PostHog AI 2.0: it has no task runtime, so sending opens a chat. */
 export function TodayHomeClassicComposer(): JSX.Element {
-    const { prompt, mode } = useValues(todayHomeClassicComposerLogic)
+    const { prompt, mode, launching } = useValues(todayHomeClassicComposerLogic)
     const { setPrompt, setMode, chatStarted } = useActions(todayHomeClassicComposerLogic)
     const { isMaxAvailable } = useValues(aiShellLogic)
     const modeChoices = useModeChoices(false)
@@ -24,6 +24,7 @@ export function TodayHomeClassicComposer(): JSX.Element {
     return (
         <div className="TodayHome__composer" data-attr="today-home-composer">
             <Composer.Root
+                loading={launching}
                 value={prompt}
                 onChange={setPrompt}
                 onSubmit={() => chatStarted(prompt)}

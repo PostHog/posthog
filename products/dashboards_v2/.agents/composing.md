@@ -11,9 +11,9 @@ Paths are relative to `products/dashboards_v2/frontend/`.
 | The document        | A `Dashboard` as JSON (`dashboard/document/dashboardSchema.ts`)    | Your own code, a fixture, a saved board or a URL                 |
 | The panel types     | `PanelType[]`, such as `createChartPanel(...)` and `markdownPanel` | Built in, or your own through `/adding-dashboard-v2-panel-types` |
 | The query runner    | A `RunQuery` (`query/queryTypes.ts`) that returns `DataFrame`s     | Your product, passed to `createChartPanel({ runQuery })`         |
-| State and callbacks | `onEdit`, `activeTabId`, `filters`, `timeRange`, `history`         | Leave out any of them that you do not need                       |
+| State and callbacks | `onEdit`, `activeTabId`, `filters`, `history`                      | Leave out any of them that you do not need                       |
 
-Keep `dashboard`, `panels`, `filters` and `timeRange` the same between renders, such as module constants or `useMemo` values.
+Keep `dashboard`, `panels` and `filters` the same between renders, such as module constants or `useMemo` values.
 A new one re-renders every tile.
 
 ## A read-only dashboard from JSON
@@ -32,7 +32,6 @@ const PANELS = [createChartPanel({ runQuery: runMyQuery }), markdownPanel]
 const MY_DASHBOARD = {
   version: 2,
   title: 'Service health',
-  time: { from: 'now-24h', to: 'now' },
   tabs: [
     {
       id: 'overview',
@@ -123,16 +122,29 @@ To save, write `dashboard` wherever your product keeps it. `dashboard/saved/save
 
 ## Filters and the time range
 
-`useDashboardFilters` gives the controllers for a filter bar and a time range picker. Pass only the ones you want.
+`useFiltersController(kinds)` gives one controller for the filter bar and the time range picker.
+The time range is a kind of filter too: pass `createTimeFilter({ timezone })` in `kinds`, or use `analyticsFilterKinds({ timezone })` for PostHog's event queries, which includes it.
+The document's `filters` list says which of those kinds this dashboard has, and `showFilterBar: true` shows them to viewers. A `{ type: 'time' }` entry shows the picker, and its `config.default` is the range charts run on until a viewer picks one.
+[filters.md](filters.md) covers the filter kinds, breakdowns, and how your runner applies them.
 
 ```tsx
-const { filters, timeRange } = useDashboardFilters({ types: MY_FILTER_TYPES, time: { timezone } })
-return (
-  <DashboardView dashboard={dashboard} panels={PANELS} filters={filters} timeRange={timeRange} surface="my-product" />
-)
+const KINDS = [createTimeFilter({ timezone: 'UTC' }), ...MY_FILTER_KINDS]
+
+const filters = useFiltersController(KINDS)
+return <DashboardView dashboard={dashboard} panels={PANELS} filters={filters} timezone="UTC" surface="my-product" />
 ```
 
-With no `filters`, `timeRange`, `refresh` or `history`, the dashboard shows no filter bar, picker, refresh button or undo.
+Pass the project's `timezone` to `DashboardView` too, so chart axes read in it even without a time filter.
+
+```ts
+filters: [{ id: 'time', type: 'time', config: { default: { from: 'now-24h', to: 'now' } } }]
+```
+
+A chart can override the filters and time range around it. [filters.md](filters.md) covers how, in "Per-chart overrides".
+
+A chart's `config.click` sets what a click on a pie slice or bar list row does: `menu` lists every action from `createChartPanel({ clickActions })`, an action's key runs that one, `none` turns clicks off, and left out it follows `createChartPanel({ defaultClick })`. A Shift, ⌘ or Ctrl click always opens every action as a menu. A query whose rows don't name their property, such as SQL, sets `clickProperty` to the property each label is a value of.
+
+With no `filters`, `refresh` or `history`, the dashboard shows no filter bar, picker, refresh button or undo.
 With no `onEdit`, it is read-only. With no `onActiveTabChange`, it keeps the shown tab itself.
 
 ## One panel on a page
@@ -154,7 +166,7 @@ const errorRate = {
 </FiltersContext.Provider>
 ```
 
-- Wrap it in `FiltersContext` only to give a time range or filters. Without it, the query runs on the range saved in it.
+- Wrap it in `FiltersContext` only to give a time range or filters. Without it, the query runs on the panel's `timeOverride`.
 - Wrap it in `PanelHostContext` only to pass a refresh count down.
 - A tile menu takes `actions` for what the tile does to itself. A tile on its own leaves out `placementActions`, which move or remove it in a grid.
 
@@ -187,7 +199,7 @@ const panels = [createChartPanel({ runQuery }), createCustomPanel({ packages: [w
 - Set `showOnInteractiveOnly` to leave the tile out of images and printed pages.
 - Set `keepMounted` when the component holds state a person would lose when the tile scrolls out of view.
 - A content that differs between tiles takes props. Wrap it in `defineContent({ propsSchema, Component })`, and a tile saves the values as `config: { content: 'apm/slow-spans', props: { service: 'checkout' } }`. The props are checked against the schema before the component gets them.
-- A component reads the dashboard's filters from `FiltersContext`, and changes them through the controllers in `FilterControlsContext`.
+- A component reads the dashboard's filters from `FiltersContext`, and changes them through the controller in `FilterControlsContext`, or the time range through `useTimeFilter()`.
 
 Split the kind in two files, as `panels/chart/viz/metric/` does. The spec has no component, so code outside the browser can validate a document without loading React.
 
@@ -227,7 +239,8 @@ const APM_PANELS = [
 
 ### Color a tile from its data
 
-`backgroundColor` colors a chart's tile from the data it drew: `createChartPanel({ backgroundColor: ({ panel, frames }) => ... })` returns one of `TILE_BACKGROUND_COLORS`, any CSS color, or null. A custom content does the same from inside its component with `useTileBackground(color)`. Both win over the color a person picked.
+`backgroundColor` colors a chart's tile from the data it drew: `createChartPanel({ backgroundColor: ({ panel, frames }) => ... })` returns a `css` value from `ACCENT_COLORS`, any CSS color, or null. A custom content does the same from inside its component with `useTileBackground(color)`. Both win over the color a person picked.
+A panel puts a warning icon next to its tile's title with `useTileWarning({ title, items })`, such as for the queries of a chart that failed. The hook returns false in a tile without a title bar, so the panel shows the warning itself.
 
 ### Add to the chart menu
 

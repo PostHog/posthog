@@ -21,6 +21,7 @@ export function TodayProductPaneSidebar({ pane }: { pane: TodayProductPaneKey })
         matchingRecentRows,
         activeRow,
         isSectionOpen,
+        isSearching,
         noMatches,
         searchQuery,
     } = useValues(logic)
@@ -69,6 +70,7 @@ export function TodayProductPaneSidebar({ pane }: { pane: TodayProductPaneKey })
                     renderRecent={(recent) => renderRecent(recent, `${pane}-sidebar-recent`)}
                     isSectionOpen={isSectionOpen}
                     onToggleSection={toggleSection}
+                    searching={isSearching}
                     dataAttrPrefix={pane}
                 />
                 {matching.sections.map(
@@ -78,8 +80,6 @@ export function TodayProductPaneSidebar({ pane }: { pane: TodayProductPaneKey })
                                 key={section.id}
                                 label={section.label}
                                 open={isSectionOpen(section.id)}
-                                count={products.length}
-                                showCount={false}
                                 onToggle={() => toggleSection(section.id)}
                                 divider
                                 dataAttr={`${pane}-section-${section.id}`}

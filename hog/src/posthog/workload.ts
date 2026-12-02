@@ -21,7 +21,7 @@ const TOKEN_EXCHANGE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:token-exchan
 const ID_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:id_token'
 // The workload token never outlives the provider's, which can live five minutes, so renew early.
 const RENEW_MARGIN_MS = 60_000
-const WORKLOAD_DOCS_URL = 'https://posthog.com/docs/api/workload-identity'
+const WORKLOAD_DOCS_URL = 'https://posthog.com/docs/api/oidc'
 
 // RFC 8693 section 2.2.1: hog sends the token only as a Bearer token, so it refuses any other type.
 const ExchangeResponse = TokenResponse.pick({ expires_in: true, scope: true }).extend({

@@ -63,6 +63,9 @@ FAKE_SECRETS = [
     "secret_key_base: " + "l" * 64,
     "django-" + "insecure-" + "m" * 40,
     "glpat-" + "n" * 24,
+    '{"api_key": "' + "o" * 32 + '"}',
+    "{'client_secret': '" + "p" * 32 + "'}",
+    '{\\"api_key\\": \\"' + "q" * 32 + '\\"}',
 ]
 
 
@@ -293,3 +296,30 @@ class TestCatalogHintsTableAccess(APIBaseTest):
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
         assert not WarehouseCatalogHint.objects.for_team(self.team.pk).exists()
+
+    def test_a_refused_member_does_not_use_up_the_source_limit(self) -> None:
+        member = User.objects.create_and_join(self.organization, "member@example.com", "testtest")
+        AccessControl.objects.create(
+            team=self.team,
+            resource="warehouse_table",
+            resource_id=str(self.table.id),
+            access_level="viewer",
+            organization_member=OrganizationMembership.objects.get(user=member, organization=self.organization),
+        )
+
+        def post_as(user: User) -> int:
+            self.client.force_login(user)
+            return self.client.post(
+                f"/api/projects/{self.team.pk}/external_data_sources/{self.source.pk}/catalog_hints/",
+                {"descriptions": [{"table_name": "payroll", "description": "Net pay."}]},
+                format="json",
+            ).status_code
+
+        with patch.object(CatalogHintsSourceThrottle, "rate", "1/hour"):
+            statuses = [post_as(member), post_as(self.user), post_as(self.user)]
+
+        assert statuses == [
+            status.HTTP_403_FORBIDDEN,
+            status.HTTP_200_OK,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        ]

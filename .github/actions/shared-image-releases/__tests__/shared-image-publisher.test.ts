@@ -7,7 +7,7 @@ import * as yaml from 'js-yaml'
 import {command, CommandOptions} from '../src/shared-image-command'
 import {ReleaseRegistry} from '../src/shared-image-registry'
 import {SourceHistory} from '../src/shared-image-history'
-import {Bootstrap, publishChannels, PublisherOptions, validateRequests} from '../src/shared-image-publisher'
+import {Bootstrap, channelRegistryBudgetMs, publishChannels, PublisherOptions, validateRequests} from '../src/shared-image-publisher'
 import {CANONICAL_SOURCE_REPOSITORY, loadPolicy, POLICY_PATH, policyDigest} from '../src/shared-image'
 
 jest.mock('../src/shared-image-command')
@@ -299,12 +299,209 @@ describe('shared-image publication', () => {
       return invoke(exe, args, config)
     })
     expect(await publishChannels(options)).toEqual(expect.arrayContaining([
-      expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'blocked', outcome: 'absent'}),
+      expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'blocked', outcome: 'absent', reason: 'attempt 1 (absent)\nattempt 2 (absent)'}),
       expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published'})
     ]))
     expect(tags.get('workers/worker')!.has(options.alias)).toBe(false)
     external.mockImplementation(invoke)
     expect((await publishChannels(options)).find(row => row.channel.endsWith('/worker'))).toMatchObject({decision: 'published', outcome: 'present-at-expected-digest'})
+  })
+
+  test.each([
+    ['absent once', ['absent', 'present'], 'published', 'present-at-expected-digest', 2],
+    ['absent twice', ['absent', 'absent'], 'blocked', 'absent', 2],
+    ['absent then integrity-mismatch', ['absent', 'integrity-mismatch'], 'blocked', 'integrity-mismatch', 2],
+    ['integrity-mismatch', ['integrity-mismatch'], 'blocked', 'integrity-mismatch', 1],
+    ['unknown', ['unknown'], 'blocked', 'unknown', 1],
+    ['helper threw', ['throw'], 'blocked', 'unknown', 1]
+  ])('publish retries only on absent outcome with half then full copy limit: %s', async (_mode, outcomes, decision, outcome, expectedAttempts) => {
+    put('worker/run.py', 'relevant'); put('other/file.py', 'relevant'); commit(); build()
+    Object.assign(options.budgets, {copySeconds: 120, readbackSeconds: 30, channelMs: 360000, totalMs: 1560000})
+    const expectedCopySeconds = [60, 120].slice(0, expectedAttempts)
+    let attempts = 0
+    const outputs: string[] = []
+    const copyTimeouts: string[] = []
+    const helperTimeouts: number[] = []
+    external.mockImplementation(async (exe, args, config) => {
+      if (exe === 'helper' && args[1] === 'publish' && config.env?.ECR_REPO === 'workers/worker') {
+        outputs.push(config.env.GITHUB_OUTPUT ?? '')
+        copyTimeouts.push(config.env.COPY_TIMEOUT_SECONDS ?? '')
+        helperTimeouts.push(config.timeoutMs)
+        const current = outcomes[attempts++] ?? 'absent'
+        if (current === 'throw') throw new Error('attempt 1 helper crashed')
+        if (current === 'present') return invoke(exe, args, config)
+        writeFileSync(config.env.GITHUB_OUTPUT!, `outcome=${current}\n`)
+        config.onStderr?.(`attempt ${attempts} ${current}\n`)
+        return ''
+      }
+      return invoke(exe, args, config)
+    })
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      const results = await publishChannels(options)
+      expect(attempts).toBe(expectedAttempts)
+      expect(copyTimeouts).toEqual(expectedCopySeconds.map(String))
+      expect(helperTimeouts).toEqual([105000, 165000].slice(0, expectedAttempts))
+      expect(new Set(outputs).size).toBe(expectedAttempts)
+      const workerRow = results.find(row => row.channel === 'posthog-cloud/worker')
+      expect(workerRow).toEqual(expect.objectContaining({
+        channel: 'posthog-cloud/worker', decision, outcome,
+        ...(decision === 'blocked' ? {
+          reason: expectedAttempts === 2
+            ? `attempt 1 (absent): attempt 1 absent\nattempt 2 (${outcome}): attempt 2 ${outcome}`
+            : expect.stringContaining(outcomes[0] === 'throw' ? 'attempt 1 helper crashed' : `attempt 1 ${outcome}`)
+        } : {})
+      }))
+      if (decision === 'published') expect(workerRow?.reason).toBeUndefined()
+      expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published'}))
+      expect(tags.get('workers/worker')!.has(options.alias)).toBe(decision === 'published')
+    } finally { stderr.mockRestore() }
+  })
+
+  test('persistent absent failures stay blocked inside the raised channel allowance and unblock the next channel', async () => {
+    put('worker/run.py', 'relevant'); put('other/file.py', 'relevant'); commit(); build()
+    Object.assign(options.budgets, {concurrency: 1, registryMs: 15000, copySeconds: 120, readbackSeconds: 30, channelMs: 360000, totalMs: 1560000})
+    const copyTimeouts: string[] = []
+    const workerRegistryTimeouts: number[] = []
+    let otherStartedAt: number | undefined
+    external.mockImplementation(async (exe, args, config) => {
+      refuseSpent(exe, config)
+      if (exe === 'aws' && args[1] === 'list-images' && args[args.indexOf('--repository-name') + 1] === 'workers/other') {
+        otherStartedAt = Date.now()
+      }
+      if (otherStartedAt === undefined) {
+        if (exe !== 'git') workerRegistryTimeouts.push(config.timeoutMs)
+        if (exe === 'aws' || exe === 'client') jest.advanceTimersByTime(15000)
+        if (exe === 'helper' && args[1] === 'read') jest.advanceTimersByTime(45000)
+      }
+      if (exe === 'helper' && args[1] === 'publish' && config.env?.ECR_REPO === 'workers/worker') {
+        const seconds = Number(config.env.COPY_TIMEOUT_SECONDS)
+        copyTimeouts.push(config.env.COPY_TIMEOUT_SECONDS ?? '')
+        jest.advanceTimersByTime((seconds + options.budgets.readbackSeconds) * 1000)
+        writeFileSync(config.env.GITHUB_OUTPUT!, 'outcome=absent\n')
+        config.onStderr?.(`timed out after ${seconds}s\n`)
+        return ''
+      }
+      return invoke(exe, args, config)
+    })
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    controlTime()
+    try {
+      const startedAt = Date.now()
+      const results = await publishChannels(options)
+      expect(workerRegistryTimeouts.reduce((sum, timeoutMs) => sum + timeoutMs, 0)).toBe(channelRegistryBudgetMs(options.budgets))
+      expect(copyTimeouts).toEqual(['60', '120'])
+      expect(otherStartedAt).toBe(startedAt + 330000)
+      expect(otherStartedAt! - startedAt).toBeGreaterThan(300000)
+      expect(otherStartedAt! - startedAt).toBeLessThan(options.budgets.channelMs)
+      expect(results).toContainEqual(expect.objectContaining({
+        channel: 'posthog-cloud/worker', decision: 'blocked', outcome: 'absent',
+        reason: 'attempt 1 (absent): timed out after 60s\nattempt 2 (absent): timed out after 120s'
+      }))
+      expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published'}))
+      expect(tags.get('workers/worker')!.has(options.alias)).toBe(false)
+    } finally { stderr.mockRestore() }
+  })
+
+  test('ReleaseRegistry.publish skips retry and preserves absent diagnostic when deadline is reached', async () => {
+    controlTime()
+    const deadline = Date.now() + 1000
+    const registry = new ReleaseRegistry(repo, options.regctl, options.helper, options.budgets, deadline)
+    const source = {repository: options.repository, registry: options.registry}
+    const destination = {registry: options.registry, repository: 'workers/worker'}
+    let attempts = 0
+    external.mockImplementation(async (exe, args, config) => {
+      refuseSpent(exe, config)
+      if (exe === 'helper' && args[1] === 'publish') {
+        attempts++
+        jest.advanceTimersByTime(1000)
+        writeFileSync(config.env!.GITHUB_OUTPUT!, 'outcome=absent\n')
+        config.onStderr?.('attempt 1 absent diagnostic\n')
+        return ''
+      }
+      return invoke(exe, args, config)
+    })
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      expect(await registry.publish(source, destination, image(base), alias(base))).toEqual({
+        outcome: 'absent', reason: 'attempt 1 absent diagnostic'
+      })
+      expect(attempts).toBe(1)
+    } finally { stderr.mockRestore() }
+  })
+
+  test('copy retry second attempt is bounded and cut at channel deadline while next channel publishes', async () => {
+    put('worker/run.py', 'relevant'); put('other/file.py', 'relevant'); commit(); build()
+    const firstAttemptMs = 6000
+    Object.assign(options.budgets, {concurrency: 1, channelMs: 10000, copySeconds: 120, readbackSeconds: 30})
+    let attempts = 0
+    let secondTimeoutMs: number | undefined
+    let secondCopySeconds: string | undefined
+    let otherStartedAt: number | undefined
+    const secondStarted = latch()
+    external.mockImplementation(async (exe, args, config) => {
+      refuseSpent(exe, config)
+      if (exe === 'aws' && args[1] === 'list-images' && args[args.indexOf('--repository-name') + 1] === 'workers/other') {
+        otherStartedAt = Date.now()
+      }
+      if (exe === 'helper' && args[1] === 'publish' && config.env?.ECR_REPO === 'workers/worker') {
+        attempts++
+        if (attempts === 1) {
+          jest.advanceTimersByTime(firstAttemptMs)
+          writeFileSync(config.env.GITHUB_OUTPUT!, 'outcome=absent\n')
+          return ''
+        }
+        secondTimeoutMs = config.timeoutMs
+        secondCopySeconds = config.env.COPY_TIMEOUT_SECONDS
+        secondStarted.release()
+        await hold('helper', config, new Promise(() => undefined))
+      }
+      return invoke(exe, args, config)
+    })
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    controlTime()
+    try {
+      const deadline = Date.now() + options.budgets.channelMs
+      const run = publishChannels(options)
+      await Promise.race([secondStarted.done, run])
+      expect(secondCopySeconds).toBe('120')
+      expect(secondTimeoutMs).toBe(options.budgets.channelMs - firstAttemptMs)
+      await jest.advanceTimersByTimeAsync(deadline - Date.now())
+      const results = await run
+      expect(attempts).toBe(2)
+      expect(otherStartedAt).toBe(deadline)
+      expect(results).toContainEqual({
+        channel: 'posthog-cloud/worker', decision: 'blocked',
+        reason: 'posthog-cloud/worker: Error: posthog-cloud/worker: channel deadline reached'
+      })
+      expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published'}))
+      expect(tags.get('workers/worker')!.has(options.alias)).toBe(false)
+    } finally { stderr.mockRestore() }
+  })
+
+  test('bootstrap seed retries once in-run on absent with full copy limit and writes receipt on second attempt', async () => {
+    tags.get('workers/worker')!.clear()
+    put('unrelated.txt', 'later build'); commit(); build()
+    Object.assign(options.budgets, {copySeconds: 120, readbackSeconds: 30, channelMs: 360000, totalMs: 1560000})
+    options.bootstrap = {channel: 'posthog-cloud/worker', revision: base, digest: image(base)}
+    const copyTimeouts: string[] = []
+    external.mockImplementation(async (exe, args, config) => {
+      if (exe === 'helper' && args[1] === 'publish' && config.env?.ECR_REPO === 'workers/worker') {
+        copyTimeouts.push(config.env.COPY_TIMEOUT_SECONDS ?? '')
+        if (copyTimeouts.length === 1) {
+          writeFileSync(config.env.GITHUB_OUTPUT!, 'outcome=absent\n')
+          return ''
+        }
+      }
+      return invoke(exe, args, config)
+    })
+    const results = await publishChannels(options)
+    expect(copyTimeouts).toEqual(['60', '120'])
+    expect(results).toContainEqual(expect.objectContaining({
+      channel: 'posthog-cloud/worker', decision: 'published', outcome: 'present-at-expected-digest', tag: alias(base), digest: image(base)
+    }))
+    expect(tags.get('workers/worker')!.get(alias(base))).toBe(image(base))
+    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(true)
   })
 
   test.each(['rejected', 'timed out', 'missing outcome', 'invalid outcome', 'reported unknown', 'reported absent', 'reported integrity-mismatch'])('helper failure preserves its outcome and reason: %s', async mode => {
@@ -688,7 +885,11 @@ describe('shared-image publication', () => {
     await expect(result).rejects.toThrow(mode === 'short revision' ? 'Expected full source revision' : mode.startsWith('ordinal') ? 'Source ordinal is out of range' : mode === 'missing policy' ? 'policy is missing' : 'expected a regular policy file')
   })
 
-  test.each([40, 41])('bounds publication with %i configured channels', async channelCount => {
+  test.each([
+    [40, false],
+    [40, true],
+    [41, false]
+  ])('bounds publication with %i configured channels (transient absent retry=%s)', async (channelCount, retryOnce) => {
     const configured = loadPolicy(policy())
     const channels = Object.fromEntries(Array.from({length: channelCount}, (_, index) => {
       const name = `worker-${index + 1}`
@@ -716,10 +917,19 @@ describe('shared-image publication', () => {
 
     let inProgress = 0
     let peak = 0
+    let targetAttempts = 0
     external.mockImplementation(async (executable, args, configuration) => {
       if (executable === 'aws' && args[1] === 'list-images') {
         inProgress++
         peak = Math.max(peak, inProgress)
+      }
+      if (retryOnce && executable === 'helper' && args[1] === 'publish' && configuration.env?.ECR_REPO === 'workers/worker-16') {
+        targetAttempts++
+        if (targetAttempts === 1) {
+          await new Promise(resolve => setImmediate(resolve))
+          writeFileSync(configuration.env.GITHUB_OUTPUT ?? '', 'outcome=absent\n')
+          return ''
+        }
       }
       const response = await invoke(executable, args, configuration)
       if (executable === 'helper' && args[1] === 'publish') inProgress--
@@ -734,6 +944,8 @@ describe('shared-image publication', () => {
         decision: 'published', tag: options.alias, digest: options.digest, outcome: 'present-at-expected-digest'
       })
     }
+    if (retryOnce) expect(targetAttempts).toBe(2)
+    expect(inProgress).toBe(0)
     expect(peak).toBe(8)
   })
 

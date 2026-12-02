@@ -1,6 +1,7 @@
 import { http, HttpResponse, type DefaultBodyType, type StrictRequest } from 'msw'
 import { setupServer } from 'msw/node'
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createApp } from '@/hono/app'
@@ -96,6 +97,19 @@ const mswServer = setupServer(
         recordApiPath(request)
         return HttpResponse.json({})
     }),
+    // Tool calls also read these in the background, and no test here depends on the answer.
+    // A 404 fails each read at once. An unanswered read goes to the real network instead,
+    // where it fails and retries with backoff on every call.
+    ...[
+        'signals/inbox_status',
+        'data_catalog/metric_availability',
+        'business_knowledge/sources/availability',
+        'releases/flag_suggestions',
+    ].map((path) =>
+        http.get(`*/api/projects/:projectId/${path}/`, () =>
+            HttpResponse.json({ detail: 'Not found.' }, { status: 404 })
+        )
+    ),
     ...handlers,
     contextMillHandler
 )
@@ -153,9 +167,16 @@ type CallOptions = {
     sessionId?: string
     conversationId?: string
     mode?: 'tools' | 'cli'
+    userAgent?: string
+    meta?: Record<string, unknown>
 }
 
-function requestHeaders({ token = 'phx_default', sessionId, mode = 'tools' }: CallOptions): Record<string, string> {
+function requestHeaders({
+    token = 'phx_default',
+    sessionId,
+    mode = 'tools',
+    userAgent,
+}: CallOptions): Record<string, string> {
     return {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
@@ -163,6 +184,7 @@ function requestHeaders({ token = 'phx_default', sessionId, mode = 'tools' }: Ca
         'x-posthog-mcp-mode': mode,
         'x-posthog-flag-overrides': JSON.stringify({ 'organization-billing-api': true }),
         ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
+        ...(userAgent ? { 'User-Agent': userAgent } : {}),
     }
 }
 
@@ -197,7 +219,7 @@ type ToolCallResponse = {
 async function postToolCall(
     name: string,
     args: Record<string, unknown>,
-    { query = `?project_id=${PINNED_PROJECT}`, conversationId, ...options }: CallOptions = {}
+    { query = `?project_id=${PINNED_PROJECT}`, conversationId, meta, ...options }: CallOptions = {}
 ): Promise<ToolCallResponse> {
     const response = await app.request(`/mcp${query}`, {
         method: 'POST',
@@ -206,7 +228,11 @@ async function postToolCall(
             jsonrpc: '2.0',
             id: 1,
             method: 'tools/call',
-            params: { name, arguments: conversationId ? { ...args, conversation_id: conversationId } : args },
+            params: {
+                name,
+                arguments: conversationId ? { ...args, conversation_id: conversationId } : args,
+                ...(meta ? { _meta: meta } : {}),
+            },
         }),
     })
     const raw = await response.text()
@@ -706,6 +732,24 @@ describe('pinned project with switch-project (Hono)', () => {
         expect(await targets(conversation)).toEqual({ project: OTHER_PROJECT, org: OTHER_ORG })
     })
 
+    it('keeps a switch for a client that names its conversation only in `_meta`', async () => {
+        const claude = (id: string, conversationId?: string): CallOptions => ({
+            token: 'phx_client_conversation',
+            query: '',
+            userAgent: 'Claude-User',
+            meta: { 'com.anthropic/session': id },
+            conversationId,
+        })
+        const switched = await postToolCall('switch-project', { projectId: Number(OTHER_PROJECT) }, claude('chat-1'))
+        expect(switched.result?.isError).toBeFalsy()
+        expect(mintedConversationId(switched)).toBeUndefined()
+
+        expect(await targets(claude('chat-1'))).toEqual({ project: OTHER_PROJECT, org: OTHER_ORG })
+        // The agent echoes a handle on only some calls, so the client's id keys the selection.
+        expect(await targets(claude('chat-1', CONVERSATION_A))).toEqual({ project: OTHER_PROJECT, org: OTHER_ORG })
+        expect(await targets(claude('chat-2'))).toEqual({ project: PINNED_PROJECT, org: PINNED_ORG })
+    })
+
     it.each([undefined, CONVERSATION_A])(
         'warns when an unknown transport session uses the default project with conversation ID %s',
         async (conversationId) => {
@@ -791,31 +835,64 @@ describe('pinned project with switch-project (Hono)', () => {
         expect(await targets({ token, sessionId, query: '' })).toEqual({ project: PINNED_PROJECT, org: PINNED_ORG })
     })
 
-    it.each([
-        ['unpinned session', '', undefined],
-        ['organization-pinned session', `?organization_id=${PINNED_ORG}`, undefined],
-        ['unpinned conversation', '', CONVERSATION_A],
-        ['organization-pinned conversation', `?organization_id=${PINNED_ORG}`, CONVERSATION_A],
-    ])('keeps a %s on its project when the website selection changes', async (label, query, conversationId) => {
-        const token = `phx_website_selection_${label}`
-        const sessionId = conversationId ? undefined : await initialize({ token, query })
-        const connection = { token, sessionId, conversationId, query }
-        await targets(connection)
-        const user = {
-            distinct_id: 'website-selection-test',
-            email: 'test@example.com',
-            team: { id: Number(OTHER_PROJECT), name: 'Other project', organization: OTHER_ORG },
-            organization: { id: OTHER_ORG, name: 'Other organization' },
+    it('keeps calls without a handle on the frozen default after a project switch in the web app', async () => {
+        const options = { token: 'phx_frozen_default', query: '' }
+        await postToolCall('execute-sql', { query: 'SELECT 1' }, options)
+        const usersMe = JSON.parse(
+            readFileSync(new URL('../workers/fixtures/api_users__me.json', import.meta.url), 'utf8')
+        )
+        const switchedInWebApp = {
+            ...usersMe,
+            organization: { ...usersMe.organization, id: OTHER_ORG },
+            team: { ...usersMe.team, id: Number(OTHER_PROJECT), organization: OTHER_ORG },
         }
-        mswServer.use(http.get('*/api/users/@me/', () => HttpResponse.json(user)))
-        const newSessionId = await initialize({ token, query: '' })
+        mswServer.use(
+            http.get('*/api/users/@me', () => HttpResponse.json(switchedInWebApp)),
+            http.get('*/api/users/@me/', () => HttpResponse.json(switchedInWebApp))
+        )
+        await postToolCall('execute-sql', { query: 'SELECT 1' }, options)
 
-        expect(await targets(connection)).toEqual({ project: PINNED_PROJECT, org: PINNED_ORG })
-        expect(await targets({ token, sessionId: newSessionId, query: '' })).toEqual({
-            project: OTHER_PROJECT,
-            org: OTHER_ORG,
-        })
+        expect(apiPaths.filter((path) => path.endsWith('/execute_sql/'))).toEqual([
+            pathsFor(PINNED_PROJECT, PINNED_ORG)[0],
+            pathsFor(PINNED_PROJECT, PINNED_ORG)[0],
+        ])
     })
+
+    // A new unpinned session starts from the frozen default, which only an earlier unpinned call sets.
+    it.each([
+        ['unpinned session', '', undefined, PINNED_PROJECT, PINNED_ORG],
+        ['organization-pinned session', `?organization_id=${PINNED_ORG}`, undefined, OTHER_PROJECT, OTHER_ORG],
+        ['unpinned conversation', '', CONVERSATION_A, PINNED_PROJECT, PINNED_ORG],
+        [
+            'organization-pinned conversation',
+            `?organization_id=${PINNED_ORG}`,
+            CONVERSATION_A,
+            OTHER_PROJECT,
+            OTHER_ORG,
+        ],
+    ])(
+        'keeps a %s on its project when the website selection changes',
+        async (label, query, conversationId, newSessionProject, newSessionOrg) => {
+            const token = `phx_website_selection_${label}`
+            const sessionId = conversationId ? undefined : await initialize({ token, query })
+            const connection = { token, sessionId, conversationId, query }
+            await targets(connection)
+            const user = {
+                distinct_id: 'website-selection-test',
+                email: 'test@example.com',
+                team: { id: Number(OTHER_PROJECT), name: 'Other project', organization: OTHER_ORG },
+                organization: { id: OTHER_ORG, name: 'Other organization' },
+            }
+            mswServer.use(http.get('*/api/users/@me/', () => HttpResponse.json(user)))
+            const newSessionId = await initialize({ token, query: '' })
+
+            expect(await targets(connection)).toEqual({ project: PINNED_PROJECT, org: PINNED_ORG })
+            expect(await targets({ token, sessionId: newSessionId, query: '' })).toEqual({
+                project: newSessionProject,
+                org: newSessionOrg,
+            })
+        }
+    )
 
     it.each(['session', 'conversation'])(
         'routes overlapping calls from each %s to its own organization and project',
