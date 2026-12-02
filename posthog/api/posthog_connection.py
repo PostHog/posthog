@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any
+from urllib.parse import unquote
 
 from django.core.cache import cache
 
@@ -139,15 +140,27 @@ def _validate_target_path(path: str) -> str:
     stripped = raw.lstrip("/")
     # Reject a leading `//` (protocol-relative-looking) even though the fixed base URL already fixes
     # the host — it's never a legitimate API path, so refuse it rather than silently normalizing.
+    invalid = ValidationError("path must be a relative target API path, e.g. `api/projects/2/insights/`.")
+    if raw.startswith("//") or "://" in stripped or ".." in stripped or not _SAFE_PATH.match(stripped):
+        raise invalid
+    # Check the path as the target routes it. The target or its proxy can decode `%2e%2e` and collapse it.
+    decoded = stripped
+    for _ in range(3):
+        once = unquote(decoded)
+        if once == decoded:
+            break
+        decoded = once
+    else:
+        raise invalid
+    segments = decoded.split("/")
     # Only API routes: the OAuth routes check the token's own scopes, so a forward there would skip the limit.
     if (
-        not stripped.startswith("api/")
-        or raw.startswith("//")
-        or "://" in stripped
-        or ".." in stripped
-        or not _SAFE_PATH.match(stripped)
+        not decoded.startswith("api/")
+        or "\\" in decoded
+        or any(segment in (".", "..") for segment in segments)
+        or "" in segments[:-1]
     ):
-        raise ValidationError("path must be a relative target API path, e.g. `api/projects/2/insights/`.")
+        raise invalid
     return stripped
 
 

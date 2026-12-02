@@ -226,7 +226,17 @@ class TestPostHogConnectionForward:
         assert response.json() == {"status": 403, "data": {"detail": "nope"}}
 
     @pytest.mark.parametrize(
-        "bad_path", ["../etc", "https://evil.com/x", "api/../../secret", "//evil.com", "oauth/userinfo/"]
+        "bad_path",
+        [
+            "../etc",
+            "https://evil.com/x",
+            "api/../../secret",
+            "//evil.com",
+            "oauth/userinfo/",
+            "api/%2e%2e/oauth/userinfo/",
+            "api/%252e%252e/oauth/userinfo/",
+            "api%2f..%2foauth/userinfo/",
+        ],
     )
     def test_forward_rejects_unsafe_path(self, client: HttpClient, bad_path):
         client.force_login(self.user)
