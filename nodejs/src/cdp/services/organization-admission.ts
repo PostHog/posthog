@@ -33,6 +33,7 @@ export function parseDeactivatedOrganizationsMode(value: string): DeactivatedOrg
 
 const SHADOW_LOOKUP_TIMEOUT_MS = 5_000
 const CLIENT_DEADLINE_MARGIN_MS = 1_000
+const MIN_LOOKUP_TIMEOUT_MS = 100
 const MAX_LOOKUP_TIMEOUT_MS = 60_000
 
 export function createOrganizationAdmission(
@@ -57,9 +58,13 @@ export class OrganizationAdmission {
         private postgres: PostgresRouter,
         private lookupTimeoutMs = SHADOW_LOOKUP_TIMEOUT_MS
     ) {
-        if (!Number.isInteger(lookupTimeoutMs) || lookupTimeoutMs < 1 || lookupTimeoutMs > MAX_LOOKUP_TIMEOUT_MS) {
+        if (
+            !Number.isInteger(lookupTimeoutMs) ||
+            lookupTimeoutMs < MIN_LOOKUP_TIMEOUT_MS ||
+            lookupTimeoutMs > MAX_LOOKUP_TIMEOUT_MS
+        ) {
             throw new Error(
-                `CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS must be a whole number from 1 to ${MAX_LOOKUP_TIMEOUT_MS}, got "${lookupTimeoutMs}"`
+                `CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS must be a whole number from ${MIN_LOOKUP_TIMEOUT_MS} to ${MAX_LOOKUP_TIMEOUT_MS}, got "${lookupTimeoutMs}"`
             )
         }
         this.organizationActive = new LazyLoader({

@@ -9,14 +9,22 @@ import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { Hub } from '../../types'
 import { OrganizationAdmission, createOrganizationAdmission } from './organization-admission'
 
-type StallingProxy = { url: string; stall: () => Promise<void>; resume: () => void; close: () => Promise<void> }
+type StallingProxy = {
+    url: string
+    connections: () => number
+    stall: () => Promise<void>
+    resume: () => void
+    close: () => Promise<void>
+}
 
 const startStallingProxy = async (databaseUrl: string): Promise<StallingProxy> => {
     const target = new URL(databaseUrl)
     const sockets: Socket[] = []
     let stalled = false
     let requestWhileStalled: (() => void) | undefined
+    let connections = 0
     const server = createServer((downstream) => {
+        connections++
         const upstream = createConnection(Number(target.port || 5432), target.hostname)
         sockets.push(downstream, upstream)
         downstream.on('data', (chunk) => {
@@ -41,6 +49,7 @@ const startStallingProxy = async (databaseUrl: string): Promise<StallingProxy> =
     url.port = String((server.address() as AddressInfo).port)
     return {
         url: url.toString(),
+        connections: () => connections,
         stall: () => {
             stalled = true
             return new Promise<void>((resolve) => {
@@ -75,21 +84,26 @@ describe('OrganizationAdmission', () => {
         await closeHub(hub)
     })
 
-    it.each([0, -1_000, 1.5, 60_001, Number.NaN])('refuses a lookup timeout of %s', (lookupTimeoutMs) => {
+    it.each([0, -1_000, 5, 99, 1.5, 60_001, Number.NaN])('refuses a lookup timeout of %s', (lookupTimeoutMs) => {
         expect(() => createOrganizationAdmission('shadow', hub.postgres, lookupTimeoutMs)).toThrow(
-            'CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS must be a whole number from 1 to 60000'
+            'CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS must be a whole number from 100 to 60000'
         )
     })
 
-    it('issues no organization lookup in off mode', async () => {
+    it('opens no database connection in off mode', async () => {
         const { team } = await createTestTeamFixture(hub.postgres)
-        const connect = jest.spyOn(hub.postgres, 'connect')
-        const admission = createOrganizationAdmission('off', hub.postgres)
+        const proxy = await startStallingProxy(hub.DATABASE_URL)
+        const router = new PostgresRouter({ DATABASE_URL: proxy.url, POSTGRES_CONNECTION_POOL_SIZE: 1 })
+        try {
+            const admission = createOrganizationAdmission('off', router)
+            admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
+            await admission.settled()
+        } finally {
+            await router.end()
+            await proxy.close()
+        }
 
-        admission.count([team.id], (teamId) => teamId, 'hog_function_dispatch')
-        await admission.settled()
-
-        expect(connect).not.toHaveBeenCalled()
+        expect(proxy.connections()).toEqual(0)
     })
 
     it('gives up on a lookup whose connection stops answering, and counts again on a new connection', async () => {
