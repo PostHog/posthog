@@ -2180,7 +2180,15 @@ class TestAdminConsoleProjectDeletion(BaseTest):
 
         assert f"{self.team.name} ({self.team.pk})" in content
 
-    def test_delete_now_cancels_the_wait_and_starts_the_workflow(self) -> None:
+    @parameterized.expand(
+        [
+            ("support", "Support Team"),
+            ("clickhouse", DELETION_AUTHORIZED_GROUP),
+            ("platform_features", "Platform Features Team"),
+        ]
+    )
+    def test_delete_now_cancels_the_wait_and_starts_the_workflow(self, _name: str, group_name: str) -> None:
+        self.user.groups.set([Group.objects.get_or_create(name=group_name)[0]])
         self._mark_pending(hours=48)
 
         response = self._post("delete-now")

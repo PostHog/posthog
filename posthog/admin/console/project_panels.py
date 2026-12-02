@@ -165,8 +165,9 @@ def _other_environments(team: Team) -> str:
     return f" It also deletes the project's other environments: {', '.join(others)}." if others else ""
 
 
-# Staff access alone must not start an irreversible deletion, so the ClickHouse team decides who may.
-DELETION_GATE = Gate.group(DELETION_AUTHORIZED_GROUP)
+# Staff access alone must not start an irreversible deletion, so only these groups may. Support starts deletions
+# that customers ask for. Organization deletion keeps the ClickHouse Team group alone.
+DELETION_GATE = Gate.group("Support Team", DELETION_AUTHORIZED_GROUP, "Platform Features Team")
 
 
 @console.register_panel
