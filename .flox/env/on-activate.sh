@@ -411,9 +411,9 @@ if [[ "$(uname -s)" == "Darwin" && -x "$FLOX_ENV_PROJECT/bin/dev-sandbox" ]]; th
   fi
 fi
 
-if [[ "$_PNPM_SKIP" -eq 1 ]]; then
-  cp "$_PNPM_LOCK" "$_PNPM_RECEIPT" 2>/dev/null || true
-else
+# The cached shortcuts below install nothing, so they leave the receipts as they are: a
+# receipt only ever records an install that ran here and succeeded.
+if [[ "$_PNPM_SKIP" -eq 0 ]]; then
   _mark_install_pending "$_PNPM_LOCK" "$_PNPM_RECEIPT"
   # Recorded inside the job, so a later failing step such as uv sync does not leave a
   # finished Node install marked pending.
@@ -443,7 +443,6 @@ _BG_PHROCS_START=$(date +%s)
 # ── Step 1: Python packages (must run before hogli — it needs Click) ─
 if [[ "$_UV_SKIP" -eq 1 ]]; then
   done_step "Python packages (cached)"
-  cp "$_UV_LOCK" "$_UV_RECEIPT" 2>/dev/null || true
 else
   _mark_install_pending "$_UV_LOCK" "$_UV_RECEIPT"
   if [[ "$_DEV_SANDBOX_INSTALLS" -eq 1 ]]; then
