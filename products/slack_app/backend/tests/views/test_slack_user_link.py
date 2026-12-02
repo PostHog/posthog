@@ -32,7 +32,7 @@ from products.slack_app.backend.tests.helpers import encoded_minutes_ago
 
 @pytest.fixture
 def captured_link_failures():
-    # A failure that names no workspace goes out through `report_user_action`, one that does through the Slack app
+    # A failure that names no workspace goes out through the global client, one that does through the Slack app
     # capture, so read both clients.
     with (
         patch("posthog.event_usage.posthoganalytics.capture") as user_capture,
@@ -256,14 +256,20 @@ class TestCallbackView:
         [failure] = captured_link_failures()
         assert failure["properties"]["reason"] == reason
         assert failure["properties"].get("cause") == cause
+        # Nothing proves the requester started this flow, so the failure must not land on their person.
+        assert failure["distinct_id"] != user.distinct_id
 
+    @pytest.mark.parametrize("started_by_requester", [True, False])
     def test_expired_state_redirects_with_state_expired(
-        self, logged_in_client, workspace_integration, captured_link_failures
+        self, logged_in_client, workspace_integration, captured_link_failures, started_by_requester
     ):
         client, user = logged_in_client
+        initiator = user if started_by_requester else User.objects.create(email="other@example.com", distinct_id="o-1")
         state = encoded_minutes_ago(
             CallbackState(
-                slack_team_id=SLACK_TEAM_ID, posthog_team_id=workspace_integration.team_id, posthog_user_id=user.id
+                slack_team_id=SLACK_TEAM_ID,
+                posthog_team_id=workspace_integration.team_id,
+                posthog_user_id=initiator.id,
             ),
             16,
         )
@@ -272,7 +278,7 @@ class TestCallbackView:
 
         self._assert_settings_redirect_error(response, "state_expired")
         [failure] = captured_link_failures()
-        assert failure["distinct_id"] == user.distinct_id
+        assert (failure["distinct_id"] == user.distinct_id) is started_by_requester
         assert failure["properties"]["slack_team_id"] == SLACK_TEAM_ID
         assert failure["properties"]["cause"] == "expired"
 

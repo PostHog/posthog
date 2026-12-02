@@ -213,14 +213,15 @@ SignedStateFailureCause = Literal["missing", "expired", "bad_signature", "invali
 class SignedStateFailure:
     """Why an invite token or callback state did not decode.
 
-    The workspace ids are set only for ``expired``. Django checks the signature before the age, so
-    the ids of an expired token are authentic. Use them to attribute the failure to its workspace,
-    never to continue the flow.
+    The ids are set only for ``expired``. Django checks the signature before the age, so the ids of
+    an expired token are authentic. Use them to attribute the failure, never to continue the flow.
+    ``posthog_user_id`` is set only for a callback state, which names the user who started the flow.
     """
 
     cause: SignedStateFailureCause
     slack_team_id: str | None = None
     posthog_team_id: int | None = None
+    posthog_user_id: int | None = None
 
 
 _SignedModel = TypeVar("_SignedModel", bound=BaseModel)
@@ -255,10 +256,12 @@ def _expired_failure(token: str, *, salt: str) -> SignedStateFailure:
         return SignedStateFailure(cause="expired")
     slack_team_id = payload.get("slack_team_id")
     posthog_team_id = payload.get("posthog_team_id")
+    posthog_user_id = payload.get("posthog_user_id")
     return SignedStateFailure(
         cause="expired",
         slack_team_id=slack_team_id if isinstance(slack_team_id, str) else None,
         posthog_team_id=posthog_team_id if isinstance(posthog_team_id, int) else None,
+        posthog_user_id=posthog_user_id if isinstance(posthog_user_id, int) else None,
     )
 
 

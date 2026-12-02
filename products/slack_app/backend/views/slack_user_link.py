@@ -36,6 +36,7 @@ from django.shortcuts import redirect
 from django.views.decorators.http import require_GET
 
 import structlog
+import posthoganalytics
 
 from posthog.api.github_callback.redirects import PERSONAL_INTEGRATIONS_SETTINGS_PATH
 from posthog.event_usage import report_user_action
@@ -118,27 +119,38 @@ def _link_failed(
 
 
 def _decode_failed(
-    request: HttpRequest, failure: SignedStateFailure, *, reason: str, expired_reason: str
+    failure: SignedStateFailure, *, reason: str, expired_reason: str, posthog_user: User | None
 ) -> HttpResponseRedirect:
     """Report an invite token or callback state that did not decode, then bounce to settings.
 
-    This path writes nothing, and the person who opened the URL is the person who sees the
-    error toast. So the failure keys to ``request.user``, which joins it to a later retry by
-    the same person. An expired token still names its workspace, so it gets the workspace
-    properties too.
+    ``posthog_user`` follows the same rule as in ``_link_failed``. An expired token still names its
+    workspace, so it gets the workspace properties too. A failure with neither a workspace nor a
+    proven user is captured without a person.
     """
     if failure.cause == "expired":
         reason = expired_reason
-    posthog_user = cast(User, request.user)
     integration = (
         _load_workspace_integration(failure.posthog_team_id, failure.slack_team_id)
         if failure.posthog_team_id is not None and failure.slack_team_id is not None
         else None
     )
+    properties = {"reason": reason, "cause": failure.cause}
     if integration is not None:
         return _link_failed(integration, reason, posthog_user=posthog_user, cause=failure.cause)
-    report_user_action(posthog_user, LINK_FAILED_EVENT, {"reason": reason, "cause": failure.cause})
+    if posthog_user is not None:
+        report_user_action(posthog_user, LINK_FAILED_EVENT, properties)
+    else:
+        posthoganalytics.capture(
+            distinct_id="slack_app_user_link",
+            event=LINK_FAILED_EVENT,
+            properties={**properties, "$process_person_profile": False},
+        )
     return _settings_redirect(error=reason)
+
+
+def _requester_if_initiator(request: HttpRequest, initiator_id: int | None) -> User | None:
+    requester = cast(User, request.user)
+    return requester if initiator_id == requester.id else None
 
 
 def _load_workspace_integration(posthog_team_id: int, slack_team_id: str) -> WorkspaceIntegration | None:
@@ -158,7 +170,10 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
     """
     invite = InviteToken.decode(request.GET.get("state", ""))
     if isinstance(invite, SignedStateFailure):
-        return _decode_failed(request, invite, reason="invalid_invite", expired_reason="invite_expired")
+        # Opening an invite is what starts the flow as `request.user`, so the failure keys to them.
+        return _decode_failed(
+            invite, reason="invalid_invite", expired_reason="invite_expired", posthog_user=cast(User, request.user)
+        )
 
     workspace_integration = _load_workspace_integration(invite.posthog_team_id, invite.slack_team_id)
     if workspace_integration is None:
@@ -219,7 +234,12 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
 
     state = CallbackState.decode(request.GET.get("state", ""))
     if isinstance(state, SignedStateFailure):
-        return _decode_failed(request, state, reason="invalid_state", expired_reason="state_expired")
+        return _decode_failed(
+            state,
+            reason="invalid_state",
+            expired_reason="state_expired",
+            posthog_user=_requester_if_initiator(request, state.posthog_user_id),
+        )
 
     workspace_integration = _load_workspace_integration(state.posthog_team_id, state.slack_team_id)
     if workspace_integration is None:
