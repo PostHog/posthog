@@ -3,6 +3,7 @@ import React, { useEffect, useMemo } from 'react'
 import { useChartHover } from '../../core/chart-context'
 import { ChartErrorBoundary } from '../../core/ChartErrorBoundary'
 import { useLatest } from '../../core/hooks/useLatest'
+import { resolveAxisLineColor } from '../../core/canvas-renderer'
 import { useResolvedChartTheme } from '../../core/theme'
 import type { BarChartConfig, ChartTheme, LineChartConfig, Series, TooltipContext, ValueDomain } from '../../core/types'
 import { BarChart } from '../BarChart/BarChart'
@@ -56,6 +57,8 @@ const BASE_CONFIG = {
 const LINE_MARGINS = { top: 6, right: 0, bottom: 6, left: 0 }
 // Bars have no hover ring. The bottom pixel row holds the baseline, and the top gives the tallest stack headroom.
 const BAR_MARGINS = { top: 2, right: 0, bottom: 1, left: 0 }
+// At sparkline size a full-strength axis line outweighs the bars it sits under.
+const BAR_BASELINE_SHARE = 50
 
 export function Sparkline(props: SparklineProps): React.ReactElement {
     return (
@@ -83,7 +86,17 @@ function SparklineInner({
     dataAttr,
     onError,
 }: SparklineProps): React.ReactElement {
-    const theme = useResolvedChartTheme(themeProp)
+    const resolvedTheme = useResolvedChartTheme(themeProp)
+    const theme = useMemo<ChartTheme>(() => {
+        const axisLineColor = resolveAxisLineColor(resolvedTheme)
+        if (type !== 'bar' || !axisLineColor) {
+            return resolvedTheme
+        }
+        return {
+            ...resolvedTheme,
+            axisLineColor: `color-mix(in oklab, ${axisLineColor} ${BAR_BASELINE_SHARE}%, transparent)`,
+        }
+    }, [resolvedTheme, type])
     const resolvedColor = color ?? theme.colors[0]
     const chartSeries = useMemo<Series[]>(() => {
         if (series) {
