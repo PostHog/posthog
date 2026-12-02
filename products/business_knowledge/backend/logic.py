@@ -5,10 +5,10 @@ All ORM access, chunking, quota enforcement, and search queries.
 """
 
 import re
-import time
 import uuid
 import asyncio
 import datetime
+import contextlib
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import reduce
@@ -21,7 +21,6 @@ from uuid import UUID
 from django.conf import settings
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
-from django.core.cache import cache
 from django.db import (
     connection as db_connection,
     transaction,
@@ -47,6 +46,7 @@ from django.utils import timezone
 
 import httpx
 import structlog
+from redis.exceptions import LockError
 
 from posthog.api.embedding_worker import EmbeddingResponse, async_generate_embedding, generate_embedding
 from posthog.dataclasses import frozen
@@ -56,6 +56,7 @@ from posthog.models.scoping import team_scope, with_team_scope
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team.team import Team
 from posthog.ph_client import feature_enabled_or_false
+from posthog.redis import get_client
 from posthog.security.url_validation import is_url_allowed
 from posthog.sync import database_sync_to_async
 
@@ -1341,15 +1342,15 @@ def create_file_source(
         raise QuotaExceededError(f"Team already has {MAX_SOURCES_PER_TEAM} knowledge sources.")
 
     lock_key = file_parse_lock_key(team_id)
-    if not cache.add(lock_key, 1, timeout=_FILE_PARSE_LOCK_SECONDS):
+    lock = get_client().lock(lock_key, timeout=_FILE_PARSE_LOCK_SECONDS, blocking=False)
+    if not lock.acquire():
         raise SourceBusyError("Another file is already being processed for this project.")
-    lock_expires_at = time.monotonic() + _FILE_PARSE_LOCK_SECONDS
     try:
         parsed = file_parse.parse_file(file_data, original_filename)
     finally:
-        # After the lock expires, the key can belong to a newer request, so only an unexpired lock is released.
-        if time.monotonic() < lock_expires_at:
-            cache.delete(lock_key)
+        # After the lock expires, the key can belong to a newer request, and release refuses a lock it does not own.
+        with contextlib.suppress(LockError):
+            lock.release()
     text = parsed.content
 
     if len(text.encode("utf-8")) > MAX_PARSED_FILE_TEXT_BYTES:

@@ -5,12 +5,12 @@ import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
-from django.core.cache import cache
-
 from parameterized import parameterized
 from pypdf import PageObject
 from pypdf.errors import LimitReachedError
 from rest_framework import status as http_status
+
+from posthog.redis import get_client
 
 from products.business_knowledge.backend import file_parse
 from products.business_knowledge.backend.constants import CHUNK_HARD_MAX_CHARS, MAX_FILE_SIZE_BYTES, MAX_TEXT_SIZE_BYTES
@@ -397,8 +397,8 @@ class TestFileSourceAPIIntegration(APIBaseTest):
 
     def test_upload_rejected_while_another_file_parses_for_the_team(self, _ff: MagicMock) -> None:
         key = file_parse_lock_key(self.team.id)
-        cache.add(key, 1, timeout=60)
-        self.addCleanup(cache.delete, key)
+        get_client().set(key, "another-request", ex=60)
+        self.addCleanup(get_client().delete, key)
         assert self._upload_txt() == http_status.HTTP_409_CONFLICT
 
     def test_upload_releases_the_team_parse_lock(self, _ff: MagicMock) -> None:
@@ -407,18 +407,15 @@ class TestFileSourceAPIIntegration(APIBaseTest):
 
     def test_upload_that_outlives_its_parse_lock_keeps_a_newer_lock(self, _ff: MagicMock) -> None:
         key = file_parse_lock_key(self.team.id)
-        self.addCleanup(cache.delete, key)
+        self.addCleanup(get_client().delete, key)
 
         def parse_while_a_newer_request_takes_the_lock(data: bytes, filename: str) -> file_parse.ParsedFile:
-            cache.set(key, 1, timeout=60)
+            get_client().set(key, "newer-request", ex=60)
             return parse_file(data, filename)
 
-        with (
-            patch("products.business_knowledge.backend.logic._FILE_PARSE_LOCK_SECONDS", 0),
-            patch.object(file_parse, "parse_file", side_effect=parse_while_a_newer_request_takes_the_lock),
-        ):
+        with patch.object(file_parse, "parse_file", side_effect=parse_while_a_newer_request_takes_the_lock):
             assert self._upload_txt() == http_status.HTTP_201_CREATED
-        assert cache.get(key) == 1
+        assert get_client().get(key) == b"newer-request"
 
     def test_upload_csv_file(self, _ff: MagicMock) -> None:
         content = b"name,role\nAlice,Engineer\nBob,Designer"
