@@ -11,7 +11,6 @@ import { teamLogic } from 'scenes/teamLogic'
 import { initKeaTests } from '~/test/init'
 import { PreflightStatus, Region } from '~/types'
 
-import { HOG_SETUP_COMMAND } from './hogSetupCommand'
 import { onboardingWelcomeLogic } from './onboardingWelcomeLogic'
 import { WelcomeSetupReminder } from './WelcomeSetupReminder'
 
@@ -46,21 +45,19 @@ describe('WelcomeSetupReminder', () => {
         Object.defineProperty(navigator, 'clipboard', { value: originalClipboard, configurable: true })
     })
 
-    it('reports itself shown, and reports each copy with what was copied', () => {
+    it('reports itself shown, and copies the prompt with its own copy event', () => {
         render(
             <Provider>
                 <WelcomeSetupReminder />
             </Provider>
         )
 
-        fireEvent.click(screen.getByText('Copy prompt for your agent'))
-        fireEvent.click(screen.getByLabelText('Copy hog setup command'))
+        fireEvent.click(screen.getByText('Copy setup prompt'))
 
-        expect(clipboard).toEqual([onboardingWelcomeLogic.values.hogSetupPrompt, HOG_SETUP_COMMAND])
+        expect(clipboard).toEqual([onboardingWelcomeLogic.values.hogSetupPrompt])
         expect(captured.filter(([event]) => event.startsWith('onboarding welcome'))).toEqual([
             ['onboarding welcome setup reminder shown', undefined],
             ['onboarding welcome install copied', { copied: 'prompt' }],
-            ['onboarding welcome install copied', { copied: 'hog_command' }],
         ])
     })
 })

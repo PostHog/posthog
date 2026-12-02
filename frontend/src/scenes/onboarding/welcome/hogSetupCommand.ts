@@ -5,8 +5,6 @@ const HOG_INSTALL_SCRIPT = 'curl -fsSL https://releases.posthog.com/hog/install.
 const SNIPPET_DOCS_URL = 'https://posthog.com/docs/libraries/js'
 const CAPTURE_API_DOCS_URL = 'https://posthog.com/docs/api/capture'
 
-export const HOG_SETUP_COMMAND = `${HOG_INSTALL_COMMAND} && hog setup`
-
 // hog logs an agent in to US Cloud unless the user asked for the EU, and an EU account would sign up again there.
 const ACCOUNT_REGIONS: Partial<Record<Region, string>> = {
     [Region.US]: 'US Cloud',

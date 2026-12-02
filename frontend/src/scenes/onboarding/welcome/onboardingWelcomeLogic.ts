@@ -26,7 +26,7 @@ export interface WelcomeProduct {
 export type WelcomeSelection = 'ai' | ProductKey
 
 // pinned: analytics property values, dashboards read them
-export type WelcomeInstallCopyTarget = 'prompt' | 'hog_command' | 'wizard_command'
+export type WelcomeInstallCopyTarget = 'prompt' | 'wizard_command'
 
 const isWelcomeProductKey = (key: unknown): key is keyof AvailableOnboardingProducts =>
     typeof key === 'string' && Object.hasOwn(availableOnboardingProducts, key)
