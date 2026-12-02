@@ -119,8 +119,9 @@ class CatalogSearchFilter(SearchFilter):
 
 class MetricSearchFilter(CatalogSearchFilter):
     search_description = (
-        f"Up to {api.MAX_SEARCH_PHRASINGS} key terms for the number you need, separated by commas: its likely metric "
-        "name, a synonym, and any acronym with its spelled-out form, such as "
+        "Word search, plus semantic search when the organization approved AI data processing. "
+        f"Send up to {api.MAX_SEARCH_PHRASINGS} key terms for the metric, separated by commas: its likely name, a "
+        "synonym, and any acronym with its spelled-out form, such as "
         "'mrr, monthly recurring revenue, subscription revenue'. "
         f"Results come best match first, {api.SEARCH_DEFAULT_LIMIT} by default, and match_reason says why each one "
         "matched."

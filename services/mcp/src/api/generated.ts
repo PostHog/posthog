@@ -149005,7 +149005,7 @@ export namespace Schemas {
      */
     offset?: number;
     /**
-     * Up to 5 key terms for the number you need, separated by commas: its likely metric name, a synonym, and any acronym with its spelled-out form, such as 'mrr, monthly recurring revenue, subscription revenue'. Results come best match first, 20 by default, and match_reason says why each one matched.
+     * Word search, plus semantic search when the organization approved AI data processing. Send up to 5 key terms for the metric, separated by commas: its likely name, a synonym, and any acronym with its spelled-out form, such as 'mrr, monthly recurring revenue, subscription revenue'. Results come best match first, 20 by default, and match_reason says why each one matched.
      */
     search?: string;
     /**

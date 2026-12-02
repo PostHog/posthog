@@ -22,7 +22,7 @@ export const DATA_CATALOG_CAPABILITY_CONTEXT: AttachedContextItem[] = [
             `Use the PostHog data catalog for governed definitions and relationships. Load the ${SETTING_UP_DATA_CATALOG_SKILL} skill before your ` +
             'first tool call. Act through the data-catalog MCP tools (the exec `data-catalog-*` commands plus ' +
             'metric-list and metric-describe: find metrics with metric-list and its `search` parameter set to ' +
-            'comma-separated key terms, such as `mrr, monthly recurring revenue`, and inspect one with ' +
+            'comma-separated key terms for the metric, such as `mrr, monthly recurring revenue`, and inspect one with ' +
             'metric-describe). Do not search for tools; use the exec `info <tool>` command when you need a full ' +
             'input schema.',
     },
