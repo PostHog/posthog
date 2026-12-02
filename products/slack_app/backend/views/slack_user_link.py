@@ -48,11 +48,7 @@ from posthog.views import login_required
 
 from products.mcp_store.backend.facade.api import connect_slack_mcp_from_slack_link, slack_mcp_user_scopes
 from products.slack_app.backend.analytics import alias_slack_user, capture_slack_event
-from products.slack_app.backend.feature_flags import (
-    is_slack_app_link_search_scopes_enabled,
-    is_slack_app_oauth_enabled,
-    is_slack_app_slack_mcp_enabled,
-)
+from products.slack_app.backend.feature_flags import is_slack_app_oauth_enabled
 from products.slack_app.backend.logic.onboarding.dispatch import request_onboarding
 from products.slack_app.backend.logic.onboarding.invite_request import post_org_mismatch_message
 from products.slack_app.backend.logic.onboarding.step import OnboardingContext
@@ -183,7 +179,6 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
         return _settings_redirect(error="flag_off")
 
     posthog_user = cast(User, request.user)
-    search_scopes = is_slack_app_link_search_scopes_enabled(workspace_integration, posthog_user.distinct_id)
     callback_state = CallbackState(
         slack_team_id=invite.slack_team_id,
         posthog_team_id=invite.posthog_team_id,
@@ -191,7 +186,7 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
         slack_user_id=invite.slack_user_id,
         channel=invite.channel,
         thread_ts=invite.thread_ts,
-        search_scopes=search_scopes,
+        search_scopes=True,
     ).encode()
 
     try:
@@ -199,11 +194,9 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
             redirect_uri=_callback_redirect_uri(),
             state=callback_state,
             slack_team_id=invite.slack_team_id,
-            search_scopes=search_scopes,
+            search_scopes=True,
             # The same token then connects the person's Slack MCP, so they see one consent screen.
-            mcp_user_scopes=slack_mcp_user_scopes(invite.posthog_team_id, posthog_user.id)
-            if search_scopes and is_slack_app_slack_mcp_enabled(workspace_integration, posthog_user.distinct_id)
-            else (),
+            mcp_user_scopes=slack_mcp_user_scopes(invite.posthog_team_id, posthog_user.id),
         )
     except SlackUserOAuthError:
         logger.exception("slack_app_user_link_authorize_misconfigured")
@@ -345,7 +338,8 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
         thread_ts=state.thread_ts,
     )
     request_onboarding(workspace_integration, identity.slack_user_id, may_start=False)
-    if state.search_scopes and is_slack_app_slack_mcp_enabled(workspace_integration, posthog_user.distinct_id):
+    # A link started before every link asked for the search scopes has a token the Slack MCP cannot use.
+    if state.search_scopes:
         _connect_slack_mcp(workspace_integration, posthog_user, link, identity.slack_user_id)
     # start_work_focus starts nothing without a working Slack MCP, because the agent reads Slack through it. So it
     # runs after the link connected one, and it also covers a Slack MCP that the person connected before.
