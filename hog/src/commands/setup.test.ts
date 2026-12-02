@@ -432,7 +432,7 @@ describe('hog setup', () => {
 
         const waited = await machine.run(['setup'])
 
-        const contract = { waitSeconds: 90, maxRunSeconds: 120, pollAfterSeconds: 0, maxRuns: 7 }
+        const contract = { waitSeconds: 90, maxRunSeconds: 180, pollAfterSeconds: 0, maxRuns: 7 }
         expect(started.elapsedMs).toBe(0)
         expect(started.json()).toMatchObject({ next: contract })
         expect(waited.exitCode).toBe(EXIT_NEEDS_PERSON)
@@ -444,7 +444,7 @@ describe('hog setup', () => {
                 url: (started.json() as any).next.url,
                 ...contract,
                 instructions: expect.stringContaining(
-                    "give each run 120 seconds before you stop it. If a run returns this same link, the user hasn't approved yet. Run `hog setup` again right away. Don't sleep between runs. After 7 runs in a row"
+                    "give each run 180 seconds before you stop it. If a run returns this same link, the user hasn't approved yet. Run `hog setup` again right away. Don't sleep between runs. After 7 runs in a row"
                 ),
             },
         })
