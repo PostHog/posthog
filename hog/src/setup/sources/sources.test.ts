@@ -117,7 +117,7 @@ describe('warehouse source detection', () => {
 
     test('reads .env key names and no part of a value, including one that spans lines', () => {
         const env =
-            'export STRIPE_SECRET_KEY=sk_live_x\n# PGHOST=commented\nPRIVATE="line one\nLEAKED_NAME=inside the value\n"\nPGHOST = db\n'
+            'export STRIPE_SECRET_KEY=sk_live_x\n# PGHOST=commented\nPRIVATE="line one\nLEAKED_NAME=inside the value\n"\nAPP.CONFIG="\nLEAKED_TOO=x\n"\nPGHOST = db\n'
 
         expect(parseEnvKeyNames(env)).toEqual(['STRIPE_SECRET_KEY', 'PRIVATE', 'PGHOST'])
     })

@@ -99,18 +99,21 @@ export function reportedPath(path: string): string {
 }
 
 // The key names of a dotenv file. A quoted value can run over several lines, as a private key does,
-// and none of those lines counts as a key, so no part of a value is ever returned.
+// and none of those lines counts as a key, so no part of a value is ever returned. A value is skipped
+// also under a key that isn't reported, such as `APP.CONFIG`.
 export function parseEnvKeyNames(content: string): string[] {
     const keys: string[] = []
     const lines = content.split('\n')
     const absent = new Set<string>()
     for (let i = 0; i < lines.length; i += 1) {
         const trimmed = (lines[i] ?? '').trim()
-        const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed)
+        const match = /^(?:export\s+)?([^\s=#][^\s=]*)\s*=\s*(.*)$/.exec(trimmed)
         if (!match?.[1]) {
             continue
         }
-        keys.push(match[1])
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(match[1])) {
+            keys.push(match[1])
+        }
         const value = match[2] ?? ''
         const quote = value[0]
         if (quote === undefined || !'"\'`'.includes(quote)) {
