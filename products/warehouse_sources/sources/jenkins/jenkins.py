@@ -69,6 +69,11 @@ TEST_REPORT_TREE_FIELDS = (
     "_class,duration,empty,failCount,passCount,skipCount,"
     "suites[name,id,duration,timestamp,cases[className,name,status,duration,skipped]]"
 )
+VIEW_TREE_FIELDS = "_class,name,url,description,jobs[url]"
+BUILD_ARTIFACTS_TREE_FIELDS = "number,url,timestamp,artifacts[relativePath,fileName,displayPath]"
+# Only Pipeline runs have stages, so the build class lets us skip the request for other build types.
+BUILD_STAGES_TREE_FIELDS = "_class,number,url,timestamp,building"
+PIPELINE_RUN_CLASS = "org.jenkinsci.plugins.workflow.job.WorkflowRun"
 
 
 class JenkinsRetryableError(Exception):
@@ -508,10 +513,60 @@ def _test_report_rows(
         yield {**_build_reference(build), **report}
 
 
+def _build_artifact_rows(
+    _session: requests.Session, _auth: tuple[str, str], _logger: FilteringBoundLogger, build: dict[str, Any]
+) -> Iterator[dict[str, Any]]:
+    """One row per file the build archived."""
+    reference = _build_reference(build)
+    seen: set[str] = set()
+    for artifact in build.get("artifacts") or []:
+        if not isinstance(artifact, dict):
+            continue
+        relative_path = artifact.get("relativePath")
+        if not isinstance(relative_path, str) or not relative_path or relative_path in seen:
+            continue
+        seen.add(relative_path)
+        yield {**reference, **artifact}
+
+
+def _build_stage_rows(
+    session: requests.Session, auth: tuple[str, str], logger: FilteringBoundLogger, build: dict[str, Any]
+) -> Iterator[dict[str, Any]]:
+    """The stages of a finished Pipeline build, or nothing when the build has no stage data."""
+    number = build.get("number")
+    if build.get("building") or not isinstance(number, int):
+        return
+    build_class = build.get("_class")
+    if build_class is not None and build_class != PIPELINE_RUN_CLASS:
+        return
+    # Built from the pinned job URL, like the test report URL, so the credentials stay on the instance.
+    # wfapi is its own REST API and takes no `tree` param.
+    describe_url = f"{build['job_url']}{number}/wfapi/describe"
+    try:
+        response = _fetch(session, describe_url, auth, logger, allow_not_found=True)
+    except JenkinsNotFoundError:
+        return
+    run = response.json()
+    if not isinstance(run, dict):
+        return
+    reference = _build_reference(build)
+    seen: set[str] = set()
+    for stage in run.get("stages") or []:
+        if not isinstance(stage, dict):
+            continue
+        stage_id = stage.get("id")
+        if not isinstance(stage_id, str) or not stage_id or stage_id in seen:
+            continue
+        seen.add(stage_id)
+        yield {**reference, **{key: value for key, value in stage.items() if key != "_links"}}
+
+
 BUILD_FAN_OUTS: dict[str, tuple[str, BuildExpander]] = {
     "builds": (BUILD_TREE_FIELDS, _build_rows),
     "build_changes": (BUILD_CHANGES_TREE_FIELDS, _build_change_rows),
     "test_reports": ("number,url,timestamp,building", _test_report_rows),
+    "build_stages": (BUILD_STAGES_TREE_FIELDS, _build_stage_rows),
+    "build_artifacts": (BUILD_ARTIFACTS_TREE_FIELDS, _build_artifact_rows),
 }
 
 
@@ -545,6 +600,33 @@ def _get_queue_item_rows(
         if not isinstance(item, dict) or item.get("id") is None:
             continue
         batcher.batch(item)
+        if batcher.should_yield():
+            yield batcher.get_table()
+
+
+def _get_view_rows(
+    session: requests.Session,
+    base_url: str,
+    auth: tuple[str, str],
+    logger: FilteringBoundLogger,
+    batcher: Batcher,
+) -> Iterator[Any]:
+    response = _fetch(session, _api_json_url(base_url, f"views[{VIEW_TREE_FIELDS}]"), auth, logger)
+    body = response.json()
+    for view in body.get("views", []) if isinstance(body, dict) else []:
+        if not isinstance(view, dict):
+            continue
+        # Pinned like job URLs, so view.url and job_urls join to the jobs table.
+        view_url = _pin_job_url(base_url, view.get("url"))
+        if not view_url:
+            continue
+        job_urls = [
+            job_url
+            for job in view.get("jobs") or []
+            if isinstance(job, dict) and (job_url := _pin_job_url(base_url, job.get("url")))
+        ]
+        row = {key: value for key, value in view.items() if key != "jobs"}
+        batcher.batch({**row, "url": view_url, "job_urls": job_urls})
         if batcher.should_yield():
             yield batcher.get_table()
 
@@ -628,6 +710,8 @@ def get_rows(
         yield from _get_nodes_rows(session, base_url, auth, logger, batcher)
     elif endpoint == "queue_items":
         yield from _get_queue_item_rows(session, base_url, auth, logger, batcher)
+    elif endpoint == "views":
+        yield from _get_view_rows(session, base_url, auth, logger, batcher)
     else:
         yield from _get_jobs_rows(session, base_url, auth, logger, batcher)
 
@@ -661,7 +745,7 @@ def jenkins_source(
         ),
         primary_keys=endpoint_config.primary_keys,
         # Build fan-outs arrive newest-first and finalize the incremental watermark at job end (see
-        # _get_build_rows); jobs, nodes and queue items are full-refresh passes.
+        # _get_build_rows); jobs, nodes, queue items and views are full-refresh passes.
         sort_mode=endpoint_config.sort_mode,
         partition_count=1,
         partition_size=1,

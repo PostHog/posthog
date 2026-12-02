@@ -102,6 +102,44 @@ JENKINS_ENDPOINTS: dict[str, JenkinsEndpointConfig] = {
             },
         ],
     ),
+    # Current snapshot of the instance's top-level views, each with the URLs of the jobs it lists.
+    "views": JenkinsEndpointConfig(
+        name="views",
+        incremental_fields=[],
+    ),
+    # One row per stage of a finished Pipeline build (Pipeline Stage View plugin). One request per
+    # Pipeline build, with the same watermark caveat as test_reports.
+    "build_stages": JenkinsEndpointConfig(
+        name="build_stages",
+        partition_key="created_at",
+        sort_mode="desc",
+        fans_out_over_jobs=True,
+        primary_keys=["build_url", "id"],
+        incremental_fields=[
+            {
+                "label": "created_at",
+                "type": IncrementalFieldType.DateTime,
+                "field": "created_at",
+                "field_type": IncrementalFieldType.DateTime,
+            },
+        ],
+    ),
+    # One row per file a build archived. Rides the build walk with no extra request per build.
+    "build_artifacts": JenkinsEndpointConfig(
+        name="build_artifacts",
+        partition_key="created_at",
+        sort_mode="desc",
+        fans_out_over_jobs=True,
+        primary_keys=["build_url", "relativePath"],
+        incremental_fields=[
+            {
+                "label": "created_at",
+                "type": IncrementalFieldType.DateTime,
+                "field": "created_at",
+                "field_type": IncrementalFieldType.DateTime,
+            },
+        ],
+    ),
 }
 
 ENDPOINTS = tuple(JENKINS_ENDPOINTS.keys())
