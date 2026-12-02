@@ -87,6 +87,7 @@ A budget is a `RatePolicy`: one or more `(count, period_seconds)` limits enforce
 Each domain registers its policy with `register_policy(domain, provider)`.
 A provider takes the full limiter key and runs at acquire time, so the budget follows settings changes and per-scope state rather than freezing at import.
 Most domains use `per_minute_and_hourly_policy`, which reads a per-minute and an hourly ceiling from settings.
+A domain with a documented limit over another window, such as a per-day quota, uses `per_minute_and_window_policy` and passes `window_seconds` (`86400` for a day) instead of writing its own provider.
 
 Where the provider publishes a limit, the budget stays under it, so the caller's reactive backoff absorbs drift (clock skew, multi-process races, traffic PostHog does not count).
 Where the provider publishes none, the budget is an operator ceiling on spend, meant to be raised in settings as real traffic grows.
