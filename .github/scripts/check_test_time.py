@@ -213,7 +213,7 @@ def seconds(value: float) -> str:
     return f"{value:.0f}s" if value >= 10 else f"{value:.1f}s"
 
 
-def section(added: list[TimedTest], not_run: int, removed: int, removed_seconds: float) -> dict[str, str]:
+def section(added: list[TimedTest], removed: int, removed_seconds: float) -> dict[str, str]:
     total = sum(t.seconds for t in added)
     summary = f"{counted(len(added), 'new test', 'add')} {seconds(total)}"
     if removed_seconds:
@@ -228,8 +228,6 @@ def section(added: list[TimedTest], not_run: int, removed: int, removed_seconds:
     notes = []
     if len(slow) > LISTED:
         notes.append(f"{counted(len(slow) - LISTED, 'more new test', 'take')} {seconds(WARN_SECONDS)} or longer.")
-    if not_run:
-        notes.append(f"{counted(not_run, 'new test')} did not run in this CI run, so this section leaves them out.")
     body = "\n\n".join(
         [
             f"Each test below takes {seconds(WARN_SECONDS)} or longer in this run, counting all its cases:",
@@ -262,7 +260,7 @@ def main() -> None:
     timed_added = [t for t in (timed(f, cases) for f in added) if t]
     has_durations = removed and args.durations and args.durations.is_file()
     durations = json.loads(args.durations.read_text()) if has_durations else {}
-    result = section(timed_added, len(added) - len(timed_added), len(removed), master_seconds(removed, durations))
+    result = section(timed_added, len(removed), master_seconds(removed, durations))
     args.out.write_text(json.dumps(result))
 
 
