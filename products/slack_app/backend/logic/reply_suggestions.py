@@ -1,6 +1,7 @@
 """One-click replies under an agent answer that asks the reader for a permission, a choice, or a next step."""
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from django.core.cache import cache
@@ -10,6 +11,7 @@ from slack_sdk import WebClient
 
 from posthog.dataclasses import frozen
 
+from products.slack_app.backend.logic.recurring_nudge import NudgeReply, RecurringNudgeKind
 from products.tasks.backend.facade.reply_suggestions import MAX_LABEL_CHARS, ReplySuggestionAttribution, SuggestedReply
 
 logger = structlog.get_logger(__name__)
@@ -33,6 +35,7 @@ class ClickedSuggestion:
     index: int
     trace_id: str | None
     is_report_implementation: bool = False
+    nudge: RecurringNudgeKind | None = None
 
 
 def slack_reply_attribution(
@@ -57,14 +60,22 @@ def slack_reply_attribution(
 
 
 def reply_suggestions_block(
-    integration_id: int, suggestions: list[SuggestedReply], trace_id: str | None
+    integration_id: int,
+    suggestions: list[SuggestedReply],
+    trace_id: str | None,
+    nudges: Sequence[NudgeReply] = (),
 ) -> dict[str, Any]:
     """The index is part of the action id, because Slack needs a unique one for each element in a block.
 
     Slack has no tooltip on a button, so the full reply reaches only screen readers, through the
     accessibility label. The value carries it too, because a click sends it. The integration in the
-    value lets the cross-region interactivity router claim the click.
+    value lets the cross-region interactivity router claim the click. A nudge button also carries its
+    kind, so its click can be told from a generated suggestion.
     """
+    buttons: list[tuple[SuggestedReply, RecurringNudgeKind | None]] = [
+        *((suggestion, None) for suggestion in suggestions),
+        *((nudge.suggestion, nudge.kind) for nudge in nudges),
+    ]
     return {
         "type": "actions",
         "block_id": REPLY_SUGGESTIONS_BLOCK_ID,
@@ -74,9 +85,16 @@ def reply_suggestions_block(
                 "action_id": f"{REPLY_SUGGESTION_ACTION_ID_PREFIX}{index}",
                 "text": {"type": "plain_text", "text": suggestion.label, "emoji": True},
                 "accessibility_label": suggestion.reply[:MAX_LABEL_CHARS],
-                "value": json.dumps({"integration_id": integration_id, "trace_id": trace_id, "text": suggestion.reply}),
+                "value": json.dumps(
+                    {
+                        "integration_id": integration_id,
+                        "trace_id": trace_id,
+                        "text": suggestion.reply,
+                        **({"nudge": kind.value} if kind is not None else {}),
+                    }
+                ),
             }
-            for index, suggestion in enumerate(suggestions)
+            for index, (suggestion, kind) in enumerate(buttons)
         ],
     }
 
@@ -118,6 +136,7 @@ def clicked_suggestion(payload: dict) -> ClickedSuggestion | None:
     integration_id = value.get("integration_id")
     text = REPORT_IMPLEMENTATION_REPLY if is_report_implementation else value.get("text")
     trace_id = value.get("trace_id")
+    nudge = value.get("nudge")
     if not isinstance(integration_id, int) or not isinstance(text, str) or not text.strip():
         return None
     return ClickedSuggestion(
@@ -126,6 +145,7 @@ def clicked_suggestion(payload: dict) -> ClickedSuggestion | None:
         index=index,
         trace_id=trace_id if isinstance(trace_id, str) else None,
         is_report_implementation=is_report_implementation,
+        nudge=RecurringNudgeKind(nudge) if isinstance(nudge, str) and nudge in RecurringNudgeKind else None,
     )
 
 

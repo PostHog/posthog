@@ -28,6 +28,11 @@ from products.slack_app.backend.logic.message_sentiment import (
     SentimentResult,
     respond_to_sentiment,
 )
+from products.slack_app.backend.logic.recurring_nudge import (
+    NudgeReply,
+    RecurringNudgeRequest,
+    recurring_nudges_for_answer,
+)
 from products.slack_app.backend.logic.reply_suggestions import (
     clear_open_suggestions,
     remember_open_suggestions,
@@ -256,6 +261,13 @@ class SlackThreadContext:
 def _response_ts(response: Any) -> str | None:
     ts = response.get("ts") if response is not None else None
     return ts if isinstance(ts, str) else None
+
+
+@frozen
+class _OfferedReplies:
+    suggestions: list[SuggestedReply]
+    nudges: list[NudgeReply]
+    block: dict[str, Any]
 
 
 @frozen
@@ -737,7 +749,7 @@ class SlackThreadHandler:
                 append_attachments()
             except Exception as e:
                 logger.warning("slack_app_status_stream_attachments_failed", error=str(e))
-        placed = self._append_reply_suggestions(ts, reply_suggestions_for) if reply_suggestions_for else []
+        placed = self._append_reply_suggestions(ts, reply_suggestions_for) if reply_suggestions_for else None
 
         final_chunks: list[dict[str, Any]] = []
         recipient = self.notification_target(self.actor_slack_user_id)
@@ -751,7 +763,7 @@ class SlackThreadHandler:
         if footer:
             self._append_trailing_blocks(ts)
         self._stop_stream(ts)
-        if placed:
+        if placed is not None:
             self._record_suggestions_placed(ts, placed, placement="answer")
 
     def _stop_stream(self, ts: str) -> None:
@@ -1168,7 +1180,7 @@ class SlackThreadHandler:
             logger.warning("slack_app_actor_lookup_failed", exc_info=True)
             return None
 
-    def _suggestions_block(self, answer_markdown: str) -> tuple[list[SuggestedReply], dict[str, Any]] | None:
+    def _suggestions_block(self, answer_markdown: str) -> _OfferedReplies | None:
         integration = self._get_integration()
         posthog_user = self._actor_posthog_user
         from ee.hogai.utils.feature_flags import is_privacy_mode_enabled  # noqa: PLC0415
@@ -1182,21 +1194,42 @@ class SlackThreadHandler:
             run_id=self.run_footer.run_id,
         )
         suggestions = suggest_replies(answer_markdown, attribution, self.turn_person_message)
-        if not suggestions:
+        nudges = self._recurring_nudges(answer_markdown, posthog_user)
+        if not suggestions and not nudges:
             return None
-        return suggestions, reply_suggestions_block(integration.id, suggestions, self.turn_trace_id)
+        return _OfferedReplies(
+            suggestions=suggestions,
+            nudges=nudges,
+            block=reply_suggestions_block(integration.id, suggestions, self.turn_trace_id, nudges),
+        )
 
-    def _append_reply_suggestions(self, ts: str, answer_markdown: str) -> list[SuggestedReply]:
+    def _recurring_nudges(self, answer_markdown: str, posthog_user: "User | None") -> list[NudgeReply]:
+        if not self.actor_slack_user_id:
+            return []
+        try:
+            return recurring_nudges_for_answer(
+                RecurringNudgeRequest(
+                    integration=self._get_integration(),
+                    slack_user_id=self.actor_slack_user_id,
+                    posthog_user=posthog_user,
+                    session_id=self._session_id(),
+                    answer_markdown=answer_markdown,
+                )
+            )
+        except Exception:
+            logger.warning("slack_app_recurring_nudge_failed", exc_info=True)
+            return []
+
+    def _append_reply_suggestions(self, ts: str, answer_markdown: str) -> _OfferedReplies | None:
         """Add the buttons to an open stream, under the answer and its attachments and above the footer."""
         offered = self._suggestions_block(answer_markdown)
         if offered is None:
-            return []
-        suggestions, block = offered
+            return None
         # An append of its own, so a block Slack rejects costs the buttons alone, never the footer.
         appended = self._append_chunks(
-            ts, [{"type": "blocks", "blocks": [block]}], "slack_app_reply_suggestions_append_failed"
+            ts, [{"type": "blocks", "blocks": [offered.block]}], "slack_app_reply_suggestions_append_failed"
         )
-        return suggestions if appended else []
+        return offered if appended else None
 
     def offer_reply_suggestions(self, answer_markdown: str | None) -> None:
         """Add the buttons to the answer's last message, right under the answer text.
@@ -1207,7 +1240,7 @@ class SlackThreadHandler:
         offered = self._suggestions_block(answer_markdown) if answer_markdown else None
         if offered is None or self._shared_channel_turned_off():
             return
-        suggestions, block = offered
+        block = offered.block
         answer = self._last_answer
         if answer is not None:
             try:
@@ -1217,34 +1250,47 @@ class SlackThreadHandler:
                     text=answer.text,
                     blocks=[answer.blocks[0], block, *answer.blocks[1:]],
                 )
-                self._record_suggestions_placed(answer.ts, suggestions, placement="answer")
+                self._record_suggestions_placed(answer.ts, offered, placement="answer")
                 return
             except Exception as e:
                 logger.warning("slack_app_reply_suggestions_update_failed", error=str(e))
         try:
-            response = self._post_in_thread(text=reply_suggestions_fallback_text(suggestions), blocks=[block])
+            labels = [*offered.suggestions, *(nudge.suggestion for nudge in offered.nudges)]
+            response = self._post_in_thread(text=reply_suggestions_fallback_text(labels), blocks=[block])
         except Exception as e:
             logger.warning("slack_app_reply_suggestions_post_failed", error=str(e))
             return
         ts = _response_ts(response)
         if ts:
-            self._record_suggestions_placed(ts, suggestions, placement="separate")
+            self._record_suggestions_placed(ts, offered, placement="separate")
 
-    def _record_suggestions_placed(self, message_ts: str, suggestions: list[SuggestedReply], *, placement: str) -> None:
+    def _record_suggestions_placed(self, message_ts: str, offered: _OfferedReplies, *, placement: str) -> None:
         integration = self._get_integration()
         clear_open_suggestions(self._get_client(), integration.id, self.context.channel, self.context.thread_ts)
         remember_open_suggestions(integration.id, self.context.channel, self.context.thread_ts, message_ts)
+        if offered.suggestions:
+            self._capture_offered(
+                "slack app reply suggestions posted", placement, suggestion_count=len(offered.suggestions)
+            )
+        if offered.nudges:
+            self._capture_offered(
+                "slack app recurring nudge shown",
+                placement,
+                nudge_kinds=[nudge.kind.value for nudge in offered.nudges],
+            )
+
+    def _capture_offered(self, event: str, placement: str, **props: object) -> None:
         capture_slack_event(
-            integration,
-            "slack app reply suggestions posted",
+            self._get_integration(),
+            event,
             slack_user_id=self.actor_slack_user_id,
             posthog_user=self._actor_posthog_user,
-            suggestion_count=len(suggestions),
             placement=placement,
             slack_session_id=self._session_id(),
             ai_trace_id=self.turn_trace_id,
             task_id=self.run_footer.task_id,
             run_id=self.run_footer.run_id,
+            **props,
         )
 
     def offer_feature_tip(self) -> None:

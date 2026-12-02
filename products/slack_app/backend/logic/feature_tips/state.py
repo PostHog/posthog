@@ -31,6 +31,16 @@ class TipRecord(BaseModel):
     dismissed_at: datetime | None = None
 
 
+class RecurringNudgeRecord(BaseModel):
+    shown_count: int = 0
+    # The Slack session ids of the threads that showed the nudge, so a thread shows it at most once.
+    shown_in: list[str] = []
+    last_shown_at: datetime | None = None
+    clicked_at: datetime | None = None
+    clicked_kind: str | None = None
+    converted_at: datetime | None = None
+
+
 class FeatureTipsState(BaseModel):
     version: int = 1
     backfilled_at: datetime | None = None
@@ -44,6 +54,8 @@ class FeatureTipsState(BaseModel):
     # Interview invitations share this row so they need no migration. They have their own limit.
     interview_invited_at: datetime | None = None
     interview_opted_out_at: datetime | None = None
+    # The offer to make an answer recurring shares this row for the same reason, and follows the tips opt-out.
+    recurring_nudge: RecurringNudgeRecord = RecurringNudgeRecord()
 
 
 def parse_state(raw: object) -> FeatureTipsState:

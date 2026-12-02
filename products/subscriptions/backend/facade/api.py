@@ -172,6 +172,11 @@ def user_has_slack_subscription(*, team_id: int, user_id: int) -> bool:
     return queries.user_has_slack_subscription(team_id=team_id, user_id=user_id)
 
 
+def user_created_subscription_since(*, team_id: int, user_id: int, since: datetime) -> bool:
+    """Whether the user created a subscription in this team at or after ``since``, to any target."""
+    return queries.user_created_subscription_since(team_id=team_id, user_id=user_id, since=since)
+
+
 def delete_insight_subscriptions(*, project_id: int, insight_ids: Collection[int]) -> None:
     # nosemgrep: environment-model-scoped-by-project -- insights are project-level, so deleting one removes its subscriptions in every environment
     for subscription in Subscription.objects.filter(team__project_id=project_id, insight_id__in=insight_ids):

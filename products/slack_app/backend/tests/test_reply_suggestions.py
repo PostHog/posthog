@@ -18,6 +18,8 @@ from posthog.models.user import User
 from products.access_control.backend.models.access_control import AccessControl
 from products.signals.backend.models import SignalReport, SignalReportSlackThread
 from products.slack_app.backend.facade.api import slack_report_implementation_button
+from products.slack_app.backend.logic.feature_tips.state import get_state
+from products.slack_app.backend.logic.recurring_nudge import NUDGE_REPLIES, RecurringNudgeKind
 from products.slack_app.backend.logic.reply_suggestions import (
     REPLY_SUGGESTIONS_BLOCK_ID,
     REPORT_IMPLEMENTATION_REPLY,
@@ -104,8 +106,10 @@ class TestReplySuggestionClick(TestCase):
             kind=SignalReportSlackThread.Kind.INBOX_NOTIFICATION,
         )
 
-    def _click(self, slack_user_id: str, index: int = 0, *, report_implementation: bool = False) -> Any:
-        block = reply_suggestions_block(self.integration.id, [OPEN_PR, KEEP_LOCAL], "trace-1")
+    def _click(
+        self, slack_user_id: str, index: int = 0, *, report_implementation: bool = False, nudges: list | None = None
+    ) -> Any:
+        block = reply_suggestions_block(self.integration.id, [OPEN_PR, KEEP_LOCAL], "trace-1", nudges or [])
         action = (
             slack_report_implementation_button(self.integration.id)
             if report_implementation
@@ -198,6 +202,28 @@ class TestReplySuggestionClick(TestCase):
         assert posted["thread_ts"] == (self.message_ts if report_implementation else self.thread_ts)
         assert (REPORT_IMPLEMENTATION_REPLY if report_implementation else KEEP_LOCAL.reply) in posted["text"]
         mock_response.assert_not_called()
+
+    def test_nudge_click_reaches_the_agent_and_records_the_click(self, mock_slack_cls: MagicMock) -> None:
+        mock_slack_cls.slack_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
+        slack_client = mock_slack_cls.return_value.client
+        slack_client.conversations_info.return_value = {"channel": {"is_ext_shared": False}}
+        slack_client.chat_postMessage.return_value = {"ts": "1006.0000"}
+        alert = NUDGE_REPLIES[RecurringNudgeKind.ALERT]
+
+        with (
+            self._as_slack_user(self.member_user.email),
+            patch("products.slack_app.backend.api._start_mention_workflow") as mock_start,
+            patch("products.slack_app.backend.api.capture_slack_event") as mock_capture,
+            patch("products.slack_app.backend.logic.recurring_nudge.capture_slack_event") as mock_nudge_capture,
+        ):
+            response = self._click("U_BOB", index=2, nudges=[alert])
+
+        assert response.status_code == 200
+        assert mock_start.call_args.args[0]["text"] == alert.suggestion.reply
+        assert mock_capture.call_args.kwargs["reply_source"] == "recurring_nudge"
+        assert mock_nudge_capture.call_args.args[1] == "slack app recurring nudge clicked"
+        assert mock_nudge_capture.call_args.kwargs["nudge_kind"] == "alert"
+        assert get_state(self.slack_team_id, "U_BOB").recurring_nudge.clicked_kind == "alert"
 
     @parameterized.expand(
         [
