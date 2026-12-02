@@ -67,33 +67,37 @@ const ownEntries = (value: object): [string, unknown][] => {
         return entries
     }
     const cause: [string, unknown][] = 'cause' in value ? [['cause', value.cause]] : []
-    return [['name', value.name], ['message', value.message], ['stack', value.stack], ...cause, ...entries]
+    const errors: [string, unknown][] = value instanceof AggregateError ? [['errors', value.errors]] : []
+    return [['name', value.name], ['message', value.message], ['stack', value.stack], ...cause, ...errors, ...entries]
 }
 
-const walk = (key: string, value: unknown, depth: number): unknown => {
+const walk = (key: string, value: unknown, depth: number, serialized = false): unknown => {
     if (depth > MAX_DEPTH || isCredentialName(key)) {
         return REDACTED
     }
     if (typeof value === 'string') {
         return scrubLogText(value)
     }
+    if (typeof value === 'function') {
+        return undefined
+    }
     if (value === null || typeof value !== 'object') {
         return value
     }
     try {
-        if (value instanceof URL) {
-            return scrubLogText(value.href)
-        }
         const toJSON = (value as { toJSON?: unknown }).toJSON
-        if (typeof toJSON === 'function') {
-            return walk(key, toJSON.call(value, key), depth)
+        if (!serialized && typeof toJSON === 'function') {
+            return walk(key, toJSON.call(value, key), depth, true)
         }
         if (Array.isArray(value)) {
             return Array.from(value, (item) => walk('', item, depth + 1))
         }
-        return Object.fromEntries(
+        const walked = Object.fromEntries(
             ownEntries(value).map(([name, item]) => [scrubLogText(name), walk(name, item, depth + 1)])
         )
+        return value instanceof Error && !serialized
+            ? Object.setPrototypeOf(walked, Object.getPrototypeOf(value))
+            : walked
     } catch {
         return REDACTED
     }

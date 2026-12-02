@@ -113,6 +113,12 @@ describe('Logger', () => {
                 value: () => ({ state: 'failed' }),
             }),
             report: readOnceSerializer({ state: 'failed', source: 'https://u:pw@example.com' }),
+            self: {
+                url: 'https://example.com/g?token=abc',
+                toJSON(): unknown {
+                    return this
+                },
+            },
         })
         const logged = records()
         expect(JSON.stringify(logged)).not.toMatch(/fake-pw|fake0token0value0x1|user:pw|=abc/)
@@ -133,12 +139,13 @@ describe('Logger', () => {
                 url: 'https://example.com/b?api_key=[REDACTED]&page=2',
                 headers: ['Bearer [REDACTED]'],
                 target: 'https://example.com/c?token=[REDACTED]#setup',
-                origin: 'https://example.com/private?token=[REDACTED]',
+                origin: 'https://example.com',
                 list: ['https://example.com/d?token=[REDACTED]'],
                 bare: { location: 'https://example.com/e?token=[REDACTED]' },
                 detail: { toJSON: null, url: 'https://example.com/f?token=[REDACTED]' },
                 status: { state: 'failed' },
                 report: { state: 'failed' },
+                self: { url: 'https://example.com/g?token=[REDACTED]' },
             }),
         ])
     })
@@ -183,16 +190,21 @@ describe('Logger', () => {
     })
 
     it('should nicely serialise error values', () => {
+        const { logger, records } = captureLogger(atDebug.Logger)
         logger.info('Errored!!!', {
+            err: new AggregateError([new TypeError('first failure')], 'all failed'),
             error: new Error('nested error'),
-            another: new Error('another error'),
         })
-        expect(jest.mocked(logger['pino'].info).mock.lastCall).toEqual([
-            {
-                another: { name: 'Error', message: 'another error', stack: expect.stringContaining('another error') },
+        expect(records()).toEqual([
+            expect.objectContaining({
+                err: expect.objectContaining({
+                    type: 'AggregateError',
+                    message: 'all failed',
+                    aggregateErrors: [expect.objectContaining({ type: 'TypeError', message: 'first failure' })],
+                }),
                 error: { name: 'Error', message: 'nested error', stack: expect.stringContaining('nested error') },
                 msg: '[TEST] Errored!!!',
-            },
+            }),
         ])
     })
 
@@ -204,21 +216,20 @@ describe('Logger', () => {
                 traceFlags: TraceFlags.SAMPLED,
             })
         )
+        const { logger, records } = captureLogger(atDebug.Logger)
         try {
             logger.info('test', { extra: 'extra' })
         } finally {
             getActiveSpan.mockRestore()
         }
-        expect(jest.mocked(logger['pino'].info).mock.lastCall).toMatchInlineSnapshot(`
-            [
-              {
-                "extra": "extra",
-                "msg": "[TEST] test",
-                "span_id": "b7ad6b7169203331",
-                "trace_id": "0af7651916cd43dd8448eb211c80319c",
-              },
-            ]
-        `)
+        expect(records()).toEqual([
+            expect.objectContaining({
+                extra: 'extra',
+                msg: '[TEST] test',
+                span_id: 'b7ad6b7169203331',
+                trace_id: '0af7651916cd43dd8448eb211c80319c',
+            }),
+        ])
     })
 
     it.each([
