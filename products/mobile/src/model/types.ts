@@ -51,6 +51,7 @@ export interface InboxItem {
     id: string
     reportId: string
     title: string
+    description?: string
     sourceProduct: SourceProduct
     sourceLabel: string
     /** Raw `source_products` of the report, for the source filter. */

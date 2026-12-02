@@ -228,6 +228,7 @@ export type CommonConfig = BaseServerConfig & {
     SITE_URL: string
     ENCRYPTION_SALT_KEYS: string
     CAPTURE_INTERNAL_URL: string
+    CAPTURE_AI_INTERNAL_URL: string
     CAPTURE_CONFIG_REDIS_HOST: string | null
     MMDB_FILE_LOCATION: string
     LAZY_LOADER_DEFAULT_BUFFER_MS: number
@@ -508,6 +509,9 @@ export function getDefaultCommonConfig(): CommonConfig {
         CAPTURE_INTERNAL_URL: isProdEnv()
             ? 'http://capture.posthog.svc.cluster.local:3000/capture'
             : 'http://localhost:8010/capture',
+        CAPTURE_AI_INTERNAL_URL: isProdEnv()
+            ? 'http://capture-ai.capture-ai.svc.cluster.local:3000'
+            : 'http://localhost:8010',
         CAPTURE_CONFIG_REDIS_HOST: null,
         MMDB_FILE_LOCATION: '../share/GeoLite2-City.mmdb',
         LAZY_LOADER_DEFAULT_BUFFER_MS: 10,
@@ -541,8 +545,6 @@ export function getDefaultCommonConfig(): CommonConfig {
         // Shared between ingestion and CDP
         CDP_HOG_RUST_VM_EXECUTION_ENABLED: false,
         CDP_HOG_RUST_VM_BATCH_EXECUTION_ENABLED: false,
-        // Above Django's WORKFLOWS_BATCH_AUDIENCE_QUERY_TIMEOUT_SECONDS (180s), so ClickHouse ends a slow
-        // audience query before this client gives up and a retry never overlaps a query that still runs.
         CDP_HOG_FLOW_BATCH_AUDIENCE_FETCH_TIMEOUT_MS: 185_000,
         TRANSFORMATIONS_HOG_TIMEOUT_MS: 300,
 

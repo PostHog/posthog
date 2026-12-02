@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken'
 
 export enum PosthogJwtAudience {
     RECORDING_API = 'posthog:recording_api',
+    RECORDING_API_STAFF = 'posthog:recording_api:staff',
     // Must match PosthogJwtAudience.REPLAY_BLOCKS in posthog/jwt.py exactly.
     REPLAY_BLOCKS = 'posthog:replay:blocks',
     SUBSCRIPTION_PREFERENCES = 'posthog:messaging:subscription_preferences',
@@ -29,6 +30,8 @@ export enum PosthogJwtAudience {
     CONVERSATIONS_TICKETS = 'posthog:conversations:tickets',
     // Must match PosthogJwtAudience.CUSTOMER_ANALYTICS_ACCOUNTS in posthog/jwt.py exactly.
     CUSTOMER_ANALYTICS_ACCOUNTS = 'posthog:customer_analytics:accounts',
+    // Must match PosthogJwtAudience.CDP_LIQUID_VALIDATE in posthog/jwt.py exactly.
+    CDP_LIQUID_VALIDATE = 'posthog:cdp:liquid_validate',
 }
 
 export class JWT {

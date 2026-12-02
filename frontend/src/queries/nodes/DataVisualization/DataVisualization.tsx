@@ -618,7 +618,7 @@ function DataTableVisualizationContent({
                 context={props.context}
                 cachedResults={props.cachedResults as HogQLQueryResponse | undefined}
                 embedded={props.embedded}
-                onInspect={canDrill ? inspect : undefined}
+                onInspect={props.context?.onSelectResultRow ?? (canDrill ? inspect : undefined)}
             />
         )
     } else if (sqlChartData) {
@@ -628,6 +628,7 @@ function DataTableVisualizationContent({
                 <SqlChart
                     className="p-3"
                     {...sqlChartData}
+                    chartInputFilters={props.context?.chartInputFilters}
                     visualizationType={effectiveVisualizationType}
                     chartSettings={chartSettings}
                     dashboardId={dashboardId}

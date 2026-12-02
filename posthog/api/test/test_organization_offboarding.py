@@ -18,6 +18,8 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.alerts.backend.models.alert import AlertConfiguration
 from products.alerts_platform.backend.facade import testing as platform_testing
 from products.dashboards.backend.models.dashboard import Dashboard
+from products.mcp_store.backend.agents import get_built_in_agent
+from products.mcp_store.backend.models import MCPGatewayServer, MCPServerInstallation, MCPServiceAccountServerAccess
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
 
@@ -288,7 +290,40 @@ class TestOrganizationOffboarding(APIBaseTest):
         assert unrelated.enabled
         assert kept.subscribed_users.filter(pk=self.user.pk).exists()
 
-    def test_self_leave_skips_resource_review_and_preserves_links_in_all_projects(self) -> None:
+    def test_preview_lists_mcp_connections_that_teammates_and_agents_lose(self) -> None:
+        server = MCPGatewayServer.objects.for_team(self.team.id).create(
+            team_id=self.team.id, name="Linear", url="https://mcp.linear.example.com/mcp"
+        )
+        own_connection = MCPServerInstallation.objects.create(
+            team=self.team, user=self.departing, scope="personal", url=server.url, gateway_server=server
+        )
+        MCPServerInstallation.objects.create(
+            team=self.team, user=self.departing, scope="shared", display_name="Notion", url="https://n.example.com/mcp"
+        )
+        MCPServerInstallation.objects.create(
+            team=self.team, user=self.user, scope="shared", display_name="Teammate's", url="https://t.example.com/mcp"
+        )
+        support, scout = get_built_in_agent(self.team.id, "support"), get_built_in_agent(self.team.id, "scout")
+        assert support is not None and scout is not None
+        for agent, scope in ((support, "team"), (scout, "personal")):
+            MCPServiceAccountServerAccess.objects.for_team(self.team.id).create(
+                team_id=self.team.id,
+                user=self.departing,
+                service_account=agent,
+                gateway_server=server,
+                installation=own_connection,
+                scope=scope,
+            )
+
+        response = self.client.get(self.url + "offboarding_preview/")
+
+        assert response.status_code == 200
+        assert {(item["kind"], item["name"], item["agent_name"], item["server_url"]) for item in response.json()} == {
+            ("mcp_shared_connection", "Notion", None, "https://n.example.com/mcp"),
+            ("mcp_agent_grant", "Linear", support.name, server.url),
+        }
+
+    def test_self_leave_lists_only_mcp_connections_and_preserves_links_in_all_projects(self) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
@@ -301,11 +336,14 @@ class TestOrganizationOffboarding(APIBaseTest):
         hidden = Dashboard.objects.create(team=hidden_team, created_by=self.departing)
         for dashboard in (visible, hidden):
             SharingConfiguration.objects.create(team=dashboard.team, dashboard=dashboard, enabled=True)
-        assert len(self.client.get(self.url + "offboarding_preview/").json()) == 2
+        MCPServerInstallation.objects.create(
+            team=self.team, user=self.departing, scope="shared", display_name="Notion", url="https://n.example.com/mcp"
+        )
+        assert len(self.client.get(self.url + "offboarding_preview/").json()) == 3
         self.client.force_login(self.departing)
         response = self.client.get(self.url + "offboarding_preview/")
         assert response.status_code == 200
-        assert response.json() == []
+        assert [(item["kind"], item["name"]) for item in response.json()] == [("mcp_shared_connection", "Notion")]
         assert self.client.delete(self.url).status_code == 204
         assert SharingConfiguration.objects.filter(dashboard__in=[visible, hidden], enabled=True).count() == 2
 

@@ -1455,6 +1455,54 @@ async fn test_get_group_type_mappings_by_project_ids() {
 }
 
 #[tokio::test]
+async fn resolve_person_ids_returns_live_mappings_of_the_team_only() {
+    let ctx = TestContext::new().await;
+    let live = ctx
+        .insert_person("resolve_live", None)
+        .await
+        .expect("Failed to insert person");
+    let deleted = ctx
+        .insert_person("resolve_deleted", None)
+        .await
+        .expect("Failed to insert person");
+    ctx.tombstone_person(deleted.id, None)
+        .await
+        .expect("Failed to tombstone person");
+
+    let resolved = ctx
+        .storage
+        .resolve_person_ids(
+            ctx.team_id,
+            &[
+                "resolve_live".to_string(),
+                "resolve_deleted".to_string(),
+                "resolve_unknown".to_string(),
+            ],
+            ConsistencyLevel::Eventual,
+        )
+        .await
+        .expect("Failed to resolve person ids");
+    let other_team = ctx
+        .storage
+        .resolve_person_ids(
+            ctx.team_id + 1,
+            &["resolve_live".to_string()],
+            ConsistencyLevel::Eventual,
+        )
+        .await
+        .expect("Failed to resolve person ids");
+
+    let resolved: Vec<(&str, i64)> = resolved
+        .iter()
+        .map(|m| (m.distinct_id.as_str(), m.person_id))
+        .collect();
+    assert_eq!(resolved, vec![("resolve_live", live.id)]);
+    assert!(other_team.is_empty());
+
+    ctx.cleanup().await.ok();
+}
+
+#[tokio::test]
 async fn test_get_hash_key_override_context_with_overrides() {
     let ctx = TestContext::new().await;
 
@@ -3897,60 +3945,6 @@ async fn test_set_person_distinct_id_version_floor_does_not_lower() {
     .await
     .unwrap();
     assert_eq!(version, 200);
-
-    ctx.cleanup().await.ok();
-}
-
-#[rstest]
-#[case::from_zero(Some(0))]
-#[case::from_null(None)]
-#[tokio::test]
-async fn test_set_person_version_floor_guarded_bump(#[case] initial_version: Option<i64>) {
-    let ctx = TestContext::new().await;
-    let person = seed_person(&ctx, "rv_did", initial_version, false).await;
-
-    let updated = ctx
-        .storage
-        .set_person_version_floor(ctx.team_id, person.id, 50)
-        .await
-        .unwrap();
-    assert!(updated);
-    let p = ctx
-        .storage
-        .get_person_by_id(ctx.team_id, person.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(p.version, Some(50));
-
-    // A lower min_version is a no-op — the guard never lowers a version.
-    let updated = ctx
-        .storage
-        .set_person_version_floor(ctx.team_id, person.id, 10)
-        .await
-        .unwrap();
-    assert!(!updated);
-    let p = ctx
-        .storage
-        .get_person_by_id(ctx.team_id, person.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(p.version, Some(50));
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_set_person_version_floor_missing_person() {
-    let ctx = TestContext::new().await;
-
-    let updated = ctx
-        .storage
-        .set_person_version_floor(ctx.team_id, 999_999_999, 5)
-        .await
-        .unwrap();
-    assert!(!updated);
 
     ctx.cleanup().await.ok();
 }

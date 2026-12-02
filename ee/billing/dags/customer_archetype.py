@@ -367,12 +367,11 @@ def _classify_batch(client: Any, batch: list[dict[str, Any]]) -> list[AccountCla
     """Call the LLM for a single batch, with automatic retry on transient errors."""
     user_prompt = json.dumps(batch)
     response = client.chat.completions.create(
-        model="gpt-5-mini",
+        model="gpt-6-luna",
         messages=[
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt},
         ],
-        temperature=1,  # gpt-5 models only support temperature=1
         response_format={"type": "json_object"},
         timeout=180,
     )
@@ -584,9 +583,7 @@ def classify_and_push_accounts_batch(
     # Classify LLM batches with global concurrency control. The semaphore is shared
     # across all accounts batches running in parallel so the total in-flight LLM
     # requests stays bounded regardless of executor parallelism.
-    client = build_openai_client(
-        product="customer_archetype_classification", ai_product="customer_archetype_classification"
-    )
+    client = build_openai_client(ai_product="customer_archetype_classification")
     semaphore = _get_llm_semaphore(config.llm_max_concurrent_requests)
     new_classifications: list[AccountClassification] = []
     failed_batches: list[dict[str, Any]] = []

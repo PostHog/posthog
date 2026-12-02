@@ -102,7 +102,7 @@ from posthog.usage_counters import UsageCounter, UsageCounterService
 from products.dashboards.backend.facade.enums import DashboardUsageCount
 from products.error_tracking.backend.facade import api as error_tracking_api
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from products.replay_vision.backend.facade import api as replay_vision_api
 from products.surveys.backend.models import Survey
 
 # ---- Postgres ORM / API helpers ---------------------------------------------
@@ -150,19 +150,11 @@ def _survey_count() -> list[dict[str, int]]:
 
 
 def _replay_vision_scanner_count() -> list[dict[str, int]]:
-    return cast(
-        list[dict[str, int]],
-        list(ReplayScanner.objects.values("team_id").annotate(total=Count("id")).order_by("team_id")),
-    )
+    return replay_vision_api.scanner_count_by_team()
 
 
 def _replay_vision_scanner_active_count() -> list[dict[str, int]]:
-    return cast(
-        list[dict[str, int]],
-        list(
-            ReplayScanner.objects.filter(enabled=True).values("team_id").annotate(total=Count("id")).order_by("team_id")
-        ),
-    )
+    return replay_vision_api.enabled_scanner_count_by_team()
 
 
 def _issues_created_total() -> list[dict[str, int]]:
@@ -240,6 +232,7 @@ def _sandbox_compute_usage(begin: datetime, end: datetime) -> dict[str, list[tup
         "credits": usage.credits,
         "cpu_millicore_seconds": usage.cpu_millicore_seconds,
         "memory_mib_seconds": usage.memory_mib_seconds,
+        "ai_credits": usage.ai_credits,
     }
 
 
@@ -566,6 +559,7 @@ QUERIES: list[QuerySpec] = [
             "credits": "teams_with_sandbox_compute_credits_used_in_period",
             "cpu_millicore_seconds": "teams_with_sandbox_compute_cpu_millicore_seconds_in_period",
             "memory_mib_seconds": "teams_with_sandbox_compute_memory_mib_seconds_in_period",
+            "ai_credits": "teams_with_ai_compute_credits_used_in_period",
         },
     ),
     # ---- Postgres: business knowledge usage ledger --------------------------

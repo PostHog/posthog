@@ -1,4 +1,3 @@
-import { FEATURE_FLAGS } from 'lib/constants'
 import { urls } from 'scenes/urls'
 
 import { ProductItemCategory, ProductKey } from '~/queries/schema/schema-general'
@@ -117,6 +116,20 @@ export const manifest: ProductManifest = {
         '/broadcasts/new': ['Broadcast', 'broadcast'],
         '/broadcasts/:id': ['Broadcast', 'broadcast'],
     },
+    // pinned: the paths of the product before it was renamed to Workflows. Bookmarks still open them.
+    redirects: {
+        '/messaging': () => urls.workflows(),
+        '/messaging/:tab': ({ tab }) => {
+            if (tab === 'broadcasts') {
+                return urls.broadcasts()
+            }
+            if (tab === 'library' || tab === 'channels' || tab === 'opt-outs') {
+                return urls.workflows(tab)
+            }
+            return urls.workflows()
+        },
+        '/messaging/broadcasts/:id': ({ id }) => urls.broadcast(id ?? ''),
+    },
     urls: {
         workflows: (tab?: WorkflowsSceneTab): string => `/workflows${tab ? `/${tab}` : ''}`,
         workflow: (id: string, tab: string): string => `/workflows/${id}/${tab}`,
@@ -196,7 +209,6 @@ export const manifest: ProductManifest = {
             iconType: 'transactional',
             iconColor: ['var(--color-product-workflows-light)', 'var(--color-product-workflows-dark)'],
             sceneKey: 'Transactional',
-            flag: FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API,
         },
     ],
 }

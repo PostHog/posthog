@@ -297,9 +297,8 @@ function InsightMetaBody({
         ) : null
 
     const showDashboardAlertsMenuItem = isUsedAsDashboardTile && !!dashboardId && !!insight.id && canViewInsight
-    const alertSupportOptions = { metricsAlertsEnabled: !!featureFlags[FEATURE_FLAGS.METRICS] }
-    const canCreateAlertForInsight = areAlertsSupportedForInsight(query, alertSupportOptions)
-    const canCreateAnomalyAlertForInsight = areAnomalyAlertsSupportedForInsight(query, alertSupportOptions)
+    const canCreateAlertForInsight = areAlertsSupportedForInsight(query)
+    const canCreateAnomalyAlertForInsight = areAnomalyAlertsSupportedForInsight(query)
 
     const showCopyTableData = isInsightVizNode(query) && isTrendsQuery(query.source)
     const copyTableAdapter = useMemo(() => getInsightExportAdapter(insightDataRaw, query), [insightDataRaw, query])
@@ -529,7 +528,12 @@ function InsightMetaBody({
                           ? urls.sqlEditor({ insightShortId: short_id, dashboard: dashboardId ?? undefined })
                           : urls.insightEdit(short_id, dashboardId)
                   ),
-                  overrideWarning: getOverrideWarningPropsForButton(insight.query, filtersOverride, variablesOverride),
+                  overrideWarning: getOverrideWarningPropsForButton(
+                      insight.query,
+                      filtersOverride,
+                      variablesOverride,
+                      tileFiltersOverride
+                  ),
               }
             : null,
         rename: canEditInsight && rename ? rename : null,
@@ -679,6 +683,7 @@ function InsightMetaBody({
                         <QuillInsightMetaContent
                             {...metaContentProps}
                             infoPopover={<QuillCompactInfoPopover {...infoPopoverProps} />}
+                            onCopyLink={showEditingControls ? copyInsightLink : undefined}
                         />
                     }
                     menuItems={showEditingControls ? <QuillInsightCardMenuItems menu={menu} /> : null}
@@ -798,6 +803,8 @@ export interface InsightMetaContentProps {
     /** Whether the person can act on a finding. Without one the tile only notes that the query is slow. */
     queryScanActionable?: boolean
     warehouseSyncTooltip?: JSX.Element | null
+    /** Shows a copy link icon beside the title while the card is hovered. */
+    onCopyLink?: () => void
 }
 
 export function InsightMetaContent({

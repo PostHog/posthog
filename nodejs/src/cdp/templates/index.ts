@@ -1,7 +1,6 @@
 import { DESTINATION_PLUGINS, TRANSFORMATION_PLUGINS } from '../legacy-plugins'
 import { SEGMENT_DESTINATIONS } from '../segment/segment-templates'
 import { HogFunctionTemplate, NativeTemplate } from '../types'
-import { template as accoilTemplate } from './_destinations/accoil/accoil.template'
 import { template as appcuesTemplate } from './_destinations/appcues/appcues.template'
 import { template as beehiivTemplate } from './_destinations/beehiiv/beehiiv.template'
 import { template as clickupTemplate } from './_destinations/clickup/clickup.template'
@@ -38,6 +37,7 @@ import { template as posthogUpdateAccountRelationshipsTemplate } from './_destin
 import { template as posthogUpdateAccountTemplate } from './_destinations/posthog_customer_analytics/posthog-update-account.template'
 import { template as posthogReplayVisionTemplate } from './_destinations/posthog_replay_vision/posthog-replay-vision.template'
 import { template as posthogRunScoutTemplate } from './_destinations/posthog_signals/posthog-run-scout.template'
+import { template as posthogHideSurveyTemplate } from './_destinations/posthog_surveys/posthog-hide-survey.template'
 import { template as posthogShowSurveyTemplate } from './_destinations/posthog_surveys/posthog-show-survey.template'
 import { template as posthogCreateTaskTemplate } from './_destinations/posthog_tasks/posthog-create-task.template'
 import { template as posthogAddToStaticCohortTemplate } from './_destinations/posthog_workflows/posthog-add-to-static-cohort.template'
@@ -117,6 +117,7 @@ export const HOG_FUNCTION_TEMPLATES_DESTINATIONS: HogFunctionTemplate[] = [
     posthogCreateTaskTemplate,
     posthogRunScoutTemplate,
     posthogShowSurveyTemplate,
+    posthogHideSurveyTemplate,
     posthogClassifyTemplate,
     posthogAddToStaticCohortTemplate,
     posthogOptOutOfMessagesTemplate,
@@ -129,7 +130,6 @@ export const HOG_FUNCTION_TEMPLATES_DESTINATIONS: HogFunctionTemplate[] = [
     posthogUpdateAccountTemplate,
     posthogUpdateAccountPropertyTemplate,
     hubspotCompanyTemplate,
-    accoilTemplate,
     appcuesTemplate,
     klimeTemplate,
     unifyTemplate,

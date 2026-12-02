@@ -724,6 +724,9 @@ class TestVerifyGroupLeaseSync:
             (300, OWNER_B, False),  # live lease held by someone else
             (None, OWNER_A, False),  # no lease row at all
         ],
+        # The owners are uuid4 values, so the default ids change per process and the
+        # quarantine rerun, which matches failures by node id, could not find them.
+        ids=["live_lease_right_owner", "expired_lease", "other_owner", "no_lease"],
     )
     async def test_matches_lease_state(self, conn, _db_url, lease_expires_in, checked_owner, expected):
         if lease_expires_in is not None:
@@ -906,6 +909,7 @@ class TestQueueFreshnessProbe:
     async def test_probe_uses_the_partial_indexes_and_probes_each_run_and_group_once(self, conn):
         # An inlined CTE copies each EXISTS into every FILTER that reads it,
         # which ran the failed-run probe up to three times per pending batch in production.
+        # The executing check is a join, so the failed-run probe is the only SubPlan.
         await _seed_gate_probe_population(conn)
         await conn.execute("SET enable_seqscan = off")
         try:
@@ -917,7 +921,7 @@ class TestQueueFreshnessProbe:
         assert "sb_claimable_idx" in plan
         assert "sb_run_gate_idx" in plan
         assert "sb_schema_busy_idx" in plan
-        assert plan.count("SubPlan") == 2
+        assert plan.count("SubPlan") == 1
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("probe", ["freshness", "depth"])
@@ -1496,6 +1500,30 @@ class TestGetStaleStrandedRuns:
         assert "sb_run_gate_idx" in plan
         assert "SubPlan" in plan
 
+    @pytest.mark.asyncio
+    async def test_candidate_scan_can_use_the_partial_state_indexes(self, conn):
+        # Each arm of the candidate scan must match a partial index. A single IN list
+        # over the four non-terminal states matches none, and the planner seq-scans
+        # every retained partition on each sweep.
+        from products.warehouse_sources_queue.backend.core.jobs_db import _stranded_candidate_runs_sql
+
+        await self._stale_pending(conn, batch_index=0, run_uuid="claimable")
+        executing = await self._stale_pending(conn, batch_index=1, run_uuid="busy")
+        await BatchQueue.update_status(conn, batch_id=executing, job_state="executing", attempt=1)
+        await conn.execute(f"ANALYZE {BATCH_TABLE}")
+        await conn.execute("SET enable_seqscan = off")
+        try:
+            cur = await conn.execute(
+                "EXPLAIN (FORMAT TEXT) " + _stranded_candidate_runs_sql(),
+                {"stale": self.STALE, "limit": 100},
+            )
+            plan = "\n".join(row[0] for row in await cur.fetchall())
+        finally:
+            await conn.execute("SET enable_seqscan = on")
+
+        assert "sb_claimable_idx" in plan
+        assert "sb_schema_busy_idx" in plan
+
 
 @pytest.mark.django_db(transaction=True)
 class TestReconcileAbandonedRuns:
@@ -2057,18 +2085,29 @@ class TestStateDualWrite:
         assert (await _batch_state(conn, live))[0] == "executing"
         assert (await _batch_state(conn, stalled))[0] == "failed"
 
+    @pytest.mark.parametrize(
+        "exclude_sync_types,expected_states",
+        [
+            (None, ("failed", "failed")),
+            # The job finalizer leaves a failed job's incremental batches for the loader to drain.
+            (["incremental"], ("pending", "failed")),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_fail_batches_for_job_fails_columns_across_runs(self, conn, sync_conn):
+    async def test_fail_batches_for_job_fails_columns_across_runs(
+        self, conn, sync_conn, exclude_sync_types, expected_states
+    ):
         # The takeover path writes through this site; drift here leaves stale
         # claimable columns exactly when a job was force-failed.
-        first = await _insert_batch(conn, batch_index=0, run_uuid="run-tk1", job_id="job-tk")
-        second = await _insert_batch(conn, batch_index=1, run_uuid="run-tk2", job_id="job-tk")
+        first = await _insert_batch(conn, batch_index=0, run_uuid="run-tk1", job_id="job-tk", sync_type="incremental")
+        second = await _insert_batch(conn, batch_index=1, run_uuid="run-tk2", job_id="job-tk", sync_type="full_refresh")
 
-        failed = BatchQueue.fail_batches_for_job_sync(sync_conn, job_id="job-tk", reason="takeover")
+        failed = BatchQueue.fail_batches_for_job_sync(
+            sync_conn, job_id="job-tk", reason="takeover", exclude_sync_types=exclude_sync_types
+        )
 
-        assert failed == 2
-        assert (await _batch_state(conn, first))[0] == "failed"
-        assert (await _batch_state(conn, second))[0] == "failed"
+        assert failed == expected_states.count("failed")
+        assert ((await _batch_state(conn, first))[0], (await _batch_state(conn, second))[0]) == expected_states
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2927,7 +2966,8 @@ class TestGetQueueDepth:
         # sb_claimable_idx, and the per-run and per-group gates must stay index
         # probes; a predicate edit that widens either falls back to scanning
         # every retained partition on every pod, every reconcile interval.
-        #
+        # A per-group executing EXISTS adds a second SubPlan, and can plan on the
+        # full sb_team_schema_idx and read every batch of each group.
         await _seed_gate_probe_population(conn)
         await conn.execute("SET enable_seqscan = off")
         try:
@@ -2939,6 +2979,7 @@ class TestGetQueueDepth:
         assert "sb_claimable_idx" in plan
         assert "sb_run_gate_idx" in plan
         assert "sb_schema_busy_idx" in plan
+        assert plan.count("SubPlan") == 1
 
     @pytest.mark.asyncio
     async def test_headline_count_is_an_index_only_walk_of_the_claimable_index(self, conn):

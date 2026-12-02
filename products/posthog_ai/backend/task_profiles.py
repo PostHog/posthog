@@ -1,6 +1,7 @@
 from dataclasses import replace
 
 from products.tasks.backend.facade.profiles import (
+    AgentPolicy,
     DrivePolicy,
     GithubAccess,
     GithubResolution,
@@ -55,6 +56,7 @@ POSTHOG_AI = TaskProfile(
     create_pr=True,
     finish_tool=False,
     done_on_turn_close=False,
+    done_when_pull_requests_close=False,
     idle_minutes=10,
     inactivity_minutes=10,
     tool_call_minutes=None,
@@ -64,6 +66,7 @@ POSTHOG_AI = TaskProfile(
     max_cost_usd=None,
     task_budget_usd=None,
     finish_in_flight=True,
+    agent_policy=AgentPolicy(pr_thread_link=True, web_client_by_default=True, expects_system_prompt=True),
 )
 
 POSTHOG_AI_INTERNAL = replace(

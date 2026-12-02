@@ -8,9 +8,11 @@ from unittest import mock
 
 import requests
 import structlog
+from botocore.credentials import Credentials
 from tenacity import wait_none
 
 from products.warehouse_sources.sources.aws_cost_explorer import aws_cost_explorer
+from products.warehouse_sources.sources.aws_cost_explorer._config import AwsCostExplorerSourceConfig
 from products.warehouse_sources.sources.aws_cost_explorer.aws_cost_explorer import (
     GENERIC_VALIDATION_ERROR,
     TRANSIENT_VALIDATION_ERROR,
@@ -29,8 +31,13 @@ from products.warehouse_sources.sources.aws_cost_explorer.settings import (
     AWS_COST_EXPLORER_ENDPOINTS,
     FORECAST_METRICS,
     RESERVATION_SERVICES,
+    SAVINGS_PLANS_TYPES,
 )
+from products.warehouse_sources.sources.aws_cost_explorer.source import AwsCostExplorerSource
 from products.warehouse_sources.sources.sdk import ResumableSourceManager
+from products.warehouse_sources.sources.sdk.testing import DriveResult, RecordedRequest, ScriptedResponse, SourceDriver
+
+CREDENTIALS = Credentials("key", "secret")
 
 LOGGER = structlog.get_logger()
 
@@ -180,17 +187,18 @@ class TestSendOperation:
 
 class TestValidateCredentials:
     def test_missing_credentials_short_circuit_without_a_billed_request(self) -> None:
+        config = AwsCostExplorerSourceConfig.from_dict({"aws_access_key_id": "", "aws_secret_access_key": "secret"})
         with mock.patch.object(aws_cost_explorer, "send_operation") as send:
-            assert validate_credentials("", "secret", None) == (
+            assert AwsCostExplorerSource().validate_credentials(config, team_id=1) == (
                 False,
-                "AWS access key ID and secret access key are required",
+                "Enter both an AWS access key ID and a secret access key.",
             )
 
         send.assert_not_called()
 
     def test_a_successful_probe_validates(self) -> None:
         with mock.patch.object(aws_cost_explorer, "send_operation", return_value={"ResultsByTime": []}) as send:
-            assert validate_credentials("key", "secret", None) == (True, None)
+            assert validate_credentials(CREDENTIALS) == (True, None)
 
         assert send.call_args[0][2] == "GetCostAndUsage"
 
@@ -212,11 +220,11 @@ class TestValidateCredentials:
         )
 
         with mock.patch.object(aws_cost_explorer, "send_operation", side_effect=AwsCostExplorerError(raw, code)):
-            assert validate_credentials("key", "secret", None) == (False, expected)
+            assert validate_credentials(CREDENTIALS) == (False, expected)
 
     def test_a_transport_failure_does_not_leak_internals(self) -> None:
         with mock.patch.object(aws_cost_explorer, "send_operation", side_effect=requests.ConnectionError("boom")):
-            assert validate_credentials("key", "secret", None) == (
+            assert validate_credentials(CREDENTIALS) == (
                 False,
                 "Could not reach the AWS Cost Explorer API",
             )
@@ -240,9 +248,7 @@ class TestGetRows:
         with mock.patch.object(aws_cost_explorer, "send_operation", side_effect=responses) as send:
             batches = list(
                 get_rows(
-                    aws_access_key_id="key",
-                    aws_secret_access_key="secret",
-                    aws_session_token=None,
+                    credentials=CREDENTIALS,
                     start_date=start_date,
                     endpoint=endpoint,
                     resumable_source_manager=manager,
@@ -549,6 +555,67 @@ class TestGetRows:
             }
         ]
 
+    @staticmethod
+    def _forecast_answers(rejected: tuple[str, ...], blended_error: Optional[str] = None) -> list[Any]:
+        forecast = {
+            "ForecastResultsByTime": [
+                {"TimePeriod": {"Start": "2024-03-03", "End": "2024-03-04"}, "MeanValue": "10.5"},
+            ],
+        }
+
+        def validation_error(message: str) -> AwsCostExplorerError:
+            return error_for_response(make_response(400, {"__type": "ValidationException", "message": message}))
+
+        answers: list[Any] = []
+        for metric in FORECAST_METRICS:
+            if metric == "BLENDED_COST" and blended_error:
+                answers.append(validation_error(blended_error))
+            elif metric in rejected:
+                answers.append(
+                    validation_error(
+                        f"Linked accounts without permissions to view discounts may not query for this metric: {metric}"
+                    )
+                )
+            else:
+                answers.append(forecast)
+        return answers
+
+    @pytest.mark.parametrize(
+        "rejected,expected_metrics",
+        [
+            (("NET_AMORTIZED_COST", "NET_UNBLENDED_COST"), ["AMORTIZED_COST", "BLENDED_COST", "UNBLENDED_COST"]),
+            (("AMORTIZED_COST", "NET_AMORTIZED_COST", "NET_UNBLENDED_COST"), ["BLENDED_COST", "UNBLENDED_COST"]),
+        ],
+    )
+    def test_cost_forecast_skips_metrics_a_linked_account_cannot_view(
+        self, rejected: tuple[str, ...], expected_metrics: list[str]
+    ) -> None:
+        manager = FakeResumeManager()
+
+        batches, _ = self._run(self._forecast_answers(rejected), manager, endpoint="cost_forecast_daily")
+
+        assert [row["metric"] for batch in batches for row in batch] == expected_metrics
+        assert manager.cleared
+
+    @pytest.mark.parametrize(
+        "rejected,blended_error,expected_text",
+        [
+            # Every metric refused: the run fails with the error that maps to the non-retryable fix.
+            (FORECAST_METRICS, None, "Linked accounts without permissions to view discounts"),
+            # Any other validation error still fails the run, even next to a skippable one.
+            (("NET_AMORTIZED_COST",), "Start date must be before end date", "Start date must be before end date"),
+        ],
+    )
+    def test_cost_forecast_fails_when_no_metric_can_sync_or_aws_rejects_for_another_reason(
+        self, rejected: tuple[str, ...], blended_error: Optional[str], expected_text: str
+    ) -> None:
+        manager = FakeResumeManager()
+
+        with pytest.raises(AwsCostExplorerError, match=expected_text):
+            self._run(self._forecast_answers(rejected, blended_error), manager, endpoint="cost_forecast_daily")
+
+        assert not manager.cleared
+
     def test_rightsizing_recommendations_page_without_a_time_period_and_keep_ids_as_strings(self) -> None:
         manager = FakeResumeManager()
 
@@ -665,3 +732,133 @@ class TestGetRows:
             endpoint="reservation_purchase_recommendations",
         )
         assert later[0][0]["recommendation_key"] == rows[0]["recommendation_key"]
+
+
+def savings_plans_recommendation(offering_id: str, monthly_savings: str) -> dict[str, Any]:
+    return {
+        "Metadata": {"RecommendationId": "rec-1", "GenerationTimestamp": "2024-03-03T01:00:00Z"},
+        "SavingsPlansPurchaseRecommendation": {
+            "AccountScope": "PAYER",
+            "SavingsPlansType": "COMPUTE_SP",
+            "TermInYears": "ONE_YEAR",
+            "PaymentOption": "NO_UPFRONT",
+            "LookbackPeriodInDays": "THIRTY_DAYS",
+            "SavingsPlansPurchaseRecommendationSummary": {"EstimatedMonthlySavingsAmount": "99"},
+            "SavingsPlansPurchaseRecommendationDetails": [
+                {
+                    "SavingsPlansDetails": {"OfferingId": offering_id},
+                    "AccountId": "012345678901",
+                    "HourlyCommitmentToPurchase": "0.50",
+                    "EstimatedROI": "25",
+                    "EstimatedSPCost": "360",
+                    "EstimatedMonthlySavingsAmount": monthly_savings,
+                    "RecommendationDetailId": f"detail-{monthly_savings}",
+                },
+            ],
+        },
+        "NextPageToken": "page-2",
+    }
+
+
+def run_savings_plans_recommendations(
+    monthly_savings: str = "12.5",
+    resume_state: Optional[AwsCostExplorerResumeConfig] = None,
+    now: str = "2024-03-03T12:00:00Z",
+) -> DriveResult:
+    second_page = {
+        "SavingsPlansPurchaseRecommendation": {
+            "SavingsPlansType": "COMPUTE_SP",
+            "SavingsPlansPurchaseRecommendationDetails": [
+                {"SavingsPlansDetails": {"OfferingId": "offering-b"}, "AccountId": "012345678901"}
+            ],
+        }
+    }
+
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        payload = request.json()
+        if payload["SavingsPlansType"] != "COMPUTE_SP":
+            # A plan type with no recommendation comes back with an empty recommendation object.
+            return ScriptedResponse(json={"Metadata": {}, "SavingsPlansPurchaseRecommendation": {}})
+        if payload.get("NextPageToken") == "page-2":
+            return ScriptedResponse(json=second_page)
+        return ScriptedResponse(json=savings_plans_recommendation("offering-a", monthly_savings))
+
+    config = AwsCostExplorerSourceConfig.from_dict(
+        {"aws_access_key_id": "AKIAEXAMPLE", "aws_secret_access_key": "secret"}
+    )
+    with time_machine.travel(now, tick=False):
+        return SourceDriver(AwsCostExplorerSource(), config).run(
+            "savings_plans_purchase_recommendations", respond, resume_state=resume_state
+        )
+
+
+def test_savings_plans_purchase_recommendations_yield_a_row_per_detail_per_plan_type() -> None:
+    result = run_savings_plans_recommendations("12.5")
+
+    assert result.raised is None
+    requests_sent = [request.json() for request in result.requests]
+    assert [(payload["SavingsPlansType"], payload.get("NextPageToken")) for payload in requests_sent] == [
+        ("COMPUTE_SP", None),
+        ("COMPUTE_SP", "page-2"),
+        *[(plan_type, None) for plan_type in SAVINGS_PLANS_TYPES[1:]],
+    ]
+
+    rows = result.rows
+    assert [row["savings_plans_details_offering_id"] for row in rows] == ["offering-a", "offering-b"]
+    assert rows[0]["savings_plans_type"] == "COMPUTE_SP"
+    assert rows[0]["account_id"] == "012345678901"
+    assert rows[0]["hourly_commitment_to_purchase"] == "0.50"
+    assert rows[0]["estimated_roi"] == "25"
+    assert rows[0]["estimated_sp_cost"] == "360"
+    assert rows[0]["recommendation_detail_id"] == "detail-12.5"
+    assert rows[0]["metadata_recommendation_id"] == "rec-1"
+    assert not any("summary" in column for column in rows[0])
+    assert rows[0]["recommendation_key"] != rows[1]["recommendation_key"]
+
+    # Each cursor names the next request, so a hand-off never reads a finished page or plan type again.
+    assert result.committed_states == [
+        AwsCostExplorerResumeConfig(window_start="2024-03-03", next_page_token="page-2", slice_key="COMPUTE_SP"),
+        AwsCostExplorerResumeConfig(window_start="2024-03-03", slice_key="EC2_INSTANCE_SP"),
+        AwsCostExplorerResumeConfig(window_start="2024-03-03", slice_key="SAGEMAKER_SP"),
+        AwsCostExplorerResumeConfig(window_start="2024-03-03", slice_key="DATABASE_SP"),
+        AwsCostExplorerResumeConfig(window_start="2024-03-03", slice_key="DATABASE_SP", completed=True),
+    ]
+    assert result.final_state is None
+
+    later = run_savings_plans_recommendations("40")
+    assert later.rows[0]["recommendation_key"] == rows[0]["recommendation_key"]
+
+
+@pytest.mark.parametrize(
+    "resume_state,now,expected_requests",
+    [
+        pytest.param(
+            AwsCostExplorerResumeConfig(window_start="2024-03-03", slice_key="SAGEMAKER_SP"),
+            "2024-03-03T12:00:00Z",
+            [("SAGEMAKER_SP", None), ("DATABASE_SP", None)],
+            id="same_day",
+        ),
+        pytest.param(
+            AwsCostExplorerResumeConfig(window_start="2024-03-03", next_page_token="page-2", slice_key="COMPUTE_SP"),
+            "2024-03-04T00:10:00Z",
+            [("COMPUTE_SP", "page-2"), *[(plan_type, None) for plan_type in SAVINGS_PLANS_TYPES[1:]]],
+            id="after_midnight",
+        ),
+        pytest.param(
+            AwsCostExplorerResumeConfig(window_start="2024-03-03", slice_key="DATABASE_SP", completed=True),
+            "2024-03-03T12:00:00Z",
+            [],
+            id="completed",
+        ),
+    ],
+)
+def test_a_resumed_savings_plans_run_requests_only_what_is_left(
+    resume_state: AwsCostExplorerResumeConfig, now: str, expected_requests: list[tuple[str, Optional[str]]]
+) -> None:
+    result = run_savings_plans_recommendations(resume_state=resume_state, now=now)
+
+    assert result.raised is None
+    assert [
+        (request.json()["SavingsPlansType"], request.json().get("NextPageToken")) for request in result.requests
+    ] == expected_requests
+    assert result.final_state is None

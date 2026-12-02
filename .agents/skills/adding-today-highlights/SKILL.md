@@ -1,13 +1,13 @@
 ---
 name: adding-today-highlights
-description: Add a "For you today" highlight source, the rule that turns a product's facts into items on the Today home page (firing alerts, flags that lose reach, ticket SLA breaches, workflow failures). Use when asked to "add a Today highlight", "show X in For you today", "surface X on the home page", or when changing an existing source's query, thresholds, copy or icon. Covers where the rule and its declaration live, the Today facade contract, scopes, caching, ranking inputs, tests, tach, and the frontend icon.
+description: Add a "For you today" highlight source, the rule that turns a product's facts into items on the Today home page (firing alerts, flags that lose reach, ticket SLA breaches, workflow failures). Use when asked to "add a Today highlight", "show X in For you today", "surface X on the home page", or when changing an existing source's query, thresholds, copy or icon. Covers where the rule and its declaration live, the highlights facade contract, scopes, caching, ranking inputs, tests, and the frontend icon.
 ---
 
 # Adding a Today highlight source
 
 Today ranks facts that other products find and shows the best few in "For you today".
 The product that owns the data owns its source: the query, the thresholds, and the copy.
-Today owns the contract, the ranking, the shared helpers, and its own pulse (routine and key-metric tiles, pinned numbers, home dashboard).
+The foundation product `products/highlights/` owns the contract and the shared helpers. Today owns the ranking, the trend detection, and its own pulse (routine and key-metric tiles, pinned numbers, home dashboard).
 
 **A source lives in its own product, never in `products/today/`.**
 Today has no list of sources to edit. It finds each product's declaration by module name.
@@ -22,28 +22,27 @@ Today has no list of sources to edit. It finds each product's declaration by mod
    ```python
    """<Product>'s sources for the "For you today" list. Today finds this module by name."""
 
-   from products.today.backend.facade.contracts import HighlightSource
+   from products.highlights.backend.facade.contracts import HighlightSource
 
    from ..today_highlights import find_stale_things
 
    HIGHLIGHT_SOURCES = (HighlightSource(name="stale_things", find=find_stale_things, scopes=("thing:read",)),)
    ```
 
-3. Add `"products.today"` to the product's `depends_on` in the root `tach.toml`, with a `# Facade-only:` comment like the other products have. Today gets no new dependency.
-4. Test the rule in the product with `products.today.backend.facade.testing.highlight_context`.
+3. Test the rule in the product with `products.today.backend.facade.testing.highlight_context`.
    `products/alerts/backend/tests/test_alert_today_highlights.py` is a short example.
    A test folder without `__init__.py` needs a product-specific file name, so pytest does not collide on `test_today_highlights.py`.
-5. The row icon comes from the product. If `PRODUCT_ICONS` in `frontend/src/scenes/project-homepage/today/todayRowIcons.tsx` has no entry for the product yet, add one. That file is Today's, so team-surfaces reviews it.
+4. The row icon comes from the product. If `PRODUCT_ICONS` in `frontend/src/scenes/project-homepage/today/todayRowIcons.tsx` has no entry for the product yet, add one. That file is Today's, so team-surfaces reviews it.
 
 `products/feature_flags/backend/today_highlights.py` is a complete source with a reach drop and a cleanup item.
 
 ## Contract
 
-Import only from Today's facade:
+Import only from the highlights facade, never from `products.today` outside tests. An import of Today closes a package cycle with every product that Today reads, and Hoglint fails CI:
 
 - `facade/contracts.py`: `HighlightCandidate`, `HighlightFindings`, `HighlightContext`, `HighlightSource`, `HighlightMetric`, `DailyValueNotReady`
 - `facade/enums.py`: `HighlightLabel`, `HighlightUnit`, `HighlightInterval`
-- `facade/highlight_helpers.py`: number and text formatting, `uses_product`, and trend detection
+- `facade/api.py`: number and text formatting (`human`, `exact`, `users`, `short`) and `uses_product`
 
 Rules that are easy to get wrong:
 

@@ -24,17 +24,12 @@ from posthog.models import Team, User
 from posthog.temporal.common.client import sync_connect
 from posthog.week_start_day import WeekStartDay
 
+from products.highlights.backend.facade import contracts as highlight_contracts
+from products.highlights.backend.facade.contracts import HighlightCandidate, HighlightFindings, HighlightSource
+from products.highlights.backend.facade.enums import HighlightInterval, HighlightLabel, HighlightMetricReason
+
 from ..facade import contracts
-from ..facade.contracts import HighlightCandidate, HighlightFindings, HighlightSource
-from ..facade.enums import (
-    HighlightInterval,
-    HighlightLabel,
-    HighlightMetricReason,
-    HighlightPinStatus,
-    HighlightPriority,
-    HighlightsStatus,
-    PulseSlotStatus,
-)
+from ..facade.enums import HighlightPinStatus, HighlightPriority, HighlightsStatus, PulseSlotStatus
 from ..models import TodayHighlights
 from ..temporal.inputs import (
     HIGHLIGHTS_WORKFLOW_NAME,
@@ -46,7 +41,7 @@ from ..temporal.inputs import (
     ResolvePinsInputs,
     highlights_workflow_id,
 )
-from . import pulse_pins
+from . import pulse_pins, seasonal_progress
 from .highlight_registry import load_sources, source_product
 from .highlight_types import CACHE_SECONDS, Context, property_restrictions
 from .pinned import PINNED_METRICS
@@ -291,8 +286,8 @@ def _pulse_content(
 
 
 def _with_fallbacks(
-    chosen: list[contracts.HighlightMetric], suggested: list[contracts.HighlightMetric]
-) -> list[contracts.HighlightMetric]:
+    chosen: list[highlight_contracts.HighlightMetric], suggested: list[highlight_contracts.HighlightMetric]
+) -> list[highlight_contracts.HighlightMetric]:
     fallback_reasons = (HighlightMetricReason.KEY_METRIC, HighlightMetricReason.POPULAR)
     others = [metric for metric in suggested if metric.reason not in fallback_reasons]
     if chosen or others:
@@ -370,7 +365,7 @@ def publish_pulse(inputs: HighlightSourceInputs, found: HighlightFindings, slots
         row.save(update_fields=["content"])
 
 
-def publish_pinned(inputs: ResolvePinsInputs, metric: contracts.HighlightMetric) -> None:
+def publish_pinned(inputs: ResolvePinsInputs, metric: highlight_contracts.HighlightMetric) -> None:
     source = HighlightSourceInputs(
         team_id=inputs.team_id,
         user_id=inputs.user_id,
@@ -382,7 +377,7 @@ def publish_pinned(inputs: ResolvePinsInputs, metric: contracts.HighlightMetric)
     publish_pulse(source, HighlightFindings(pulse=(metric,)), [])
 
 
-def _published_pins(progress: Mapping[str, PulseSourceProgress]) -> dict[str, contracts.HighlightMetric]:
+def _published_pins(progress: Mapping[str, PulseSourceProgress]) -> dict[str, highlight_contracts.HighlightMetric]:
     published = progress.get(PINNED_SOURCE)
     return {metric.key: metric for metric in published.found.pulse} if published else {}
 
@@ -458,6 +453,7 @@ def finalize(inputs: FinalizeHighlightsInputs) -> None:
 def delete_for_teams(team_ids: list[int]) -> None:
     TodayHighlights.objects.unscoped().filter(team_id__in=team_ids).delete()
     pulse_pins.delete_for_teams(team_ids)
+    seasonal_progress.delete_for_teams(team_ids)
 
 
 def build_highlights(
@@ -466,9 +462,9 @@ def build_highlights(
     team: Team,
     day: date,
     pins: Sequence[str] = (),
-    pinned: Mapping[str, contracts.HighlightMetric] | None = None,
+    pinned: Mapping[str, highlight_contracts.HighlightMetric] | None = None,
 ) -> contracts.Highlights:
-    offered: dict[str, contracts.HighlightMetric] = {}
+    offered: dict[str, highlight_contracts.HighlightMetric] = {}
     for source in sorted(sources, key=lambda source: source.pulse_order):
         for metric in found[source.name].pulse if source.name in found else ():
             offered.setdefault(metric.key, metric)
@@ -527,7 +523,7 @@ def priority(label: HighlightLabel, score: float) -> HighlightPriority:
     return HighlightPriority.P3 if score >= MINOR_OPPORTUNITY_SCORE else HighlightPriority.P4
 
 
-def _period_starts(metric: contracts.HighlightMetric, team: Team, day: date) -> list[date]:
+def _period_starts(metric: highlight_contracts.HighlightMetric, team: Team, day: date) -> list[date]:
     back = range(len(metric.series), 0, -1)
     if metric.interval == HighlightInterval.WEEK:
         first_weekday = 0 if team.week_start_day == WeekStartDay.MONDAY else 6

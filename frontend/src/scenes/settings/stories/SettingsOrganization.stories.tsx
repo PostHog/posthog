@@ -1,16 +1,14 @@
 import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import type { Meta, StoryObj } from '@storybook/react'
-import { router } from 'kea-router'
 
 import { FEATURE_FLAGS, STORYBOOK_FEATURE_FLAGS } from 'lib/constants'
-import { App } from 'scenes/App'
-import { urls } from 'scenes/urls'
 
 import { mswDecorator } from '~/mocks/browser'
 import preflightJson from '~/mocks/fixtures/_preflight.json'
 
 import { SettingSectionId } from '../types'
+import { SETTINGS_STORY_TEST_OPTIONS, SettingsStoryApp } from './SettingsStoryApp'
 import { withTodayRailNav } from './withTodayRailNav'
 
 interface StoryProps {
@@ -25,6 +23,7 @@ const meta: Meta<(props: StoryProps) => JSX.Element> = {
         viewMode: 'story',
         mockDate: '2023-05-25',
         featureFlags: STORYBOOK_FEATURE_FLAGS,
+        testOptions: SETTINGS_STORY_TEST_OPTIONS,
     },
     decorators: [
         mswDecorator({
@@ -158,14 +157,7 @@ const meta: Meta<(props: StoryProps) => JSX.Element> = {
             },
         }),
     ],
-    render: ({ sectionId }: StoryProps) => {
-        // Navigate synchronously before <App /> mounts so it renders the settings scene directly,
-        // never the project homepage. A useEffect push fires after the first paint, so the snapshot
-        // can race and capture the homepage frame instead.
-        router.actions.push(urls.settings(sectionId))
-
-        return <App />
-    },
+    render: ({ sectionId }: StoryProps) => <SettingsStoryApp sectionId={sectionId} />,
 }
 export default meta
 
@@ -201,6 +193,38 @@ export const SettingsOrganizationDetailsWithMemberNotice: Story = {
 export const SettingsOrganizationMembers: Story = { args: { sectionId: 'organization-members' } }
 
 export const SettingsOrganizationMembersQuill: Story = withTodayRailNav(SettingsOrganizationMembers)
+
+export const SettingsOrganizationServiceAccounts: Story = {
+    args: { sectionId: 'organization-service-accounts' },
+    parameters: {
+        testOptions: {
+            waitForSelector: ['[data-attr="settings-story-ready"]', 'text=Build runner'],
+        },
+    },
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/projects/:project_id/wizard/scans/detected_sources/': [],
+                '/api/organizations/:organization_id/service_accounts/': {
+                    results: [
+                        {
+                            id: '11111111-1111-4111-8111-111111111111',
+                            name: 'Build runner',
+                            is_active: true,
+                            created_at: '2023-05-20T00:00:00Z',
+                        },
+                    ],
+                    next: null,
+                },
+            },
+            post: {
+                '/api/projects/:project_id/file_system/home_folder/': { id: 'home', path: 'Users/Example' },
+            },
+        }),
+    ],
+}
+
+export const SettingsOrganizationServiceAccountsQuill: Story = withTodayRailNav(SettingsOrganizationServiceAccounts)
 
 export const SettingsOrganizationRoles: Story = { args: { sectionId: 'organization-roles' } }
 
