@@ -6,6 +6,7 @@ import { env } from '@/lib/env'
 import { McpSessionResetRequiredError } from '@/lib/errors'
 import { EVENT_SOURCE, resolveEventSource } from '@/lib/event-source'
 import { METRIC_LIST_TOOL } from '@/lib/metric-catalog'
+import { isChatGptAppConnection } from '@/lib/oauth-constants'
 import { buildMCPAnalyticsGroups, type MCPAnalyticsContext } from '@/lib/posthog/analytics'
 import {
     type EvaluatedFlags,
@@ -42,12 +43,14 @@ import {
     MCP_CURSOR_EXEC_MODE_FLAG,
     MCP_EXEC_SKILLS_FEATURE_FLAG,
     MCP_INBOX_FIRST_FLAG,
+    MCP_SELF_DRIVING_NUDGE_FLAG,
     MCP_SERVED_SKILLS_LIST_FLAG,
     MCP_TIME_SERIES_CHARTS_FLAG,
 } from './constants'
 import { GUIDANCE_RULE_FLAGS } from './guidance/rules'
 import type { SelfDrivingGuidanceCaller } from './guidance/self-driving-activation'
 import { withSelfDrivingStatusNotes } from './guidance/self-driving-status-note'
+import { isInboxNudgeEligible } from './inbox-nudge'
 import { MCP_INTENT_PROMPT_FLAG, resolveIntentPrompt } from './intent-prompt'
 import {
     type InterviewRecruitmentConfig,
@@ -97,11 +100,13 @@ export interface ResolvedState {
     /** The client-carried handle before the SDK can mint one for this call. */
     carriedContextSessionKey?: string | undefined
     isTaskBound?: boolean | undefined
+    taskOriginProduct?: string | undefined
     /** The organization's AI data processing consent; undefined when the org could not be read. */
     aiConsentGiven?: boolean | undefined
     /** Read only when a business knowledge search tool is advertised; undefined when unread. */
     businessKnowledgeContent?: BusinessKnowledgeContent | undefined
     metricCatalog?: MetricCatalogContent | undefined
+    inboxWaitingCount?: number | undefined
     oauthClientId: string | undefined
     clientProfile: MCPClientProfile
     requestContext: MCPRequestContext
@@ -150,6 +155,7 @@ type ResolveStep =
     | 'tool_filter'
     | 'business_knowledge'
     | 'metric_catalog'
+    | 'inbox_waiting_count'
 
 // ─── Pure helpers ───
 
@@ -280,8 +286,8 @@ export class RequestStateResolver {
 
         // MCP_GATEWAY_FLAG gates no tool of its own — it gates the third-party tools `exec`
         // resolves — so the tool-definition scan can't discover it; join it in explicitly.
-        // MCP_EXEC_SKILLS_FEATURE_FLAG gates the `learn` skill commands, MCP_INBOX_FIRST_FLAG a prompt section,
-        // and MCP_TIME_SERIES_CHARTS_FLAG the chart data block on tool results.
+        // MCP_EXEC_SKILLS_FEATURE_FLAG gates the `learn` skill commands, MCP_INBOX_FIRST_FLAG and
+        // MCP_SELF_DRIVING_NUDGE_FLAG a prompt section each, and MCP_TIME_SERIES_CHARTS_FLAG the chart data block on tool results.
         // MCP_SERVED_SKILLS_LIST_FLAG limits `learn` to the served skills, and each served skill can name a flag of its own.
         const allFlagKeys = [
             ...new Set([
@@ -294,6 +300,7 @@ export class RequestStateResolver {
                 MCP_INTERVIEW_RECRUITMENT_FLAG,
                 MCP_INTENT_PROMPT_FLAG,
                 MCP_INBOX_FIRST_FLAG,
+                MCP_SELF_DRIVING_NUDGE_FLAG,
                 MCP_TIME_SERIES_CHARTS_FLAG,
                 ...GUIDANCE_RULE_FLAGS,
             ]),
@@ -447,8 +454,26 @@ export class RequestStateResolver {
             sandboxTaskId: _apiKey?.sandbox_task_id,
             isTaskBound: Boolean(props.taskId || props.taskOriginProduct),
         } satisfies SelfDrivingGuidanceCaller
+        const inboxNudge = {
+            flag: toolFeatureFlags[MCP_SELF_DRIVING_NUDGE_FLAG],
+            tools: filteredTools,
+            claudeChatHost: clientProfile.isClaudeChatHost(),
+            surface: () => ({
+                mcpConsumer: clientProfile.consumer,
+                clientUserAgent: requestContext.clientUserAgent,
+                apiKeyScopes,
+                oauthClientId: oauthClientId || undefined,
+                taskOriginProduct: props.taskOriginProduct,
+            }),
+        }
+        const inboxNudgeEligible = isInboxNudgeEligible(inboxNudge)
+        // OpenAI caches the exec schema, which carries the inbox line, across accounts of its PostHog app, so a
+        // person's own count must not reach it. The client id has its own cache entry, so an OAuth token whose
+        // client id is gone counts as that app.
+        const mayBeOpenAiApp =
+            classifyAuthMethod(props.apiToken) === 'oauth' && (!oauthClientId || isChatGptAppConnection(oauthClientId))
         // Every surface that shows a tool description reads it from `allTools`, so the note reaches tools mode and exec `info` and `search` alike.
-        const [allTools, businessKnowledgeContent, metricCatalog] = await Promise.all([
+        const [allTools, businessKnowledgeContent, metricCatalog, inboxWaitingCount] = await Promise.all([
             withSelfDrivingStatusNotes(this.redis, context, toolFeatureFlags, filteredTools, caller),
             filteredTools.some(({ name }) => BUSINESS_KNOWLEDGE_SEARCH_TOOLS.has(name))
                 ? timed('business_knowledge', () => this.resolveBusinessKnowledgeContent(context))
@@ -456,7 +481,20 @@ export class RequestStateResolver {
             filteredTools.some(({ name }) => name === METRIC_LIST_TOOL)
                 ? timed('metric_catalog', () => this.resolveMetricCatalog(context))
                 : undefined,
+            inboxNudgeEligible && !mayBeOpenAiApp
+                ? timed('inbox_waiting_count', () => this.resolveInboxWaitingCount(context))
+                : undefined,
         ])
+        // Both arms of an experiment report where the line could show, so they cover the same people. An inbox known to
+        // hold no reports shows no line, so it reports nothing.
+        if (
+            inboxNudgeEligible &&
+            typeof inboxNudge.flag === 'string' &&
+            inboxWaitingCount !== 0 &&
+            !(_apiKey?.is_impersonated || props.suppressAnalytics)
+        ) {
+            reportExposure?.(MCP_SELF_DRIVING_NUDGE_FLAG)
+        }
         // Scope-gated hints are only consumed by the exec `search` command, which
         // only exists in single-exec mode — skip the extra scan otherwise.
         const scopeGatedTools = useSingleExec ? getScopeGatedTools(apiKeyScopes, filterOptions).filter(isHeld) : []
@@ -489,6 +527,7 @@ export class RequestStateResolver {
             analyticsContext: flagAnalyticsContext,
             businessKnowledgeContent,
             metricCatalog,
+            inboxWaitingCount,
             suppliedHandleHadNoSavedSelection: pinned?.hasSavedSelection === false,
             sessionContext,
             allTools,
@@ -498,6 +537,7 @@ export class RequestStateResolver {
             gatewayToolFilter: { tools, features, excludeTools },
             heldTools,
             supportsStepUp: _apiKey?.supports_step_up === true,
+            taskOriginProduct: props.taskOriginProduct,
             gatewayToolsEnabled:
                 useSingleExec &&
                 !readOnly &&
@@ -623,6 +663,15 @@ export class RequestStateResolver {
         }
     }
 
+    private async resolveInboxWaitingCount(context: Context): Promise<number | undefined> {
+        try {
+            const projectId = await context.stateManager.getProjectId()
+            return await context.stateManager.getOrFetchInboxForYouCount(projectId)
+        } catch {
+            return undefined
+        }
+    }
+
     private async resolveSessionContext(requestContext: MCPRequestContext): Promise<MCPSessionContext | null> {
         if (!requestContext.mcpSessionId) {
             return null
@@ -639,7 +688,7 @@ export class RequestStateResolver {
             return { flags: {}, payloads: {} }
         }
         // Enable product surfaces locally because the analytics flag client is disabled there.
-        // Recruitment, intent, guidance, Inbox-first and chart experiments stay off so ordinary development keeps the default behavior.
+        // Recruitment, intent, guidance, Inbox-first, Inbox nudge and chart experiments stay off so ordinary development keeps the default behavior.
         if (isLocalApi()) {
             return {
                 flags: Object.fromEntries(
@@ -648,6 +697,7 @@ export class RequestStateResolver {
                         key !== MCP_INTERVIEW_RECRUITMENT_FLAG &&
                             key !== MCP_INTENT_PROMPT_FLAG &&
                             key !== MCP_INBOX_FIRST_FLAG &&
+                            key !== MCP_SELF_DRIVING_NUDGE_FLAG &&
                             key !== MCP_TIME_SERIES_CHARTS_FLAG &&
                             !GUIDANCE_RULE_FLAGS.includes(key),
                     ])
