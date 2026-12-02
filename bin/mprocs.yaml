@@ -120,7 +120,7 @@ procs:
         shell: 'bin/wait-for-docker && PLUGIN_SERVER_MODE=ingestion-api HTTP_SERVER_PORT=6739 ./bin/posthog-node'
         capability: event_ingestion
         ready_pattern: 'All systems go'
-        # An event processed before PersonHog is up fails and stops the processor.
+        # An event processed before PersonHog can serve fails and stops the processor.
         depends_on:
             - personhog-router-leader
             - personhog-leader
@@ -616,7 +616,7 @@ procs:
             bin/wait-for-docker && \
             bin/start-rust-service personhog-identity
         capability: personhog
-        ready_pattern: 'Metrics server listening on *'
+        ready_pattern: 'Starting gRPC server on *'
         groups:
             layer: Product services
             tech: Rust
@@ -658,7 +658,7 @@ procs:
             bin/wait-for-docker && \
             bin/start-rust-service personhog-router-leader
         capability: personhog
-        ready_pattern: 'Metrics server listening on *'
+        ready_pattern: 'Starting gRPC server on *'
         groups:
             layer: Product services
             tech: Rust
@@ -668,7 +668,7 @@ procs:
             bin/wait-for-docker && \
             bin/start-rust-service personhog-leader
         capability: personhog
-        ready_pattern: 'Metrics server listening on *'
+        ready_pattern: 'partition warmed'
         groups:
             layer: Product services
             tech: Rust

@@ -62,8 +62,6 @@ env:
     # this is a fake key so this workflow can run for external contributors as they do not have access to secrets (that we don't need here)
     OIDC_RSA_PRIVATE_KEY: ${{ vars.OIDC_RSA_FAKE_PRIVATE_KEY }}
     PERSONHOG_ADDR: 'localhost:50052'
-    PERSONHOG_WRITE_PATH: leader
-    PERSONHOG_LIFECYCLE_ADDR: 'localhost:50054'
     # Internal API auth needs a non-empty INTERNAL_API_SECRET when DEBUG/TEST are off. The dev value
     # matches the Node plugins container's non-prod default, so Django<->Node internal calls authenticate.
     INTERNAL_API_SECRET: posthog123
@@ -1076,13 +1074,26 @@ jobs:
 
             - name: Start PostHog web, Celery worker, Temporal worker & ingestion
               run: |
+                  # The workflow comes from the merge with master, the compose file from the PR head. A head
+                  # that predates the split still defines one combined service and writes persons to Postgres.
+                  compose_services="$(COMPOSE_FILE=docker-compose.dev.yml COMPOSE_PROFILES=capture,ingestion docker compose config --services)"
+                  if grep -qx ingestion-analytics-processor <<< "$compose_services"; then
+                      ingestion_services="ingestion-analytics-processor ingestion-heatmaps-processor ingestion-clientwarnings-processor ingestion-ai ingestion-analytics-main-consumer ingestion-analytics-historical-consumer ingestion-analytics-overflow-consumer ingestion-heatmaps-consumer ingestion-clientwarnings-consumer personhog-leader personhog-writer personhog-publisher personhog-changelog-relay"
+                      ingestion_ready_services="ingestion-analytics-processor ingestion-heatmaps-processor ingestion-clientwarnings-processor ingestion-ai"
+                      # Ingestion writes persons through the PersonHog leader, so Django's person deletes go through it too.
+                      export PERSONHOG_WRITE_PATH=leader PERSONHOG_LIFECYCLE_ADDR=localhost:50054
+                  else
+                      ingestion_services="ingestion-general"
+                      ingestion_ready_services="ingestion-general"
+                  fi
+                  echo "INGESTION_READY_SERVICES=$ingestion_ready_services" >> "$GITHUB_ENV"
                   python manage.py run_autoreload_celery --type=worker &> /tmp/celery.log &
                   python manage.py start_temporal_worker --task-queue analytics-platform-task-queue &> /tmp/temporal-worker.log &
                   python -m granian --interface asgi posthog.asgi:application --host 0.0.0.0 --port 8000 --log-level debug --workers "$GRANIAN_WORKERS" &> /tmp/server.log &
                   # Start the Node.js containers now that the database exists and migrations have run.
                   # plugins: CDP (no mode = default capabilities)
-                  # ingestion-*-processor and ingestion-*-consumer: event ingestion, one Node processor per
-                  # pipeline fed by one Rust consumer per topic; persons go through the personhog services
+                  # $ingestion_services: event ingestion. On the split, one Node processor per pipeline fed by one
+                  # Rust consumer per topic, with persons going through the personhog services
                   # ingestion-ai: AI event ingestion incl. multimodal blob offload
                   # ingestion-sessionreplay: session replay ingestion (recordings-blob-ingestion-v2 mode)
                   # recording-api: session replay API (recording-api mode)
@@ -1090,7 +1101,7 @@ jobs:
                   # ingestion-logs: logs ingestion (ingestion-logs mode)
                   # ingestion-traces: traces ingestion (ingestion-traces mode)
                   # capture-ai: AI event capture (/i/v0/ai/batch/, CAPTURE_MODE=ai)
-                  COMPOSE_FILE=docker-compose.dev.yml COMPOSE_PROFILES=capture,ingestion bin/ci-wait-for-docker launch plugins ingestion-analytics-processor ingestion-heatmaps-processor ingestion-clientwarnings-processor ingestion-ai ingestion-analytics-main-consumer ingestion-analytics-historical-consumer ingestion-analytics-overflow-consumer ingestion-heatmaps-consumer ingestion-clientwarnings-consumer personhog-leader personhog-writer personhog-publisher personhog-changelog-relay ingestion-sessionreplay recording-api ingestion-error-tracking ingestion-logs ingestion-traces capture-ai
+                  COMPOSE_FILE=docker-compose.dev.yml COMPOSE_PROFILES=capture,ingestion bin/ci-wait-for-docker launch plugins $ingestion_services ingestion-sessionreplay recording-api ingestion-error-tracking ingestion-logs ingestion-traces capture-ai
 
             - name: Wait for PostHog to be ready
               uses: iFaxity/wait-on-action@1fe019e0475491e9e8c4f421b6914ccc3ed8f99c # v1.2.1
@@ -1104,7 +1115,7 @@ jobs:
               env:
                   COMPOSE_FILE: docker-compose.dev.yml
                   COMPOSE_PROFILES: capture,ingestion
-              run: bin/ci-wait-for-docker wait plugins ingestion-analytics-processor ingestion-heatmaps-processor ingestion-clientwarnings-processor ingestion-ai ingestion-sessionreplay recording-api ingestion-error-tracking ingestion-logs ingestion-traces capture-ai
+              run: bin/ci-wait-for-docker wait plugins $INGESTION_READY_SERVICES ingestion-sessionreplay recording-api ingestion-error-tracking ingestion-logs ingestion-traces capture-ai
 
             - name: Clean snapshot directory
               run: find playwright/__snapshots__ -name '*.png' -delete 2>/dev/null || true
