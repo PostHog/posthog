@@ -1082,28 +1082,23 @@ def _users_who_can_view_workflow(
             user
             for user in users
             if not OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization)
-            and _can_view_workflow(user, team, workflows, workflow)
+            and _can_view_workflow(Subject(user_id=user.pk), Resource.project(team.id), workflows, workflow)
         ]
 
 
-def _can_view_workflow(user: User, team: Team, workflows: Resource, workflow: Resource) -> bool:
-    subject = Subject(user_id=user.pk)
+def _can_view_workflow(subject: Subject, project: Resource, workflows: Resource, workflow: Resource) -> bool:
     in_project, on_workflows, on_workflow = authorization.check(
         [
             CheckRequest(resource=resource, action=Action.VIEW, subject=subject)
-            for resource in (Resource.project(team.id), workflows, workflow)
+            for resource in (project, workflows, workflow)
         ]
     )
-    # The detail route admits a user denied every workflow when any member or role rule grants them one,
-    # even a rule that another rule overrides.
-    return (
-        in_project
-        and on_workflow
-        and (
-            on_workflows
-            or UserAccessControl(user=user, team=team).has_any_specific_access_for_resource("hog_flow", "viewer")
-        )
-    )
+    return in_project and on_workflow and (on_workflows or _granted_any(subject, workflows))
+
+
+def _granted_any(subject: Subject, workflows: Resource) -> bool:
+    allowed = authorization.list_objects(resource=workflows, action=Action.VIEW, subject=subject)
+    return allowed.complete and not allowed.excluded and bool(allowed.ids)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)

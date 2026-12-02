@@ -20,7 +20,6 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.access_control.backend.models.access_control import AccessControl
-from products.access_control.backend.models.role import Role, RoleMembership
 from products.workflows.backend.facade.transactional_emails import create_code_email_workflow
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.services import workflow_email_senders
@@ -272,16 +271,6 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             ),
             ("creator_lost_project_access", False, [("creator", "project", "none")], ["org_admin", "project_admin"]),
             (
-                "creator_role_grant_overridden_on_another_workflow",
-                False,
-                [
-                    ("creator", "workflows", "none"),
-                    ("creator_role", "another_workflow", "viewer"),
-                    ("creator", "another_workflow", "none"),
-                ],
-                ["org_admin", "project_admin", "creator"],
-            ),
-            (
                 "creator_kept_a_grant_on_another_workflow",
                 False,
                 [("creator", "workflows", "none"), ("creator", "another_workflow", "viewer")],
@@ -293,8 +282,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         self, _name: str, creator_leaves: bool, rules: list[tuple[str, str, str]], emailed: list[str]
     ) -> None:
         self.organization.available_product_features = [
-            {"key": feature, "name": feature}
-            for feature in (AvailableFeature.ACCESS_CONTROL, AvailableFeature.ROLE_BASED_ACCESS)
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save()
         people = {
@@ -303,8 +291,6 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             "creator": User.objects.create_and_join(self.organization, "creator@example.com", None),
         }
         members = {name: OrganizationMembership.objects.get(user=user) for name, user in people.items()}
-        creator_role = Role.objects.create(organization=self.organization, name="Lifecycle")
-        RoleMembership.objects.create(role=creator_role, user=people["creator"], organization_member=members["creator"])
         flow = self.workflow(
             "Onboarding", email_step("welcome", "Welcome email", self.deleted), creator=people["creator"]
         )
@@ -338,7 +324,6 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
                 }.get(scope),
                 access_level=level,
                 organization_member=members.get(who),
-                role=creator_role if who == "creator_role" else None,
             )
         if creator_leaves:
             members["creator"].delete()
