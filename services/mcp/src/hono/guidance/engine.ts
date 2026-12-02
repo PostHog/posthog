@@ -211,8 +211,7 @@ export class GuidanceEngine {
             const scopes = countingScopes(state, firstSessionCall)
             let winner: GuidanceNotice | undefined
             for (const rule of rules) {
-                const assignable = !('experiment' in rule) || state.toolFeatureFlags?.[rule.flag] !== undefined
-                const result = await this.touchRule(rule, scopes, call, winner === undefined, productState, assignable)
+                const result = await this.touchRule(rule, scopes, call, winner === undefined, productState)
                 if (result === RuleResult.Fired) {
                     winner = firedNotice(rule, state, call)
                 } else if (result === RuleResult.Suppressed && !winner) {
@@ -235,16 +234,10 @@ export class GuidanceEngine {
         scopes: CountingScopes,
         call: GuidanceCall,
         canFire: boolean,
-        productState: GuidanceProductState,
-        assignable: boolean
+        productState: GuidanceProductState
     ): Promise<RuleResult> {
         const suppressing = rule.suppressIfCalled.some((pattern) => matchesToolPattern(pattern, call.toolName))
         if (!suppressing && !triggerMatches(rule, call)) {
-            return RuleResult.None
-        }
-        if (!suppressing && !assignable) {
-            await this.runRuleScript(rule, scopes.primary, scopes.ttl, 'touch', false)
-            await this.mirrorRule(rule, scopes, 'touch', false)
             return RuleResult.None
         }
         const { condition } = rule

@@ -480,6 +480,7 @@ describe('GuidanceEngine', () => {
             ['the holdout', 'holdout-42', 'holdout', true],
             ['a baseline arm not named control', 'baseline', 'flag_off', true],
             ['a flag that is off', false, 'flag_off', false],
+            ['an unevaluated flag', undefined, 'flag_off', false],
         ])('stamps %s and reports the exposure only for a served variant', async (_label, value, outcome, exposed) => {
             const notice = await new GuidanceEngine(makeGuidanceRedis(), [experimentRule]).evaluate(
                 experimentState(value),
@@ -490,37 +491,6 @@ describe('GuidanceEngine', () => {
             expect(notice?.text === undefined).toBe(outcome !== 'shown')
             expect(notice?.attemptId === undefined).toBe(outcome !== 'shown')
             expect(exposures).toEqual(exposed ? [areaFlag('mcp')] : [])
-        })
-
-        it.each([
-            ['keeps the allowance after a trigger call', otherQuery, 'shown'],
-            ['still records a suppressing call', visionCall, 'suppressed'],
-        ])('%s while the flag is not evaluated', async (_label, firstCall, outcome) => {
-            const engine = new GuidanceEngine(makeGuidanceRedis(), [
-                { ...experimentRule, suppressIfCalled: ['vision-*'] },
-            ])
-
-            await expect(engine.evaluate(experimentState(undefined), firstCall)).resolves.toBeUndefined()
-            expect(exposures).toEqual([])
-            await expect(engine.evaluate(experimentState('after_cohorts_create'), otherQuery)).resolves.toMatchObject({
-                outcome,
-            })
-        })
-
-        it('keeps the cap alive for a caller without a handle across a call whose flag was not evaluated', async () => {
-            const redis = makeGuidanceRedis()
-            const engine = new GuidanceEngine(redis, [experimentRule])
-            const noHandle = { requestContext: { ...makeState().requestContext, mcpSessionId: undefined } }
-
-            await expect(
-                engine.evaluate(experimentState('after_cohorts_create', noHandle), otherQuery)
-            ).resolves.toMatchObject({ outcome: 'shown' })
-            redis.advance(20 * 60)
-            await engine.evaluate(experimentState(undefined, noHandle), otherQuery)
-            redis.advance(20 * 60)
-            await expect(
-                engine.evaluate(experimentState('after_cohorts_create', noHandle), otherQuery)
-            ).resolves.toBeUndefined()
         })
 
         it('writes the payload copy and a fresh attempt id into the treated notice and its analytics', async () => {
