@@ -11,12 +11,14 @@ import responses
 from parameterized import parameterized
 
 from products.business_knowledge.backend import logic, notion
+from products.business_knowledge.backend.api.notion_serializers import CreateNotionSourceSerializer
 from products.business_knowledge.backend.models import (
     KnowledgeChunk,
     KnowledgeDocument,
     KnowledgeSource,
     KnowledgeSourceCredential,
     RefreshStatus,
+    SafetyVerdict,
     SourceStatus,
 )
 
@@ -106,6 +108,12 @@ class TestNotionRendering(SimpleTestCase):
         assert page.title == "Login loop"
         assert page.properties_text == "Status: Resolved\nTags: auth, sso\nResolved on: 2026-01-05\nEscalated: No"
 
+    def test_title_longer_than_the_document_column_is_cut(self) -> None:
+        page = notion.page_from_search_result(
+            {"id": "page-1", "properties": {"Name": {"type": "title", "title": _text("t" * 600)}}}
+        )
+        assert len(page.title) == 512
+
 
 class TestNotionClient(SimpleTestCase):
     def setUp(self) -> None:
@@ -115,11 +123,11 @@ class TestNotionClient(SimpleTestCase):
     @responses.activate
     def test_rate_limited_request_waits_for_retry_after_then_succeeds(self) -> None:
         url = f"{notion.NOTION_API_URL}/v1/blocks/page-1/children"
-        responses.add(responses.GET, url, status=429, headers={"Retry-After": "7"})
+        responses.add(responses.GET, url, status=429, headers={"Retry-After": "300"})
         responses.add(responses.GET, url, json={"results": [_block("paragraph", "Hello")], "has_more": False})
 
         assert self.notion_client.page_markdown("page-1") == "Hello"
-        assert 7.0 in self.sleeps
+        assert 300.0 in self.sleeps
         assert responses.calls[0].request.headers["Authorization"] == f"Bearer {_TOKEN}"
 
     @parameterized.expand(
@@ -135,6 +143,44 @@ class TestNotionClient(SimpleTestCase):
         with self.assertRaisesMessage(notion.NotionAuthError, message):
             self.notion_client.check_token()
         assert len(responses.calls) == 1
+
+    @responses.activate
+    def test_token_check_makes_one_attempt_and_never_waits(self) -> None:
+        responses.add(responses.GET, f"{notion.NOTION_API_URL}/v1/users/me", status=429, headers={"Retry-After": "60"})
+
+        with self.assertRaises(notion.NotionError):
+            self.notion_client.check_token()
+        assert len(responses.calls) == 1
+        assert self.sleeps == []
+
+    def test_token_that_cannot_be_a_header_is_refused_without_a_wait(self) -> None:
+        client = notion.NotionClient("ntn_a\nb", sleep=self.sleeps.append, clock=lambda: 0.0)
+
+        with self.assertRaises(notion.NotionAuthError):
+            client.check_token()
+        assert self.sleeps == []
+
+    @responses.activate
+    def test_wait_that_would_pass_the_deadline_stops_the_client(self) -> None:
+        client = notion.NotionClient(_TOKEN, deadline=100.0, sleep=self.sleeps.append, clock=lambda: 0.0)
+        url = f"{notion.NOTION_API_URL}/v1/blocks/page-1/children"
+        responses.add(responses.GET, url, status=429, headers={"Retry-After": "300"})
+
+        with self.assertRaises(notion.NotionDeadlineError):
+            client.page_markdown("page-1")
+        assert self.sleeps == []
+
+    @responses.activate
+    def test_page_over_the_byte_budget_is_refused(self) -> None:
+        client = notion.NotionClient(_TOKEN, max_page_bytes=200, sleep=self.sleeps.append, clock=lambda: 0.0)
+        responses.add(
+            responses.GET,
+            f"{notion.NOTION_API_URL}/v1/blocks/page-1/children",
+            json={"results": [_block("paragraph", "x" * 500)], "has_more": False},
+        )
+
+        with self.assertRaises(notion.NotionPageTooLargeError):
+            client.page_markdown("page-1")
 
     @responses.activate
     def test_listing_follows_cursors_skips_trash_and_stops_at_limit(self) -> None:
@@ -170,6 +216,15 @@ class TestNotionClient(SimpleTestCase):
         assert self.notion_client.page_markdown("page-1") == "Still here"
 
 
+class TestCreateNotionSourceSerializer(SimpleTestCase):
+    @parameterized.expand([("blank", "   "), ("embedded_newline", "ntn_a\nb"), ("embedded_space", "ntn_a b")])
+    def test_token_that_cannot_be_a_header_is_rejected(self, _name: str, token: str) -> None:
+        serializer = CreateNotionSourceSerializer(data={"name": "Wiki", "notion_token": token})
+
+        assert not serializer.is_valid()
+        assert "notion_token" in serializer.errors
+
+
 class _FakeNotionClient:
     def __init__(self) -> None:
         self.pages: list[notion.NotionPage] = []
@@ -178,7 +233,7 @@ class _FakeNotionClient:
         self.tokens: list[str] = []
         self.fetched: list[str] = []
 
-    def __call__(self, token: str) -> "_FakeNotionClient":
+    def __call__(self, token: str, **_kwargs: Any) -> "_FakeNotionClient":
         self.tokens.append(token)
         return self
 
@@ -228,26 +283,47 @@ class TestNotionSourceSync(APIBaseTest):
         assert KnowledgeChunk.objects.unscoped().filter(source=source).count() == 2
 
     def test_refresh_fetches_only_changed_pages_and_tombstones_removed_ones(self) -> None:
-        self.fake.pages = [_page("kept", "Kept"), _page("edited", "Edited"), _page("removed", "Removed")]
-        self.fake.bodies = {"kept": "Same text.", "edited": "Old text.", "removed": "Gone soon."}
+        self.fake.pages = [
+            _page("kept", "Kept"),
+            _page("edited", "Edited"),
+            _page("renamed", "Old name"),
+            _page("cleared", "Cleared"),
+            _page("removed", "Removed"),
+        ]
+        self.fake.bodies = {
+            "kept": "Same text.",
+            "edited": "Old text.",
+            "renamed": "Stable text.",
+            "cleared": "Deleted soon.",
+            "removed": "Gone soon.",
+        }
         source = self._synced_source()
         edited_document_id = self._live_documents(source)["edited"].id
 
         self.fake.fetched.clear()
-        self.fake.pages = [_page("kept", "Kept"), _page("edited", "Edited", edited=_NEW_EDIT), _page("added", "Added")]
-        self.fake.bodies = {"edited": "New text.", "added": "Brand new."}
+        self.fake.pages = [
+            _page("kept", "Kept"),
+            _page("edited", "Edited", edited=_NEW_EDIT),
+            _page("renamed", "New name", edited=_NEW_EDIT),
+            _page("cleared", "Cleared", edited=_NEW_EDIT),
+            _page("added", "Added"),
+        ]
+        self.fake.bodies = {"edited": "New text.", "renamed": "Stable text.", "cleared": "", "added": "Brand new."}
         refreshed = logic.refresh_source(source_id=source.id, team_id=self.team.id)
 
         assert refreshed is not None
         assert refreshed.last_refresh_status == RefreshStatus.SUCCESS
-        assert sorted(self.fake.fetched) == ["added", "edited"]
+        assert sorted(self.fake.fetched) == ["added", "cleared", "edited", "renamed"]
         documents = self._live_documents(source)
-        assert sorted(documents) == ["added", "edited", "kept"]
+        assert sorted(documents) == ["added", "edited", "kept", "renamed"]
         assert documents["edited"].id == edited_document_id
         assert documents["edited"].content == "New text."
-        removed = KnowledgeDocument.objects.unscoped().get(source=source, stable_id="removed")
-        assert removed.tombstoned_at is not None
-        assert not KnowledgeChunk.objects.unscoped().filter(document_id=removed.id).exists()
+        assert documents["renamed"].title == "New name"
+        assert documents["renamed"].url == "https://www.notion.so/New-name-renamed"
+        for page_id in ("removed", "cleared"):
+            gone = KnowledgeDocument.objects.unscoped().get(source=source, stable_id=page_id)
+            assert gone.tombstoned_at is not None
+            assert not KnowledgeChunk.objects.unscoped().filter(document_id=gone.id).exists()
 
     def test_page_edited_just_before_the_sync_is_fetched_again(self) -> None:
         self.fake.pages = [_page("p1", "Draft", edited="2026-03-01T11:59:30.000Z")]
@@ -262,19 +338,39 @@ class TestNotionSourceSync(APIBaseTest):
         assert self.fake.fetched == ["p1"]
         assert self._live_documents(source)["p1"].content == "First words. More words in the same minute."
 
-    def test_refresh_that_notion_refuses_keeps_the_stored_pages(self) -> None:
+    @parameterized.expand(
+        [
+            ("notion_is_down_so_pages_stay_searchable", notion.NotionError("down"), SourceStatus.READY),
+            ("token_is_revoked_so_pages_leave_search", notion.NotionAuthError("refused"), SourceStatus.ERROR),
+        ]
+    )
+    def test_failed_refresh(self, _name: str, error: notion.NotionError, expected_status: str) -> None:
+        self.fake.pages = [_page("p1", "Refund policy")]
+        self.fake.bodies = {"p1": "Refunds take five days."}
+        source = self._synced_source()
+        KnowledgeDocument.objects.unscoped().filter(source=source).update(safety_verdict=SafetyVerdict.SAFE)
+
+        self.fake.error = error
+        refreshed = logic.refresh_source(source_id=source.id, team_id=self.team.id)
+
+        assert refreshed is not None
+        assert refreshed.status == expected_status
+        assert refreshed.last_refresh_status == RefreshStatus.ERROR
+        assert refreshed.last_refresh_error == str(error)
+        assert logic.has_ready_sources(self.team.id) == (expected_status == SourceStatus.READY)
+
+    def test_refresh_after_every_page_is_unshared_removes_the_stored_pages(self) -> None:
         self.fake.pages = [_page("p1", "Refund policy")]
         self.fake.bodies = {"p1": "Refunds take five days."}
         source = self._synced_source()
 
-        self.fake.error = notion.NotionAuthError(notion.INVALID_TOKEN_MESSAGE)
+        self.fake.pages = []
         refreshed = logic.refresh_source(source_id=source.id, team_id=self.team.id)
 
         assert refreshed is not None
-        assert refreshed.status == SourceStatus.READY
-        assert refreshed.last_refresh_status == RefreshStatus.ERROR
-        assert refreshed.last_refresh_error == notion.INVALID_TOKEN_MESSAGE
-        assert sorted(self._live_documents(source)) == ["p1"]
+        assert refreshed.status == SourceStatus.ERROR
+        assert self._live_documents(source) == {}
+        assert not KnowledgeChunk.objects.unscoped().filter(source=source).exists()
 
     def test_first_sync_with_nothing_shared_ends_in_error(self) -> None:
         source = self._synced_source()
@@ -332,6 +428,14 @@ class TestNotionSourceAPI(APIBaseTest):
         assert response.json()["attr"] == "notion_token"
         assert response.json()["detail"] == notion.INVALID_TOKEN_MESSAGE
         assert not KnowledgeSource.objects.unscoped().filter(team_id=self.team.id).exists()
+
+    def test_create_while_another_source_is_processing_does_not_call_notion(self, _start_ingest: Any, _ff: Any) -> None:
+        assert self._create().status_code == 201
+
+        response = self._create()
+
+        assert response.status_code == 409, response.content
+        assert len(self.fake.tokens) == 1
 
     def test_notion_source_cannot_be_turned_into_a_web_crawl(self, _start_ingest: Any, _ff: Any) -> None:
         source_id = self._create().json()["id"]

@@ -20,7 +20,6 @@ class KnowledgeSourceCredential(TeamScopedRootMixin, UUIDModel):
         "posthog.Team",
         on_delete=models.CASCADE,
         db_constraint=False,
-        db_index=False,
         related_name="+",
     )
     source = models.OneToOneField(KnowledgeSource, on_delete=models.CASCADE, related_name="credential")

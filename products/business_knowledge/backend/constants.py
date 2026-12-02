@@ -63,6 +63,9 @@ CRAWL_HARD_MAX_DEPTH = 5
 # A Notion sync fetches pages one at a time under Notion's rate limit, so its page cap is lower
 # than the crawl cap to keep one sync inside the crawl activity timeout.
 NOTION_MAX_PAGES = 1000
+# Raw Notion JSON one page may use. It is several times the size of the text it renders to,
+# which MAX_TEXT_SIZE_BYTES then bounds.
+NOTION_MAX_PAGE_RESPONSE_BYTES = 16 * 1024 * 1024
 # Stored as `source_url` on a Notion source. The sync reads the Notion API and never fetches it.
 NOTION_SOURCE_URL = "https://www.notion.so"
 # A sync stops here and keeps what it wrote, so it ends before the crawl activity timeout

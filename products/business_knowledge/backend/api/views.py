@@ -18,6 +18,7 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.throttling import BaseThrottle
 
 from posthog.api.pagination import BoundedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -71,7 +72,7 @@ from .serializers import (
     UpdateUrlSourceSerializer,
 )
 from .settings import CanonicalTeamTokenPermission, canonical_user_access_control
-from .throttles import KNOWLEDGE_THROTTLES
+from .throttles import KNOWLEDGE_THROTTLES, NotionSourceCreateThrottle
 
 logger = structlog.get_logger(__name__)
 
@@ -133,6 +134,12 @@ class KnowledgeSourceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
         return queryset.filter(team_id=self.team_id)
+
+    def get_throttles(self) -> list[BaseThrottle]:
+        throttles = super().get_throttles()
+        if self.action == "create" and self.request.data.get("crawl_mode") == CrawlMode.NOTION.value:
+            throttles.append(NotionSourceCreateThrottle())
+        return throttles
 
     @extend_schema(
         parameters=[

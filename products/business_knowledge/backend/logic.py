@@ -94,6 +94,7 @@ from .constants import (
     MAX_SOURCES_PER_TEAM,
     MAX_TEXT_SIZE_BYTES,
     MAX_URLS_PER_SOURCE,
+    NOTION_MAX_PAGE_RESPONSE_BYTES,
     NOTION_MAX_PAGES,
     NOTION_SOURCE_URL,
     NOTION_SYNC_TIME_BUDGET,
@@ -2434,9 +2435,6 @@ NOTION_NO_PAGES_MESSAGE = (
     "PostHog found no Notion pages with content. In Notion, add the integration to the pages you want, "
     "then refresh this source."
 )
-NOTION_OUT_OF_TIME_MESSAGE = (
-    "This Notion sync ran out of time before it read every page. Refresh this source to continue."
-)
 # A page fetched this soon after its edit time is fetched again on the next sync, in case
 # Notion reports a later edit with the same timestamp.
 _NOTION_EDIT_SETTLE_TIME = datetime.timedelta(minutes=2)
@@ -2459,6 +2457,9 @@ def claim_notion_source(
     The token check runs here so that a bad token is a synchronous 400.
     A background worker (`ingest_source`) then reads the pages.
     """
+    # A project that cannot take a source now is refused before the request calls Notion.
+    with transaction.atomic():
+        _check_source_quota_locked(team_id, reject_if_processing=True)
     try:
         notion.NotionClient(token).check_token()
     except notion.NotionError as exc:
@@ -2503,15 +2504,25 @@ def _is_notion_page_current(document: KnowledgeDocument | None, page: notion.Not
 
 
 def _finish_notion_sync(
-    *, source: KnowledgeSource, team_id: int, refresh_status: str, error: str
+    *,
+    source: KnowledgeSource,
+    team_id: int,
+    refresh_status: str,
+    error: str,
+    is_access_refused: bool = False,
 ) -> KnowledgeSource | None:
-    """Release the claim. The source is READY while it has a live document, so a failed sync keeps the old pages."""
+    """
+    Release the claim.
+
+    The source stays READY while it has a live document, so a sync that Notion could not serve keeps the old pages.
+    When Notion refuses the token, the customer withdrew the access, so the source leaves READY and search skips it.
+    """
     with transaction.atomic():
         fresh = _lock_claimed_source(source, team_id)
         has_live_document = KnowledgeDocument.objects.filter(
             team_id=team_id, source_id=source.id, tombstoned_at__isnull=True
         ).exists()
-        if has_live_document:
+        if has_live_document and not is_access_refused:
             fresh.status = SourceStatus.READY
             fresh.error_message = ""
         else:
@@ -2542,6 +2553,27 @@ class _FetchedNotionPage:
     etag: str
 
 
+@frozen
+class _NotionFetchResult:
+    fetched: list[_FetchedNotionPage]
+    # Pages that Notion served with no text. Their stored documents hold content that no longer exists.
+    cleared_page_ids: list[str]
+    # Empty unless the sync must stop after these pages.
+    error: str = ""
+    is_access_refused: bool = False
+
+
+def _touch_notion_claim(source: KnowledgeSource, team_id: int) -> None:
+    # The stale-claim sweep ends a claim whose row is not written for several minutes,
+    # and the requests for one batch of pages can take longer than that.
+    KnowledgeSource.objects.filter(
+        id=source.id,
+        team_id=team_id,
+        status=SourceStatus.PROCESSING,
+        processing_claim_id=source.processing_claim_id,
+    ).update(updated_at=timezone.now())
+
+
 def _tombstone_notion_documents(*, source: KnowledgeSource, team_id: int, document_ids: list[UUID]) -> None:
     with transaction.atomic():
         _lock_claimed_source(source, team_id)
@@ -2551,26 +2583,37 @@ def _tombstone_notion_documents(*, source: KnowledgeSource, team_id: int, docume
 
 
 def _fetch_notion_pages(
-    client: notion.NotionClient, pages: tuple[notion.NotionPage, ...], *, deadline: float
-) -> tuple[list[_FetchedNotionPage], str]:
-    """Fetch the text of each page. The error is empty unless the sync must stop after these pages."""
+    client: notion.NotionClient, pages: tuple[notion.NotionPage, ...], *, source: KnowledgeSource, team_id: int
+) -> _NotionFetchResult:
     fetched: list[_FetchedNotionPage] = []
+    cleared_page_ids: list[str] = []
     for page in pages:
-        if time.monotonic() > deadline:
-            return fetched, NOTION_OUT_OF_TIME_MESSAGE
+        _touch_notion_claim(source, team_id)
         fetched_at = timezone.now()
         try:
             body = client.page_markdown(page.id)
         except notion.NotionNotFoundError:
             # The page left the integration after the listing. The next sync tombstones it.
             continue
+        except notion.NotionPageTooLargeError:
+            logger.info("business_knowledge.notion.page_too_large", source_id=str(source.id), page_id=page.id)
+            continue
         except notion.NotionError as exc:
-            # The token or Notion itself failed, so every later page would fail the same way.
-            return fetched, str(exc)
+            # The token, the time budget or Notion itself failed, so every later page would fail the same way.
+            return _NotionFetchResult(
+                fetched=fetched,
+                cleared_page_ids=cleared_page_ids,
+                error=str(exc),
+                is_access_refused=isinstance(exc, notion.NotionAuthError),
+            )
         text = "\n\n".join(part for part in (page.properties_text, body) if part).strip()
-        if text:
+        if not text:
+            cleared_page_ids.append(page.id)
+        elif len(text.encode("utf-8")) > MAX_TEXT_SIZE_BYTES:
+            logger.info("business_knowledge.notion.page_too_large", source_id=str(source.id), page_id=page.id)
+        else:
             fetched.append(_FetchedNotionPage(page=page, text=text, etag=_notion_etag(page, fetched_at)))
-    return fetched, ""
+    return _NotionFetchResult(fetched=fetched, cleared_page_ids=cleared_page_ids)
 
 
 def _write_notion_pages(
@@ -2583,19 +2626,25 @@ def _write_notion_pages(
     """Upsert the fetched pages in one transaction. Return whether any document changed."""
     if not fetched:
         return False
+    # Checked before the insert, so a batch that cannot fit never chunks its text inside the transaction.
+    estimated_chunks = sum(max(1, len(item.text) // CHUNK_TARGET_CHARS) for item in fetched)
+    if _count_chunks(team_id) + estimated_chunks > MAX_CHUNKS_PER_TEAM:
+        raise QuotaExceededError(f"Notion sync would exceed the {MAX_CHUNKS_PER_TEAM} chunk cap.")
     any_changes = False
     with transaction.atomic():
         fresh = _lock_claimed_source(source, team_id)
         for item in fetched:
             content_hash = sha256_of(item.text)
             document = existing_by_page_id.get(item.page.id)
-            is_unchanged = (
-                document is not None and document.tombstoned_at is None and document.content_hash == content_hash
-            )
-            if document is not None and is_unchanged:
-                if document.etag != item.etag:
-                    document.etag = item.etag
-                    document.save(update_fields=["etag", "updated_at"])
+            if document is not None and document.tombstoned_at is None and document.content_hash == content_hash:
+                # A rename changes the title and the URL of a page and leaves its text as it was.
+                metadata = {"etag": item.etag, "title": item.page.title or document.title, "url": item.page.url}
+                changed = [field for field, value in metadata.items() if getattr(document, field) != value]
+                if changed:
+                    for field in changed:
+                        setattr(document, field, metadata[field])
+                    document.save(update_fields=[*changed, "updated_at"])
+                    any_changes = any_changes or changed != ["etag"]
                 continue
             _insert_document_and_chunks(
                 source=fresh,
@@ -2622,7 +2671,7 @@ def _sync_notion_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSo
     - New page: insert the document and its chunks.
     - Page with a new edit time and new content: rebuild its chunks. The document id stays.
     - Page with the stored edit time: no request to Notion and no write.
-    - Stored page that Notion no longer lists: tombstone it and delete its chunks.
+    - Stored page that Notion no longer lists, or now serves with no text: tombstone it and delete its chunks.
     """
     # A late or duplicate run must not write to a source that another run already finished.
     if source.status != SourceStatus.PROCESSING:
@@ -2634,22 +2683,28 @@ def _sync_notion_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSo
             source=source, team_id=team_id, refresh_status=RefreshStatus.ERROR, error=NOTION_TOKEN_MISSING_MESSAGE
         )
 
-    client = notion.NotionClient(credential.token)
+    client = notion.NotionClient(
+        credential.token,
+        deadline=time.monotonic() + NOTION_SYNC_TIME_BUDGET.total_seconds(),
+        max_page_bytes=NOTION_MAX_PAGE_RESPONSE_BYTES,
+    )
     max_pages = min(_resolve_crawl_config(source.crawl_config).max_pages, NOTION_MAX_PAGES)
     try:
         pages = list(client.iter_pages(limit=max_pages))
     except notion.NotionError as exc:
-        return _finish_notion_sync(source=source, team_id=team_id, refresh_status=RefreshStatus.ERROR, error=str(exc))
-    if not pages:
-        # Stored pages stay: an integration that lost its access is repaired in Notion, not by a new index.
         return _finish_notion_sync(
-            source=source, team_id=team_id, refresh_status=RefreshStatus.ERROR, error=NOTION_NO_PAGES_MESSAGE
+            source=source,
+            team_id=team_id,
+            refresh_status=RefreshStatus.ERROR,
+            error=str(exc),
+            is_access_refused=isinstance(exc, notion.NotionAuthError),
         )
 
     # `content` stays deferred: loading it would hold the text of every page for the whole sync.
     existing_by_page_id: dict[str, KnowledgeDocument] = {
         d.stable_id: d for d in KnowledgeDocument.objects.filter(team_id=team_id, source_id=source.id).defer("content")
     }
+    # A successful listing is the allowlist, also when it is empty: a page that is not on it is no longer shared.
     listed_page_ids = {page.id for page in pages}
     vanished_ids = [
         d.id for page_id, d in existing_by_page_id.items() if page_id not in listed_page_ids and d.tombstoned_at is None
@@ -2658,22 +2713,23 @@ def _sync_notion_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSo
     if vanished_ids:
         _tombstone_notion_documents(source=source, team_id=team_id, document_ids=vanished_ids)
 
-    deadline = time.monotonic() + NOTION_SYNC_TIME_BUDGET.total_seconds()
     error = ""
+    is_access_refused = False
     changed_pages = [page for page in pages if not _is_notion_page_current(existing_by_page_id.get(page.id), page)]
     for batch in batched(changed_pages, CRAWL_WRITE_BATCH_SIZE, strict=False):
-        # The stale-claim sweep ends a claim whose row is not written for several minutes,
-        # and a batch of pages that did not change writes nothing else.
-        KnowledgeSource.objects.filter(
-            id=source.id,
-            team_id=team_id,
-            status=SourceStatus.PROCESSING,
-            processing_claim_id=source.processing_claim_id,
-        ).update(updated_at=timezone.now())
-        fetched, error = _fetch_notion_pages(client, batch, deadline=deadline)
+        result = _fetch_notion_pages(client, batch, source=source, team_id=team_id)
+        error, is_access_refused = result.error, result.is_access_refused
+        cleared_ids = [
+            existing_by_page_id[page_id].id
+            for page_id in result.cleared_page_ids
+            if page_id in existing_by_page_id and existing_by_page_id[page_id].tombstoned_at is None
+        ]
+        if cleared_ids:
+            _tombstone_notion_documents(source=source, team_id=team_id, document_ids=cleared_ids)
+            any_changes = True
         try:
             if _write_notion_pages(
-                source=source, team_id=team_id, fetched=fetched, existing_by_page_id=existing_by_page_id
+                source=source, team_id=team_id, fetched=result.fetched, existing_by_page_id=existing_by_page_id
             ):
                 any_changes = True
         except QuotaExceededError as exc:
@@ -2685,7 +2741,13 @@ def _sync_notion_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSo
         refresh_status: str = RefreshStatus.ERROR
     else:
         refresh_status = RefreshStatus.SUCCESS if any_changes else RefreshStatus.NOT_MODIFIED
-    return _finish_notion_sync(source=source, team_id=team_id, refresh_status=refresh_status, error=error)
+    return _finish_notion_sync(
+        source=source,
+        team_id=team_id,
+        refresh_status=refresh_status,
+        error=error,
+        is_access_refused=is_access_refused,
+    )
 
 
 # ---------------------------------------------------------------------------

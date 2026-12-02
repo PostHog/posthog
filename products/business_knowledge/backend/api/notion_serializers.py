@@ -1,8 +1,13 @@
+import re
+
 from rest_framework import serializers
 
 from ..constants import DEFAULT_MAX_PAGES, NOTION_MAX_PAGES
 from ..models import RefreshInterval
 from .serializers import _NameValidationMixin
+
+# A token goes into a request header, so it holds no whitespace or control characters.
+_NOTION_TOKEN_RE = re.compile(r"[A-Za-z0-9_\-]+")
 
 
 class CreateNotionSourceSerializer(_NameValidationMixin, serializers.Serializer):
@@ -46,6 +51,6 @@ class CreateNotionSourceSerializer(_NameValidationMixin, serializers.Serializer)
 
     def validate_notion_token(self, value: str) -> str:
         value = value.strip()
-        if not value:
+        if not _NOTION_TOKEN_RE.fullmatch(value):
             raise serializers.ValidationError("Paste the integration token from Notion.")
         return value
