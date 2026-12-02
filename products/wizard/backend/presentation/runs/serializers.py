@@ -271,7 +271,8 @@ class WizardRunTaskListSerializer(serializers.Serializer):
 
 class WizardRunProjectOptionSerializer(serializers.Serializer):
     path = serializers.CharField(
-        read_only=True, help_text="Path of the project, from the repository root. `.` is that root."
+        read_only=True,
+        help_text="Path of the project, a directory that could be an app, from the repository root. `.` is that root.",
     )
     framework = serializers.CharField(
         read_only=True, allow_null=True, help_text="Framework the setup agent detected, or null."
@@ -301,7 +302,9 @@ class WizardRunProjectOptionSerializer(serializers.Serializer):
 class WizardRunProjectSelectionSerializer(serializers.Serializer):
     program_id = serializers.CharField(read_only=True, help_text="Program the options were worked out for.")
     projects = WizardRunProjectOptionSerializer(
-        many=True, read_only=True, help_text="Projects the setup agent found, at most 25."
+        many=True,
+        read_only=True,
+        help_text="The options: each project the setup agent found, as this program sees it. At most 25.",
     )
     default_project = serializers.CharField(
         read_only=True, allow_null=True, help_text="Project the run takes when nobody picks one."
@@ -335,7 +338,7 @@ class WizardRunProjectSelectionSerializer(serializers.Serializer):
 class WizardRunProjectPickRequestSerializer(serializers.Serializer):
     project = serializers.CharField(
         max_length=WIZARD_PROJECT_PATH_MAX_LENGTH,
-        help_text="Path of the project to work in, as one of the run's project options gives it.",
+        help_text="Path of the project to work in, as one of the selection's options gives it.",
     )
 
 
@@ -400,7 +403,7 @@ class WizardRunSerializer(serializers.Serializer):
     project_selection = WizardRunProjectSelectionSerializer(
         read_only=True,
         allow_null=True,
-        help_text="Project a cloud run works in and the projects its creator can pick from. Null when the run asks nothing.",
+        help_text="The selection: the options the run's creator can pick from, the default, and the project picked. Null when the run asks nothing.",
     )
 
 

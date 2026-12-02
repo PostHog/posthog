@@ -20,8 +20,6 @@ from products.wizard.backend.temporal.activities.workspace import clone_reposito
 from products.wizard.backend.temporal.config import (
     CLEANUP_RETRY_POLICY,
     CLEANUP_TIMEOUT,
-    DISCOVERY_RETRY_POLICY,
-    DISCOVERY_TIMEOUT,
     EXECUTION_RETRY_POLICY,
     EXECUTION_TIMEOUT,
     FINALIZATION_RETRY_POLICY,
@@ -32,6 +30,8 @@ from products.wizard.backend.temporal.config import (
     LOCAL_PACKAGE_PREPARATION_TIMEOUT,
     PREPARATION_RETRY_POLICY,
     PREPARATION_TIMEOUT,
+    PROJECT_DISCOVERY_RETRY_POLICY,
+    PROJECT_DISCOVERY_TIMEOUT,
     PROVISION_RETRY_POLICY,
     PROVISION_TIMEOUT,
 )
@@ -162,8 +162,8 @@ class ExecuteWizardRunWorkflow(PostHogWorkflow):
         step = await workflow.execute_activity(
             discover_projects,
             workspace,
-            start_to_close_timeout=DISCOVERY_TIMEOUT,
-            retry_policy=DISCOVERY_RETRY_POLICY,
+            start_to_close_timeout=PROJECT_DISCOVERY_TIMEOUT,
+            retry_policy=PROJECT_DISCOVERY_RETRY_POLICY,
             cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
         )
         if step.waits:

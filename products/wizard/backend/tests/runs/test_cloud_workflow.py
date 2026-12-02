@@ -21,7 +21,7 @@ from products.wizard.backend.temporal.activities.workspace import clone_reposito
 from products.wizard.backend.temporal.contracts import (
     PreparedGitRepositoryWorkspace,
     ProvisionedWizardWorker,
-    WizardProjectStep,
+    WizardProjectSelectionStep,
     WizardRunActivityInput,
     WizardRunFinalizationActivityInput,
 )
@@ -130,7 +130,15 @@ async def test_cloud_workflow_waits_300_seconds_for_a_pick_then_reads_the_run(
     picked: bool,
 ) -> None:
     execute_activity = AsyncMock(
-        side_effect=[worker, workspace, WizardProjectStep(waits=True), WizardProjectStep(), None, None, None]
+        side_effect=[
+            worker,
+            workspace,
+            WizardProjectSelectionStep(waits=True),
+            WizardProjectSelectionStep(),
+            None,
+            None,
+            None,
+        ]
     )
     monkeypatch.setattr(execute_run_workflow_module.workflow, "execute_activity", execute_activity)
     if not picked:
@@ -154,7 +162,7 @@ async def test_cloud_workflow_waits_300_seconds_for_a_pick_then_reads_the_run(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("step", "runs_the_wizard"),
-    [(WizardProjectStep(), True), (WizardProjectStep(nothing_to_set_up=True), False)],
+    [(WizardProjectSelectionStep(), True), (WizardProjectSelectionStep(nothing_to_set_up=True), False)],
 )
 async def test_cloud_workflow_skips_the_wizard_when_there_is_nothing_to_set_up(
     monkeypatch: pytest.MonkeyPatch,
@@ -162,7 +170,7 @@ async def test_cloud_workflow_skips_the_wizard_when_there_is_nothing_to_set_up(
     workflow_input: WizardRunActivityInput,
     worker: ProvisionedWizardWorker,
     workspace: PreparedGitRepositoryWorkspace,
-    step: WizardProjectStep,
+    step: WizardProjectSelectionStep,
     runs_the_wizard: bool,
 ) -> None:
     execute_activity = AsyncMock(side_effect=[worker, workspace, step, None, None, None])

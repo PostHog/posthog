@@ -517,7 +517,7 @@ export interface GitRepositoryWorkspaceApi {
 export type WizardWorkspaceApi = LocalFolderWorkspaceApi | GitRepositoryWorkspaceApi
 
 export interface WizardRunProjectOptionApi {
-    /** Path of the project, from the repository root. `.` is that root. */
+    /** Path of the project, a directory that could be an app, from the repository root. `.` is that root. */
     readonly path: string
     /**
      * Framework the setup agent detected, or null.
@@ -553,10 +553,10 @@ export interface WizardRunProjectOptionApi {
  * * `person` - person
  * * `default` - default
  */
-export type WizardRunProjectSelectionPickedByEnumApi =
-    (typeof WizardRunProjectSelectionPickedByEnumApi)[keyof typeof WizardRunProjectSelectionPickedByEnumApi]
+export type WizardRunProjectPickedByEnumApi =
+    (typeof WizardRunProjectPickedByEnumApi)[keyof typeof WizardRunProjectPickedByEnumApi]
 
-export const WizardRunProjectSelectionPickedByEnumApi = {
+export const WizardRunProjectPickedByEnumApi = {
     Person: 'person',
     Default: 'default',
 } as const
@@ -564,7 +564,7 @@ export const WizardRunProjectSelectionPickedByEnumApi = {
 export interface WizardRunProjectSelectionApi {
     /** Program the options were worked out for. */
     readonly program_id: string
-    /** Projects the setup agent found, at most 25. */
+    /** The options: each project the setup agent found, as this program sees it. At most 25. */
     readonly projects: readonly WizardRunProjectOptionApi[]
     /**
      * Project the run takes when nobody picks one.
@@ -580,7 +580,7 @@ export interface WizardRunProjectSelectionApi {
      *
      * * `person` - person
      * * `default` - default */
-    readonly picked_by: WizardRunProjectSelectionPickedByEnumApi | null
+    readonly picked_by: WizardRunProjectPickedByEnumApi | null
     /**
      * When the run stops waiting for a pick. Null when the run is not waiting.
      * @nullable
@@ -668,7 +668,7 @@ export interface WizardRunApi {
      * @nullable
      */
     readonly deadline_at: string | null
-    /** Project a cloud run works in and the projects its creator can pick from. Null when the run asks nothing. */
+    /** The selection: the options the run's creator can pick from, the default, and the project picked. Null when the run asks nothing. */
     readonly project_selection: WizardRunProjectSelectionApi | null
 }
 
@@ -856,7 +856,7 @@ export interface PaginatedWizardRunArtifactListApi {
 
 export interface WizardRunProjectPickRequestApi {
     /**
-     * Path of the project to work in, as one of the run's project options gives it.
+     * Path of the project to work in, as one of the selection's options gives it.
      * @maxLength 512
      */
     project: string

@@ -14,9 +14,9 @@ from products.wizard.backend.logic.workers.config import (
     LOCAL_WIZARD_INSTALL_PATH,
     MAX_HANDOFF_BODY_BYTES,
     WIZARD_DIFF_OUTPUT_PATH,
-    WIZARD_DISCOVERY_OUTPUT_PATH,
-    WIZARD_DISCOVERY_TIMEOUT_SECONDS,
     WIZARD_PACKAGE_INSTALL_PATH,
+    WIZARD_PROJECT_DISCOVERY_OUTPUT_PATH,
+    WIZARD_PROJECT_DISCOVERY_TIMEOUT_SECONDS,
     WIZARD_TIMEOUT_SECONDS,
 )
 from products.wizard.backend.logic.workers.errors import (
@@ -114,19 +114,19 @@ def build_wizard_command(
         invocation.append(f"--project={shlex.quote(project)}")
 
     if discovery_only:
-        invocation.append(f"--discovery-only --discovery-out {shlex.quote(WIZARD_DISCOVERY_OUTPUT_PATH)}")
+        invocation.append(f"--discovery-only --discovery-out {shlex.quote(WIZARD_PROJECT_DISCOVERY_OUTPUT_PATH)}")
 
     if settings.DEBUG:
         invocation.append('--base-url "$POSTHOG_API_URL"')
 
-    timeout_seconds = WIZARD_DISCOVERY_TIMEOUT_SECONDS if discovery_only else WIZARD_TIMEOUT_SECONDS
+    timeout_seconds = WIZARD_PROJECT_DISCOVERY_TIMEOUT_SECONDS if discovery_only else WIZARD_TIMEOUT_SECONDS
     commands = [*setup_commands, f"cd {shlex.quote(repository_path)}", " ".join(invocation)]
     return f"timeout -k 30 {timeout_seconds} sh -c {shlex.quote(' && '.join(commands))}"
 
 
 def build_read_discovery_command() -> str:
     # One byte past the limit, so an oversized result fails to parse instead of being cut to valid JSON.
-    return f"head -c {WIZARD_PROJECT_DISCOVERY_MAX_BYTES + 1} {shlex.quote(WIZARD_DISCOVERY_OUTPUT_PATH)}"
+    return f"head -c {WIZARD_PROJECT_DISCOVERY_MAX_BYTES + 1} {shlex.quote(WIZARD_PROJECT_DISCOVERY_OUTPUT_PATH)}"
 
 
 def build_local_wizard_preparation_command() -> str:

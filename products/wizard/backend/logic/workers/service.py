@@ -49,8 +49,8 @@ from products.wizard.backend.logic.workers.config import (
     SANDBOX_MEMORY_GB,
     SANDBOX_TEMPLATE_BASE,
     SANDBOX_TTL_SECONDS,
-    WIZARD_DISCOVERY_TIMEOUT_SECONDS,
     WIZARD_ERROR_DETAIL_LENGTH,
+    WIZARD_PROJECT_DISCOVERY_TIMEOUT_SECONDS,
     WIZARD_TIMEOUT_EXIT_CODE,
 )
 from products.wizard.backend.logic.workers.contracts import (
@@ -271,7 +271,7 @@ def discover_projects(request: WizardExecutionRequest) -> JsonValue:
                 discovery_only=True,
             )
         ),
-        timeout_seconds=WIZARD_DISCOVERY_TIMEOUT_SECONDS + 120,
+        timeout_seconds=WIZARD_PROJECT_DISCOVERY_TIMEOUT_SECONDS + 120,
     )
 
     if wizard_result.exit_code == WIZARD_TIMEOUT_EXIT_CODE:

@@ -9,7 +9,7 @@ from posthog.temporal.common.utils import asyncify
 from products.wizard.backend.facade import api as wizard_facade
 from products.wizard.backend.facade.contracts import WizardRunDTO
 from products.wizard.backend.facade.enums import WizardRunStage
-from products.wizard.backend.facade.validation import supports_discovery_step
+from products.wizard.backend.facade.validation import supports_project_discovery_step
 from products.wizard.backend.logic.workers import service as cloud_worker
 from products.wizard.backend.logic.workers.service import WizardExecutionRequest
 from products.wizard.backend.observability.service import wizard_observability
@@ -21,7 +21,7 @@ from products.wizard.backend.temporal.activities.errors import (
 )
 from products.wizard.backend.temporal.contracts import (
     PreparedGitRepositoryWorkspace,
-    WizardProjectStep,
+    WizardProjectSelectionStep,
     WizardRunActivityInput,
 )
 
@@ -29,17 +29,17 @@ from products.wizard.backend.temporal.contracts import (
 @activity.defn(name="wizard_discover_projects")
 @asyncify
 @sanitize_activity_errors
-def discover_projects(input: PreparedGitRepositoryWorkspace) -> WizardProjectStep:
+def discover_projects(input: PreparedGitRepositoryWorkspace) -> WizardProjectSelectionStep:
     annotate_run_span(input.team_id, input.run_id)
     run = wizard_facade.get_run(input.team_id, input.run_id)
-    if not _has_discovery_step(input, run):
-        return WizardProjectStep()
+    if not _has_project_discovery_step(input, run):
+        return WizardProjectSelectionStep()
 
     wizard_facade.update_run_stage(input.team_id, input.run_id, WizardRunStage.SELECTING_PROJECT)
     with _worker_failures(run):
         result = cloud_worker.discover_projects(_execution_request(input, run))
     try:
-        run = wizard_facade.record_discovery_result(input.team_id, input.run_id, result)
+        run = wizard_facade.record_project_discovery_result(input.team_id, input.run_id, result)
     except ValueError as error:
         raise ApplicationError(
             "The Wizard's discovery result could not be read.",
@@ -52,7 +52,7 @@ def discover_projects(input: PreparedGitRepositoryWorkspace) -> WizardProjectSte
 @activity.defn(name="wizard_settle_project_selection")
 @asyncify
 @sanitize_activity_errors
-def settle_project_selection(input: WizardRunActivityInput) -> WizardProjectStep:
+def settle_project_selection(input: WizardRunActivityInput) -> WizardProjectSelectionStep:
     annotate_run_span(input.team_id, input.run_id)
     return _project_step(wizard_facade.settle_project_selection(input.team_id, input.run_id))
 
@@ -68,8 +68,8 @@ def execute_wizard(input: PreparedGitRepositoryWorkspace) -> None:
         cloud_worker.execute_wizard(_execution_request(input, run))
 
 
-def _has_discovery_step(input: PreparedGitRepositoryWorkspace, run: WizardRunDTO) -> bool:
-    return input.use_local_wizard_source or supports_discovery_step(run.program.wizard_version)
+def _has_project_discovery_step(input: PreparedGitRepositoryWorkspace, run: WizardRunDTO) -> bool:
+    return input.use_local_wizard_source or supports_project_discovery_step(run.program.wizard_version)
 
 
 def _execution_request(input: PreparedGitRepositoryWorkspace, run: WizardRunDTO) -> WizardExecutionRequest:
@@ -83,16 +83,16 @@ def _execution_request(input: PreparedGitRepositoryWorkspace, run: WizardRunDTO)
         use_local_wizard_source=input.use_local_wizard_source,
         context_mill_version=run.program.context_mill_version,
         project=selection.selected_project if selection is not None else None,
-        reuse_install=_has_discovery_step(input, run),
+        reuse_install=_has_project_discovery_step(input, run),
     )
 
 
-def _project_step(run: WizardRunDTO) -> WizardProjectStep:
+def _project_step(run: WizardRunDTO) -> WizardProjectSelectionStep:
     selection = run.project_selection
     if selection is None:
-        return WizardProjectStep()
+        return WizardProjectSelectionStep()
     waits = selection.expires_at is not None
-    return WizardProjectStep(waits=waits, nothing_to_set_up=not waits and selection.selected_project is None)
+    return WizardProjectSelectionStep(waits=waits, nothing_to_set_up=not waits and selection.selected_project is None)
 
 
 @contextmanager

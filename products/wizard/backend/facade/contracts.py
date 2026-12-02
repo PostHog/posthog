@@ -297,7 +297,7 @@ class WizardProjectDiscovery:
 
 @frozen
 class WizardRunProjectOption(WizardProjectOption):
-    """One project a cloud run can work in, as the wizard's discovery step described it."""
+    """One option in a cloud run's selection: a project, whether the program can run there, and whether a person can pick it."""
 
     # Not eligible, yet a person can pick it: the run started in it, or the wizard's reason is a guess.
     pickable: bool
@@ -310,7 +310,7 @@ class WizardRunProjectOption(WizardProjectOption):
 @frozen
 class WizardRunProjectSelectionDTO:
     """
-    The project a cloud run works in, and the projects its creator can pick from.
+    A cloud run's selection: the options its creator can pick from, the default, and the project picked.
 
     The run waits for a pick while `expires_at` is set. After that it has a `selected_project`,
     or it has nothing to set up and both are None.

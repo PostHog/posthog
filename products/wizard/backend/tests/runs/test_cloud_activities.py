@@ -69,7 +69,7 @@ from products.wizard.backend.temporal.activities.workspace import clone_reposito
 from products.wizard.backend.temporal.contracts import (
     PreparedGitRepositoryWorkspace,
     ProvisionedWizardWorker,
-    WizardProjectStep,
+    WizardProjectSelectionStep,
     WizardRunActivityInput,
 )
 
@@ -451,7 +451,7 @@ def test_discover_projects_skips_a_wizard_release_without_the_step(team, user) -
     with patch("products.wizard.backend.temporal.activities.execution.cloud_worker.discover_projects") as discover:
         step = async_to_sync(_run_activity)(discover_projects, _workspace(run))
 
-    assert step == WizardProjectStep()
+    assert step == WizardProjectSelectionStep()
     discover.assert_not_called()
     assert wizard_facade.get_run(team.id, run.id).project_selection is None
 
@@ -475,10 +475,10 @@ def test_the_run_works_in_the_project_its_creator_picked(team, user) -> None:
     with patch("products.wizard.backend.temporal.activities.execution.cloud_worker.execute_wizard") as execute:
         async_to_sync(_run_execute_wizard)(workspace)
 
-    assert asked == WizardProjectStep(waits=True)
+    assert asked == WizardProjectSelectionStep(waits=True)
     assert waiting.stage == WizardRunStage.SELECTING_PROJECT
     assert waiting.project_selection is not None and waiting.project_selection.expires_at is not None
-    assert settled == WizardProjectStep()
+    assert settled == WizardProjectSelectionStep()
     assert execute.call_args.args[0].project == "."
     assert execute.call_args.args[0].reuse_install is True
 

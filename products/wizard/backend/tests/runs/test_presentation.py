@@ -566,7 +566,7 @@ class TestWizardRunViewSet(APIBaseTest):
             "pickable": False,
             "is_run_project": False,
         }
-        wizard_facade.record_discovery_result(
+        wizard_facade.record_project_discovery_result(
             self.team.id,
             UUID(created["id"]),
             {

@@ -15,5 +15,5 @@ WIZARD_REASON_MAX_LENGTH = 50
 WIZARD_REASON_PATTERN = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 WIZARD_PROJECT_SELECTION_WAIT = timedelta(seconds=300)
 WIZARD_PROJECT_SELECTION_TEXT_MAX_LENGTH = 500
-# The first wizard release with `--discovery-only` and `--project`.
-WIZARD_DISCOVERY_STEP_MIN_VERSION = (3, 1, 0)
+# The first wizard release with `--discovery-only` and `--project`, the two halves of project discovery.
+WIZARD_PROJECT_DISCOVERY_MIN_VERSION = (3, 1, 0)

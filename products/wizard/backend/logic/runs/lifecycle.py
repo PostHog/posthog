@@ -238,7 +238,7 @@ def update_run_stage(team_id: int, run_id: UUID, stage: WizardRunStage) -> Wizar
 _ACTIVE_STATUSES = (WizardRunStatus.CREATED, WizardRunStatus.RUNNING)
 
 
-def record_discovery_result(team_id: int, run_id: UUID, result: JsonValue) -> WizardRunDTO:
+def record_project_discovery_result(team_id: int, run_id: UUID, result: JsonValue) -> WizardRunDTO:
     """Stores the selection the wizard's discovery step produced. Raises ValueError for a result it cannot read."""
     selection = project_selection.selection_from_discovery(result, timezone.now())
     with database_transaction.atomic():

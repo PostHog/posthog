@@ -410,7 +410,7 @@ export const WizardRunsProjectSelectionCreateBody = /* @__PURE__ */ zod.object({
     project: zod
         .string()
         .max(wizardRunsProjectSelectionCreateBodyProjectMax)
-        .describe("Path of the project to work in, as one of the run's project options gives it."),
+        .describe("Path of the project to work in, as one of the selection's options gives it."),
 })
 
 /**

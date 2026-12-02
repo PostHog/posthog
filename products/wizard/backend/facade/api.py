@@ -169,9 +169,9 @@ def update_run_stage(team_id: int, run_id: UUID, stage: WizardRunStage) -> Wizar
     return run_service.update_run_stage(team_id, run_id, stage)
 
 
-def record_discovery_result(team_id: int, run_id: UUID, result: JsonValue) -> WizardRunDTO:
+def record_project_discovery_result(team_id: int, run_id: UUID, result: JsonValue) -> WizardRunDTO:
     """Stores the project selection from the wizard's `--discovery-only` result. Raises ValueError for a bad result."""
-    return run_service.record_discovery_result(team_id, run_id, result)
+    return run_service.record_project_discovery_result(team_id, run_id, result)
 
 
 def answer_project_selection(team_id: int, run_id: UUID, project: str) -> WizardRunDTO:

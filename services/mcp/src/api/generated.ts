@@ -93055,7 +93055,7 @@ export namespace Schemas {
     } as const;
 
     export interface WizardRunProjectOption {
-      /** Path of the project, from the repository root. `.` is that root. */
+      /** Path of the project, a directory that could be an app, from the repository root. `.` is that root. */
       readonly path: string;
       /**
          * Framework the setup agent detected, or null.
@@ -93091,10 +93091,10 @@ export namespace Schemas {
      * * `person` - person
      * * `default` - default
      */
-    export type WizardRunProjectSelectionPickedByEnum = typeof WizardRunProjectSelectionPickedByEnum[keyof typeof WizardRunProjectSelectionPickedByEnum];
+    export type WizardRunProjectPickedByEnum = typeof WizardRunProjectPickedByEnum[keyof typeof WizardRunProjectPickedByEnum];
 
 
-    export const WizardRunProjectSelectionPickedByEnum = {
+    export const WizardRunProjectPickedByEnum = {
       Person: 'person',
       Default: 'default',
     } as const;
@@ -93102,7 +93102,7 @@ export namespace Schemas {
     export interface WizardRunProjectSelection {
       /** Program the options were worked out for. */
       readonly program_id: string;
-      /** Projects the setup agent found, at most 25. */
+      /** The options: each project the setup agent found, as this program sees it. At most 25. */
       readonly projects: readonly WizardRunProjectOption[];
       /**
          * Project the run takes when nobody picks one.
@@ -93118,7 +93118,7 @@ export namespace Schemas {
        *
        * * `person` - person
        * * `default` - default */
-      readonly picked_by: WizardRunProjectSelectionPickedByEnum | null;
+      readonly picked_by: WizardRunProjectPickedByEnum | null;
       /**
          * When the run stops waiting for a pick. Null when the run is not waiting.
          * @nullable
@@ -93206,7 +93206,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly deadline_at: string | null;
-      /** Project a cloud run works in and the projects its creator can pick from. Null when the run asks nothing. */
+      /** The selection: the options the run's creator can pick from, the default, and the project picked. Null when the run asks nothing. */
       readonly project_selection: WizardRunProjectSelection | null;
     }
 
@@ -137927,7 +137927,7 @@ export namespace Schemas {
 
     export interface WizardRunProjectPickRequest {
       /**
-         * Path of the project to work in, as one of the run's project options gives it.
+         * Path of the project to work in, as one of the selection's options gives it.
          * @maxLength 512
          */
       project: string;

@@ -120,7 +120,7 @@ class WizardProjectTraitSource(LabeledStrEnum):
 
 
 class WizardRunProjectPickedBy(LabeledStrEnum):
-    """Who chose the project a cloud run works in."""
+    """Who picked the project a cloud run works in from its selection."""
 
     # The run's creator, on the project picker in PostHog.
     PERSON = "person", "person"
