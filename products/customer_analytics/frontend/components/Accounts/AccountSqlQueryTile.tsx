@@ -6,8 +6,6 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { LemonBanner, Spinner } from '@posthog/lemon-ui'
 
-import { projectLogic } from 'scenes/projectLogic'
-
 import { Query } from '~/queries/Query/Query'
 import { DataVisualizationNode, NodeKind } from '~/queries/schema/schema-general'
 import { ChartDisplayType } from '~/types'
@@ -22,7 +20,7 @@ import { accountSqlQueryLogic } from './accountSqlQueryLogic'
 import type { AccountViewTileConfig } from './accountViewTileConfig'
 
 interface AccountSqlQueryTileProps {
-    projectId?: number
+    projectId: number
     accountId: string
     externalId: string
     instanceId?: string
@@ -32,7 +30,7 @@ interface AccountSqlQueryTileProps {
 }
 
 export function AccountSqlQueryTile({
-    projectId: suppliedProjectId,
+    projectId,
     accountId,
     externalId,
     instanceId,
@@ -41,8 +39,6 @@ export function AccountSqlQueryTile({
     onLoadingChange,
 }: AccountSqlQueryTileProps): JSX.Element {
     const [resultLoading, setResultLoading] = useState(true)
-    const { currentProjectId } = useValues(projectLogic)
-    const projectId = suppliedProjectId ?? currentProjectId ?? 0
     const query = getAccountSqlQuery(initialConfig)
     const connectionId = initialConfig?.connectionId
     const connectionError = getAccountSqlQueryConnectionError(connectionId)
