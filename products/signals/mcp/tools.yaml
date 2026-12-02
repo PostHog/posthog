@@ -223,10 +223,10 @@ tools:
             (`default_autostart_priority: P1`), "stop opening pull requests automatically" (`autostart_enabled: false`)
             or "allow at most 10 new reports a day" (`max_reports_per_day: 10`). This is a partial update: only the
             fields you send change, and the other fields keep their values. Read inbox-project-settings-get first,
-            confirm the change with the user, and check the settings this tool returns. The settings apply to the
-            whole project. To change only one person's overrides, use inbox-my-settings-update. `autostart_enabled`
-            and `default_autostart_priority` interact: on a project that never set `autostart_enabled`, setting it
-            also stores P2 as the threshold, and choosing P4 also sets `autostart_enabled` to true.
+            confirm the change with the user, and check the settings this tool returns. The settings apply to the whole
+            project. To change only one person's overrides, use inbox-my-settings-update. `autostart_enabled` and
+            `default_autostart_priority` interact: on a project that never set `autostart_enabled`, setting it also
+            stores P2 as the threshold, and choosing P4 also sets `autostart_enabled` to true.
             `auto_close_inactive_reports_after_days` accepts only 0, which keeps inactive reports open, or one of the
             windows its field description lists. Send steering instructions as the full replacement text, not a diff.
             Task agents cannot change steering instructions or implementation repositories. When the API refuses a
