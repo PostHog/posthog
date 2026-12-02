@@ -10,8 +10,6 @@ on:
         # Offset from the other hourly CI crons so the runs do not all fire at once.
         - cron: '3 * * * *'
     pull_request:
-        # A draft labeled `no-ci` skips this workflow (see `changes`). ready_for_review
-        # gives it a run once the draft is marked ready, so the ready head is tested.
         types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
@@ -21,7 +19,7 @@ concurrency:
     # pending run per group.
     # A PR is keyed by its number, not its branch name, so that a PR branch named
     # `scheduled` cannot join the hourly group and cancel the hourly run.
-    group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'scheduled' || github.event.pull_request.number || github.ref }}
+    group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'scheduled' || github.event.pull_request.number || github.ref }}${{ github.event.pull_request.draft == true && !startsWith(github.head_ref, 'trunk-merge/') && contains(github.event.pull_request.labels.*.name, 'no-ci') && '-no-ci-draft' || '' }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -58,9 +56,6 @@ jobs:
     changes:
         runs-on: ubuntu-24.04
         timeout-minutes: 5
-        # A draft PR labeled `no-ci` skips this workflow: every other job needs this one,
-        # and the gate treats skipped as success. The merge queue's trunk-merge/** run is
-        # the gate, so skipping a draft never weakens what protects master.
         if: >-
             github.repository == 'PostHog/posthog' && (
             github.event_name != 'pull_request'

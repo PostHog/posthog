@@ -5,8 +5,6 @@ on:
         branches:
             - master
     pull_request:
-        # A draft labeled `no-ci` skips this workflow (see `changes`). ready_for_review
-        # gives it a run once the draft is marked ready, so the ready head is tested.
         types: [opened, synchronize, reopened, ready_for_review]
     schedule:
         # Where master's coverage for these checks comes from. The merge queue's
@@ -25,7 +23,7 @@ concurrency:
     # the group while pushes pile up pending, and GitHub keeps only the newest
     # pending run per group — so the older push, and its per-commit checks, would
     # be dropped.
-    group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'scheduled' || github.head_ref || github.ref }}
+    group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'scheduled' || github.head_ref || github.ref }}${{ github.event.pull_request.draft == true && !startsWith(github.head_ref, 'trunk-merge/') && contains(github.event.pull_request.labels.*.name, 'no-ci') && '-no-ci-draft' || '' }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -56,9 +54,6 @@ jobs:
     # See .github/actions/paths-filter/README.md for filter semantics
     changes:
         # Push and schedule runs only belong in this repo. Mirrors run CI on their own PRs only.
-        # A draft PR labeled `no-ci` skips this workflow: every other job needs this one,
-        # and the gate treats skipped as success. The merge queue's trunk-merge/** run is
-        # the gate, so skipping a draft never weakens what protects master.
         if: >-
             (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) && (
             github.event_name != 'pull_request'

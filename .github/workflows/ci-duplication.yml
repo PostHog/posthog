@@ -2,8 +2,6 @@ name: Duplication lint
 
 on:
     pull_request:
-        # A draft labeled `no-ci` skips the lint. ready_for_review gives it a run once
-        # the draft is marked ready, so the ready head is linted.
         types: [opened, synchronize, reopened, ready_for_review]
         paths:
             - '**.py'
@@ -16,7 +14,7 @@ on:
     workflow_dispatch:
 
 concurrency:
-    group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+    group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}${{ github.event.pull_request.draft == true && !startsWith(github.head_ref, 'trunk-merge/') && contains(github.event.pull_request.labels.*.name, 'no-ci') && '-no-ci-draft' || '' }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

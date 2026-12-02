@@ -481,7 +481,6 @@ const EXPECTATIONS: Expectation[] = [
         },
         { runs: ['select-stories'], skipped: ['vr-skip'] }
     ),
-    // A draft labeled no-ci skips everything but its gate. A ready PR and the merge queue ignore the label.
     ...[
         { file: 'ci-rust.yml', gates: ['rust_tests'], ready: ['changes', 'dynamic-ci-filter'], queued: ['changes'] },
         { file: 'ci-python.yml', gates: ['python_tests'], ready: ['changes', 'dynamic-ci-filter'], queued: ['changes'] },
@@ -1885,6 +1884,19 @@ describe('CI workflow run plans', () => {
         const groupFor = (github: Scenario['github']): unknown => evaluateValue(group, { github }, functions)
         expect(groupFor(pullRequest({ headRef: 'scheduled' }))).not.toBe(groupFor(schedule()))
     })
+
+    it.each(['ci-rust.yml', 'ci-python.yml', 'ci-duplication.yml'])(
+        '%s keeps a no-ci draft run out of the group that cancels the ready run',
+        (file) => {
+            const group = workflow(file).concurrency?.group
+            const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
+            const groupFor = (github: Scenario['github']): unknown => evaluateValue(group, { github }, functions)
+            const ready = groupFor(pullRequest({ labels: ['no-ci'] }))
+            expect(groupFor(pullRequest({ draft: true, labels: ['no-ci'] }))).not.toBe(ready)
+            expect(groupFor(pullRequest({ draft: true }))).toBe(groupFor(pullRequest()))
+            expect(groupFor(mergeQueue({ labels: ['no-ci'] }))).toBe(groupFor(mergeQueue()))
+        }
+    )
 
     it('agent egress serializes publication by commit and cancels only superseded PR runs', () => {
         const concurrency = workflow('ci-agent-egress.yml').concurrency
