@@ -167,7 +167,7 @@ function proxyRefused(network: LoginNetwork & { proxy: ProxyRoute }, status: num
     const { proxy } = network
     const hint =
         status === 407
-            ? `${throughProxy(proxy)} wants a user name and password. Put them in ${proxy.variable}, as http://user:password@host:port.`
+            ? `Put the user name and password for ${throughProxy(proxy)} in ${proxy.variable}, as http://user:password@host:port.`
             : allowHost(network)
     return unreachable(
         network,

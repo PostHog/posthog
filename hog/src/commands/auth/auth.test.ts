@@ -255,7 +255,9 @@ describe('hog auth login', () => {
             EXIT_NEEDS_PERSON,
             {
                 code: 'host_unreachable',
-                hint: expect.stringContaining('wants a user name and password. Put them in HTTPS_PROXY'),
+                hint: expect.stringContaining(
+                    `Put the user name and password for the proxy at ${PROXY_ORIGIN} in HTTPS_PROXY`
+                ),
             },
         ],
         [
