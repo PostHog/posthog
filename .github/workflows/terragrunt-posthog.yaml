@@ -30,7 +30,7 @@ jobs:
         steps:
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: terraform
 
@@ -91,14 +91,14 @@ jobs:
         steps:
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: terraform
                   sparse-checkout-cone-mode: false
 
             - name: Configure AWS Credentials
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: aws-actions/configure-aws-credentials@v6.1.0
+              uses: aws-actions/configure-aws-credentials@v6.3.0
               with:
                   aws-region: ${{ secrets.POSTHOG_PROVIDER_TF_STATE_REGION }}
                   role-to-assume: ${{ secrets.POSTHOG_PROVIDER_TF_AWS_ROLE_ARN }}
@@ -107,7 +107,7 @@ jobs:
             - name: Plan Terraform ${{ matrix.working_dir }}
               if: github.ref != 'refs/heads/master'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: datadrivers/terragrunt-action@v4.4.2
+              uses: datadrivers/terragrunt-action@v4.7.0
               env:
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
               with:
@@ -129,7 +129,7 @@ jobs:
             - name: Apply Terraform ${{ matrix.working_dir }}
               if: github.ref == 'refs/heads/master'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: datadrivers/terragrunt-action@v4.4.2
+              uses: datadrivers/terragrunt-action@v4.7.0
               env:
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
               with:

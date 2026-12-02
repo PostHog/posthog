@@ -39,7 +39,7 @@ jobs:
             eligible: ${{ steps.identify.outputs.eligible }}
             refused: ${{ steps.identify.outputs.refused }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: |
@@ -75,7 +75,7 @@ jobs:
         steps:
             # The prover reads the merge base and the head from the object database, so the
             # working tree only needs the prover itself.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: |
@@ -84,7 +84,7 @@ jobs:
                       .nvmrc
                   sparse-checkout-cone-mode: false
 
-            - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               if: needs.identify.outputs.lane == 'npm'
               with:
                   node-version-file: .nvmrc
@@ -114,7 +114,7 @@ jobs:
         outputs:
             clean: ${{ steps.scan.outputs.clean }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: |
@@ -149,7 +149,7 @@ jobs:
             unproved: ${{ steps.conclude.outputs.unproved }}
         steps:
             # The private mirror skips `identify`, so nothing is decided or posted there.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               if: github.repository == 'PostHog/posthog'
               with:
                   persist-credentials: false
@@ -209,7 +209,7 @@ jobs:
         steps:
             # The private mirror skips `identify`, so this job posts no check there. The guard is
             # on the steps because a required-check gate may not skip itself.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               if: github.repository == 'PostHog/posthog'
               with:
                   persist-credentials: false

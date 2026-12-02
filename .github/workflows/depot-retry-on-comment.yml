@@ -28,12 +28,12 @@ jobs:
         timeout-minutes: 5
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: .github/scripts
                   sparse-checkout-cone-mode: false
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: depot/setup-action@v1.7.1
+            - uses: depot/setup-action@v1.7.2
             - name: Retry this PR's failed Depot jobs
               env:
                   DEPOT_TOKEN: ${{ secrets.DEPOT_TOKEN }}
