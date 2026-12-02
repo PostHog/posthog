@@ -867,6 +867,12 @@ export const ExportsCreateBody = /* @__PURE__ */ zod
                 'File format to generate. Dataset JSONL exports use the dataset export endpoint.\n\n\* `image\/png` - image\/png\n\* `application\/pdf` - application\/pdf\n\* `text\/csv` - text\/csv\n\* `application\/vnd.openxmlformats-officedocument.spreadsheetml.sheet` - application\/vnd.openxmlformats-officedocument.spreadsheetml.sheet\n\* `video\/webm` - video\/webm\n\* `video\/mp4` - video\/mp4\n\* `image\/gif` - image\/gif\n\* `application\/json` - application\/json'
             ),
         export_context: zod.unknown().optional(),
+        expires_after: zod.iso
+            .datetime({ offset: true })
+            .optional()
+            .describe(
+                'When the export expires, as an ISO 8601 datetime. Use it to delete a short-lived export sooner than the default. Must be in the future and no later than the default expiry for the format: 7 days for CSV and XLSX, 30 days for video, and 180 days for other formats. Rounded up to the next UTC midnight. Omit it to use the default.'
+            ),
     })
     .describe("Standard ExportedAsset serializer that doesn't return content.")
 

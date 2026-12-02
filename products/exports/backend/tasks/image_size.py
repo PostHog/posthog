@@ -1,4 +1,31 @@
+import io
+
 from PIL import Image, ImageOps
+
+from posthog.dataclasses import frozen
+
+
+@frozen
+class PngBand:
+    content: bytes
+    full_width: int
+    full_height: int
+
+
+class CropOutsideImageError(ValueError):
+    def __init__(self, image_height: int) -> None:
+        super().__init__(f"Crop starts below the image, which is {image_height}px tall")
+        self.image_height = image_height
+
+
+def crop_png_band(content: bytes, top: int, height: int) -> PngBand:
+    with Image.open(io.BytesIO(content)) as image:
+        if top >= image.height:
+            raise CropOutsideImageError(image.height)
+        band = image.crop((0, top, image.width, min(top + height, image.height)))
+        output = io.BytesIO()
+        band.save(output, format="PNG")
+        return PngBand(content=output.getvalue(), full_width=image.width, full_height=image.height)
 
 
 def fit_image_to_size(path: str, width: int | None, height: int | None) -> None:
