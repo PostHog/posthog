@@ -48,7 +48,7 @@ class CheckmarxAuthError(Exception):
 
 @frozen
 class CheckmarxResumeConfig:
-    # Row offset to resume the current page loop from.
+    # Row offset to resume the current page loop from. Page-numbered endpoints keep the next page here.
     offset: int = 0
     # For fan-out endpoints: the parent row currently being processed. A stable id bookmark (not a
     # positional index) so parents created between a crash and the retry can't shift the resume point.
@@ -147,6 +147,7 @@ def _fetch_json(
     url: str,
     params: dict[str, Any],
     logger: FilteringBoundLogger,
+    allow_not_found: bool = False,
 ) -> Any:
     # The token is fetched inside the retried function so a transient IAM failure is retried too.
     headers = {
@@ -159,6 +160,9 @@ def _fetch_json(
     if response.status_code == 429 or response.status_code >= 500:
         raise CheckmarxRetryableError(f"Checkmarx One API error (retryable): status={response.status_code}, url={url}")
 
+    if response.status_code == 404 and allow_not_found:
+        return None
+
     if not response.ok:
         logger.error(f"Checkmarx One API error: status={response.status_code}, body={response.text}, url={url}")
         response.raise_for_status()
@@ -168,8 +172,19 @@ def _fetch_json(
 
 def _extract_rows(data: Any, config: CheckmarxEndpointConfig) -> list[dict[str, Any]]:
     """Rows out of a response body, which is either a bare JSON array or wrapped under `data_key`."""
+    if data is None:
+        return []
+    if config.tag_map:
+        if not isinstance(data, dict):
+            return []
+        return [{"key": key, "value": value} for key, values in data.items() for value in (values or [""])]
     if config.data_key is None:
-        items = data if isinstance(data, list) else []
+        if isinstance(data, list):
+            items = data
+        elif config.single_object and isinstance(data, dict) and data:
+            items = [data]
+        else:
+            items = []
     else:
         items = data.get(config.data_key) or []
 
@@ -192,17 +207,39 @@ def _iter_pages(
     next_offset is None on the terminal page. Termination is by short page: Checkmarx One list
     responses wrap rows under `data_key` alongside totalCount/filteredTotalCount, and a page with
     fewer than `limit` rows is the last one. The lookup endpoints return their whole collection in
-    one unpaginated response, so they are fetched without offset/limit.
+    one unpaginated response, so they are fetched without offset/limit. Page-numbered endpoints
+    report `has_next`, and next_offset is then the next page number.
     """
+    allow_not_found = config.ignore_not_found
     if not config.paginated:
-        rows = _extract_rows(_fetch_json(session, auth, url, params, logger), config)
+        rows = _extract_rows(_fetch_json(session, auth, url, params, logger, allow_not_found), config)
         if rows:
             yield rows, None
         return
 
+    if config.pagination == "page":
+        page = start_offset or 1
+        while True:
+            data = _fetch_json(
+                session, auth, url, {**params, "page": page, "per_page": config.page_size}, logger, allow_not_found
+            )
+            items = _extract_rows(data, config)
+            if not items:
+                break
+
+            next_page: int | None = page + 1 if isinstance(data, dict) and data.get("has_next") else None
+            yield items, next_page
+
+            if next_page is None:
+                break
+            page = next_page
+        return
+
     offset = start_offset
     while True:
-        data = _fetch_json(session, auth, url, {**params, "offset": offset, "limit": config.page_size}, logger)
+        data = _fetch_json(
+            session, auth, url, {**params, "offset": offset, "limit": config.page_size}, logger, allow_not_found
+        )
         items = _extract_rows(data, config)
         if not items:
             break
@@ -280,6 +317,7 @@ def _enumerate_parents(
     parent_config: CheckmarxEndpointConfig,
     from_date: str | None,
     logger: FilteringBoundLogger,
+    parent_engine: str | None = None,
 ) -> list[tuple[str, Any]]:
     params: dict[str, Any] = dict(parent_config.params)
     if from_date and parent_config.from_date_param:
@@ -289,7 +327,11 @@ def _enumerate_parents(
     for items, _next_offset in _iter_pages(
         session, auth, f"{api_base_url}{parent_config.path}", params, parent_config, logger
     ):
-        parents.extend((item["id"], item.get("createdAt")) for item in items)
+        parents.extend(
+            (item["id"], item.get("createdAt"))
+            for item in items
+            if parent_engine is None or item.get("engines") is None or parent_engine in item["engines"]
+        )
     return parents
 
 
@@ -311,7 +353,9 @@ def _get_fan_out_rows(
     """
     fan_out = config.fan_out
     assert fan_out is not None
-    parents = _enumerate_parents(session, auth, api_base_url, CHECKMARX_ENDPOINTS[fan_out.parent], from_date, logger)
+    parents = _enumerate_parents(
+        session, auth, api_base_url, CHECKMARX_ENDPOINTS[fan_out.parent], from_date, logger, fan_out.parent_engine
+    )
 
     # Resolve the saved parent-id bookmark to the slice of parents still to process. If the
     # bookmarked parent no longer exists (deleted between runs), start over — merge dedupes on the
@@ -458,7 +502,7 @@ def checkmarx_source(
         primary_keys=config.primary_keys,
         # The scans list returns newest-first by default and the fan-outs follow its order, so the
         # incremental watermark is finalized at successful job end rather than checkpointed per batch.
-        sort_mode="desc" if has_incremental else "asc",
+        sort_mode=config.incremental_sort_mode if has_incremental else "asc",
         partition_count=1,
         partition_size=1,
         partition_mode="datetime" if config.partition_key else None,
