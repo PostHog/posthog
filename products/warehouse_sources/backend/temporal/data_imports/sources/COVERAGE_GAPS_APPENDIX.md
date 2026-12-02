@@ -9996,12 +9996,12 @@ Today (11): `agents`, `batch_jobs`, `conversation_entries`, `conversations`, `fi
 Diffed against: <https://docs.mistral.ai/openapi.yaml>
 
 - [x] `conversation messages / history (GET /v1/conversations/{conversation_id}/messages, /history)` — the actual turns inside the conversations we already sync — without them the conversations table has no content (high)
-- [ ] `organization usage (GET /v1/admin/usage)` — token spend and consumption, the headline metric for an LLM vendor (high)
+- [ ] `organization usage (GET /v1/admin/usage)` — token spend and consumption, the headline metric for an LLM vendor (high). Skipped: the admin API needs an admin-scoped key and rejects the workspace API key this source collects.
 - [x] `observability traces and spans (POST /v1/observability/traces/search, /spans/search, GET /v1/observability/traces/{trace_id}/spans)` — per-request latency/cost/error telemetry for agent and workflow runs (high)
 - [x] `library documents (GET /v1/libraries/{library_id}/documents)` — the contents of the libraries we already sync, including processing status (high)
-- [ ] `admin users and workspaces (GET /v1/admin/users, /v1/admin/workspaces, /v1/admin/workspaces/{uuid}/users)` — lookup and membership tables resolving the user/workspace IDs stamped on jobs and conversations (high)
-- [ ] `observability chat completion events (POST /v1/observability/chat-completion-events/search)` — per-completion event log for quality and cost analysis (medium)
-- [ ] `agent versions (GET /v1/agents/{agent_id}/versions)` — version history for the agents we sync, needed to attribute runs to a config (medium)
+- [ ] `admin users and workspaces (GET /v1/admin/users, /v1/admin/workspaces, /v1/admin/workspaces/{uuid}/users)` — lookup and membership tables resolving the user/workspace IDs stamped on jobs and conversations (high). Skipped: the admin API needs an admin-scoped key and rejects the workspace API key this source collects.
+- [ ] `observability chat completion events (POST /v1/observability/chat-completion-events/search)` — per-completion event log for quality and cost analysis (medium). Skipped: the current OpenAPI spec has no chat-completion-events path; traces and spans already cover the observability feed.
+- [x] `agent versions (GET /v1/agents/{agent_id}/versions)` — version history for the agents we sync, needed to attribute runs to a config (medium). Added as `agent_versions` (fan-out over `agents`, keyed on `agent_id` + `version`).
 - [ ] `workflow runs and executions (GET /v1/workflows/runs, /v1/workflows/executions/{execution_id}/history)` — run-level state and transition history for workflows (medium)
 - [ ] `observability datasets and dataset records (GET /v1/observability/datasets, /v1/observability/datasets/{id}/records)` — eval datasets and their records (medium)
 - [ ] `admin audit logs (GET /v1/admin/audit-logs)` — org-level change and access history (medium)
