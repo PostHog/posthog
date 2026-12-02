@@ -40,8 +40,7 @@ export const AiVisibilityTopicInput = ({
     // away. The list narrows only once the text stops naming a topic.
     const namesTopic = typed !== '' && !isNew
     const topics = namedTopics.map(({ topic }) => topic)
-    // The highlight stays at its index when the list widens, so the named topic goes first to keep it highlighted.
-    // Otherwise Enter would swap it for whichever topic comes first.
+    // The highlight keeps its index when the list widens, so the named topic leads and Enter keeps it.
     const items = namesTopic
         ? [...topics.filter((topic) => sameTopic(topic, typed)), ...topics.filter((topic) => !sameTopic(topic, typed))]
         : [...topics, ...(isNew ? [typed] : [])]

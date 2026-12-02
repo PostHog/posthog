@@ -56,17 +56,13 @@ describe('AiVisibilityTopicInput', () => {
     })
 
     it('keeps a typed topic that is not first in the list when Enter is pressed', async () => {
-        const onChange = jest.fn()
         const Field = (): JSX.Element => {
             const [value, setValue] = useState('')
             return (
                 <AiVisibilityTopicInput
                     id="topic"
                     value={value}
-                    onChange={(next) => {
-                        onChange(next)
-                        setValue(next)
-                    }}
+                    onChange={setValue}
                     maxLength={100}
                     dataAttr="topic-input"
                 />
@@ -76,6 +72,6 @@ describe('AiVisibilityTopicInput', () => {
 
         await userEvent.type(screen.getByRole('combobox'), 'Session replay{Enter}')
 
-        expect(onChange).toHaveBeenLastCalledWith('Session replay')
+        expect((screen.getByRole('combobox') as HTMLInputElement).value).toBe('Session replay')
     })
 })
