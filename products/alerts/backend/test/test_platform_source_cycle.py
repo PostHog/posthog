@@ -1361,7 +1361,6 @@ class TestPlatformInsightEvaluation(APIBaseTest):
         with patch(f"{_MODULE}.increment_checks_deferred") as deferred:
             (admitted,) = plan_insight_batch(self.team.id, slot, CUTOFF, expires_at=expires_at)
             assert admitted == str(first.id)
-            # A batch waiting for room polls again within its tick, and the check it waits for counts once.
             for _poll in range(3):
                 assert plan_insight_batch(self.team.id, slot, CUTOFF, expires_at=expires_at + 60) == ()
             next_tick = CUTOFF + timedelta(minutes=1)

@@ -26,7 +26,6 @@ _BOOKKEEPING_RETRY_SECONDS = 0.2
 # set are added, under the expiry the scheduler chose, and only candidates carrying that expiry are
 # returned: a retried admission whose first reply was lost gets the same ids back, and a member
 # another run or a running check wrote is neither started nor touched by this one.
-# The reply leads with the room the set had before this call.
 _ADMIT_SCRIPT = """
 local key = KEYS[1]
 local now = tonumber(ARGV[1])
