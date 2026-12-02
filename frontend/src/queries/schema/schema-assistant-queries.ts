@@ -421,6 +421,7 @@ export interface AssistantTrendsGroupNode {
     math_property_type?: AssistantTrendsEventsNode['math_property_type']
     math_multiplier?: AssistantTrendsEventsNode['math_multiplier']
     math_group_type_index?: AssistantTrendsEventsNode['math_group_type_index']
+    math_percentile?: AssistantTrendsEventsNode['math_percentile']
     /** Custom HogQL aggregation. When set, `math` must be `hogql`. */
     math_hogql?: string
 }

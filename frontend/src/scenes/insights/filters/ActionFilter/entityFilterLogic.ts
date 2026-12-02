@@ -129,6 +129,7 @@ export function seriesNodeToGroupNode(node: SeriesNode): GroupNode {
         ...(node.math_property_type && { math_property_type: node.math_property_type }),
         ...(node.math_hogql && { math_hogql: node.math_hogql }),
         ...(node.math_group_type_index !== undefined && { math_group_type_index: node.math_group_type_index }),
+        ...(node.math_percentile != null && { math_percentile: node.math_percentile }),
     } as GroupNode)
 }
 
