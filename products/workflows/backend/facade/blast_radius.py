@@ -6,6 +6,7 @@ from products.workflows.backend.services.batch_audience import (
     SUPPORTED_DEDUPE_KEYS,
     reject_unusable_audience_conditions,
 )
+from products.workflows.backend.services.batch_audience_cohorts import UncalculatedCohortError
 from products.workflows.backend.services.blast_radius import (
     audience_sizing_data_scopes,
     get_account_audience_ids_page,
@@ -18,6 +19,7 @@ from products.workflows.backend.services.blast_radius import (
 __all__ = [
     "INCOMPLETE_AUDIENCE_CONDITION",
     "SUPPORTED_DEDUPE_KEYS",
+    "UncalculatedCohortError",
     "audience_sizing_data_scopes",
     "get_account_audience_ids_page",
     "get_account_audience_size",

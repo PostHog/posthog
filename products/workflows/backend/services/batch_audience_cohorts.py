@@ -104,6 +104,10 @@ def reject_excluded_cohort_without_members(project_id: int, prop_group: Property
             )
 
 
+class UncalculatedCohortError(exceptions.ValidationError):
+    """A refusal that names a cohort's calculation state, which a caller who can't read cohorts must not see."""
+
+
 def reject_uncalculated_cohorts(project_id: int, filters: dict) -> None:
     """Refuse an audience that lists a dynamic cohort that has never calculated.
 
@@ -112,31 +116,34 @@ def reject_uncalculated_cohorts(project_id: int, filters: dict) -> None:
     Waiting for the calculation keeps the send from reaching people the cohort leaves out.
     """
     references = [
-        prop
+        (prop, cohort_id)
         for prop in parse_property_group_data((filters or {}).get("properties")).flat
-        if prop.type in ("cohort", "static-cohort", "precalculated-cohort") and isinstance(prop.value, str | int)
+        if prop.type in ("cohort", "static-cohort", "precalculated-cohort")
+        and (cohort_id := _as_cohort_id(prop.value)) is not None
     ]
     if not references:
         return
     refused = uncalculated_dynamic_cohort_ids(
-        project_id=project_id,
-        cohort_ids=[cohort_id for prop in references if (cohort_id := _as_cohort_id(prop.value)) is not None],
+        project_id=project_id, cohort_ids=[cohort_id for _, cohort_id in references]
     )
-    for prop in references:
-        if _as_cohort_id(prop.value) in refused:
+    for prop, cohort_id in references:
+        if cohort_id in refused:
             verb = "exclude" if prop.negation or prop.operator == PropertyOperator.NOT_IN.value else "send to"
-            raise exceptions.ValidationError(
+            raise UncalculatedCohortError(
                 {
-                    "filters": f"Can't {verb} cohort {prop.value} until it has calculated who's in it. "
+                    "filters": f"Can't {verb} cohort {cohort_id} until it has calculated who's in it. "
                     "Try again when its calculation finishes. If it keeps failing, check the cohort's conditions."
                 }
             )
 
 
-def _as_cohort_id(value: str | int) -> int | None:
+def _as_cohort_id(value: object) -> int | None:
+    """The cohort id the expansion's lookup resolves the value to: Django's integer field takes `int(value)`."""
+    if not isinstance(value, str | int | float):
+        return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

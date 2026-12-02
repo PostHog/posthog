@@ -5943,17 +5943,34 @@ class TestHogFlowAPI(APIBaseTest):
         assert "confirm_token" not in response.json()
         mock_count.assert_not_called()
 
-    def test_user_blast_radius_refuses_a_cohort_that_has_not_calculated(self):
-        cohort = self._make_cohort()
-
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/hog_flows/user_blast_radius",
-            {"filters": {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}]}},
-            format="json",
-        )
+    @parameterized.expand(
+        [
+            ("reads_cohorts", None, "until it has calculated who's in it"),
+            ("cannot_read_cohorts", ["hog_flow:read", "person:read"], "Can't count this audience yet"),
+        ]
+    )
+    def test_user_blast_radius_refuses_a_cohort_that_has_not_calculated(self, _name, scopes, detail):
+        headers = {}
+        if scopes is not None:
+            key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="preview", user=self.user, secure_value=hash_key_value(key), scopes=scopes
+            )
+            headers = {"authorization": f"Bearer {key}"}
+        cohort = self._make_cohort(static=True)
+        url = f"/api/projects/{self.team.id}/hog_flows/user_blast_radius"
+        body = {"filters": {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}]}}
+        with patch(
+            "products.workflows.backend.services.blast_radius.get_person_audience_count_v2",
+            return_value=BlastRadiusResult(affected=1, total=10),
+        ):
+            assert self.client.post(url, body, format="json", headers=headers).status_code == 200
+            cohort.is_static = False
+            cohort.save()
+            response = self.client.post(url, body, format="json", headers=headers)
 
         assert response.status_code == 400, response.json()
-        assert "until it has calculated who's in it" in response.json()["detail"]
+        assert detail in response.json()["detail"]
         assert "confirm_token" not in response.json()
 
     def test_user_blast_radius_personal_api_key_with_person_read_scope_allowed(self):
