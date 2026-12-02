@@ -192,6 +192,32 @@ MIN_INTERVAL_BETWEEN_LAST_SLACK_MESSAGE_WRITES = timedelta(hours=1)
 _LAST_SLACK_MESSAGE_WRITE_ATTEMPTS = 3
 
 
+def _get_or_create_last_slack_message_at_definition(team_id: int) -> CustomPropertyDefinition:
+    # A look-alike property created between key allocation and insert takes the key, so allocate again.
+    for _attempt in range(_LAST_SLACK_MESSAGE_WRITE_ATTEMPTS - 1):
+        try:
+            return _get_or_create_last_slack_message_at_definition_once(team_id)
+        except IntegrityError:
+            continue
+    return _get_or_create_last_slack_message_at_definition_once(team_id)
+
+
+def _get_or_create_last_slack_message_at_definition_once(team_id: int) -> CustomPropertyDefinition:
+    definitions = CustomPropertyDefinition.objects.for_team(team_id)
+    definition = definitions.filter(name=CANONICAL_LAST_SLACK_MESSAGE_AT).first()
+    if definition is not None:
+        return definition
+    definition, _ = definitions.get_or_create(
+        team_id=team_id,
+        name=CANONICAL_LAST_SLACK_MESSAGE_AT,
+        defaults={
+            "display_type": DisplayType.DATETIME,
+            "key": get_available_custom_property_key(team_id, CANONICAL_LAST_SLACK_MESSAGE_AT),
+        },
+    )
+    return definition
+
+
 def record_last_slack_message_at(*, team_id: int, account_id: str | UUID, timestamp: datetime) -> bool:
     """Record when a customer last messaged in the Slack channel bound to `account_id`.
 
@@ -203,16 +229,7 @@ def record_last_slack_message_at(*, team_id: int, account_id: str | UUID, timest
     Raises `InvalidCustomPropertyValue` when the team already has a property under the canonical
     name with a non-datetime type.
     """
-    definition = CustomPropertyDefinition.objects.for_team(team_id).filter(name=CANONICAL_LAST_SLACK_MESSAGE_AT).first()
-    if definition is None:
-        definition, _ = CustomPropertyDefinition.objects.for_team(team_id).get_or_create(
-            team_id=team_id,
-            name=CANONICAL_LAST_SLACK_MESSAGE_AT,
-            defaults={
-                "display_type": DisplayType.DATETIME,
-                "key": get_available_custom_property_key(team_id, CANONICAL_LAST_SLACK_MESSAGE_AT),
-            },
-        )
+    definition = _get_or_create_last_slack_message_at_definition(team_id)
     for _attempt in range(_LAST_SLACK_MESSAGE_WRITE_ATTEMPTS):
         try:
             with _guard_value(team_id=team_id, account_id=account_id, definition_id=definition.id) as using:
