@@ -221,15 +221,12 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
     )
     def test_emails_again_when_the_steps_senders_break_differently(self, change: str, first_sender: str) -> None:
         first_id = "a|no_sender:b" if change == "two_steps_without_a_sender_replace_one" else "welcome"
-        first = step_sending_as(
-            first_id,
-            "Welcome email",
-            {
-                "deleted": {"from": {"integrationId": self.deleted}},
-                "none": {},
-                "text_id": {"from": {"integrationId": str(self.verified)}},
-            }[first_sender],
-        )
+        first_emails: dict[str, dict[str, Any]] = {
+            "deleted": {"from": {"integrationId": self.deleted}},
+            "none": {},
+            "text_id": {"from": {"integrationId": str(self.verified)}},
+        }
+        first = step_sending_as(first_id, "Welcome email", first_emails[first_sender])
         refused = step_sending_as("follow_up", "Follow-up email", {"from": {"integrationId": str(self.unverified)}})
         swap = change == "two_broken_steps_swap_their_failures"
         flow = self.workflow("Onboarding", first, *([refused] if swap else []))
