@@ -5,6 +5,8 @@ import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
+from django.core.cache import cache
+
 from parameterized import parameterized
 from pypdf import PageObject
 from pypdf.errors import LimitReachedError
@@ -22,7 +24,7 @@ from products.business_knowledge.backend.file_parse import (
     parse_file,
     sanitize_filename,
 )
-from products.business_knowledge.backend.logic import create_file_source
+from products.business_knowledge.backend.logic import create_file_source, file_parse_lock_key
 from products.business_knowledge.backend.models import KnowledgeChunk, KnowledgeDocument, KnowledgeSource
 from products.business_knowledge.backend.pdf_extract import ERROR_LIMIT_REACHED, extract_pdf_pages
 
@@ -384,6 +386,24 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         source = KnowledgeSource.objects.unscoped().get(id=body["id"])
         assert KnowledgeDocument.objects.unscoped().filter(source=source, team=self.team).count() == 1
         assert KnowledgeChunk.objects.unscoped().filter(source=source, team=self.team).count() >= 1
+
+    def _upload_txt(self) -> int:
+        uploaded = io.BytesIO(b"Hello world")
+        uploaded.name = "notes.txt"
+        response = self.client.post(
+            self.url, {"name": "My notes", "file": uploaded, "source_type": "file"}, format="multipart"
+        )
+        return response.status_code
+
+    def test_upload_rejected_while_another_file_parses_for_the_team(self, _ff: MagicMock) -> None:
+        key = file_parse_lock_key(self.team.id)
+        cache.add(key, 1, timeout=60)
+        self.addCleanup(cache.delete, key)
+        assert self._upload_txt() == http_status.HTTP_409_CONFLICT
+
+    def test_upload_releases_the_team_parse_lock(self, _ff: MagicMock) -> None:
+        assert self._upload_txt() == http_status.HTTP_201_CREATED
+        assert self._upload_txt() == http_status.HTTP_201_CREATED
 
     def test_upload_csv_file(self, _ff: MagicMock) -> None:
         content = b"name,role\nAlice,Engineer\nBob,Designer"

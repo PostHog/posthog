@@ -20,6 +20,7 @@ from uuid import UUID
 from django.conf import settings
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
+from django.core.cache import cache
 from django.db import (
     connection as db_connection,
     transaction,
@@ -1300,6 +1301,14 @@ def delete_source(source_id: UUID, team_id: int) -> bool:
 # --- File sources ------------------------------------------------------------
 
 
+# A crashed request cannot release its lock, so the lock expires just after the longest parse can end.
+_FILE_PARSE_LOCK_SECONDS = int(file_parse.PDF_EXTRACT_TIMEOUT_SECONDS) + 10
+
+
+def file_parse_lock_key(team_id: int) -> str:
+    return f"business_knowledge_file_parse:{team_id}"
+
+
 def _size_cap_label(num_bytes: int) -> str:
     """Print a byte cap. Integer division by 1 MiB prints 0 MB for any cap under 1 MiB."""
     mebibytes = num_bytes / (1024 * 1024)
@@ -1330,7 +1339,13 @@ def create_file_source(
     if _count_sources(team_id) >= MAX_SOURCES_PER_TEAM:
         raise QuotaExceededError(f"Team already has {MAX_SOURCES_PER_TEAM} knowledge sources.")
 
-    parsed = file_parse.parse_file(file_data, original_filename)
+    lock_key = file_parse_lock_key(team_id)
+    if not cache.add(lock_key, 1, timeout=_FILE_PARSE_LOCK_SECONDS):
+        raise SourceBusyError("Another file is already being processed for this project.")
+    try:
+        parsed = file_parse.parse_file(file_data, original_filename)
+    finally:
+        cache.delete(lock_key)
     text = parsed.content
 
     if len(text.encode("utf-8")) > MAX_PARSED_FILE_TEXT_BYTES:
