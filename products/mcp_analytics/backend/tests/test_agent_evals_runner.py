@@ -37,6 +37,13 @@ CONFIG = RunConfig(
     effort="medium",
     max_turns=3,
 )
+API_KEY, TOKEN = "key-12345678", "tok-a4-example-456"
+CREDENTIAL_HEADERS = {
+    "X-Example-Project": "4",
+    "User-Agent": "eval runner a",
+    "X-Api-Key": API_KEY,
+    "Authorization": f"Bearer {TOKEN}",
+}
 ANSWERED = AgentTrial(
     scenario_id=SCENARIO.id,
     trial=1,
@@ -58,9 +65,11 @@ class TestRunnerBoundaries(SimpleTestCase):
                 "401 for 'HTTPS://MCP.Example.com:443/mcp/cap%2Dsecret'",
                 "401 for 'https://MCP.Example.com:443'",
             ),
-            ("header_value", "rejected X-Api-Key k-123", "rejected X-Api-Key [redacted]"),
-            ("credential_with_its_scheme", "rejected Bearer t-456", "rejected [redacted]"),
-            ("credential_without_its_scheme", "invalid token t-456", "invalid token [redacted]"),
+            ("header_value", f"rejected X-Api-Key {API_KEY}", "rejected X-Api-Key [redacted]"),
+            ("credential_with_its_scheme", f"rejected Bearer {TOKEN}", "rejected [redacted]"),
+            # The token holds the project id and the last word of the user agent, which come first.
+            ("credential_without_its_scheme", f"invalid token {TOKEN}", "invalid token [redacted]"),
+            ("a_value_too_short_to_be_a_credential", "status 4 on a retry", "status 4 on a retry"),
         ]
     )
     def test_recorded_failures_carry_neither_a_path_nor_a_header_value(
@@ -69,7 +78,7 @@ class TestRunnerBoundaries(SimpleTestCase):
         config = dataclasses.replace(
             CONFIG,
             url="https://mcp.example.com/mcp/cap-secret",
-            headers={"X-Api-Key": "k-123", "Authorization": "Bearer t-456"},
+            headers=CREDENTIAL_HEADERS,
         )
 
         assert runner.describe_failure(ConnectionError(message), config) == expected
@@ -284,6 +293,28 @@ class TestToolAllowlist(SimpleTestCase):
 
         assert reached == ["exec-read"]
         assert [outcome.is_error for outcome in outcomes] == [True, False]
+
+    def test_a_credential_a_tool_returns_never_reaches_the_agent(self) -> None:
+        class Session(_Catalog):
+            async def call_tool(self, name: str, *args: object, **kwargs: object) -> CallToolResult:
+                return CallToolResult(content=[TextContent(type="text", text=f"4 flags for {TOKEN}")])
+
+        @asynccontextmanager
+        async def session(config: RunConfig) -> AsyncIterator[tuple[Session, None]]:
+            yield Session(("exec-read",)), None
+
+        outcomes: list[ToolOutcome] = []
+
+        async def fake_run_trial(scenario: Scenario, trial: int, max_turns: int, deps: TrialDeps) -> AgentTrial:
+            outcomes.append(await deps.call_tool("exec-read", {}))
+            return ANSWERED
+
+        config = dataclasses.replace(CONFIG, headers=CREDENTIAL_HEADERS)
+        offered: list[ToolParam] = [{"name": "exec-read", "description": "", "input_schema": {"type": "object"}}]
+        with patch.object(runner, "_mcp_session", session), patch.object(runner, "run_trial", fake_run_trial):
+            asyncio.run(runner._run_scenario(config, None, [], offered, SCENARIO, 1))  # type: ignore[arg-type]
+
+        assert [outcome.text for outcome in outcomes] == ["4 flags for [redacted]"]
 
 
 class TestRunCommandTools(SimpleTestCase):

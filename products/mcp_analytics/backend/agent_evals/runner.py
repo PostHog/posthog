@@ -36,6 +36,9 @@ SYSTEM_PROMPT = (
 )
 MAX_TOKENS = 16_000
 TOOL_CALL_TIMEOUT = timedelta(seconds=60)
+# A header value this short, such as a project id or a flag, is no credential, and hiding it
+# everywhere it appears would corrupt the tool results the agent reads.
+MIN_CREDENTIAL_LENGTH = 8
 CLIENT_INFO = Implementation(name="mcp-eval-agent", version="0.0.0")
 
 
@@ -176,7 +179,8 @@ async def _run_scenario(
                     result = await session.call_tool(name, tool_input, read_timeout_seconds=TOOL_CALL_TIMEOUT)
                 except Exception as error:
                     return ToolOutcome(text=describe_failure(error, config), is_error=True)
-                return ToolOutcome(text=tool_result_text(result), is_error=bool(result.isError))
+                # The agent can repeat a result in its answer, which the report and an upload both carry.
+                return ToolOutcome(text=_redact(tool_result_text(result), config), is_error=bool(result.isError))
 
             deps = TrialDeps(create_message=create_message, call_tool=call_tool, now_ms=_now_ms)
             finished = await run_trial(scenario, trial, config.max_turns, deps)
@@ -200,12 +204,16 @@ async def _run_scenario(
 def describe_failure(error: Exception, config: RunConfig) -> str:
     # HTTP errors quote the request URL in their own normalized form, and a rejected header's value,
     # so every URL is cut to its origin rather than matched against the configured one.
-    text = _URL.sub(lambda match: server_origin(match.group(0)), _describe(error))
-    for value in config.headers.values():
-        # A server can quote a credential without its scheme, so "Bearer abc" hides "abc" as well.
-        for secret in (value, value.rpartition(" ")[2]):
-            if secret:
-                text = text.replace(secret, "[redacted]")
+    return _redact(_URL.sub(lambda match: server_origin(match.group(0)), _describe(error)), config)
+
+
+def _redact(text: str, config: RunConfig) -> str:
+    # A server can quote a credential without its scheme, so "Bearer abc" hides "abc" as well.
+    quoted = {secret for value in config.headers.values() for secret in (value, value.rpartition(" ")[2])}
+    # Longest first, so one value cannot break up a longer one that contains it.
+    for secret in sorted(quoted, key=len, reverse=True):
+        if len(secret) >= MIN_CREDENTIAL_LENGTH:
+            text = text.replace(secret, "[redacted]")
     return text
 
 
