@@ -204,6 +204,7 @@ pub async fn export_metrics_http(
             body.len() as u64,
             Some(records_bytes),
             timestamps_overridden,
+            detector.take_flags(token).as_deref(),
         )
         .await
     {

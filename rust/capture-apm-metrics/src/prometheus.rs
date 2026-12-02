@@ -143,6 +143,7 @@ pub async fn export_prometheus_remote_write_http(
             uncompressed_bytes,
             Some(records_bytes),
             timestamps_overridden,
+            detector.take_flags(token).as_deref(),
         )
         .await
     {
