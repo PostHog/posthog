@@ -4,8 +4,9 @@ from datetime import datetime
 from uuid import UUID
 
 from django.conf import settings
-from django.db import connection, connections, transaction
+from django.db import OperationalError, connection, connections, transaction
 
+import structlog
 import posthoganalytics
 
 from posthog.dataclasses import frozen
@@ -26,6 +27,8 @@ from products.wizard.backend.observability.config import (
     WIZARD_POSTHOG_ALTERNATIVE_REMOVED_EVENT,
 )
 from products.wizard.backend.tool_catalog.catalog import classify_tool, kinds_alternative_to
+
+logger = structlog.get_logger(__name__)
 
 
 @frozen
@@ -239,22 +242,44 @@ def _report_posthog_alternative_changes(scan: WizardScan, changes: _ScanChanges)
 
 
 def _set_organization_email_providers(organization_id: str) -> None:
-    with organization_email_providers_lock([organization_id]):
-        send_organization_email_providers(organization_id, organization_email_providers(organization_id))
+    try:
+        with organization_email_providers_lock([organization_id], wait_seconds=SCAN_LOCK_WAIT_SECONDS):
+            send_organization_email_providers(organization_id, organization_email_providers(organization_id))
+            return
+    except OperationalError as error:
+        if not _is_lock_timeout(error):
+            raise
+    # A wait this long means the fill's send is stuck. The fill then times out and tells staff to run it again, and
+    # that run resends this list after any events of the stuck one.
+    logger.warning("wizard_email_providers_lock_timeout", organization_id=organization_id)
+    send_organization_email_providers(organization_id, organization_email_providers(organization_id))
+
+
+# Longer than the fill holds a batch's locks: reading the batch plus its flush timeout.
+SCAN_LOCK_WAIT_SECONDS = 10
 
 
 @contextmanager
-def organization_email_providers_lock(organization_ids: Collection[str]) -> Iterator[None]:
+def organization_email_providers_lock(
+    organization_ids: Collection[str], *, wait_seconds: float | None = None
+) -> Iterator[None]:
     # Every publisher sends the whole list, and ingestion keeps the list that arrives last. The fill command holds
     # the lock until its events reached capture, so a scan that waits for the lock reads the newer list and sends it
     # after them. Sorted, so that two holders of several locks cannot deadlock.
     with transaction.atomic(using="default"), connections["default"].cursor() as cursor:
+        if wait_seconds is not None:
+            cursor.execute("SELECT set_config('lock_timeout', %s, true)", [f"{int(wait_seconds * 1000)}ms"])
         for organization_id in sorted(organization_ids):
             cursor.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                 [f"wizard-email-providers:{organization_id}"],
             )
         yield
+
+
+def _is_lock_timeout(error: OperationalError) -> bool:
+    cause = error.__cause__
+    return (getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)) == "55P03"
 
 
 def organization_email_providers(organization_id: str) -> list[str]:

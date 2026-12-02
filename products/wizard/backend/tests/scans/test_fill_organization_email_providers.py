@@ -1,5 +1,6 @@
 import threading
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,6 +25,7 @@ COMMAND = "fill_organization_email_providers"
 class FakeClient:
     sent: dict[str, list[str]] = {}
     failing_from: int | None = None
+    stalling_from: int | None = None
 
     def __init__(self, *args: Any, on_error: Callable[[Exception, list], None], **kwargs: Any) -> None:
         self.on_error = on_error
@@ -34,9 +36,17 @@ class FakeClient:
         self.queued[group_key] = properties["email_providers"]
         return "event-uuid"
 
+    @property
+    def queue(self) -> SimpleNamespace:
+        return SimpleNamespace(unfinished_tasks=len(self.queued))
+
     def flush(self, timeout_seconds: float | None) -> None:
+        assert timeout_seconds is not None
+        if self.stalling_from is not None and len(self.sent) >= self.stalling_from:
+            return
         if self.failing_from is not None and len(self.sent) >= self.failing_from:
             self.on_error(Exception("capture is down"), [])
+            self.queued = {}
             return
         self.sent.update(self.queued)
         self.queued = {}
@@ -63,23 +73,30 @@ def organizations() -> dict[str, list[str]]:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "arguments, sent, failing_from, error",
+    "arguments, sent, failing_from, stalling_from, error",
     [
-        ([], 0, None, None),
-        (["--apply"], 3, None, None),
-        (["--apply", "--limit", "2"], 2, None, None),
-        (["--apply"], 1, 1, "capture is down"),
+        ([], 0, None, None, None),
+        (["--apply"], 3, None, None, None),
+        (["--apply", "--limit", "2"], 2, None, None, None),
+        (["--apply"], 1, 1, None, "capture is down"),
+        (["--apply"], 1, None, 1, "timed out"),
     ],
-    ids=["dry_run", "apply", "limit", "failed_send"],
+    ids=["dry_run", "apply", "limit", "failed_send", "stalled_send"],
 )
 def test_sends_the_stored_email_providers_of_each_organization(
-    organizations: dict[str, list[str]], arguments: list[str], sent: int, failing_from: int | None, error: str | None
+    organizations: dict[str, list[str]],
+    arguments: list[str],
+    sent: int,
+    failing_from: int | None,
+    stalling_from: int | None,
+    error: str | None,
 ) -> None:
     with (
         patch.object(posthoganalytics, "Client", FakeClient),
         patch.object(posthoganalytics, "disabled", False),
         patch.object(FakeClient, "sent", {}),
         patch.object(FakeClient, "failing_from", failing_from),
+        patch.object(FakeClient, "stalling_from", stalling_from),
         patch("products.wizard.backend.logic.scans.ORGANIZATION_ID_BATCH_SIZE", 1),
     ):
         if error:
@@ -103,22 +120,7 @@ def test_a_scan_during_the_send_publishes_its_newer_list_after_the_fill(organiza
 
     def scan() -> None:
         try:
-            wizard_facade.record_scan(
-                RecordWizardScanInput(
-                    team_id=team.id,
-                    created_by_id=None,
-                    session_id="concurrent",
-                    program="posthog-integration",
-                    wizard_version="2.0.0",
-                    workspace_fingerprint="w",
-                    scanned_at=timezone.now(),
-                    tools=(
-                        WizardScanTool(
-                            kind="Mailgun", signals=(WizardScanSignal(source="npm", name="mailgun", file=None),)
-                        ),
-                    ),
-                )
-            )
+            _record_scan(team, "Mailgun")
         finally:
             connection.close()
 
@@ -157,6 +159,55 @@ def test_a_scan_during_the_send_publishes_its_newer_list_after_the_fill(organiza
         organizations[organization_id],
         sorted([*organizations[organization_id], "Mailgun"]),
     ]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_scan_sends_without_the_lock_when_a_stuck_fill_holds_it(organizations: dict[str, list[str]]) -> None:
+    organization_id = sorted(organizations)[0]
+    team = Team.objects.filter(organization_id=organization_id).first()
+    assert team is not None
+    locked, release = threading.Event(), threading.Event()
+
+    def stuck_fill() -> None:
+        try:
+            with wizard_facade.organization_email_providers_lock([organization_id]):
+                locked.set()
+                release.wait()
+        finally:
+            connection.close()
+
+    fill_thread = threading.Thread(target=stuck_fill)
+    fill_thread.start()
+    try:
+        locked.wait()
+        with (
+            patch("products.wizard.backend.logic.scans.SCAN_LOCK_WAIT_SECONDS", 0.1),
+            patch("posthoganalytics.capture"),
+            patch("posthoganalytics.group_identify") as group_identify,
+        ):
+            _record_scan(team, "Mailgun")
+    finally:
+        release.set()
+        fill_thread.join()
+
+    assert group_identify.call_args.kwargs["properties"]["email_providers"] == sorted(
+        [*organizations[organization_id], "Mailgun"]
+    )
+
+
+def _record_scan(team: Team, kind: str) -> None:
+    wizard_facade.record_scan(
+        RecordWizardScanInput(
+            team_id=team.id,
+            created_by_id=None,
+            session_id="concurrent",
+            program="posthog-integration",
+            wizard_version="2.0.0",
+            workspace_fingerprint="w",
+            scanned_at=timezone.now(),
+            tools=(WizardScanTool(kind=kind, signals=(WizardScanSignal(source="npm", name=kind.lower(), file=None),)),),
+        )
+    )
 
 
 def _waiting_on_an_advisory_lock() -> bool:

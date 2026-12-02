@@ -27,6 +27,9 @@ from products.wizard.backend.facade.api import (
     send_organization_email_providers,
 )
 
+# Scans of the batch's organizations wait for its locks, so they bound how long a batch may hold them.
+FLUSH_TIMEOUT_SECONDS = 5
+
 
 class Command(BaseCommand):
     help = "Set the email_providers organization property from the email providers that wizard scans already found."
@@ -78,7 +81,11 @@ class Command(BaseCommand):
 
     @staticmethod
     def _flush(client: posthoganalytics.Client, errors: list[Exception], organizations: int) -> None:
-        client.flush(timeout_seconds=None)
+        client.flush(timeout_seconds=FLUSH_TIMEOUT_SECONDS)
+        if client.queue.unfinished_tasks:
+            raise CommandError(
+                f"Sending timed out after at most {organizations} organizations. Run again to resend everything."
+            )
         if errors:
             raise CommandError(
                 f"Sending failed after at most {organizations} organizations: {errors[0]}. "
