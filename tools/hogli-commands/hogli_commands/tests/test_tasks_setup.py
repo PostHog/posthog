@@ -333,6 +333,17 @@ def test_token_from_stdin_is_written_without_minting_or_printing_it(sandbox: San
     assert not [secret for secret in _SECRETS if secret in result.stdout + result.stderr]
 
 
+def test_token_from_stdin_is_still_checked_with_the_gateway(sandbox: Sandbox) -> None:
+    sandbox.token_expires_in = timedelta(hours=1)
+
+    result = sandbox.run("--yes", "--json", "--token-stdin", answer=f"{_OLD_TOKEN}\n")
+
+    assert result.exit_code == 0, result.output
+    assert {"label": "Gateway dev token live (the current one expires within a day)", "ok": False} in json.loads(
+        result.stdout
+    )["checks"]
+
+
 @pytest.mark.parametrize(
     "args,terminal,message",
     [
