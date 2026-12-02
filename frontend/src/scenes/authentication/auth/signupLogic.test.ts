@@ -1,5 +1,6 @@
 import { setPendingOAuthConnectionCookie } from 'scenes/authentication/shared/pendingOAuthConnection.mock'
 
+import { waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import { HttpResponse } from 'msw'
@@ -529,6 +530,49 @@ describe('signupLogic — name handling', () => {
         expect(logic.values.panel).toBe(expectedPanel)
         expect(logic.values.signupPanelAuthErrors.password).toBe(expectedError)
         expect(captureException.mock.calls.map(([, properties]) => properties?.extra)).toEqual(expectedExceptions)
+    })
+
+    it.each<[string, [number] | [number, Record<string, any>]]>([
+        ['accepts', [204]],
+        [
+            'rejects',
+            [
+                400,
+                {
+                    type: 'validation_error',
+                    code: 'password_compromised',
+                    detail: 'This password appeared in a known data breach. Choose a different password.',
+                    attr: 'password',
+                },
+            ],
+        ],
+    ])('ignores a password check that %s the password after the email changed', async (_name, answer) => {
+        let answerCheck: (response: [number] | [number, Record<string, any>]) => void = () => {}
+        let checkRequested = false
+        useMocks({
+            post: {
+                '/api/signup/password_check/': () => {
+                    checkRequested = true
+                    return new Promise((resolve) => {
+                        answerCheck = resolve
+                    })
+                },
+            },
+        })
+        logic.actions.precheckSignupEmail('first@example.com')
+        await expectLogic(logic).toFinishAllListeners()
+        logic.actions.setSignupPanelAuthValue('password', 'Str0ng-Test-Pass!')
+        logic.actions.submitSignupPanelAuth()
+        await waitFor(() => expect(checkRequested).toBe(true))
+
+        logic.actions.setPanel(0)
+        logic.actions.precheckSignupEmail('second@example.com')
+        await waitFor(() => expect(logic.values.panel).toBe(1))
+        answerCheck(answer)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.panel).toBe(1)
+        expect(logic.values.signupPanelAuthManualErrors.password).toBeUndefined()
     })
 
     it.each([

@@ -547,8 +547,18 @@ export const signupLogic = kea<signupLogicType>([
             },
             submit: async ({ password }, breakpoint) => {
                 if (!values.passkeyRegistered && password) {
+                    const submittedEmail = values.signupEmail
                     const rejection = await signupPasswordRejection(password)
                     breakpoint()
+                    // The email stays editable while the check runs, and editing it starts this form over
+                    const formChanged =
+                        values.signupEmail !== submittedEmail ||
+                        values.signupPanelAuth.password !== password ||
+                        values.panel !== 1 ||
+                        values.passkeyRegistered
+                    if (formChanged) {
+                        return
+                    }
                     if (rejection) {
                         actions.rejectSignupPassword(rejection.detail)
                         throw rejection
