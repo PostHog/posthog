@@ -444,12 +444,20 @@ class TestInCohortAccessControl(BaseTest):
         membership.save()
 
         # ClickHouse keeps rows between tests, so each test reads only the persons that carry its own tag.
+        # Each person also gets a random id. The default ids repeat in every test, and the persons table then
+        # keeps one row for both tests, which can carry the other test's tag.
         self.tag = str(uuid4())
         hidden_person = _create_person(
-            properties={"name": "hidden", "tag": self.tag}, team=self.team, distinct_ids=[f"hidden-{self.tag}"]
+            uuid=str(uuid4()),
+            properties={"name": "hidden", "tag": self.tag},
+            team=self.team,
+            distinct_ids=[f"hidden-{self.tag}"],
         )
         visible_person = _create_person(
-            properties={"name": "visible", "tag": self.tag}, team=self.team, distinct_ids=[f"visible-{self.tag}"]
+            uuid=str(uuid4()),
+            properties={"name": "visible", "tag": self.tag},
+            team=self.team,
+            distinct_ids=[f"visible-{self.tag}"],
         )
         flush_persons_and_events()
 
