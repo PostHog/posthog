@@ -7,6 +7,10 @@ from psycopg.errors import SqlclientUnableToEstablishSqlconnection
 from sshtunnel import BaseSSHTunnelForwarderError
 
 from products.warehouse_sources.backend.facade.codebase_detection import Detection, NotDetectable, detect
+from products.warehouse_sources.backend.models.ssh_tunnel import (
+    SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE,
+    SSHGatewayClosedBeforeBannerError,
+)
 
 if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
@@ -281,6 +285,13 @@ PostgresErrors = {
         "On the shared pooler host the username must include your project ref (for example "
         '"postgres.<project-ref>"). Update the username to the pooler username shown in your '
         "Supabase dashboard and try again."
+    ),
+    # Supavisor refuses a user (the part before the project ref) or database name that is empty,
+    # longer than 63 bytes, or not printable, which usually means a connection string was pasted
+    # into one of those fields.
+    "Invalid format for user or db_name": (
+        "Your connection pooler rejected the user or database name. Enter only the pooler user, such as "
+        "<role>.<project-ref>, and the database name, such as postgres."
     ),
     # Some multi-tenant Postgres providers route connections by TLS SNI and reject one that
     # carries none, naming the hostname to use instead: "FATAL: this server requires connecting
@@ -610,6 +621,15 @@ _POOLER_AUTH_CIRCUIT_BREAKER_EXHAUSTED_MESSAGE = (
     "username or password can cause this block. Check the credentials of each client that connects "
     "to this database, including this source. This sync is still enabled and will run again on its "
     "next schedule."
+)
+
+# Scaleway's serverless databases put the database UUID in the host name, and its proxy refuses the
+# connect with this when it cannot resolve that UUID. The proxy has refused existing databases this
+# way for a day and then served them again, so the refusal does not prove the database is gone.
+_DATABASE_UUID_NOT_FOUND_ERROR = "No database with this UUID"
+_DATABASE_UUID_NOT_FOUND_EXHAUSTED_MESSAGE = (
+    "Your database provider couldn't find the database in your host name on any retry. Check that "
+    "the database exists and the host is correct; the next sync runs on schedule."
 )
 
 
@@ -1875,8 +1895,9 @@ class PostgresSource(
         # retry gives up opening the port forward to the database behind the bastion. See its
         # definition above for why that stays retryable rather than disabling the schema.
         #
-        # `_CONNECT_TIMEOUT_ERROR` and `_POOLER_AUTH_CIRCUIT_BREAKER_ERROR` are temporary refusals at
-        # connect time. See their definitions above for why neither one disables the schema.
+        # `_CONNECT_TIMEOUT_ERROR`, `_POOLER_AUTH_CIRCUIT_BREAKER_ERROR` and
+        # `_DATABASE_UUID_NOT_FOUND_ERROR` are temporary refusals at connect time. See their
+        # definitions above for why none of them disables the schema.
         #
         # "TransactionRetryWithProtoRefreshError" is CockroachDB's serialization-conflict wrapper
         # (its wire protocol is Postgres-compatible, so customers configure it as a plain Postgres
@@ -1935,6 +1956,7 @@ class PostgresSource(
             _SSH_FORWARD_FAILED_ERROR,
             _CONNECT_TIMEOUT_ERROR,
             _POOLER_AUTH_CIRCUIT_BREAKER_ERROR,
+            _DATABASE_UUID_NOT_FOUND_ERROR,
             _FOREIGN_SERVER_UNREACHABLE_ERROR,
         }
 
@@ -1965,6 +1987,7 @@ class PostgresSource(
             _SSH_FORWARD_FAILED_ERROR: _SSH_FORWARD_FAILED_EXHAUSTED_MESSAGE,
             _CONNECT_TIMEOUT_ERROR: _CONNECT_TIMEOUT_EXHAUSTED_MESSAGE,
             _POOLER_AUTH_CIRCUIT_BREAKER_ERROR: _POOLER_AUTH_CIRCUIT_BREAKER_EXHAUSTED_MESSAGE,
+            _DATABASE_UUID_NOT_FOUND_ERROR: _DATABASE_UUID_NOT_FOUND_EXHAUSTED_MESSAGE,
             _FOREIGN_SERVER_UNREACHABLE_ERROR: _FOREIGN_SERVER_UNREACHABLE_EXHAUSTED_MESSAGE,
         }
 
@@ -2289,6 +2312,8 @@ class PostgresSource(
             return False, f"Could not connect to {self.source_name}. Please check all connection details are valid."
         except BaseSSHTunnelForwarderError as e:
             raw = e.value or ""
+            if isinstance(e, SSHGatewayClosedBeforeBannerError):
+                return False, SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE
             if _SSH_GATEWAY_SESSION_ERROR in raw:
                 return False, _SSH_GATEWAY_UNREACHABLE_MESSAGE
             if _SSH_FORWARD_FAILED_ERROR in raw:

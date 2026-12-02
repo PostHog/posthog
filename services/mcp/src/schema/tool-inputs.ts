@@ -168,10 +168,17 @@ export const BillingTeamIdsSchema = z
         'Project IDs to filter by, e.g. `[1,2]`. Omit for every project this request can see: all organization projects for full billing access, or the member-visible and token-scoped projects for member read-only access.'
     )
 
+const billingUsageTypesDescription = BillingUsageRetrieveQueryParams().shape.usage_types.description!
+// The Django help text is the only source of the valid values, so read the enum from it.
+const BILLING_USAGE_TYPES = billingUsageTypesDescription.match(/Valid values: ([^.]+)\./)![1]!.split(', ') as [
+    string,
+    ...string[],
+]
+
 export const BillingUsageTypesSchema = z
-    .array(z.string().min(1))
+    .array(z.enum(BILLING_USAGE_TYPES))
     .nullish()
-    .describe(BillingUsageRetrieveQueryParams().shape.usage_types.description!.replace('JSON-encoded array', 'Array'))
+    .describe(billingUsageTypesDescription.replace('JSON-encoded array', 'Array'))
 
 const EmailSenderConfigFields = IntegrationsEmailPartialUpdateBody().shape.config.unwrap()
 
@@ -896,12 +903,14 @@ export const PropertyDefinitionUpdateSchema = z.object({
 
 const PathCleaningAliasField = z
     .string()
+    .max(1000)
     .describe(
         'The replacement for the matched path, e.g. "/users/<id>/profile". Default to angle-bracket placeholders (<id>, <uuid>, <slug>) by convention. An empty string is valid: it deletes the matched text (e.g. to strip a "?page=N" fragment). The alias can also reference a regex capture group with ClickHouse replaceRegexpAll syntax ("\\1" to "\\9" for a group, "\\0" for the whole match), but a rule with capture groups is roughly 3x more expensive per row, so only use one when it collapses several near-identical rules into one.'
     )
 const PathCleaningRegexField = z
     .string()
     .min(1)
+    .max(1000)
     .describe(
         'A re2 pattern matched against the path, e.g. "/users/\\\\d+/profile". No need to escape "/". Anchor with ^ / $ when you mean it.'
     )
@@ -965,15 +974,14 @@ export const PathCleaningRulesUpdateSchema = z.object({
             ])
         )
         .min(1)
+        .max(50)
         .describe('Ordered list of edits to apply to the current path cleaning rules, in sequence.'),
     sample_paths: z
-        // Bounded (count + length) so a pathological user-supplied regex can't burn unbounded
-        // CPU backtracking over the preview. A handful of representative paths is the point.
         .array(z.string().max(2048))
         .max(25)
         .optional()
         .describe(
-            'Optional real paths (e.g. "/users/123/profile") to preview against, up to 25. The response shows how the resulting rule set rewrites each one. Approximate (JS regex, not re2) — use execute-sql with replaceRegexpAll to confirm edge cases.'
+            'Optional real paths (e.g. "/users/123/profile") to preview against, up to 25. The response shows how the current and resulting rule sets rewrite each one, computed in ClickHouse with replaceRegexpAll exactly as path cleaning runs. The preview needs the query:read scope.'
         ),
     confirm: z
         .boolean()
@@ -1255,7 +1263,7 @@ export const ExecuteSQLSchema = z.object({
         .optional()
         .default(true)
         .describe(
-            'Whether to truncate large blob/JSON values in results. Defaults to true. Set to false when you need full untruncated results (e.g., for dumping to a file).'
+            'Whether to shorten long values and cap the result at a preview. Defaults to true. Set to false when you need every row and full values (e.g., for dumping to a file).'
         ),
     connectionId: z
         .string()
@@ -1732,7 +1740,9 @@ export const UpdateFeatureFlagFiltersSchema = FeatureFlagUpdateFilters.extend({
         .describe(FeatureFlagUpdateFilters.shape.groups.description!),
 }).describe(
     'Full release-condition object. It replaces the stored filters, so read the flag first and send every ' +
-        'condition you want to keep. The tool description covers condition_id and group targeting.'
+        'condition you want to keep. The tool description covers condition_id and group targeting. If a save ' +
+        "is refused because a cohort has an event-based condition, has realtime off or isn't ready, follow " +
+        '`cohorts-set-realtime`.'
 )
 
 // Rules stay opaque: the server's v2 validator is the only schema, and its field errors name the path to fix.

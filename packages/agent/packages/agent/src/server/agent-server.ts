@@ -166,14 +166,21 @@ import {
 } from "./codex-subscription-token";
 import { ContextSelection, type HumanMessage } from "./context-selection";
 import { CredentialRelay, CredentialRelayError } from "./credential-relay";
-import { TaskRunEventStreamSender } from "./event-stream-sender";
+import {
+  type EventStreamLoss,
+  TaskRunEventStreamSender,
+} from "./event-stream-sender";
 import {
   buildGatewayEnv,
   codexAuthFromGatewayEnv,
   type GatewayEnvInput,
 } from "./gateway-env";
 import { type JwtPayload, JwtValidationError, validateJwt } from "./jwt";
-import { readProductLaunch, readRunLaunch } from "./launch/run-launch";
+import {
+  codexConfigOverrides,
+  readProductLaunch,
+  readRunLaunch,
+} from "./launch/run-launch";
 import { type McpRelayResponse, McpRelayServer } from "./mcp-relay-server";
 import {
   CliProcessRegistry,
@@ -749,9 +756,23 @@ export class AgentServer {
         token: config.eventIngestToken,
         logger: this.logger.child("EventIngest"),
         streamWindowMs: config.eventIngestStreamWindowMs,
+        onEventLoss: (loss) => this.recordEventStreamLoss(loss),
       });
     }
     this.app = this.createApp();
+  }
+
+  private recordEventStreamLoss(loss: EventStreamLoss): void {
+    const telemetry = this.session?.telemetry ?? this.initializingTelemetry;
+    telemetry?.append(this.session?.payload.run_id ?? this.config.runId, {
+      type: "notification",
+      timestamp: new Date().toISOString(),
+      notification: {
+        jsonrpc: "2.0",
+        method: POSTHOG_NOTIFICATIONS.EVENT_STREAM_LOSS,
+        params: { ...loss },
+      },
+    });
   }
 
   private getRuntimeAdapter(): Adapter {
@@ -1264,13 +1285,21 @@ export class AgentServer {
         ]),
         5_000,
       );
-      await withTimeout(
+      const cleanup = await withTimeout(
         this.session
           ? this.cleanupSession({ completeEventStream: true })
           : (this.eventStreamSender?.stop({ complete: false }) ??
               Promise.resolve()),
         5_000,
       );
+      const unacknowledgedEventCount =
+        this.eventStreamSender?.pendingEventCount ?? 0;
+      if (cleanup.result === "timeout" && unacknowledgedEventCount > 0) {
+        this.logger.error(
+          "Agent server stop timed out with unacknowledged task run events",
+          { unacknowledgedEventCount },
+        );
+      }
       // An abort during initialization leaves the root span open with no session
       // to carry it, and the caller exits the process as soon as this returns.
       await withTimeout(
@@ -2115,7 +2144,7 @@ export class AgentServer {
             initMs: Date.now() - initStartedAt,
             requestedModel: this.config.model,
             gatewayConfigured: Boolean(
-              process.env.LLM_GATEWAY_URL || this.config.apiUrl,
+              process.env.AI_GATEWAY_URL && process.env.AI_GATEWAY_TOKEN,
             ),
             errorType:
               error instanceof Error && error.name === "TimeoutError"
@@ -2264,35 +2293,44 @@ export class AgentServer {
     );
     this.initializingTelemetry = telemetry;
 
-    const gatewayEnv = this.configureEnvironment({
-      runSpanContext: telemetry?.getRunSpanContext(),
-      isInternal: launch.internal,
-      originProduct: launch.originProduct,
-      gatewayProduct: launch.policy.billingProduct,
-      signalReportId: launch.signalReportId,
-      aiStage: launch.aiStage,
-      aiAgentName: launch.aiAgentName,
-      taskId: payload.task_id,
-      taskRunId: payload.run_id,
-      taskUserId: launch.userId,
-      taskTitle: launch.title,
-      taskOriginKey: launch.originKey,
-      repositories: launch.repositories,
-      runtimeAdapter,
-      sandboxEnvironmentId: launch.sandboxEnvironmentId,
-      snapshotKind: launch.snapshotKind,
-      prewarmed: launch.prewarmed,
-      executionEnvironment: "cloud",
-      sharedPromptCache: launch.sharedPromptCache,
-      runPolicySource: launch.policySource,
-    });
+    const ownSubscription =
+      (runtimeAdapter === "codex"
+        ? this.config.codexModelAccess
+        : this.config.claudeModelAccess) === "own-subscription";
+    let gatewayEnv: GatewayEnv | null = null;
+    if (ownSubscription) {
+      this.exportServerEnvironment();
+    } else {
+      gatewayEnv = this.configureEnvironment({
+        runSpanContext: telemetry?.getRunSpanContext(),
+        isInternal: launch.internal,
+        originProduct: launch.originProduct,
+        gatewayProduct: launch.policy.billingProduct,
+        signalReportId: launch.signalReportId,
+        aiStage: launch.aiStage,
+        aiAgentName: launch.aiAgentName,
+        taskId: payload.task_id,
+        taskRunId: payload.run_id,
+        taskUserId: launch.userId,
+        taskTitle: launch.title,
+        taskOriginKey: launch.originKey,
+        repositories: launch.repositories,
+        runtimeAdapter,
+        sandboxEnvironmentId: launch.sandboxEnvironmentId,
+        snapshotKind: launch.snapshotKind,
+        prewarmed: launch.prewarmed,
+        executionEnvironment: "cloud",
+        sharedPromptCache: launch.sharedPromptCache,
+        runPolicySource: launch.policySource,
+      });
+    }
 
     // Only that stamped header makes the run id a trace the generations land
     // in. Unconditional so a re-init on this instance drops a stale run's id.
     this.stampedRunTraceId =
-      gatewayEnv.openaiCustomHeaders?.["X-PostHog-Trace-Id"] ?? null;
+      gatewayEnv?.openaiCustomHeaders?.["X-PostHog-Trace-Id"] ?? null;
 
-    if (this.config.repoReadyFile && gatewayEnv.anthropicBaseUrl) {
+    if (this.config.repoReadyFile && gatewayEnv?.anthropicBaseUrl) {
       // Authed so this cache-warm matches the session's own authed fetch
       // (the models cache is keyed on auth presence).
       void fetchGatewayModels({
@@ -2415,22 +2453,22 @@ export class AgentServer {
         : undefined,
       claudeGatewayEnv:
         runtimeAdapter !== "codex" && claudeSubscriptionToken === null
-          ? gatewayEnv
+          ? (gatewayEnv ?? undefined)
           : undefined,
       claudeMachineAuth:
         runtimeAdapter !== "codex" && claudeSubscriptionToken !== null
           ? { oauthToken: claudeSubscriptionToken }
           : undefined,
-      claudeModelsGatewayUrl:
+      claudeListModels:
         runtimeAdapter !== "codex" && claudeSubscriptionToken !== null
-          ? gatewayEnv.anthropicBaseUrl
+          ? () => posthogAPI.getTaskModels()
           : undefined,
       codexOptions:
         runtimeAdapter === "codex"
           ? {
               cwd: codexProcessCwd(this.config),
               // Routing a plan run through the gateway would bill us as well.
-              ...(codexSubscriptionTokens
+              ...(codexSubscriptionTokens || !gatewayEnv
                 ? {}
                 : codexAuthFromGatewayEnv(gatewayEnv)),
               // Bundled-binary hint for the native codex CLI: the codex
@@ -2450,18 +2488,11 @@ export class AgentServer {
                   ? this.config.reasoningEffort
                   : undefined,
               serviceTier: this.config.serviceTier,
-              // Codex runs at most 3 sub-agents per session at once by default; the main agent does
-              // not count. A run that starts more sub-agents at once sets its own limit.
-              ...(launch.codexMaxSubagents && {
-                configOverrides: {
-                  "agents.max_concurrent_threads_per_session":
-                    launch.codexMaxSubagents,
-                },
-              }),
+              configOverrides: codexConfigOverrides(launch),
               developerInstructions: codexInstructions,
               httpHeaders: codexSubscriptionTokens
                 ? undefined
-                : gatewayEnv.openaiCustomHeaders,
+                : gatewayEnv?.openaiCustomHeaders,
               chatgptAuthTokens: codexSubscriptionTokens ?? undefined,
               refreshChatgptAuthTokens: codexSubscriptionTokens
                 ? () => this.refreshCodexSubscriptionTokens()
@@ -5154,8 +5185,17 @@ export class AgentServer {
   }
 
   private configureEnvironment(input: GatewayEnvInput = {}): GatewayEnv {
-    const { apiKey, apiUrl, projectId } = this.config;
     const gatewayEnv = buildGatewayEnv(this.config, input, this.logger);
+    this.exportServerEnvironment();
+
+    // Task-specific gateway config is returned rather than written to
+    // process.env so that concurrent sessions do not clobber each other's
+    // gateway URL, auth token, or custom headers.
+    return gatewayEnv;
+  }
+
+  private exportServerEnvironment(): void {
+    const { apiKey, apiUrl, projectId } = this.config;
 
     // Server-level constants that don't vary per task — safe to keep in
     // process.env so spawned tools (PostHog MCP, workspace-server, etc.) can
@@ -5167,11 +5207,6 @@ export class AgentServer {
       POSTHOG_AUTH_HEADER: `Bearer ${apiKey}`,
       POSTHOG_PROJECT_ID: String(projectId),
     });
-
-    // Task-specific gateway config is returned rather than written to
-    // process.env so that concurrent sessions do not clobber each other's
-    // gateway URL, auth token, or custom headers.
-    return gatewayEnv;
   }
 
   private handleProductQuestion(
@@ -5781,15 +5816,6 @@ export class AgentServer {
       this.mcpRelayServer = null;
     }
 
-    // Shutdown ends open spans and flushes batched records; without it,
-    // sandbox teardown races the OTel batch delay and drops the tail of the
-    // run's telemetry.
-    try {
-      await this.session.telemetry?.shutdown();
-    } catch (error) {
-      this.logger.error("Failed to shut down OTel run telemetry", error);
-    }
-
     // Drain pending permissions before ACP cleanup to avoid deadlocks —
     // cleanup may await operations that are blocked on a permission response.
     for (const [, pending] of this.pendingPermissions) {
@@ -5812,7 +5838,19 @@ export class AgentServer {
 
     if (completeEventStream) {
       await this.emitRtkSavings();
-      await this.eventStreamSender?.stop();
+      await withTimeout(
+        this.eventStreamSender?.stop() ?? Promise.resolve(),
+        3_000,
+      );
+    }
+
+    // Shutdown ends open spans and flushes batched records; without it,
+    // sandbox teardown races the OTel batch delay and drops the tail of the
+    // run's telemetry.
+    try {
+      await this.session.telemetry?.shutdown();
+    } catch (error) {
+      this.logger.error("Failed to shut down OTel run telemetry", error);
     }
 
     this.pendingEvents = [];
@@ -6078,21 +6116,26 @@ export class AgentServer {
   }> {
     const requestId = crypto.randomUUID();
     const toolCallId = params.toolCall?.toolCallId as string | undefined;
-
-    this.broadcastEvent({
+    const fullRequest = {
       type: "permission_request",
       requestId,
       options: params.options,
       toolCall: params.toolCall,
-    });
+    };
+    const rejectOnlyRequest =
+      this.eventStreamSender?.rejectOnlyIfOversized(fullRequest) ?? null;
+    const request = rejectOnlyRequest ?? fullRequest;
+    const options = request.options as typeof params.options;
+
+    this.broadcastEvent(request);
 
     // Persist the request so a client that connects after the live event can
     // recover the requestId from the log and re-surface the prompt.
     this.persistPermissionLifecycle(POSTHOG_NOTIFICATIONS.PERMISSION_REQUEST, {
       requestId,
       toolCallId,
-      options: params.options,
-      toolCall: params.toolCall,
+      options,
+      toolCall: request.toolCall,
     });
 
     const toolCallMeta = params.toolCall?._meta as
@@ -6102,8 +6145,10 @@ export class AgentServer {
       this.pendingPermissions.set(requestId, {
         resolve,
         toolCallId,
-        optionIds: new Set(params.options.map((option) => option.optionId)),
-        validateOptionIds: toolCallMeta?.codeToolKind !== "question",
+        optionIds: new Set(options.map((option) => option.optionId)),
+        validateOptionIds:
+          rejectOnlyRequest !== null ||
+          toolCallMeta?.codeToolKind !== "question",
       });
     });
   }

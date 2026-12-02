@@ -32,7 +32,14 @@ from products.warehouse_sources.sources.metronome.settings import (
 )
 from products.warehouse_sources.sources.metronome.source import MetronomeSource
 from products.warehouse_sources.sources.sdk import WorkerShuttingDownError
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    ScriptedResponse,
+    SourceDriver,
+    activate_safe_point,
+    always,
+    scripted_network,
+    source_inputs,
+)
 
 TRANSPORT = "products.warehouse_sources.sources.metronome.metronome"
 
@@ -604,20 +611,26 @@ class TestMetronomeSourceResponse:
 
         assert manager.save_state.called is False
 
-    @patch(f"{TRANSPORT}.build_dependent_resource")
-    def test_invoices_fan_out_over_customers(self, mock_build) -> None:
-        mock_build.return_value = iter([])
+    def test_a_resumed_invoices_walk_skips_the_customers_it_already_wrote(self) -> None:
+        # A large account's invoice walk runs for hours, longer than a worker lives between restarts,
+        # so a resumed attempt has to skip the customers already written or the table never finishes.
+        customers = ScriptedResponse(json={"data": [{"id": "c1"}, {"id": "c2"}], "next_page": None})
+        first = _driver().run(
+            "invoices",
+            [customers, ScriptedResponse(json={"data": [{"id": "inv_1", "customer_id": "c1"}], "next_page": None})],
+        )
+        assert first.raised is not None
+        assert first.final_state is not None
 
-        metronome_source(api_key="tok", endpoint="invoices", team_id=1, job_id="job-1")
+        resumed = _driver().run(
+            "invoices",
+            [customers, ScriptedResponse(json={"data": [{"id": "inv_2", "customer_id": "c2"}], "next_page": None})],
+            resume_state=first.final_state,
+        )
 
-        kwargs = mock_build.call_args.kwargs
-        assert kwargs["fanout"].parent_name == "customers"
-        assert kwargs["fanout"].resolve_param == "customer_id"
-        # The invoice payload already carries `customer_id`, so nothing is copied down.
-        assert kwargs["fanout"].include_from_parent == []
-        assert kwargs["fanout"].child_params == {"sort": "date_asc"}
-        assert kwargs["parent_endpoint_extra"]["data_selector"] == "data"
-        assert kwargs["child_endpoint_extra"]["data_selector"] == "data"
+        assert resumed.raised is None
+        assert resumed.paths == ["/v1/customers", "/v1/customers/c2/invoices"]
+        assert [row["id"] for row in resumed.rows] == ["inv_2"]
 
 
 class TestMetronomeBodyFanout:
@@ -744,11 +757,17 @@ class TestMetronomeNewFanoutTables:
         assert result.params("limit")[1:] == ["100", "100"]
         assert [(row["rate_card_id"], row["product_id"]) for row in result.rows] == [("rc_1", "p1")]
 
-    def test_balances_page_through_the_body_and_keep_the_customer(self) -> None:
+    @parameterized.expand(
+        [
+            ("balances", "/v1/contracts/customerBalances/list", ("include_ledgers", "include_balance")),
+            ("historical_balances", "/v1/contracts/historicalBalances/list", ("include_ledgers",)),
+        ]
+    )
+    def test_balances_page_through_the_body_and_keep_the_customer(self, endpoint, path, flags) -> None:
         # The endpoint reads `limit` and `next_page` from the body only. A cursor sent in the query
         # string would be ignored, and the walk would ask for the first page again forever.
         result = _driver().run(
-            "balances",
+            endpoint,
             [
                 ScriptedResponse(json={"data": [{"id": "cust_1"}], "next_page": None}),
                 ScriptedResponse(json={"data": [{"id": "commit_1", "type": "PREPAID"}], "next_page": "cursor-2"}),
@@ -757,11 +776,12 @@ class TestMetronomeNewFanoutTables:
         )
 
         assert result.raised is None
+        assert result.paths[1:] == [path, path]
         bodies = [request.json() for request in result.requests[1:]]
         assert [body.get("next_page") for body in bodies] == [None, "cursor-2"]
         assert {body["limit"] for body in bodies} == {25}
         assert {body["customer_id"] for body in bodies} == {"cust_1"}
-        assert all(body["include_ledgers"] and body["include_balance"] for body in bodies)
+        assert all(body[flag] is True for body in bodies for flag in flags)
         assert result.params("limit")[1:] == [None, None]
         assert result.params("next_page")[1:] == [None, None]
         assert [(row["customer_id"], row["id"]) for row in result.rows] == [
@@ -772,7 +792,7 @@ class TestMetronomeNewFanoutTables:
     @parameterized.expand(
         [
             # A first sync reaches back a year, from the UTC midnight before it.
-            ("first_sync", {}, "2025-09-03T00:00:00Z"),
+            ("first_sync", {}, "2025-09-03T00:00:00Z", "2026-09-04T00:00:00Z"),
             # The watermark arrives already moved back by the lookback, and lands mid-day. Asking
             # from mid-day would return a partial day as a second row under a different key.
             (
@@ -783,10 +803,26 @@ class TestMetronomeNewFanoutTables:
                     "db_incremental_field_last_value": "2026-08-27T15:00:00Z",
                 },
                 "2026-08-27T00:00:00Z",
+                "2026-09-04T00:00:00Z",
+            ),
+            # A resumed attempt replays the window its checkpoint stored, so one table never mixes
+            # breakdowns cut off at two different instants.
+            (
+                "resumed",
+                {
+                    "resume_state": MetronomeResumeConfig(
+                        starting_on="2026-08-01T00:00:00Z",
+                        ending_before="2026-09-02T00:00:00Z",
+                    )
+                },
+                "2026-08-01T00:00:00Z",
+                "2026-09-02T00:00:00Z",
             ),
         ]
     )
-    def test_invoice_breakdowns_ask_for_whole_days_from_the_watermark(self, _name, inputs, starting_on) -> None:
+    def test_invoice_breakdowns_ask_for_whole_days_from_the_watermark(
+        self, _name, inputs, starting_on, ending_before
+    ) -> None:
         with time_machine.travel(NOW, tick=False):
             result = _driver().run(
                 "invoice_breakdowns",
@@ -807,9 +843,172 @@ class TestMetronomeNewFanoutTables:
         breakdown_query = result.queries[1]
         assert breakdown_query["starting_on"] == (starting_on,)
         # The day in progress is included, so the newest day is never a full period behind.
-        assert breakdown_query["ending_before"] == ("2026-09-04T00:00:00Z",)
+        assert breakdown_query["ending_before"] == (ending_before,)
         assert breakdown_query["window_size"] == ("DAY",)
         assert [row["id"] for row in result.rows] == ["inv_1"]
+
+    def test_contract_edits_ask_once_per_contract_and_keep_the_contract(self) -> None:
+        result = _driver().run(
+            "contract_edits",
+            [
+                ScriptedResponse(json={"data": [{"id": "cust_1"}], "next_page": None}),
+                ScriptedResponse(
+                    json={
+                        "data": [
+                            {"id": "contract_1", "customer_id": "cust_1"},
+                            # Archived contracts keep their edit history.
+                            {"id": "contract_2", "customer_id": "cust_1", "archived_at": "2026-01-01T00:00:00Z"},
+                        ]
+                    }
+                ),
+                ScriptedResponse(json={"data": [{"id": "edit_1", "timestamp": "2026-01-02T00:00:00Z"}]}),
+                ScriptedResponse(json={"data": [{"id": "edit_2", "timestamp": "2026-01-03T00:00:00Z"}]}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths[2:] == ["/v2/contracts/getEditHistory"] * 2
+        assert [request.json() for request in result.requests[2:]] == [
+            {"customer_id": "cust_1", "contract_id": "contract_1"},
+            {"customer_id": "cust_1", "contract_id": "contract_2"},
+        ]
+        assert result.params("limit")[2:] == [None, None]
+        assert [(row["contract_id"], row["id"]) for row in result.rows] == [
+            ("contract_1", "edit_1"),
+            ("contract_2", "edit_2"),
+        ]
+
+    def test_empty_subscription_histories_still_reach_a_safe_point(self) -> None:
+        subscriptions = [{"id": f"sub_{index}", "quantity_management_mode": "SEAT_BASED"} for index in range(6)]
+        script = [
+            ScriptedResponse(json={"data": [{"id": "cust_1"}], "next_page": None}),
+            ScriptedResponse(
+                json={"data": [{"id": "contract_1", "customer_id": "cust_1", "subscriptions": subscriptions}]}
+            ),
+            *[ScriptedResponse(json={"data": [], "next_page": None})] * len(subscriptions),
+        ]
+        source = MetronomeSource()
+        inputs = source_inputs("subscription_seats_history")
+        with (
+            scripted_network(script) as network,
+            activate_safe_point(network.note_progress, covers_framework_checkpoints=False),
+        ):
+            response = source.source_for_pipeline(
+                source.parse_config({"api_key": "tok"}), source.get_resumable_source_manager(inputs), inputs
+            )
+            assert list(cast(Any, response.items())) == []
+
+        assert len(network.requests_log) == 2 + len(subscriptions)
+        assert network.longest_run_without_progress <= 3
+
+    def test_seats_history_walks_seat_based_subscriptions_with_the_cursor_in_the_body(self) -> None:
+        result = _driver().run(
+            "subscription_seats_history",
+            [
+                ScriptedResponse(json={"data": [{"id": "cust_1"}], "next_page": None}),
+                ScriptedResponse(
+                    json={
+                        "data": [
+                            {
+                                "id": "contract_1",
+                                "customer_id": "cust_1",
+                                "subscriptions": [
+                                    {"id": "sub_seats", "quantity_management_mode": "SEAT_BASED"},
+                                    # Only seat-based subscriptions have seats to ask for.
+                                    {"id": "sub_qty", "quantity_management_mode": "QUANTITY_ONLY"},
+                                ],
+                            },
+                            {"id": "contract_2", "customer_id": "cust_1"},
+                        ]
+                    }
+                ),
+                ScriptedResponse(
+                    json={
+                        "data": [{"starting_at": "2026-01-01T00:00:00Z", "total_quantity": 5}],
+                        "next_page": "cursor-2",
+                    }
+                ),
+                ScriptedResponse(
+                    json={"data": [{"starting_at": "2026-02-01T00:00:00Z", "total_quantity": 3}], "next_page": None}
+                ),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths[2:] == ["/v1/contracts/getSubscriptionSeatsHistory"] * 2
+        # The endpoint reads its cursor from a body field named `cursor`, and caps `limit` at 10.
+        assert [request.json() for request in result.requests[2:]] == [
+            {"limit": 10, "customer_id": "cust_1", "contract_id": "contract_1", "subscription_id": "sub_seats"},
+            {
+                "limit": 10,
+                "customer_id": "cust_1",
+                "contract_id": "contract_1",
+                "subscription_id": "sub_seats",
+                "cursor": "cursor-2",
+            },
+        ]
+        assert [(row["contract_id"], row["subscription_id"], row["starting_at"]) for row in result.rows] == [
+            ("contract_1", "sub_seats", "2026-01-01T00:00:00Z"),
+            ("contract_1", "sub_seats", "2026-02-01T00:00:00Z"),
+        ]
+
+    @parameterized.expand(
+        [
+            (
+                "history_rows_carry_the_subscription_and_its_pricing_unit",
+                {
+                    "subscription_id": "sub_1",
+                    "fiat_credit_type_id": "usd",
+                    "history": [
+                        {"starting_at": "2026-01-01T00:00:00Z", "data": [{"quantity": 2}]},
+                        {"starting_at": "2026-02-01T00:00:00Z", "data": [{"quantity": 4}]},
+                    ],
+                },
+                [("sub_1", "2026-01-01T00:00:00Z", "usd"), ("sub_1", "2026-02-01T00:00:00Z", "usd")],
+            ),
+            # A subscription with no past period yet is not a changed response shape.
+            ("no_history_yet_is_zero_rows", {"subscription_id": "sub_1"}, []),
+        ]
+    )
+    def test_quantity_history_unpacks_the_periods_of_each_subscription(self, _name, data, expected) -> None:
+        result = _driver().run(
+            "subscription_quantity_history",
+            [
+                ScriptedResponse(json={"data": [{"id": "cust_1"}], "next_page": None}),
+                ScriptedResponse(
+                    json={
+                        "data": [
+                            {
+                                "id": "contract_1",
+                                "customer_id": "cust_1",
+                                "subscriptions": [
+                                    {"id": "sub_1", "fiat_credit_type_id": "usd"},
+                                    # An item without an id can't be asked for.
+                                    {"name": "no id"},
+                                ],
+                            }
+                        ]
+                    }
+                ),
+                ScriptedResponse(json={"data": data}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/v1/customers",
+            "/v2/contracts/list",
+            "/v1/contracts/getSubscriptionQuantityHistory",
+        ]
+        assert result.requests[2].json() == {
+            "customer_id": "cust_1",
+            "contract_id": "contract_1",
+            "subscription_id": "sub_1",
+        }
+        assert [(row["subscription_id"], row["starting_at"], row["fiat_credit_type_id"]) for row in result.rows] == (
+            expected
+        )
+        assert all(row["contract_id"] == "contract_1" for row in result.rows)
 
 
 class TestMetronomeCredentials:

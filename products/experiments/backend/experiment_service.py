@@ -19,8 +19,8 @@ from django.utils import timezone
 
 import pydantic
 import structlog
-from rest_framework import serializers, status
-from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
+from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from posthog.schema import (
     ActionsNode,
@@ -59,18 +59,24 @@ from posthog.exceptions import (
 from posthog.models.activity_logging.activity_log import Change, Detail, Trigger, log_activity
 from posthog.models.activity_logging.model_activity import is_impersonated_session
 from posthog.models.activity_logging.utils import get_changed_fields_local
+from posthog.models.integration.github import GITHUB_LOGIN_RE
 from posthog.models.person.util import get_person_ids_and_uuids_by_uuids
 from posthog.models.property.parse import parse_property_group_data
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team import Team
 from posthog.models.user import User
-from posthog.utils import str_to_bool
 
 from products.approvals.backend.actions.experiments import LaunchExperimentAction
 from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import PolicyEngine
 from products.cohorts.backend.models.cohort import Cohort
-from products.experiments.backend.facade.contracts import ExperimentHealthFinding
+from products.experiments.backend.cohort_references import cohort_ids
+from products.experiments.backend.facade.contracts import (
+    ExperimentHealthFinding,
+    ExperimentVelocityStats,
+    ExperimentVersionConflict,
+)
+from products.experiments.backend.facade.enums import FEATURE_FLAG_CONFIG_KEYS, LEGACY_METRIC_KINDS
 from products.experiments.backend.facade.launch_signals import experiment_launched
 from products.experiments.backend.flag_cleanup import build_cleanup_prompt, cleanup_plan
 from products.experiments.backend.flag_ownership import assert_experiment_deletable, assert_experiment_restorable
@@ -114,7 +120,6 @@ from products.experiments.backend.models.experiment import (
     EXPOSURE_FROZEN_COHORT_KEY,
     EXPOSURE_FROZEN_GROUP_KEY,
     EXPOSURE_FROZEN_GROUP_MARKER,
-    LEGACY_METRIC_KINDS,
     Experiment,
     ExperimentHoldout,
     ExperimentSavedMetric,
@@ -126,7 +131,9 @@ from products.experiments.backend.models.experiment import (
     experiment_variants,
 )
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
+from products.experiments.backend.presentation.list_filters import parse_tag_names
 from products.experiments.backend.result_serialization import strip_step_sessions
+from products.experiments.backend.running_time_target import valid_minimum_detectable_effect
 from products.experiments.backend.task_profiles import CLEANUP
 from products.experiments.backend.warehouse_access_control import validate_warehouse_metrics
 from products.experiments.backend.warehouse_native_sources import (
@@ -220,21 +227,6 @@ BACKDATED_LAUNCH_THRESHOLD = timedelta(days=1)
 def _is_imported_concluded(experiment: Experiment) -> bool:
     """An experiment whose end_date has passed at create or launch never ran in PostHog: it is an import."""
     return experiment.end_date is not None and experiment.end_date <= timezone.now()
-
-
-def _parse_tag_names(value: Any) -> list[str]:
-    """Parse a tags query param that arrives as a list or a JSON-encoded string.
-
-    Anything that doesn't decode to a list is ignored rather than an error: a scalar like
-    ``?tags=5`` or ``?tags="growth"`` decodes fine but isn't a tag list.
-    """
-    try:
-        tags = value if isinstance(value, list) else json.loads(value) if isinstance(value, str) else []
-    except (json.JSONDecodeError, TypeError):
-        return []
-    if not isinstance(tags, list):
-        return []
-    return [tag for tag in tags if isinstance(tag, str)]
 
 
 DEFAULT_VARIANTS = [
@@ -443,35 +435,6 @@ def _tracked_health_finding(finding: ExperimentHealthFinding) -> str:
     return ":".join([finding.code.value, finding.subcode or "", finding.severity.value, finding.reason or ""])
 
 
-class ExperimentVersionConflict(APIException):
-    """A stale write raced a concurrent update and could not be applied safely."""
-
-    status_code = status.HTTP_409_CONFLICT
-    default_code = "conflict"
-    default_detail = "This experiment changed since you loaded it. Review the latest changes and try again."
-
-    def __init__(
-        self,
-        detail: str | None = None,
-        *,
-        current_version: int = 0,
-        conflicting_fields: list[str] | None = None,
-        conflicting_metric_uuids: list[str] | None = None,
-    ) -> None:
-        super().__init__(detail=detail)
-        self.current_version = current_version
-        self.conflicting_fields = conflicting_fields or []
-        self.conflicting_metric_uuids = conflicting_metric_uuids or []
-
-    def response_data(self) -> dict[str, Any]:
-        data: dict[str, Any] = {"detail": str(self.detail), "current_version": self.current_version}
-        if self.conflicting_fields:
-            data["conflicting_fields"] = self.conflicting_fields
-        if self.conflicting_metric_uuids:
-            data["conflicting_metric_uuids"] = self.conflicting_metric_uuids
-        return data
-
-
 # Fields a stale write may still change. The metric collections merge per uuid — each metric
 # carries a stable server-assigned uuid, so concurrent intent is preserved — and the ordering
 # arrays are a display hint, so the client's array is taken as sent. A stale write touching anything else conflicts
@@ -630,7 +593,7 @@ def _scalar_merge_view(field: str, value: Any) -> Any:
     """The value of one scalar payload field as compared for concurrency resolution.
 
     ``parameters`` needs shape normalization on top of value canonicalization: reads project
-    the linked flag's config into it (``ExperimentBaseSerializer._project_feature_flag_config``)
+    the linked flag's config into it (``projected_parameters`` in ``logic/experiments.py``)
     while writes strip that config before storage, so a client-echoed base only matches the
     stored column when all sides are compared flag-stripped, with empty and null collapsed.
     ``running_time_calculation`` is compared with its machine-recomputed estimate keys
@@ -640,7 +603,7 @@ def _scalar_merge_view(field: str, value: Any) -> Any:
         if value is None:
             return {}
         if isinstance(value, dict):
-            value = ExperimentService._strip_feature_flag_config(value)
+            value = ExperimentService.strip_feature_flag_config(value)
     if field == "running_time_calculation":
         if value is None:
             return {}
@@ -661,7 +624,7 @@ def _resolve_scalar_updates(update_data: dict, original: Mapping, current_values
     field names, sorted.
     """
     conflicts: list[str] = []
-    scalar_fields = sorted(set(update_data) - CONCURRENCY_MERGEABLE_FIELDS - {"get_feature_flag_key"})
+    scalar_fields = sorted(set(update_data) - CONCURRENCY_MERGEABLE_FIELDS - {"feature_flag_key"})
     for field in scalar_fields:
         mine = _scalar_merge_view(field, update_data[field])
         current = _scalar_merge_view(field, current_values.get(field, _SCALAR_MISSING))
@@ -1010,31 +973,17 @@ class ExperimentService:
             return stats_config
         return {**(stats_config or {}), "baseline_variant_key": baseline}
 
-    # Feature-flag config keys that historically lived on the deprecated `parameters` surface but
-    # belong on the linked FeatureFlag (the source of truth). A legacy caller still sending them in
-    # `parameters` input has them copied into the `feature_flag` config path (see
-    # ExperimentSerializer._deprecated_parameters_as_feature_flag_config) and stripped from the
-    # stored column; reads still project the flag's current config back into `parameters` for
-    # backward compatibility.
-    FEATURE_FLAG_CONFIG_KEYS = (
-        "feature_flag_variants",
-        "rollout_percentage",
-        "aggregation_group_type_index",
-        "feature_flag_payloads",
-        "ensure_experience_continuity",
-    )
-
-    @classmethod
-    def _strip_feature_flag_config(cls, parameters: dict | None) -> dict | None:
+    @staticmethod
+    def strip_feature_flag_config(parameters: dict | None) -> dict | None:
         """Return ``parameters`` without the feature-flag config keys, so they are not stored in the
         deprecated column. Callers consume those keys earlier to build/sync the flag; reads
         re-derive them from it. Returns a new dict, leaving the caller's input untouched."""
         if not parameters:
             return parameters
-        return {k: v for k, v in parameters.items() if k not in cls.FEATURE_FLAG_CONFIG_KEYS}
+        return {k: v for k, v in parameters.items() if k not in FEATURE_FLAG_CONFIG_KEYS}
 
-    @classmethod
-    def _feature_flag_config_from_parameters(cls, parameters: dict | None) -> dict | None:
+    @staticmethod
+    def feature_flag_config_from_parameters(parameters: dict | None) -> dict | None:
         """Translate deprecated ``parameters`` flag-config keys into a ``feature_flag`` config object
         (the flag's native write shape), or ``None`` when ``parameters`` carries no flag config.
 
@@ -1045,7 +994,7 @@ class ExperimentService:
         the HTTP path this returns ``None`` and the explicit ``feature_flag`` config is used instead."""
         if not parameters:
             return None
-        flag_config = {key: parameters[key] for key in cls.FEATURE_FLAG_CONFIG_KEYS if key in parameters}
+        flag_config = {key: parameters[key] for key in FEATURE_FLAG_CONFIG_KEYS if key in parameters}
         if not flag_config:
             return None
         filters: dict[str, Any] = {}
@@ -1375,15 +1324,8 @@ class ExperimentService:
             only_count_matured_users = False
 
         # A duplicate or a copy keeps the source's value, including "none", so it stays like its source.
-        if (
-            creation_mode == "new"
-            and running_time_calculation.get("minimum_detectable_effect") is None
-            and team_config.default_minimum_detectable_effect is not None
-        ):
-            running_time_calculation = {
-                **running_time_calculation,
-                "minimum_detectable_effect": team_config.default_minimum_detectable_effect,
-            }
+        if creation_mode == "new":
+            running_time_calculation = self._with_default_effect(running_time_calculation, parameters, team_config)
 
         calculation_settings = ExperimentCalculationSettings.from_configuration(
             team=self.team,
@@ -2019,6 +1961,20 @@ class ExperimentService:
     def _get_team_experiments_config(self) -> TeamExperimentsConfig:
         return get_or_create_team_extension(self.team, TeamExperimentsConfig)
 
+    @staticmethod
+    def _with_default_effect(
+        running_time_calculation: dict, parameters: dict | None, team_config: TeamExperimentsConfig
+    ) -> dict:
+        if running_time_calculation.get("minimum_detectable_effect") is not None:
+            return running_time_calculation
+        # The effect from `parameters` wins over the team default, which the target would otherwise read first.
+        effect = valid_minimum_detectable_effect((parameters or {}).get("minimum_detectable_effect"))
+        if effect is None:
+            effect = team_config.default_minimum_detectable_effect
+        if effect is None:
+            return running_time_calculation
+        return {**running_time_calculation, "minimum_detectable_effect": effect}
+
     def _apply_stats_config_defaults(
         self, stats_config: dict | None, team_config: TeamExperimentsConfig | None = None
     ) -> dict:
@@ -2104,6 +2060,7 @@ class ExperimentService:
         if not experiment.is_draft:
             raise ValidationError("Experiment has already been launched.")
         self.assert_user_may_run_warehouse_native_sources(experiment)
+        self.reject_deleted_cohorts(experiment, action="launching")
 
         # Validate feature flag configuration
         feature_flag = experiment.feature_flag
@@ -2256,7 +2213,7 @@ class ExperimentService:
         )
         if feature_flag is None or feature_flag.deleted or feature_flag.archived:
             return
-        if feature_flag.experiment_set.filter(deleted=False, archived=False).exclude(id=experiment.id).exists():
+        if feature_flag.experiment_set.not_deleted().filter(archived=False).exclude(id=experiment.id).exists():
             return
 
         can_edit = user_can_edit_flag(feature_flag, team=self.team, user=self.user)
@@ -2321,6 +2278,7 @@ class ExperimentService:
         """
         if not experiment.archived:
             raise ValidationError("Experiment is not archived.")
+        self.reject_deleted_cohorts(experiment, action="unarchiving")
 
         experiment.archived = False
         self._bump_version_and_save(experiment, update_fields=["archived"])
@@ -2330,6 +2288,49 @@ class ExperimentService:
         self._report_lifecycle_event(experiment, "experiment unarchived", request=request)
 
         return experiment
+
+    def reject_deleted_cohorts(
+        self,
+        experiment: Experiment,
+        *,
+        action: str,
+        update_data: dict | None = None,
+        saved_metric_ids: Iterable[int] | None = None,
+    ) -> None:
+        """Refuse to launch, unarchive or restore an experiment that filters on a deleted or missing cohort.
+
+        HogQL rejects such a cohort, so the exposure query and every metric of the experiment would fail. The cohort
+        delete guard skips archived and deleted experiments, so their cohorts can be deleted in the meantime.
+        ``update_data`` and ``saved_metric_ids`` give the values a PATCH is about to write.
+        """
+        update_data = update_data or {}
+        saved_metrics = (
+            ExperimentSavedMetric.objects.filter(id__in=saved_metric_ids, team_id=self.team.id)
+            if saved_metric_ids is not None
+            else experiment.saved_metrics.all()
+        )
+        ids = cohort_ids(
+            [
+                *(
+                    update_data.get(field, getattr(experiment, field))
+                    for field in ("exposure_criteria", "metrics", "metrics_secondary")
+                ),
+                *saved_metrics.values_list("query", flat=True),
+            ]
+        )
+        if not ids:
+            return
+        live_ids = set(
+            Cohort.objects.filter(team__project_id=self.team.project_id, pk__in=ids, deleted=False).values_list(
+                "pk", flat=True
+            )
+        )
+        # The error names IDs only, because the caller may not be allowed to read these cohorts.
+        if gone := sorted(ids - live_ids):
+            raise ValidationError(
+                f"This experiment filters on deleted or missing cohorts: ID {', '.join(map(str, gone))}. Restore "
+                f"them, or remove them from the exposure criteria and metrics, before {action} the experiment."
+            )
 
     def _unarchive_linked_feature_flag(
         self, experiment: Experiment, *, can_write_feature_flag: bool = True, request: Any | None = None
@@ -2657,7 +2658,7 @@ class ExperimentService:
 
         Runs a synchronous scan of the experiment's exposure events, honoring
         ``exposure_criteria`` (custom exposure event or action plus its property filters) and the
-        $experiment_exposure rollout resolution via the same helpers the metrics pipeline uses,
+        resolved default exposure event via the same helpers the metrics pipeline uses,
         and requiring the exposure to have landed a variant — so the snapshot is the analyzed
         population, not everyone who fired the event.
         Capped at FREEZE_EXPOSURE_QUERY_TIMEOUT_SECONDS and returning at most
@@ -2676,7 +2677,7 @@ class ExperimentService:
         # The same rollout resolution the analysis queries apply: a post-cutoff experiment frozen
         # off $feature_flag_called would snapshot nobody once the two events stop being emitted
         # together, and an empty snapshot un-enrolls everyone.
-        default_exposure_event = resolve_default_exposure_event(self.team, start_date)
+        default_exposure_event = resolve_default_exposure_event(start_date)
         _, variant_property = get_exposure_event_and_property(
             flag_key, experiment.exposure_criteria, default_exposure_event=default_exposure_event
         )
@@ -2952,6 +2953,16 @@ class ExperimentService:
 
         return experiment
 
+    def _cleanup_pr_assignee_login(self) -> str | None:
+        if not isinstance(self.user, User):
+            return None
+        # The team fallback can hold another member's login: linking an existing installation
+        # copies the installer's login onto the new integration.
+        login = self.user.get_github_login(include_team_fallback=False)
+        if not login or not GITHUB_LOGIN_RE.fullmatch(login):
+            return None
+        return login
+
     def _maybe_open_cleanup_pr(
         self,
         experiment: Experiment,
@@ -3007,7 +3018,7 @@ class ExperimentService:
                 experiment.save(update_fields=["repository"])
 
             plan = cleanup_plan(conclusion, experiment.feature_flag.variants or [])
-            title, description = build_cleanup_prompt(experiment, flag_key, plan)
+            prompt = build_cleanup_prompt(experiment, flag_key, plan, self._cleanup_pr_assignee_login())
             team = experiment.team
             user_id = self.user.id
             experiment_id = experiment.id
@@ -3016,8 +3027,8 @@ class ExperimentService:
                 try:
                     created = tasks_facade.create_and_run_task(
                         team=team,
-                        title=title,
-                        description=description,
+                        title=prompt.title,
+                        description=prompt.description,
                         profile=CLEANUP,
                         user_id=user_id,
                         repository=repository,
@@ -3027,7 +3038,7 @@ class ExperimentService:
                     )
                     # A concurrent reset may have already returned the experiment to draft —
                     # only attach the pointer while it is still ended.
-                    Experiment.objects.filter(id=experiment_id, team_id=team.id, end_date__isnull=False).update(
+                    Experiment.objects.for_team(team.id).filter(id=experiment_id, end_date__isnull=False).update(
                         flag_cleanup_task_id=created.task_id
                     )
                     # on_commit runs before the view serializes the response — reflect the id on the
@@ -3560,7 +3571,7 @@ class ExperimentService:
         return {
             field: (experiment.holdout_id if field == "holdout" else getattr(experiment, field, _SCALAR_MISSING))
             for field in update_data
-            if field not in CONCURRENCY_MERGEABLE_FIELDS and field != "get_feature_flag_key"
+            if field not in CONCURRENCY_MERGEABLE_FIELDS and field != "feature_flag_key"
         }
 
     def _update_is_noop(
@@ -3670,6 +3681,7 @@ class ExperimentService:
         ``update_data`` mirrors the DRF ``validated_data`` dict produced by
         ``ExperimentSerializer``.  The caller is responsible for DRF-level input
         validation (field types, metric schema, etc.) before calling this method.
+        It sets the holdout with ``holdout_id``: the id of a holdout of the team, or None to clear it.
 
         ``feature_flag_config`` is the flag's own write shape (``{filters, ensure_experience_continuity}``),
         synced onto the linked flag with object-PATCH semantics (config it omits is preserved).
@@ -3689,6 +3701,13 @@ class ExperimentService:
         without bumping ``version``. Without the keys the write applies as-is; ``version`` is
         bumped on every save.
         """
+        # The concurrency merge, the payload checks and the flag sync below read the holdout row under its model
+        # field name, so the row is loaded before any of them.
+        if "holdout_id" in update_data:
+            holdout_id = update_data.pop("holdout_id")
+            update_data["holdout"] = (
+                None if holdout_id is None else ExperimentHoldout.objects.get(pk=holdout_id, team_id=self.team.id)
+            )
         update_feature_flag_params = update_data.pop("update_feature_flag_params", False)
         client_version = update_data.pop("version", None)
         original_experiment = update_data.pop("original_experiment", None)
@@ -3724,7 +3743,7 @@ class ExperimentService:
                     resolution="merged",
                     versions_behind=current_version - client_version,
                     base_snapshot_sent=True,
-                    merged_fields=sorted(set(update_data) - {"get_feature_flag_key"}),
+                    merged_fields=sorted(set(update_data) - {"feature_flag_key"}),
                 )
             resolution_version = current_version
 
@@ -3870,7 +3889,7 @@ class ExperimentService:
         # silently dropped (and the gate bypassed). No double-write on the HTTP path: the serializer
         # strips these keys from `parameters` and passes an explicit `feature_flag_config`.
         if feature_flag_config is None:
-            derived_flag_config = self._feature_flag_config_from_parameters(update_data.get("parameters"))
+            derived_flag_config = self.feature_flag_config_from_parameters(update_data.get("parameters"))
             if derived_flag_config is not None:
                 feature_flag_config = derived_flag_config
                 deprecated_flag_config_changed = True
@@ -3879,7 +3898,7 @@ class ExperimentService:
 
         update_saved_metrics = "saved_metrics_ids" in update_data
         saved_metrics_data: list[dict] = update_data.pop("saved_metrics_ids", []) or []
-        update_data.pop("get_feature_flag_key", None)
+        update_data.pop("feature_flag_key", None)
 
         # --- validate updated fields (BEFORE any mutation) --------------------
         # Run the pure payload validations that can raise 400 *before* the flag
@@ -3897,6 +3916,16 @@ class ExperimentService:
         update_variants = self._flag_config_variants(feature_flag_config)
         stats_config_updated = "stats_config" in update_data
         launching = experiment.is_draft and update_data.get("start_date") is not None
+        returning = (experiment.archived or experiment.deleted) and not (
+            update_data.get("archived", experiment.archived) or update_data.get("deleted", experiment.deleted)
+        )
+        if launching or returning:
+            self.reject_deleted_cohorts(
+                experiment,
+                action="launching" if launching else "unarchiving" if experiment.archived else "restoring",
+                update_data=update_data,
+                saved_metric_ids=list(_links_by_id(saved_metrics_data)) if update_saved_metrics else None,
+            )
         durable_baseline_pin: dict | None = None
         if stats_config_updated or update_variants is not None or launching:
             variant_keys = self._resolved_variant_keys(experiment, feature_flag_config)
@@ -4102,7 +4131,7 @@ class ExperimentService:
             # Feature-flag config was already synced to the flag above; strip it so it is not mirrored
             # into the deprecated `parameters` column. Reads re-derive it from the flag.
             if update_data.get("parameters") is not None:
-                update_data["parameters"] = self._strip_feature_flag_config(update_data["parameters"])
+                update_data["parameters"] = self.strip_feature_flag_config(update_data["parameters"])
             for attr, value in update_data.items():
                 setattr(experiment, attr, value)
             experiment.save()
@@ -4298,9 +4327,7 @@ class ExperimentService:
         feature_flag_config: dict | None = None,
     ) -> None:
         """Validate update payload before any database mutations occur."""
-        # `deleted` is nullable, so a restore is any write that leaves it not true. The flag API
-        # rejects a null before this point, but this service has callers of its own.
-        restoring = experiment.deleted and "deleted" in update_data and not update_data["deleted"]
+        restoring = experiment.deleted and update_data.get("deleted") is False
         if restoring:
             assert_experiment_restorable(experiment)
             # Every flag write in this method runs before the restore reaches the database, so
@@ -4330,8 +4357,8 @@ class ExperimentService:
             allowed_fields = {"name", "description", "end_date", "deleted"}
             update_fields = set(update_data.keys())
 
-            # Remove internal fields that are handled separately
-            update_fields.discard("get_feature_flag_key")
+            # `update_experiment` drops the flag key before it writes, so the key has no effect on a legacy experiment.
+            update_fields.discard("feature_flag_key")
 
             disallowed_fields = update_fields - allowed_fields
             if disallowed_fields:
@@ -4378,8 +4405,8 @@ class ExperimentService:
         }
         extra_keys = set(update_data.keys()) - expected_keys
 
-        if feature_flag.key == update_data.get("get_feature_flag_key"):
-            extra_keys.discard("get_feature_flag_key")
+        if feature_flag.key == update_data.get("feature_flag_key"):
+            extra_keys.discard("feature_flag_key")
 
         if extra_keys:
             raise ValidationError(f"Can't update keys: {', '.join(sorted(extra_keys))} on Experiment")
@@ -4533,7 +4560,7 @@ class ExperimentService:
             base_name = f"{source_experiment.name} (Copy)"
             clone_name = base_name
             counter = 1
-            while Experiment.objects.filter(team_id=target.id, name=clone_name, deleted=False).exists():
+            while Experiment.objects.for_team(target.id).not_deleted().filter(name=clone_name).exists():
                 clone_name = f"{base_name} {counter}"
                 counter += 1
 
@@ -4669,7 +4696,7 @@ class ExperimentService:
                 if prop.type in ("event", "feature", "element", "hogql")
             ]
         else:
-            target_entities = exposure_event_names(resolve_default_exposure_event(self.team, experiment.start_date))
+            target_entities = exposure_event_names(resolve_default_exposure_event(experiment.start_date))
 
         context = serializer_context or self._build_serializer_context()
         # CohortSerializer expects "team" directly in context
@@ -4748,17 +4775,13 @@ class ExperimentService:
         *,
         action: str | None,
         query_params: Mapping[str, Any] | None = None,
-        request_data: Mapping[str, Any] | None = None,
+        include_deleted: bool = False,
     ) -> QuerySet[Experiment]:
-        """Apply experiment list/detail filtering and ordering rules."""
-        query_params = query_params or {}
-        request_data = request_data or {}
+        """Apply experiment list/detail filtering and ordering rules.
 
-        include_deleted = False
-        if action in ("partial_update", "update"):
-            deleted_value = request_data.get("deleted")
-            if deleted_value is not None:
-                include_deleted = not str_to_bool(deleted_value)
+        Deleted experiments stay out unless `include_deleted` is set.
+        """
+        query_params = query_params or {}
 
         if not include_deleted:
             queryset = queryset.exclude(deleted=True)
@@ -4852,22 +4875,26 @@ class ExperimentService:
                 # narrow the queryset by primary key to preserve ordering and pagination.
                 queryset = queryset.filter(pk__in=self._experiments_matching_event(queryset, event))
 
-            tags = _parse_tag_names(query_params.get("tags"))
+            tags = parse_tag_names(query_params.get("tags"))
             if tags:
                 # Filter by ID subquery instead of join + .distinct(): the list queryset joins six
                 # tables (including jsonb columns), so SELECT DISTINCT over it dedupes every column.
-                experiments_with_tags = Experiment.objects.filter(
-                    team__project_id=self.team.project_id, tagged_items__tag__name__in=tags
-                ).values("pk")
+                experiments_with_tags = (
+                    Experiment.objects.in_project(self.team.project_id)
+                    .filter(tagged_items__tag__name__in=tags)
+                    .values("pk")
+                )
                 queryset = queryset.filter(pk__in=experiments_with_tags)
 
-            excluded_tags = _parse_tag_names(query_params.get("excluded_tags"))
+            excluded_tags = parse_tag_names(query_params.get("excluded_tags"))
             if excluded_tags:
                 # Exclude by ID subquery so an experiment carrying both an excluded and a
                 # non-excluded tag is still reliably filtered out.
-                experiments_with_excluded_tags = Experiment.objects.filter(
-                    team__project_id=self.team.project_id, tagged_items__tag__name__in=excluded_tags
-                ).values("pk")
+                experiments_with_excluded_tags = (
+                    Experiment.objects.in_project(self.team.project_id)
+                    .filter(tagged_items__tag__name__in=excluded_tags)
+                    .values("pk")
+                )
                 queryset = queryset.exclude(pk__in=experiments_with_excluded_tags)
 
         search = query_params.get("search")
@@ -5064,7 +5091,9 @@ class ExperimentService:
 
         with transaction.atomic():
             # Serialize supersession with each backfill's status check and result write.
-            Experiment.objects.select_for_update(no_key=True).filter(id=experiment.id, team=self.team).exists()
+            Experiment.objects.on_exact_team(self.team.id).select_for_update(no_key=True).filter(
+                id=experiment.id
+            ).exists()
             # A failed backfill can still start again on a Temporal retry. The active or new backfill replaces it, so
             # a retry must not run beside it or recompute the days again.
             ExperimentTimeseriesRecalculation.objects.filter(
@@ -5138,7 +5167,7 @@ class ExperimentService:
     # Velocity stats
     # ------------------------------------------------------------------
 
-    def get_velocity_stats(self) -> dict:
+    def get_velocity_stats(self) -> ExperimentVelocityStats:
         """Get experimentation velocity statistics."""
         team_tz = ZoneInfo(self.team.timezone) if self.team.timezone else ZoneInfo("UTC")
         today = datetime.now(team_tz).date()
@@ -5147,7 +5176,7 @@ class ExperimentService:
         previous_30d_start = today - timedelta(days=60)
         previous_30d_end = last_30d_start
 
-        base_queryset = Experiment.objects.filter(team=self.team, deleted=False, archived=False)
+        base_queryset = Experiment.objects.on_exact_team(self.team.id).not_deleted().filter(archived=False)
 
         launched_last_30d = base_queryset.filter(
             start_date__gte=last_30d_start, start_date__lt=today + timedelta(days=1)
@@ -5168,13 +5197,13 @@ class ExperimentService:
             end_date__gte=last_30d_start, end_date__lt=today + timedelta(days=1)
         ).count()
 
-        return {
-            "launched_last_30d": launched_last_30d,
-            "launched_previous_30d": launched_previous_30d,
-            "percent_change": round(percent_change, 1),
-            "active_experiments": active_experiments,
-            "completed_last_30d": completed_last_30d,
-        }
+        return ExperimentVelocityStats(
+            launched_last_30d=launched_last_30d,
+            launched_previous_30d=launched_previous_30d,
+            percent_change=round(percent_change, 1),
+            active_experiments=active_experiments,
+            completed_last_30d=completed_last_30d,
+        )
 
     def _build_serializer_context(self) -> dict:
         """Build minimal DRF serializer context for internal service use."""

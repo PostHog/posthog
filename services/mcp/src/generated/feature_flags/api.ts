@@ -106,7 +106,7 @@ export const FeatureFlagsListQueryParams = () => zod.object({
         .enum(['true'])
         .optional()
         .describe(
-            "When 'true', only return flags that can back an experiment: multivariate with 2-20 variants. Any other value is ignored."
+            "When 'true', only return flags that can back an experiment: multivariate with 2-20 variants, or, for a flag with rules, an experiment rule with 2-20 variants. Any other value is ignored."
         ),
     evaluation_runtime: zod
         .enum(['all', 'client', 'server'])
@@ -432,6 +432,12 @@ export const FeatureFlagsCreateBody = () => zod.object({
                             .number()
                             .nullish()
                             .describe('Group type index for this condition set. None means person-level aggregation.'),
+                        description: zod
+                            .string()
+                            .nullish()
+                            .describe(
+                                'Display-only name for this release condition group. It does not affect evaluation.'
+                            ),
                     })
                 )
                 .optional()
@@ -853,6 +859,12 @@ export const FeatureFlagsPartialUpdateBody = () => zod.object({
                             .number()
                             .nullish()
                             .describe('Group type index for this condition set. None means person-level aggregation.'),
+                        description: zod
+                            .string()
+                            .nullish()
+                            .describe(
+                                'Display-only name for this release condition group. It does not affect evaluation.'
+                            ),
                     })
                 )
                 .optional()

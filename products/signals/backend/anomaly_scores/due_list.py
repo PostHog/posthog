@@ -13,7 +13,7 @@ import datetime
 from collections.abc import Collection
 
 from django.core.cache import cache
-from django.db.models import Min
+from django.db.models import Count, Min, Q
 
 import structlog
 
@@ -38,6 +38,7 @@ from products.signals.backend.anomaly_scores.queue import (
     team_census,
 )
 from products.signals.backend.anomaly_scores.selection import insight_usage
+from products.signals.backend.anomaly_scores.state import current_version, no_retrain_trigger, score_ready_rows
 from products.signals.backend.models import AnomalyScoringDueInsight, AnomalyScoringState
 
 logger = structlog.get_logger(__name__)
@@ -54,6 +55,27 @@ class TeamRefresh:
 
 
 @frozen
+class TrainBacklog:
+    """The rows of the whole due list by the train work that they wait for. The read caps of the tick do not cut it.
+
+    `models` counts the rows with a stored model, and `older_detector_version` the rows whose stored models all have
+    an older detector version. After a detector change, `older_detector_version` starts near `models` and falls to
+    zero as the train steps refit them.
+
+    `hard` counts the rows with no model that a score step can read: never trained, an older version that cannot
+    read, or past `max_model_age_buckets`. `soft` counts the rows whose model still scores, but is past
+    `train_every_buckets`, on an older detector version, or behind by more buckets than one visit scores.
+    """
+
+    rows: int
+    models: int
+    older_detector_version: int
+    hard: int
+    soft: int
+    duration_ms: int
+
+
+@frozen
 class DueListRefresh:
     enabled: bool = False
     teams_refreshed: int = 0
@@ -66,6 +88,7 @@ class DueListRefresh:
     active: int = 0
     active_reasons: dict[str, int] | None = None
     census: list[TeamCensus] | None = None
+    train_backlog: TrainBacklog | None = None
 
 
 def _team_refreshed_key(team_id: int) -> str:
@@ -159,6 +182,34 @@ def refresh_team(config: AnomalyScoringConfig, team: Team, now: datetime.datetim
     return TeamRefresh(census=census, added=len(created), removed=removed)
 
 
+def count_train_backlog(
+    team_ids: Collection[int], config: AnomalyScoringConfig, now: datetime.datetime
+) -> TrainBacklog:
+    """Two queries: the fit versions of `score_ready_rows`, then one aggregate over the due list rows of the teams.
+
+    Close to `score_ready_by_insight` and `_schedule_train_due`, which still decide. It does not check the share of
+    missing series or the profile of the insight, and a bucket is the fixed period of the interval.
+    """
+    started = time.monotonic()
+    # Keep these subqueries uncorrelated, so Postgres reads each set of state rows once. See `load_due_list`.
+    stored = AnomalyScoringState.all_teams.exclude(artifact_key="").exclude(series_keys=[])
+    ready = score_ready_rows(config.max_model_age_buckets, now)
+    has_model = Q(insight_id__in=stored.values("insight_id"))
+    current = Q(insight_id__in=stored.filter(current_version()).values("insight_id"))
+    readable = Q(insight_id__in=ready.values("insight_id"))
+    fresh = Q(insight_id__in=ready.filter(no_retrain_trigger(config, now)).values("insight_id"))
+    counts = AnomalyScoringDueInsight.all_teams.filter(
+        team_id__in=list(team_ids), interval__in=[interval.value for interval in config.intervals]
+    ).aggregate(
+        rows=Count("id"),
+        models=Count("id", filter=has_model),
+        older_detector_version=Count("id", filter=has_model & ~current),
+        hard=Count("id", filter=~readable),
+        soft=Count("id", filter=readable & ~fresh),
+    )
+    return TrainBacklog(**counts, duration_ms=round((time.monotonic() - started) * 1000))
+
+
 def refresh_due_list(config: AnomalyScoringConfig, now: datetime.datetime, deadline: float) -> DueListRefresh:
     """Refresh the teams past their refresh window, the longest waiting first, until ``deadline``.
 
@@ -195,6 +246,12 @@ def refresh_due_list(config: AnomalyScoringConfig, now: datetime.datetime, deadl
             added += refresh.added
             removed += refresh.removed
         cache.set(_team_refreshed_key(team_id), now.timestamp(), timeout=int(_TEAM_REFRESHED_TTL.total_seconds()))
+    train_backlog: TrainBacklog | None = None
+    try:
+        train_backlog = count_train_backlog(teams, config, now)
+    except Exception as error:
+        # The refresh is done, so a failed count must not stop its census and summary captures.
+        logger.warning("anomaly_scoring_train_backlog_failed", error_class=type(error).__name__, exc_info=True)
     return DueListRefresh(
         enabled=True,
         teams_refreshed=attempted - failed,
@@ -205,6 +262,7 @@ def refresh_due_list(config: AnomalyScoringConfig, now: datetime.datetime, deadl
         active=sum(team.active for team in census),
         active_reasons={reason: sum(team.active_reasons[reason] for team in census) for reason in reason_counts([])},
         census=census,
+        train_backlog=train_backlog,
     )
 
 

@@ -29,7 +29,7 @@ from products.experiments.backend.models.experiment import (
     ExperimentMetricResult,
     ExperimentMetricsRecalculation,
 )
-from products.experiments.backend.recalculation import get_active_recalculation
+from products.experiments.backend.recalculation.runs import get_active_recalculation
 
 logger = structlog.get_logger(__name__)
 
@@ -53,8 +53,8 @@ def sync_timeseries_recalculation(
             # Same lock as request_recalculation and the calc result write; the two hourly workflows serialize
             # here so they see each other's row and share it instead of creating two. Taken on the initial read
             # so the metric config inspected below cannot go stale while waiting for the lock.
-            experiment = Experiment.objects.select_for_update(no_key=True).get(
-                id=experiment_id, team_id=team_id, deleted=False
+            experiment = (
+                Experiment.objects.for_team(team_id).not_deleted().select_for_update(no_key=True).get(id=experiment_id)
             )
         except Experiment.DoesNotExist:
             return None

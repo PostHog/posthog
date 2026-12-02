@@ -1,5 +1,6 @@
 ---
 name: signals-scout-error-tracking
+disable-model-invocation: true
 scout-display-name: Error tracking
 description: >
   Signals scout for PostHog error tracking. Watches `$exception` bursts, stuck loops, multi-
@@ -13,6 +14,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: error_tracking
 scout-precheck-query: |

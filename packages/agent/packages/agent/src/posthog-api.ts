@@ -1,9 +1,12 @@
 import {
   API_DOWNLOAD_TIMEOUT_MS,
   API_TRANSFER_TIMEOUT_MS,
+  type GatewayModel,
+  gatewayModelRowsFromTaskModels,
   type McpServerConnection,
   type McpToolApprovalState,
   type McpToolPolicy,
+  normalizeGatewayModelsResponse,
   PostHogHttpClient,
   type StoredLogEntry,
   type TaskRunUpdate,
@@ -15,9 +18,11 @@ import {
   contextSelectionResponseSchema,
 } from "./context-selection/schemas";
 import type { PostHogAPIConfig, StoredEntry, Task, TaskRun } from "./types";
-import { getLlmGatewayUrl } from "./utils/gateway";
+import { getAiGatewayUrl } from "./utils/gateway";
 
-export { getLlmGatewayUrl };
+export { getAiGatewayUrl };
+
+const TASK_MODELS_FETCH_TIMEOUT_MS = 10_000;
 export { API_TRANSFER_TIMEOUT_MS, type TaskRunUpdate };
 
 const DEFAULT_USER_AGENT = `posthog/agent.hog.dev; version: ${packageJson.version}`;
@@ -127,8 +132,18 @@ export class PostHogAPIClient {
     return this.http.resolveApiKey(forceRefresh);
   }
 
-  getLlmGatewayUrl(): string {
-    return getLlmGatewayUrl(this.baseUrl);
+  getAiGatewayUrl(): string {
+    return getAiGatewayUrl(this.baseUrl);
+  }
+
+  async getTaskModels(): Promise<GatewayModel[]> {
+    const response = await this.apiRequest<unknown>(
+      `/api/projects/${this.getTeamId()}/tasks/models/`,
+      { signal: AbortSignal.timeout(TASK_MODELS_FETCH_TIMEOUT_MS) },
+    );
+    return normalizeGatewayModelsResponse(
+      gatewayModelRowsFromTaskModels(response),
+    );
   }
 
   /**
@@ -479,12 +494,14 @@ export class PostHogAPIClient {
 
   /**
    * Fetch logs for a task run via the logs API endpoint
-   * @param taskRun - The task run to fetch logs for
    * @returns Array of stored entries, or empty array if no logs available
    */
-  async fetchTaskRunLogs(taskRun: TaskRun): Promise<StoredEntry[]> {
+  async fetchTaskRunLogs(
+    taskId: string,
+    runId: string,
+  ): Promise<StoredEntry[]> {
     const teamId = this.getTeamId();
-    const endpoint = `/api/projects/${teamId}/tasks/${taskRun.task}/runs/${taskRun.id}/logs`;
+    const endpoint = `/api/projects/${teamId}/tasks/${taskId}/runs/${runId}/log_entries/`;
 
     try {
       const response = await this.performRequestWithRetry(endpoint, {

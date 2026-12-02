@@ -1,1 +1,1 @@
-0054_errortrackingsettings_ai_issue_summaries_enabled
+0058_errortrackingissue_resolved_at_latest_release

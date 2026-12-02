@@ -1,4 +1,5 @@
 import re
+import dataclasses
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime
@@ -9,7 +10,7 @@ from django.conf import settings as django_settings
 
 from posthog.hogql import ast
 from posthog.hogql.ast import AST, Constant, StringType
-from posthog.hogql.constants import HogQLDialect
+from posthog.hogql.constants import HogQLDialect, HogQLGlobalSettings, cap_flag_call_memory_settings
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.direct_sql_table import DirectSQLTable
 from posthog.hogql.database.models import (
@@ -23,6 +24,7 @@ from posthog.hogql.database.models import (
 )
 from posthog.hogql.database.s3_table import DataWarehouseTable, S3Table
 from posthog.hogql.database.schema.events import EVENTS_TABLE_TYPES, EventsTable
+from posthog.hogql.database.schema.flag_evaluations import FlagEvaluationsTable, flag_evaluations_coverage_start
 from posthog.hogql.database.schema.util.where_clause_extractor import (
     extract_uuid_constants,
     get_events_session_id_table_type,
@@ -35,7 +37,11 @@ from posthog.hogql.escape_sql import (
     safe_identifier,
 )
 from posthog.hogql.functions import ADD_OR_NULL_DATETIME_FUNCTIONS, FIRST_ARG_DATETIME_FUNCTIONS
-from posthog.hogql.functions.clickhouse.json import JSON_FUNCTIONS
+from posthog.hogql.functions.clickhouse.json import (
+    JSON_FUNCTIONS,
+    JSON_TYPED_PATH_FUNCTIONS,
+    looks_like_clickhouse_type_name,
+)
 from posthog.hogql.functions.embed_text import resolve_embed_text
 from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.functions.udfs import JSON_DROP_KEYS_CLICKHOUSE_NAME
@@ -52,6 +58,7 @@ from posthog.hogql.restricted_properties import (
 from posthog.hogql.type_system import infer_tuple_access_constant_type, parse_sql_runtime_type
 from posthog.hogql.visitor import GetFieldsTraverser, clone_expr
 
+from posthog.clickhouse.client.connection import MAX_QUERY_SIZE_BYTES
 from posthog.clickhouse.client.escape import substitute_params
 from posthog.clickhouse.events_json import TEMPORARY_PROPERTIES_COLUMN
 from posthog.exchange_rate_constants import EXCHANGE_RATE_DECIMAL_PRECISION, EXCHANGE_RATE_DICTIONARY_NAME
@@ -100,6 +107,17 @@ def retention_floor_for_table(
             left=ast.Call(name="now", args=[]),
             right=ast.Call(name="toIntervalMonth", args=[ast.Constant(value=retention_months)]),
         ),
+        type=ast.BooleanType(),
+    )
+
+
+def floor_at_start(table_type: ast.TableOrSelectType, field_name: str, start: datetime) -> ast.Expr:
+    return ast.CompareOperation(
+        op=ast.CompareOperationOp.GtEq,
+        left=ast.Field(
+            chain=[field_name], type=ast.FieldType(name=field_name, table_type=_table_filter_type(table_type))
+        ),
+        right=ast.Constant(value=start),
         type=ast.BooleanType(),
     )
 
@@ -184,6 +202,28 @@ _JSON_KEY_PATH_FUNCTIONS = frozenset(
 _JSON_FUNCTIONS_WITH_TRAILING_TYPE = frozenset({"JSONExtract", "JSONExtractKeysAndValues"})
 
 
+# The channel dictionary has no row for an empty domain, so a NULL key always misses. The `if` skips the lookups
+# for a NULL key, because ClickHouse evaluates an `if` branch only for the rows that take it. Most sessions have no
+# UTM source or medium, so this skips most lookups.
+def _channel_source_lookup(channel_dict: str, attribute: str, key: str) -> str:
+    exact = f"dictGetOrNull('{channel_dict}', '{attribute}', (coalesce({key}, ''), 'source'))"
+    subdomain = f"dictGetOrNull('{channel_dict}', '{attribute}', (cutToFirstSignificantSubdomain(coalesce({key}, '')), 'source'))"
+    return f"if(isNull({key}), NULL, coalesce({exact}, {subdomain}))"
+
+
+def _channel_medium_lookup(channel_dict: str, attribute: str, key: str) -> str:
+    return f"if(isNull({key}), NULL, dictGetOrNull('{channel_dict}', '{attribute}', (coalesce({key}, ''), 'medium')))"
+
+
+# Some expansions print an argument more than once: comparisons of nullable sides, the channel lookups and
+# convertCurrency. Each level of nesting multiplies the printed SQL, so a small query can make the printer build gigabytes.
+# Every visit checks its printed size and the running total of its siblings' sizes, which stops the growth one level or
+# one sibling past this budget. ClickHouse rejects a query over MAX_QUERY_SIZE_BYTES. The budget is twice that because
+# a placeholder prints longer than most of its values.
+MAX_PRINTED_SQL_LENGTH = 2 * MAX_QUERY_SIZE_BYTES
+PRINTED_SQL_TOO_LARGE_ERROR = "This query is too large to run. Use fewer expressions, or nest them less deeply."
+
+
 def _group_type_index_of_blob(column_name: str) -> int | None:
     group_column_match = re.fullmatch(r"group(\d+)_properties", column_name)
     return int(group_column_match.group(1)) if group_column_match else None
@@ -193,6 +233,18 @@ class ClickHousePrinter(BasePrinter):
     DIALECT_NAME: ClassVar[HogQLDialect] = "clickhouse"
     _reads_native_events_table: bool = False
     _unmasked_blob_type: ast.FieldType | None = None
+
+    def __init__(
+        self,
+        context: HogQLContext,
+        stack: list[AST] | None = None,
+        settings: HogQLGlobalSettings | None = None,
+        pretty: bool = False,
+    ) -> None:
+        super().__init__(context, stack, settings, pretty)
+        # One entry per node being printed: the printed length of its children so far.
+        self._printed_children_lengths: list[int] = []
+        self._live_printed_length = 0
 
     def visit_cte(self, node: ast.CTE):
         if node.materialized is False:
@@ -460,17 +512,13 @@ class ClickHousePrinter(BasePrinter):
             channel_dict = get_channel_definition_dict()
             return f"coalesce(dictGetOrNull('{channel_dict}', 'domain_type', (coalesce({args[0]}, ''), 'source')), dictGetOrNull('{channel_dict}', 'domain_type', (cutToFirstSignificantSubdomain(coalesce({args[0]}, '')), 'source')))"
         elif node.name == "lookupPaidSourceType":
-            channel_dict = get_channel_definition_dict()
-            return f"coalesce(dictGetOrNull('{channel_dict}', 'type_if_paid', (coalesce({args[0]}, ''), 'source')) , dictGetOrNull('{channel_dict}', 'type_if_paid', (cutToFirstSignificantSubdomain(coalesce({args[0]}, '')), 'source')))"
+            return _channel_source_lookup(get_channel_definition_dict(), "type_if_paid", args[0])
         elif node.name == "lookupPaidMediumType":
-            channel_dict = get_channel_definition_dict()
-            return f"dictGetOrNull('{channel_dict}', 'type_if_paid', (coalesce({args[0]}, ''), 'medium'))"
+            return _channel_medium_lookup(get_channel_definition_dict(), "type_if_paid", args[0])
         elif node.name == "lookupOrganicSourceType":
-            channel_dict = get_channel_definition_dict()
-            return f"coalesce(dictGetOrNull('{channel_dict}', 'type_if_organic', (coalesce({args[0]}, ''), 'source')), dictGetOrNull('{channel_dict}', 'type_if_organic', (cutToFirstSignificantSubdomain(coalesce({args[0]}, '')), 'source')))"
+            return _channel_source_lookup(get_channel_definition_dict(), "type_if_organic", args[0])
         elif node.name == "lookupOrganicMediumType":
-            channel_dict = get_channel_definition_dict()
-            return f"dictGetOrNull('{channel_dict}', 'type_if_organic', (coalesce({args[0]}, ''), 'medium'))"
+            return _channel_medium_lookup(get_channel_definition_dict(), "type_if_organic", args[0])
         elif node.name == "convertCurrency":
             # convertCurrency(from_currency, to_currency, amount, timestamp?)
             from_currency, to_currency, amount, *_rest = args
@@ -497,15 +545,38 @@ class ClickHousePrinter(BasePrinter):
         args_part = f"({', '.join(args)})"
         return f"{relevant_clickhouse_name}{params_part}{args_part}"
 
+    @contextmanager
+    def _printed_frame(self) -> Iterator[None]:
+        self._printed_children_lengths.append(0)
+        try:
+            yield
+        finally:
+            self._live_printed_length -= self._printed_children_lengths.pop()
+
+    def _check_printed_length(self, printed_length: int) -> None:
+        # Every open node holds its finished children's strings until it joins them, so the budget covers all of them
+        # together. Otherwise a deep chain of siblings, each just under the budget, would use gigabytes.
+        if self._printed_children_lengths:
+            self._printed_children_lengths[-1] += printed_length
+            self._live_printed_length += printed_length
+        if max(printed_length, self._live_printed_length) > MAX_PRINTED_SQL_LENGTH:
+            raise QueryError(PRINTED_SQL_TOO_LARGE_ERROR)
+
     def visit(self, node: AST | None):
         if node is None:
             return ""
-        response = super().visit(node)
+        with self._printed_frame():
+            response = super().visit(node)
+        # A join prints to a JoinExprResponse, and the select query that holds it is checked.
+        if isinstance(response, str):
+            self._check_printed_length(len(response))
 
         if len(self.stack) == 0 and self.settings:
             if not isinstance(node, ast.SelectQuery) and not isinstance(node, ast.SelectSetQuery):
                 raise QueryError("Settings can only be applied to SELECT queries")
             merged = self._merge_table_top_level_settings(self.settings)
+            if self.context.cap_flag_call_memory:
+                cap_flag_call_memory_settings(merged)
             # ClickHouse turns the `%2E` in a stored dotted key back into `.` only when the reading query sets this
             # too, so a query that formats the native JSON columns as text without it prints `a%2Eb`. It rides with
             # the global settings, not the table's required settings, so a query printed without settings keeps its
@@ -1126,9 +1197,33 @@ class ClickHousePrinter(BasePrinter):
         right_type = node.right.type.resolve_constant_type(self.context)
         return isinstance(left_type, ast.DecimalType) and isinstance(right_type, ast.DecimalType)
 
+    @staticmethod
+    def _check_type_name_arg(function_name: str, position: str, type_arg: ast.Expr) -> None:
+        # Only literals are checked: ClickHouse also accepts expressions that it folds to a constant string.
+        if (
+            isinstance(type_arg, ast.Constant)
+            and isinstance(type_arg.value, str)
+            and not looks_like_clickhouse_type_name(type_arg.value)
+        ):
+            raise QueryError(
+                f"The {position} argument of {function_name} must be a ClickHouse data type, such as 'String' or "
+                f"'Array(Int64)'. '{type_arg.value}' is not a data type."
+            )
+
     def visit_call(self, node: ast.Call):
         if is_decision_call(node.name):
             raise QueryError(f"{node.name} must run through the HogQL query executor. It cannot be embedded in SQL.")
+        # Direct property reads keep their stored strings here even when metadata reports a different type.
+        if (
+            node.name in ("toFloatOrZero", "toIntOrZero")
+            and node.args
+            and node.args[0].type is not None
+            and not isinstance(node.args[0].type, ast.PropertyType)
+        ):
+            first_type = node.args[0].type.resolve_constant_type(self.context)
+            if not isinstance(first_type, (ast.StringType, ast.UnknownType)):
+                # OrZero parsers require String inputs even when a projection exposes another scalar type.
+                node = dataclasses.replace(node, args=[ast.Call(name="toString", args=[node.args[0]]), *node.args[1:]])
         serialized = self._serialize_to_json_string_call(node)
         if serialized is not None:
             return serialized
@@ -1143,6 +1238,11 @@ class ClickHousePrinter(BasePrinter):
                 raise QueryError(f"{node.name} requires a constant string type name as its second argument")
             if type_arg.value != "Dynamic" and parse_sql_runtime_type(type_arg.value).family == "unknown":
                 raise QueryError(f"Unsupported type in {node.name}: '{type_arg.value}'")
+        # ClickHouse reports a malformed type name as SYNTAX_ERROR, which we treat as our own bad SQL.
+        if node.name in JSON_TYPED_PATH_FUNCTIONS and len(node.args) >= 2:
+            self._check_type_name_arg(node.name, "last", node.args[-1])
+        elif node.name == "defaultValueOfTypeName" and node.args:
+            self._check_type_name_arg(node.name, "first", node.args[0])
 
         return super().visit_call(node)
 
@@ -1242,6 +1342,27 @@ class ClickHousePrinter(BasePrinter):
         if not isinstance(table_type.table, EventsRetentionTable):
             return None
         return retention_floor_for_table(node_type, months, field_name=table_type.table.events_retention_field)
+
+    def _flag_evaluations_coverage_floor(
+        self,
+        table_type: ast.TableType | ast.LazyTableType,
+        node_type: ast.TableOrSelectType | None,
+    ) -> ast.Expr | None:
+        # The TTL drops a monthly partition only when its newest row expires, so the table holds up to a month of rows
+        # older than the coverage start. This floor hides them from every read: a direct query, an events scan that
+        # HogQL moved to this table, and the union's flag_evaluations branch.
+        if (
+            not self.context.apply_events_retention_floor
+            or node_type is None
+            or not isinstance(table_type, ast.TableType)
+            or not isinstance(table_type.table, FlagEvaluationsTable)
+        ):
+            return None
+        return floor_at_start(
+            node_type,
+            table_type.table.events_retention_field,
+            flag_evaluations_coverage_start(self.context.flag_calls_now()),
+        )
 
     def _print_table_ref(self, table_type: ast.TableType | ast.LazyTableType, node: ast.JoinExpr) -> str:
         table = table_type.table
@@ -1355,16 +1476,7 @@ class ClickHousePrinter(BasePrinter):
         if retention_start is None:
             return None
 
-        field_table_type = _table_filter_type(node_type)
-        return ast.CompareOperation(
-            op=ast.CompareOperationOp.GtEq,
-            left=ast.Field(
-                chain=[table.retention_field],
-                type=ast.FieldType(name=table.retention_field, table_type=field_table_type),
-            ),
-            right=ast.Constant(value=retention_start),
-            type=ast.BooleanType(),
-        )
+        return floor_at_start(node_type, table.retention_field, retention_start)
 
     def _prepare_select_columns(self, columns: Iterable[ast.Expr]) -> list[tuple[ast.Expr, str | None]]:
         columns = list(columns)
@@ -1431,6 +1543,11 @@ class ClickHousePrinter(BasePrinter):
         return [self.visit(column) for column, _ in self._prepare_select_columns(columns)]
 
     def select_column_names(self, query: ast.SelectQuery) -> list[str]:
+        # The columns print one by one outside any node, so one frame makes the budget cover all of them together.
+        with self._printed_frame():
+            return self._select_column_names(query)
+
+    def _select_column_names(self, query: ast.SelectQuery) -> list[str]:
         # ClickHouse names an unaliased expression after the SQL it receives, with bound values inlined.
         names: list[str] = []
         for column, _ in self._prepare_select_columns(query.select):

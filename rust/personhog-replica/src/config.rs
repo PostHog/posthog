@@ -8,6 +8,9 @@ pub struct Config {
     #[envconfig(default = "127.0.0.1:50051")]
     pub grpc_address: SocketAddr,
 
+    #[envconfig(nested = true)]
+    pub follower: crate::follower_mode::FollowerSettings,
+
     /// Storage backend to use. Currently supported: "postgres"
     #[envconfig(default = "postgres")]
     pub storage_backend: String,
@@ -43,6 +46,15 @@ pub struct Config {
     #[envconfig(default = "2000")]
     pub hash_key_override_statement_timeout_ms: u64,
 
+    /// Max connections of a read pool that only `GetFlagContext` and `ResolvePersonIds`
+    /// use. Zero shares the replica pool with every other read.
+    #[envconfig(default = "0")]
+    pub flags_max_pg_connections: u32,
+
+    /// Statement timeout (ms) of the flag read pool.
+    #[envconfig(default = "5000")]
+    pub flags_statement_timeout_ms: u64,
+
     /// Max connections for the bulk pool (large batch reads, deletes).
     /// Kept small so bulk queries can't starve the fast pool.
     #[envconfig(default = "5")]
@@ -68,6 +80,12 @@ pub struct Config {
     /// load on the database when multiple callers delete concurrently.
     #[envconfig(default = "2")]
     pub bulk_max_concurrent_chunks: usize,
+
+    /// Chunks that one DeletePersonsBatchForTeam request runs at once, capped
+    /// at bulk_max_pg_connections. A deleted team's rows are seldom cached, so
+    /// every chunk in flight adds storage reads on the persons writer.
+    #[envconfig(default = "3")]
+    pub team_delete_max_concurrent_chunks: usize,
 
     /// Most dependent rows (distinct ids, hash key overrides, cohort
     /// memberships) one DeleteTombstonedPersons call may delete; the request's
@@ -172,6 +190,10 @@ impl Config {
         } else {
             Some(Duration::from_secs(self.idle_timeout_secs))
         }
+    }
+
+    pub fn flags_statement_timeout(&self) -> Option<u64> {
+        (self.flags_statement_timeout_ms > 0).then_some(self.flags_statement_timeout_ms)
     }
 
     pub fn statement_timeout(&self) -> Option<u64> {

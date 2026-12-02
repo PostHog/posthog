@@ -37,6 +37,7 @@ from products.web_analytics.backend.hogql_queries.web_dimensional_read import (
     classify_dimensional_read_failure,
     dimensional_precompute_stale,
     dimensional_precomputed_at,
+    reads_dimensional,
     ready_dimensional_job_ids,
 )
 from products.web_analytics.backend.hogql_queries.web_lazy_precompute_common import lazy_precompute_ineligible_reason
@@ -268,6 +269,10 @@ CROSS JOIN {sessions_agg} AS sessions_agg
         )
         assert isinstance(combined, ast.SelectQuery)
         return combined
+
+    def get_cache_key_variant(self) -> str:
+        variant = super().get_cache_key_variant()
+        return f"{variant}_dim" if reads_dimensional(self) else variant
 
     def get_dimensional_response(self) -> tuple[Optional[HogQLQueryResponse], Optional[DimensionalJobIds]]:
         if self.query.conversionGoal or not self.preaggregated_query_builder.can_use_preaggregated_tables():
@@ -526,6 +531,15 @@ WHERE and(
             # The session-id-set shape relies on `build_direct_session_id_in_pushdown`
             # rewriting the id-set filter below the sessions GROUP BY; that rewrite
             # is gated on the sessionIdPushdown modifier.
+            execution_modifiers = self.modifiers.model_copy() if self.modifiers else HogQLQueryModifiers()
+            execution_modifiers.sessionIdPushdown = True
+        elif (
+            not self.should_skip_session_join
+            and not pre_aggregated_response
+            and self.restricts_sessions_to_event_sessions
+        ):
+            # The join query reads each session only for its matching events, so the lazy join may read only those
+            # sessions. The join pushes the session id set below the sessions GROUP BY only with this modifier on.
             execution_modifiers = self.modifiers.model_copy() if self.modifiers else HogQLQueryModifiers()
             execution_modifiers.sessionIdPushdown = True
 

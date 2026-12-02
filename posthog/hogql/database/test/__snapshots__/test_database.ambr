@@ -2615,6 +2615,17 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "array"
+              },
+              "saved_query_ids": {
+                  "chain": null,
+                  "description": "Ids of the views a HogQL query read, also through another view. Empty for other queries, when it read none, and after about one month.",
+                  "fields": null,
+                  "hogql_value": "saved_query_ids",
+                  "id": null,
+                  "name": "saved_query_ids",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "array"
               }
           },
           "id": "query_log",
@@ -3236,6 +3247,17 @@
                   "table": null,
                   "type": "boolean"
               },
+              "prompt_branded": {
+                  "chain": null,
+                  "description": "The prompt names one of the project's own brands. Filter it out to count non-branded prompts. Null on older checks not yet filled in.",
+                  "fields": null,
+                  "hogql_value": "prompt_branded",
+                  "id": null,
+                  "name": "prompt_branded",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "boolean"
+              },
               "num_citations": {
                   "chain": null,
                   "description": "How many URLs the answer cited.",
@@ -3356,6 +3378,17 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "float"
+              },
+              "billed_searches": {
+                  "chain": null,
+                  "description": "Web searches the provider billed for this check, where its response says (OpenAI). Null for other engines and for older checks.",
+                  "fields": null,
+                  "hogql_value": "billed_searches",
+                  "id": null,
+                  "name": "billed_searches",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
               },
               "gateway_trace_id": {
                   "chain": null,
@@ -3860,7 +3893,7 @@
               },
               "last_checked_at": {
                   "chain": null,
-                  "description": "When the alert was last evaluated. NULL for an alert the alerts platform evaluates.",
+                  "description": "When the alert was last evaluated. NULL for an alert the alerts platform evaluates, because the platform keeps its check times in its check history rather than on the alert.",
                   "fields": null,
                   "hogql_value": "last_checked_at",
                   "id": null,
@@ -3912,10 +3945,316 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "json"
+              },
+              "firing_started_at": {
+                  "chain": null,
+                  "description": "When the current firing began; for a grouped alert, the earliest start among its firing groups. Unlike last_notified_at, it stays the same for every repeat notification of one firing. NULL when the alert is not firing, and for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "firing_started_at",
+                  "id": null,
+                  "name": "firing_started_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "check_status": {
+                  "chain": null,
+                  "description": "Whether the alert's checks succeed: 'ok', 'errored' or 'broken'. NULL for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "check_status",
+                  "id": null,
+                  "name": "check_status",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "consecutive_failures": {
+                  "chain": null,
+                  "description": "How many checks in a row have failed; 0 once a check succeeds. NULL for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "consecutive_failures",
+                  "id": null,
+                  "name": "consecutive_failures",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "detector_type": {
+                  "chain": null,
+                  "description": "How the alert decides to fire: 'threshold' for a fixed bound, otherwise the anomaly detector's type, e.g. 'zscore', 'ensemble', or 'llm' for the AI detector. Never NULL.",
+                  "fields": null,
+                  "hogql_value": "detector_type",
+                  "id": null,
+                  "name": "detector_type",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "investigation_agent_enabled": {
+                  "chain": null,
+                  "description": "Whether each firing is sent to the investigation agent, which writes its findings to a notebook.",
+                  "fields": null,
+                  "hogql_value": "investigation_agent_enabled",
+                  "id": null,
+                  "name": "investigation_agent_enabled",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "boolean"
               }
           },
           "id": "system.alerts",
           "name": "system.alerts",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.alert_investigations": {
+          "certification": null,
+          "description": "Investigations the investigation agent ran on insight alert firings; one row per investigated evaluation. Join to `system.alerts` on alert_id. Rows are kept for 90 days.",
+          "fields": {
+              "id": {
+                  "chain": null,
+                  "description": "Investigation UUID.",
+                  "fields": null,
+                  "hogql_value": "id",
+                  "id": null,
+                  "name": "id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "alert_id": {
+                  "chain": null,
+                  "description": "Alert that fired, as `system.alerts.id` shows it; joins to alerts.id.",
+                  "fields": null,
+                  "hogql_value": "alert_id",
+                  "id": null,
+                  "name": "alert_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "evaluation_key": {
+                  "chain": null,
+                  "description": "Key of the alert check this investigation belongs to; one investigation per alert and key.",
+                  "fields": null,
+                  "hogql_value": "evaluation_key",
+                  "id": null,
+                  "name": "evaluation_key",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "episode_started_at": {
+                  "chain": null,
+                  "description": "When the firing episode this check belongs to started; NULL for an episode already open when the alerts platform took the alert over.",
+                  "fields": null,
+                  "hogql_value": "episode_started_at",
+                  "id": null,
+                  "name": "episode_started_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "kind": {
+                  "chain": null,
+                  "description": "'agent' for an investigation agent run, 'metrics' for a metrics-only check.",
+                  "fields": null,
+                  "hogql_value": "kind",
+                  "id": null,
+                  "name": "kind",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "status": {
+                  "chain": null,
+                  "description": "Pipeline state: 'pending', 'running', 'done', 'failed', or 'skipped' (refused by the budget or cooldown).",
+                  "fields": null,
+                  "hogql_value": "status",
+                  "id": null,
+                  "name": "status",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "verdict": {
+                  "chain": null,
+                  "description": "The agent's call on the firing: 'true_positive', 'false_positive', or 'inconclusive'; NULL until it decides.",
+                  "fields": null,
+                  "hogql_value": "verdict",
+                  "id": null,
+                  "name": "verdict",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "summary": {
+                  "chain": null,
+                  "description": "Short plain-text summary the agent wrote; NULL until it writes one.",
+                  "fields": null,
+                  "hogql_value": "summary",
+                  "id": null,
+                  "name": "summary",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "notebook_short_id": {
+                  "chain": null,
+                  "description": "Short id of the notebook with the agent's full write-up; joins to notebooks.short_id. NULL when there is none.",
+                  "fields": null,
+                  "hogql_value": "notebook_short_id",
+                  "id": null,
+                  "name": "notebook_short_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "created_at": {
+                  "chain": null,
+                  "description": "When the investigation was requested.",
+                  "fields": null,
+                  "hogql_value": "created_at",
+                  "id": null,
+                  "name": "created_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              }
+          },
+          "id": "system.alert_investigations",
+          "name": "system.alert_investigations",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.alert_checks": {
+          "certification": null,
+          "description": "Check history of insight alerts; one row per check, or one per group per check for an alert that groups by breakdown. Only alerts the alerts platform evaluates have rows here: an alert its own stack still evaluates returns none. Checks are kept for 90 days. Bound `checked_at` with a constant range, such as `checked_at > now() - INTERVAL 1 DAY`, so the read skips older checks.",
+          "fields": {
+              "alert_id": {
+                  "chain": null,
+                  "description": "Alert the check belongs to; joins to alerts.id.",
+                  "fields": null,
+                  "hogql_value": "alert_id",
+                  "id": null,
+                  "name": "alert_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "group_id": {
+                  "chain": null,
+                  "description": "Id of the breakdown group this row is for, in an alert that groups by breakdown; NULL for a row about the whole alert.",
+                  "fields": null,
+                  "hogql_value": "group_id",
+                  "id": null,
+                  "name": "group_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "checked_at": {
+                  "chain": null,
+                  "description": "When the check ran.",
+                  "fields": null,
+                  "hogql_value": "checked_at",
+                  "id": null,
+                  "name": "checked_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "previous_state": {
+                  "chain": null,
+                  "description": "State before the check: 'not_firing', 'firing', 'errored', 'snoozed' or 'broken'.",
+                  "fields": null,
+                  "hogql_value": "previous_state",
+                  "id": null,
+                  "name": "previous_state",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "state": {
+                  "chain": null,
+                  "description": "State after the check, with the same values as previous_state. The check changed the state when the two differ.",
+                  "fields": null,
+                  "hogql_value": "state",
+                  "id": null,
+                  "name": "state",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "episode_started_at": {
+                  "chain": null,
+                  "description": "Start of the firing this check concerns; on the check that resolved it, the firing it ended. NULL for a check that concerns no firing.",
+                  "fields": null,
+                  "hogql_value": "episode_started_at",
+                  "id": null,
+                  "name": "episode_started_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "value": {
+                  "chain": null,
+                  "description": "Value the check compared against the condition.",
+                  "fields": null,
+                  "hogql_value": "value",
+                  "id": null,
+                  "name": "value",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "float"
+              },
+              "error_message": {
+                  "chain": null,
+                  "description": "Why the check failed; empty for a check that succeeded.",
+                  "fields": null,
+                  "hogql_value": "error_message",
+                  "id": null,
+                  "name": "error_message",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "consecutive_failures": {
+                  "chain": null,
+                  "description": "Failed checks in a row up to and including this one.",
+                  "fields": null,
+                  "hogql_value": "consecutive_failures",
+                  "id": null,
+                  "name": "consecutive_failures",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "muted_notification": {
+                  "chain": null,
+                  "description": "Notification that a snooze or cooldown held back on this check; empty when none was held back.",
+                  "fields": null,
+                  "hogql_value": "muted_notification",
+                  "id": null,
+                  "name": "muted_notification",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "query_duration_ms": {
+                  "chain": null,
+                  "description": "How long the insight query took, in milliseconds.",
+                  "fields": null,
+                  "hogql_value": "query_duration_ms",
+                  "id": null,
+                  "name": "query_duration_ms",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              }
+          },
+          "id": "system.alert_checks",
+          "name": "system.alert_checks",
           "row_count": null,
           "type": "system"
       },
@@ -6948,6 +7287,118 @@
                   "table": null,
                   "type": "datetime"
               },
+              "description": {
+                  "chain": [
+                      "metadata",
+                      "description"
+                  ],
+                  "description": "Description of the event, written by a person; NULL if nobody described it.",
+                  "fields": null,
+                  "hogql_value": "description",
+                  "id": null,
+                  "name": "description",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "verified": {
+                  "chain": [
+                      "metadata",
+                      "verified"
+                  ],
+                  "description": "1 if a person marked the event as verified, 0 otherwise.",
+                  "fields": null,
+                  "hogql_value": "verified",
+                  "id": null,
+                  "name": "verified",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "verified_at": {
+                  "chain": [
+                      "metadata",
+                      "verified_at"
+                  ],
+                  "description": "When a person marked the event as verified.",
+                  "fields": null,
+                  "hogql_value": "verified_at",
+                  "id": null,
+                  "name": "verified_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "verified_by_id": {
+                  "chain": [
+                      "metadata",
+                      "verified_by_id"
+                  ],
+                  "description": "User who marked the event as verified.",
+                  "fields": null,
+                  "hogql_value": "verified_by_id",
+                  "id": null,
+                  "name": "verified_by_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "hidden": {
+                  "chain": [
+                      "metadata",
+                      "hidden"
+                  ],
+                  "description": "1 if a person hid the event from the lists in PostHog, 0 otherwise.",
+                  "fields": null,
+                  "hogql_value": "hidden",
+                  "id": null,
+                  "name": "hidden",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "updated_at": {
+                  "chain": [
+                      "metadata",
+                      "updated_at"
+                  ],
+                  "description": "When a person last edited the event's metadata; NULL if nobody edited it.",
+                  "fields": null,
+                  "hogql_value": "updated_at",
+                  "id": null,
+                  "name": "updated_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "updated_by_id": {
+                  "chain": [
+                      "metadata",
+                      "updated_by_id"
+                  ],
+                  "description": "User who last edited the event's metadata.",
+                  "fields": null,
+                  "hogql_value": "updated_by_id",
+                  "id": null,
+                  "name": "updated_by_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "owner_id": {
+                  "chain": [
+                      "metadata",
+                      "owner_id"
+                  ],
+                  "description": "User who owns the event; NULL if it has no owner.",
+                  "fields": null,
+                  "hogql_value": "owner_id",
+                  "id": null,
+                  "name": "owner_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
               "tags": {
                   "chain": null,
                   "description": null,
@@ -8213,10 +8664,261 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "integer"
+              },
+              "status": {
+                  "chain": null,
+                  "description": "Lifecycle status: 'draft', 'running' or 'stopped'. A paused experiment reads 'running'; it is paused when its linked flag has feature_flags.active = 0.",
+                  "fields": null,
+                  "hogql_value": "status",
+                  "id": null,
+                  "name": "status",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "conclusion": {
+                  "chain": null,
+                  "description": "Outcome set when the experiment ends: 'won', 'lost', 'inconclusive', 'stopped_early' or 'invalid'; NULL until concluded.",
+                  "fields": null,
+                  "hogql_value": "conclusion",
+                  "id": null,
+                  "name": "conclusion",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "conclusion_comment": {
+                  "chain": null,
+                  "description": "Free-text note on the conclusion.",
+                  "fields": null,
+                  "hogql_value": "conclusion_comment",
+                  "id": null,
+                  "name": "conclusion_comment",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "metrics": {
+                  "chain": null,
+                  "description": "JSON list of the primary metric definitions (metric type, source, conversion window, math). Saved metrics are in experiment_to_saved_metrics.",
+                  "fields": null,
+                  "hogql_value": "metrics",
+                  "id": null,
+                  "name": "metrics",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "json"
+              },
+              "metrics_secondary": {
+                  "chain": null,
+                  "description": "JSON list of the secondary metric definitions, same shape as metrics.",
+                  "fields": null,
+                  "hogql_value": "metrics_secondary",
+                  "id": null,
+                  "name": "metrics_secondary",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "json"
+              },
+              "exposure_criteria": {
+                  "chain": null,
+                  "description": "JSON config that decides which users count as exposed, e.g. the exposure event and multiple-variant handling.",
+                  "fields": null,
+                  "hogql_value": "exposure_criteria",
+                  "id": null,
+                  "name": "exposure_criteria",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "json"
+              },
+              "stats_config": {
+                  "chain": null,
+                  "description": "JSON statistical settings, e.g. the method (bayesian or frequentist) and its parameters.",
+                  "fields": null,
+                  "hogql_value": "stats_config",
+                  "id": null,
+                  "name": "stats_config",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "json"
+              },
+              "deleted": {
+                  "chain": null,
+                  "description": "1 if the experiment has been deleted, 0 otherwise.",
+                  "fields": null,
+                  "hogql_value": "deleted",
+                  "id": null,
+                  "name": "deleted",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
               }
           },
           "id": "system.experiments",
           "name": "system.experiments",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.experiment_saved_metrics": {
+          "certification": null,
+          "description": "Reusable experiment metrics shared across experiments; one row per saved metric. Link them to experiments through experiment_to_saved_metrics.",
+          "fields": {
+              "id": {
+                  "chain": null,
+                  "description": "Saved metric id.",
+                  "fields": null,
+                  "hogql_value": "id",
+                  "id": null,
+                  "name": "id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "name": {
+                  "chain": null,
+                  "description": "Saved metric name.",
+                  "fields": null,
+                  "hogql_value": "name",
+                  "id": null,
+                  "name": "name",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "description": {
+                  "chain": null,
+                  "description": "Saved metric description.",
+                  "fields": null,
+                  "hogql_value": "description",
+                  "id": null,
+                  "name": "description",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "query": {
+                  "chain": null,
+                  "description": "JSON metric definition, same shape as an item of experiments.metrics.",
+                  "fields": null,
+                  "hogql_value": "query",
+                  "id": null,
+                  "name": "query",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "json"
+              },
+              "created_by_id": {
+                  "chain": null,
+                  "description": "User who created the saved metric.",
+                  "fields": null,
+                  "hogql_value": "created_by_id",
+                  "id": null,
+                  "name": "created_by_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "created_at": {
+                  "chain": null,
+                  "description": "When the saved metric was created.",
+                  "fields": null,
+                  "hogql_value": "created_at",
+                  "id": null,
+                  "name": "created_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "updated_at": {
+                  "chain": null,
+                  "description": "When the saved metric was last updated.",
+                  "fields": null,
+                  "hogql_value": "updated_at",
+                  "id": null,
+                  "name": "updated_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              }
+          },
+          "id": "system.experiment_saved_metrics",
+          "name": "system.experiment_saved_metrics",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.experiment_to_saved_metrics": {
+          "certification": null,
+          "description": "Links experiments to the saved metrics they use; one row per experiment and saved metric pair.",
+          "fields": {
+              "id": {
+                  "chain": null,
+                  "description": "Link row id.",
+                  "fields": null,
+                  "hogql_value": "id",
+                  "id": null,
+                  "name": "id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "experiment_id": {
+                  "chain": null,
+                  "description": "Experiment that uses the metric; joins to experiments.id.",
+                  "fields": null,
+                  "hogql_value": "experiment_id",
+                  "id": null,
+                  "name": "experiment_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "saved_metric_id": {
+                  "chain": null,
+                  "description": "Saved metric used; joins to experiment_saved_metrics.id.",
+                  "fields": null,
+                  "hogql_value": "saved_metric_id",
+                  "id": null,
+                  "name": "saved_metric_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "metadata": {
+                  "chain": null,
+                  "description": "JSON settings for this use of the metric, e.g. type 'primary' or 'secondary'.",
+                  "fields": null,
+                  "hogql_value": "metadata",
+                  "id": null,
+                  "name": "metadata",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "json"
+              },
+              "created_at": {
+                  "chain": null,
+                  "description": "When the metric was added.",
+                  "fields": null,
+                  "hogql_value": "created_at",
+                  "id": null,
+                  "name": "created_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "updated_at": {
+                  "chain": null,
+                  "description": "When the link was last updated.",
+                  "fields": null,
+                  "hogql_value": "updated_at",
+                  "id": null,
+                  "name": "updated_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              }
+          },
+          "id": "system.experiment_to_saved_metrics",
+          "name": "system.experiment_to_saved_metrics",
           "row_count": null,
           "type": "system"
       },
@@ -8362,6 +9064,17 @@
                   "hogql_value": "deleted",
                   "id": null,
                   "name": "deleted",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "active": {
+                  "chain": null,
+                  "description": "1 if the flag is enabled, 0 if it is disabled.",
+                  "fields": null,
+                  "hogql_value": "active",
+                  "id": null,
+                  "name": "active",
                   "schema_valid": true,
                   "table": null,
                   "type": "integer"
@@ -13667,6 +14380,104 @@
                   "table": null,
                   "type": "integer"
               },
+              "description": {
+                  "chain": [
+                      "metadata",
+                      "description"
+                  ],
+                  "description": "Description of the property, written by a person; NULL if nobody described it.",
+                  "fields": null,
+                  "hogql_value": "description",
+                  "id": null,
+                  "name": "description",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "verified": {
+                  "chain": [
+                      "metadata",
+                      "verified"
+                  ],
+                  "description": "1 if a person marked the property as verified, 0 otherwise.",
+                  "fields": null,
+                  "hogql_value": "verified",
+                  "id": null,
+                  "name": "verified",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "verified_at": {
+                  "chain": [
+                      "metadata",
+                      "verified_at"
+                  ],
+                  "description": "When a person marked the property as verified.",
+                  "fields": null,
+                  "hogql_value": "verified_at",
+                  "id": null,
+                  "name": "verified_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "verified_by_id": {
+                  "chain": [
+                      "metadata",
+                      "verified_by_id"
+                  ],
+                  "description": "User who marked the property as verified.",
+                  "fields": null,
+                  "hogql_value": "verified_by_id",
+                  "id": null,
+                  "name": "verified_by_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "hidden": {
+                  "chain": [
+                      "metadata",
+                      "hidden"
+                  ],
+                  "description": "1 if a person hid the property from the lists in PostHog, 0 otherwise.",
+                  "fields": null,
+                  "hogql_value": "hidden",
+                  "id": null,
+                  "name": "hidden",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "updated_at": {
+                  "chain": [
+                      "metadata",
+                      "updated_at"
+                  ],
+                  "description": "When a person last edited the property's metadata; NULL if nobody edited it.",
+                  "fields": null,
+                  "hogql_value": "updated_at",
+                  "id": null,
+                  "name": "updated_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "updated_by_id": {
+                  "chain": [
+                      "metadata",
+                      "updated_by_id"
+                  ],
+                  "description": "User who last edited the property's metadata.",
+                  "fields": null,
+                  "hogql_value": "updated_by_id",
+                  "id": null,
+                  "name": "updated_by_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
               "tags": {
                   "chain": null,
                   "description": null,
@@ -13824,7 +14635,10 @@
                   "type": "integer"
               },
               "estimated_monthly_observations": {
-                  "chain": null,
+                  "chain": [
+                      "sweep_state",
+                      "estimated_monthly_observations"
+                  ],
                   "description": "Last projection of observations per month (NULL before the first estimate).",
                   "fields": null,
                   "hogql_value": "estimated_monthly_observations",
@@ -13832,10 +14646,13 @@
                   "name": "estimated_monthly_observations",
                   "schema_valid": true,
                   "table": null,
-                  "type": "integer"
+                  "type": "field_traverser"
               },
               "last_swept_at": {
-                  "chain": null,
+                  "chain": [
+                      "sweep_state",
+                      "last_swept_at"
+                  ],
                   "description": "When the scheduled sweep last ran (NULL before it has).",
                   "fields": null,
                   "hogql_value": "last_swept_at",
@@ -13843,7 +14660,7 @@
                   "name": "last_swept_at",
                   "schema_valid": true,
                   "table": null,
-                  "type": "datetime"
+                  "type": "field_traverser"
               },
               "created_by_id": {
                   "chain": null,
@@ -19573,6 +20390,17 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "array"
+              },
+              "saved_query_ids": {
+                  "chain": null,
+                  "description": "Ids of the views a HogQL query read, also through another view. Empty for other queries, when it read none, and after about one month.",
+                  "fields": null,
+                  "hogql_value": "saved_query_ids",
+                  "id": null,
+                  "name": "saved_query_ids",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "array"
               }
           },
           "id": "query_log",
@@ -20194,6 +21022,17 @@
                   "table": null,
                   "type": "boolean"
               },
+              "prompt_branded": {
+                  "chain": null,
+                  "description": "The prompt names one of the project's own brands. Filter it out to count non-branded prompts. Null on older checks not yet filled in.",
+                  "fields": null,
+                  "hogql_value": "prompt_branded",
+                  "id": null,
+                  "name": "prompt_branded",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "boolean"
+              },
               "num_citations": {
                   "chain": null,
                   "description": "How many URLs the answer cited.",
@@ -20314,6 +21153,17 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "float"
+              },
+              "billed_searches": {
+                  "chain": null,
+                  "description": "Web searches the provider billed for this check, where its response says (OpenAI). Null for other engines and for older checks.",
+                  "fields": null,
+                  "hogql_value": "billed_searches",
+                  "id": null,
+                  "name": "billed_searches",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
               },
               "gateway_trace_id": {
                   "chain": null,
@@ -20818,7 +21668,7 @@
               },
               "last_checked_at": {
                   "chain": null,
-                  "description": "When the alert was last evaluated. NULL for an alert the alerts platform evaluates.",
+                  "description": "When the alert was last evaluated. NULL for an alert the alerts platform evaluates, because the platform keeps its check times in its check history rather than on the alert.",
                   "fields": null,
                   "hogql_value": "last_checked_at",
                   "id": null,
@@ -20870,10 +21720,316 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "json"
+              },
+              "firing_started_at": {
+                  "chain": null,
+                  "description": "When the current firing began; for a grouped alert, the earliest start among its firing groups. Unlike last_notified_at, it stays the same for every repeat notification of one firing. NULL when the alert is not firing, and for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "firing_started_at",
+                  "id": null,
+                  "name": "firing_started_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "check_status": {
+                  "chain": null,
+                  "description": "Whether the alert's checks succeed: 'ok', 'errored' or 'broken'. NULL for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "check_status",
+                  "id": null,
+                  "name": "check_status",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "consecutive_failures": {
+                  "chain": null,
+                  "description": "How many checks in a row have failed; 0 once a check succeeds. NULL for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "consecutive_failures",
+                  "id": null,
+                  "name": "consecutive_failures",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "detector_type": {
+                  "chain": null,
+                  "description": "How the alert decides to fire: 'threshold' for a fixed bound, otherwise the anomaly detector's type, e.g. 'zscore', 'ensemble', or 'llm' for the AI detector. Never NULL.",
+                  "fields": null,
+                  "hogql_value": "detector_type",
+                  "id": null,
+                  "name": "detector_type",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "investigation_agent_enabled": {
+                  "chain": null,
+                  "description": "Whether each firing is sent to the investigation agent, which writes its findings to a notebook.",
+                  "fields": null,
+                  "hogql_value": "investigation_agent_enabled",
+                  "id": null,
+                  "name": "investigation_agent_enabled",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "boolean"
               }
           },
           "id": "system.alerts",
           "name": "system.alerts",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.alert_investigations": {
+          "certification": null,
+          "description": "Investigations the investigation agent ran on insight alert firings; one row per investigated evaluation. Join to `system.alerts` on alert_id. Rows are kept for 90 days.",
+          "fields": {
+              "id": {
+                  "chain": null,
+                  "description": "Investigation UUID.",
+                  "fields": null,
+                  "hogql_value": "id",
+                  "id": null,
+                  "name": "id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "alert_id": {
+                  "chain": null,
+                  "description": "Alert that fired, as `system.alerts.id` shows it; joins to alerts.id.",
+                  "fields": null,
+                  "hogql_value": "alert_id",
+                  "id": null,
+                  "name": "alert_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "evaluation_key": {
+                  "chain": null,
+                  "description": "Key of the alert check this investigation belongs to; one investigation per alert and key.",
+                  "fields": null,
+                  "hogql_value": "evaluation_key",
+                  "id": null,
+                  "name": "evaluation_key",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "episode_started_at": {
+                  "chain": null,
+                  "description": "When the firing episode this check belongs to started; NULL for an episode already open when the alerts platform took the alert over.",
+                  "fields": null,
+                  "hogql_value": "episode_started_at",
+                  "id": null,
+                  "name": "episode_started_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "kind": {
+                  "chain": null,
+                  "description": "'agent' for an investigation agent run, 'metrics' for a metrics-only check.",
+                  "fields": null,
+                  "hogql_value": "kind",
+                  "id": null,
+                  "name": "kind",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "status": {
+                  "chain": null,
+                  "description": "Pipeline state: 'pending', 'running', 'done', 'failed', or 'skipped' (refused by the budget or cooldown).",
+                  "fields": null,
+                  "hogql_value": "status",
+                  "id": null,
+                  "name": "status",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "verdict": {
+                  "chain": null,
+                  "description": "The agent's call on the firing: 'true_positive', 'false_positive', or 'inconclusive'; NULL until it decides.",
+                  "fields": null,
+                  "hogql_value": "verdict",
+                  "id": null,
+                  "name": "verdict",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "summary": {
+                  "chain": null,
+                  "description": "Short plain-text summary the agent wrote; NULL until it writes one.",
+                  "fields": null,
+                  "hogql_value": "summary",
+                  "id": null,
+                  "name": "summary",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "notebook_short_id": {
+                  "chain": null,
+                  "description": "Short id of the notebook with the agent's full write-up; joins to notebooks.short_id. NULL when there is none.",
+                  "fields": null,
+                  "hogql_value": "notebook_short_id",
+                  "id": null,
+                  "name": "notebook_short_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "created_at": {
+                  "chain": null,
+                  "description": "When the investigation was requested.",
+                  "fields": null,
+                  "hogql_value": "created_at",
+                  "id": null,
+                  "name": "created_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              }
+          },
+          "id": "system.alert_investigations",
+          "name": "system.alert_investigations",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.alert_checks": {
+          "certification": null,
+          "description": "Check history of insight alerts; one row per check, or one per group per check for an alert that groups by breakdown. Only alerts the alerts platform evaluates have rows here: an alert its own stack still evaluates returns none. Checks are kept for 90 days. Bound `checked_at` with a constant range, such as `checked_at > now() - INTERVAL 1 DAY`, so the read skips older checks.",
+          "fields": {
+              "alert_id": {
+                  "chain": null,
+                  "description": "Alert the check belongs to; joins to alerts.id.",
+                  "fields": null,
+                  "hogql_value": "alert_id",
+                  "id": null,
+                  "name": "alert_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "group_id": {
+                  "chain": null,
+                  "description": "Id of the breakdown group this row is for, in an alert that groups by breakdown; NULL for a row about the whole alert.",
+                  "fields": null,
+                  "hogql_value": "group_id",
+                  "id": null,
+                  "name": "group_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "checked_at": {
+                  "chain": null,
+                  "description": "When the check ran.",
+                  "fields": null,
+                  "hogql_value": "checked_at",
+                  "id": null,
+                  "name": "checked_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "previous_state": {
+                  "chain": null,
+                  "description": "State before the check: 'not_firing', 'firing', 'errored', 'snoozed' or 'broken'.",
+                  "fields": null,
+                  "hogql_value": "previous_state",
+                  "id": null,
+                  "name": "previous_state",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "state": {
+                  "chain": null,
+                  "description": "State after the check, with the same values as previous_state. The check changed the state when the two differ.",
+                  "fields": null,
+                  "hogql_value": "state",
+                  "id": null,
+                  "name": "state",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "episode_started_at": {
+                  "chain": null,
+                  "description": "Start of the firing this check concerns; on the check that resolved it, the firing it ended. NULL for a check that concerns no firing.",
+                  "fields": null,
+                  "hogql_value": "episode_started_at",
+                  "id": null,
+                  "name": "episode_started_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "value": {
+                  "chain": null,
+                  "description": "Value the check compared against the condition.",
+                  "fields": null,
+                  "hogql_value": "value",
+                  "id": null,
+                  "name": "value",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "float"
+              },
+              "error_message": {
+                  "chain": null,
+                  "description": "Why the check failed; empty for a check that succeeded.",
+                  "fields": null,
+                  "hogql_value": "error_message",
+                  "id": null,
+                  "name": "error_message",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "consecutive_failures": {
+                  "chain": null,
+                  "description": "Failed checks in a row up to and including this one.",
+                  "fields": null,
+                  "hogql_value": "consecutive_failures",
+                  "id": null,
+                  "name": "consecutive_failures",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "muted_notification": {
+                  "chain": null,
+                  "description": "Notification that a snooze or cooldown held back on this check; empty when none was held back.",
+                  "fields": null,
+                  "hogql_value": "muted_notification",
+                  "id": null,
+                  "name": "muted_notification",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "query_duration_ms": {
+                  "chain": null,
+                  "description": "How long the insight query took, in milliseconds.",
+                  "fields": null,
+                  "hogql_value": "query_duration_ms",
+                  "id": null,
+                  "name": "query_duration_ms",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              }
+          },
+          "id": "system.alert_checks",
+          "name": "system.alert_checks",
           "row_count": null,
           "type": "system"
       },
@@ -23906,6 +25062,118 @@
                   "table": null,
                   "type": "datetime"
               },
+              "description": {
+                  "chain": [
+                      "metadata",
+                      "description"
+                  ],
+                  "description": "Description of the event, written by a person; NULL if nobody described it.",
+                  "fields": null,
+                  "hogql_value": "description",
+                  "id": null,
+                  "name": "description",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "verified": {
+                  "chain": [
+                      "metadata",
+                      "verified"
+                  ],
+                  "description": "1 if a person marked the event as verified, 0 otherwise.",
+                  "fields": null,
+                  "hogql_value": "verified",
+                  "id": null,
+                  "name": "verified",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "verified_at": {
+                  "chain": [
+                      "metadata",
+                      "verified_at"
+                  ],
+                  "description": "When a person marked the event as verified.",
+                  "fields": null,
+                  "hogql_value": "verified_at",
+                  "id": null,
+                  "name": "verified_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "verified_by_id": {
+                  "chain": [
+                      "metadata",
+                      "verified_by_id"
+                  ],
+                  "description": "User who marked the event as verified.",
+                  "fields": null,
+                  "hogql_value": "verified_by_id",
+                  "id": null,
+                  "name": "verified_by_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "hidden": {
+                  "chain": [
+                      "metadata",
+                      "hidden"
+                  ],
+                  "description": "1 if a person hid the event from the lists in PostHog, 0 otherwise.",
+                  "fields": null,
+                  "hogql_value": "hidden",
+                  "id": null,
+                  "name": "hidden",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "updated_at": {
+                  "chain": [
+                      "metadata",
+                      "updated_at"
+                  ],
+                  "description": "When a person last edited the event's metadata; NULL if nobody edited it.",
+                  "fields": null,
+                  "hogql_value": "updated_at",
+                  "id": null,
+                  "name": "updated_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "updated_by_id": {
+                  "chain": [
+                      "metadata",
+                      "updated_by_id"
+                  ],
+                  "description": "User who last edited the event's metadata.",
+                  "fields": null,
+                  "hogql_value": "updated_by_id",
+                  "id": null,
+                  "name": "updated_by_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "owner_id": {
+                  "chain": [
+                      "metadata",
+                      "owner_id"
+                  ],
+                  "description": "User who owns the event; NULL if it has no owner.",
+                  "fields": null,
+                  "hogql_value": "owner_id",
+                  "id": null,
+                  "name": "owner_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
               "tags": {
                   "chain": null,
                   "description": null,
@@ -25171,10 +26439,261 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "integer"
+              },
+              "status": {
+                  "chain": null,
+                  "description": "Lifecycle status: 'draft', 'running' or 'stopped'. A paused experiment reads 'running'; it is paused when its linked flag has feature_flags.active = 0.",
+                  "fields": null,
+                  "hogql_value": "status",
+                  "id": null,
+                  "name": "status",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "conclusion": {
+                  "chain": null,
+                  "description": "Outcome set when the experiment ends: 'won', 'lost', 'inconclusive', 'stopped_early' or 'invalid'; NULL until concluded.",
+                  "fields": null,
+                  "hogql_value": "conclusion",
+                  "id": null,
+                  "name": "conclusion",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "conclusion_comment": {
+                  "chain": null,
+                  "description": "Free-text note on the conclusion.",
+                  "fields": null,
+                  "hogql_value": "conclusion_comment",
+                  "id": null,
+                  "name": "conclusion_comment",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "metrics": {
+                  "chain": null,
+                  "description": "JSON list of the primary metric definitions (metric type, source, conversion window, math). Saved metrics are in experiment_to_saved_metrics.",
+                  "fields": null,
+                  "hogql_value": "metrics",
+                  "id": null,
+                  "name": "metrics",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "json"
+              },
+              "metrics_secondary": {
+                  "chain": null,
+                  "description": "JSON list of the secondary metric definitions, same shape as metrics.",
+                  "fields": null,
+                  "hogql_value": "metrics_secondary",
+                  "id": null,
+                  "name": "metrics_secondary",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "json"
+              },
+              "exposure_criteria": {
+                  "chain": null,
+                  "description": "JSON config that decides which users count as exposed, e.g. the exposure event and multiple-variant handling.",
+                  "fields": null,
+                  "hogql_value": "exposure_criteria",
+                  "id": null,
+                  "name": "exposure_criteria",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "json"
+              },
+              "stats_config": {
+                  "chain": null,
+                  "description": "JSON statistical settings, e.g. the method (bayesian or frequentist) and its parameters.",
+                  "fields": null,
+                  "hogql_value": "stats_config",
+                  "id": null,
+                  "name": "stats_config",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "json"
+              },
+              "deleted": {
+                  "chain": null,
+                  "description": "1 if the experiment has been deleted, 0 otherwise.",
+                  "fields": null,
+                  "hogql_value": "deleted",
+                  "id": null,
+                  "name": "deleted",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
               }
           },
           "id": "system.experiments",
           "name": "system.experiments",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.experiment_saved_metrics": {
+          "certification": null,
+          "description": "Reusable experiment metrics shared across experiments; one row per saved metric. Link them to experiments through experiment_to_saved_metrics.",
+          "fields": {
+              "id": {
+                  "chain": null,
+                  "description": "Saved metric id.",
+                  "fields": null,
+                  "hogql_value": "id",
+                  "id": null,
+                  "name": "id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "name": {
+                  "chain": null,
+                  "description": "Saved metric name.",
+                  "fields": null,
+                  "hogql_value": "name",
+                  "id": null,
+                  "name": "name",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "description": {
+                  "chain": null,
+                  "description": "Saved metric description.",
+                  "fields": null,
+                  "hogql_value": "description",
+                  "id": null,
+                  "name": "description",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "query": {
+                  "chain": null,
+                  "description": "JSON metric definition, same shape as an item of experiments.metrics.",
+                  "fields": null,
+                  "hogql_value": "query",
+                  "id": null,
+                  "name": "query",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "json"
+              },
+              "created_by_id": {
+                  "chain": null,
+                  "description": "User who created the saved metric.",
+                  "fields": null,
+                  "hogql_value": "created_by_id",
+                  "id": null,
+                  "name": "created_by_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "created_at": {
+                  "chain": null,
+                  "description": "When the saved metric was created.",
+                  "fields": null,
+                  "hogql_value": "created_at",
+                  "id": null,
+                  "name": "created_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "updated_at": {
+                  "chain": null,
+                  "description": "When the saved metric was last updated.",
+                  "fields": null,
+                  "hogql_value": "updated_at",
+                  "id": null,
+                  "name": "updated_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              }
+          },
+          "id": "system.experiment_saved_metrics",
+          "name": "system.experiment_saved_metrics",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.experiment_to_saved_metrics": {
+          "certification": null,
+          "description": "Links experiments to the saved metrics they use; one row per experiment and saved metric pair.",
+          "fields": {
+              "id": {
+                  "chain": null,
+                  "description": "Link row id.",
+                  "fields": null,
+                  "hogql_value": "id",
+                  "id": null,
+                  "name": "id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "experiment_id": {
+                  "chain": null,
+                  "description": "Experiment that uses the metric; joins to experiments.id.",
+                  "fields": null,
+                  "hogql_value": "experiment_id",
+                  "id": null,
+                  "name": "experiment_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "saved_metric_id": {
+                  "chain": null,
+                  "description": "Saved metric used; joins to experiment_saved_metrics.id.",
+                  "fields": null,
+                  "hogql_value": "saved_metric_id",
+                  "id": null,
+                  "name": "saved_metric_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "metadata": {
+                  "chain": null,
+                  "description": "JSON settings for this use of the metric, e.g. type 'primary' or 'secondary'.",
+                  "fields": null,
+                  "hogql_value": "metadata",
+                  "id": null,
+                  "name": "metadata",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "json"
+              },
+              "created_at": {
+                  "chain": null,
+                  "description": "When the metric was added.",
+                  "fields": null,
+                  "hogql_value": "created_at",
+                  "id": null,
+                  "name": "created_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "updated_at": {
+                  "chain": null,
+                  "description": "When the link was last updated.",
+                  "fields": null,
+                  "hogql_value": "updated_at",
+                  "id": null,
+                  "name": "updated_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              }
+          },
+          "id": "system.experiment_to_saved_metrics",
+          "name": "system.experiment_to_saved_metrics",
           "row_count": null,
           "type": "system"
       },
@@ -25320,6 +26839,17 @@
                   "hogql_value": "deleted",
                   "id": null,
                   "name": "deleted",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "active": {
+                  "chain": null,
+                  "description": "1 if the flag is enabled, 0 if it is disabled.",
+                  "fields": null,
+                  "hogql_value": "active",
+                  "id": null,
+                  "name": "active",
                   "schema_valid": true,
                   "table": null,
                   "type": "integer"
@@ -30625,6 +32155,104 @@
                   "table": null,
                   "type": "integer"
               },
+              "description": {
+                  "chain": [
+                      "metadata",
+                      "description"
+                  ],
+                  "description": "Description of the property, written by a person; NULL if nobody described it.",
+                  "fields": null,
+                  "hogql_value": "description",
+                  "id": null,
+                  "name": "description",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "verified": {
+                  "chain": [
+                      "metadata",
+                      "verified"
+                  ],
+                  "description": "1 if a person marked the property as verified, 0 otherwise.",
+                  "fields": null,
+                  "hogql_value": "verified",
+                  "id": null,
+                  "name": "verified",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "verified_at": {
+                  "chain": [
+                      "metadata",
+                      "verified_at"
+                  ],
+                  "description": "When a person marked the property as verified.",
+                  "fields": null,
+                  "hogql_value": "verified_at",
+                  "id": null,
+                  "name": "verified_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "verified_by_id": {
+                  "chain": [
+                      "metadata",
+                      "verified_by_id"
+                  ],
+                  "description": "User who marked the property as verified.",
+                  "fields": null,
+                  "hogql_value": "verified_by_id",
+                  "id": null,
+                  "name": "verified_by_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "hidden": {
+                  "chain": [
+                      "metadata",
+                      "hidden"
+                  ],
+                  "description": "1 if a person hid the property from the lists in PostHog, 0 otherwise.",
+                  "fields": null,
+                  "hogql_value": "hidden",
+                  "id": null,
+                  "name": "hidden",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "updated_at": {
+                  "chain": [
+                      "metadata",
+                      "updated_at"
+                  ],
+                  "description": "When a person last edited the property's metadata; NULL if nobody edited it.",
+                  "fields": null,
+                  "hogql_value": "updated_at",
+                  "id": null,
+                  "name": "updated_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
+              "updated_by_id": {
+                  "chain": [
+                      "metadata",
+                      "updated_by_id"
+                  ],
+                  "description": "User who last edited the property's metadata.",
+                  "fields": null,
+                  "hogql_value": "updated_by_id",
+                  "id": null,
+                  "name": "updated_by_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "field_traverser"
+              },
               "tags": {
                   "chain": null,
                   "description": null,
@@ -30782,7 +32410,10 @@
                   "type": "integer"
               },
               "estimated_monthly_observations": {
-                  "chain": null,
+                  "chain": [
+                      "sweep_state",
+                      "estimated_monthly_observations"
+                  ],
                   "description": "Last projection of observations per month (NULL before the first estimate).",
                   "fields": null,
                   "hogql_value": "estimated_monthly_observations",
@@ -30790,10 +32421,13 @@
                   "name": "estimated_monthly_observations",
                   "schema_valid": true,
                   "table": null,
-                  "type": "integer"
+                  "type": "field_traverser"
               },
               "last_swept_at": {
-                  "chain": null,
+                  "chain": [
+                      "sweep_state",
+                      "last_swept_at"
+                  ],
                   "description": "When the scheduled sweep last ran (NULL before it has).",
                   "fields": null,
                   "hogql_value": "last_swept_at",
@@ -30801,7 +32435,7 @@
                   "name": "last_swept_at",
                   "schema_valid": true,
                   "table": null,
-                  "type": "datetime"
+                  "type": "field_traverser"
               },
               "created_by_id": {
                   "chain": null,
