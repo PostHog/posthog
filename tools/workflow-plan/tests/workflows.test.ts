@@ -100,6 +100,7 @@ const frontend = suite('ci-frontend.yml', frontendSelectors)
 const deltalite = suite('build-deltalite.yml')
 const agentEgress = suite('ci-agent-egress.yml')
 const llmAnalyticsImage = suite('cd-llm-analytics-image.yml')
+const aeoImage = suite('cd-aeo-image.yml')
 const storybook = suite('ci-storybook.yml')
 const PINNED_WORKFLOWS = [DEPOT_BACKEND, 'ci-frontend.yml']
 
@@ -315,6 +316,30 @@ const EXPECTATIONS: Expectation[] = [
     depotBackend(
         { name: 'fork PR', github: pullRequest({ fork: true }) },
         { runs: ['django_tests'], skipped: allJobsExcept(DEPOT_BACKEND, ['django_tests']) }
+    ),
+    // A reuse clears every filter it scopes, so only posthog_cli, which it leaves alone, starts the freeze check.
+    depotBackend(
+        {
+            name: 'CLI-only PR reusing an earlier result',
+            steps: {
+                changes: {
+                    filter: pathsFilter({
+                        backend: false,
+                        migrations: false,
+                        migrations_any: false,
+                        migration_replay: false,
+                        tasks_temporal: false,
+                        openapi_types: false,
+                        product_yamls: false,
+                        repo_invariants: false,
+                        hoglint: false,
+                        sdk_manifests: false,
+                        posthog_cli: true,
+                    }),
+                },
+            },
+        },
+        { runs: ['changes', 'repo-checks', 'django_tests'] }
     ),
     depotBackend(
         { name: 'frontend-only PR', steps: frontendOnlyFilters },
@@ -599,6 +624,87 @@ const EXPECTATIONS: Expectation[] = [
             },
         }
     ),
+    ...[push(), workflowDispatch()].map((github, index) =>
+        aeoImage(
+            { name: index ? 'master dispatch' : 'master push', github, vars: { CD_DEPLOY_ENABLED: 'true' } },
+            { runs: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+        )
+    ),
+    aeoImage(
+        {
+            name: 'publication paused',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true', ORDERED_IMAGE_ALIAS_PAUSED: 'true' },
+        },
+        { runs: ['posthog_aeo_build', 'deploy_dispatch'], skipped: ['ordered_image_alias'] }
+    ),
+    aeoImage(
+        { name: 'publishing disabled', github: push(), vars: { CD_DEPLOY_ENABLED: 'false' } },
+        { runs: ['posthog_aeo_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        {
+            name: 'labeled PR',
+            github: pullRequest({ labels: ['build-aeo-image'] }),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { runs: ['posthog_aeo_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    // A fork's labeled PR never reaches the AWS steps, which would fail without the repository's secrets.
+    aeoImage(
+        {
+            name: 'labeled fork PR',
+            github: pullRequest({ labels: ['build-aeo-image'], fork: true }),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { skipped: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        { name: 'ready PR', vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { skipped: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        { name: 'branch dispatch', github: workflowDispatch('feat/example'), vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { runs: ['posthog_aeo_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        {
+            name: 'foreign repository',
+            github: { ...push(), repository_owner: 'octocat' },
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { skipped: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        {
+            name: 'failed build',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { posthog_aeo_build: { build: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                posthog_aeo_build: 'failure',
+                deploy_dispatch: 'skipped',
+                ordered_image_alias: 'skipped',
+            },
+        }
+    ),
+    aeoImage(
+        {
+            name: 'failed dispatch',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { deploy_dispatch: { deployer: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                posthog_aeo_build: 'success',
+                deploy_dispatch: 'failure',
+                ordered_image_alias: 'success',
+            },
+        }
+    ),
     deltalite({ name: 'ready PR' }, { runs: ['check-version', 'build-wheels'], skipped: ['publish'] }),
     deltalite(
         { name: 'fork PR', github: pullRequest({ fork: true }) },
@@ -741,6 +847,27 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         file: DEPOT_BACKEND,
         job: 'repo-checks',
         step: 'hoglint-facts',
+        scenario: { name, github, steps: allFiltersChanged(workflow(DEPOT_BACKEND)) },
+        runs,
+    })),
+    ...[
+        { name: 'ready PR', github: pullRequest(), runs: true },
+        {
+            name: 'PR with the maintenance label',
+            github: pullRequest({ labels: ['posthog-cli-maintenance'] }),
+            runs: false,
+        },
+        { name: 'merge queue', github: mergeQueue(), runs: false },
+        // Anyone can name a branch trunk-merge/, so only the Trunk app's pull request skips the check.
+        {
+            name: 'PR from a person on a trunk-merge/ branch',
+            github: pullRequest({ headRef: 'trunk-merge/x' }),
+            runs: true,
+        },
+    ].map(({ name, github, runs }) => ({
+        file: DEPOT_BACKEND,
+        job: 'repo-checks',
+        step: 'posthog-cli-frozen',
         scenario: { name, github, steps: allFiltersChanged(workflow(DEPOT_BACKEND)) },
         runs,
     })),

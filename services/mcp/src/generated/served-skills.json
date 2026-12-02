@@ -32,6 +32,9 @@
         "auditing-experiments-flags": {
             "audience": "customer"
         },
+        "auditing-tracking-coverage": {
+            "audience": "customer"
+        },
         "auditing-warehouse-source-health": {
             "audience": "customer"
         },
@@ -268,6 +271,9 @@
         "investigating-ci-failures": {
             "audience": "customer",
             "feature_flag": "engineering-analytics"
+        },
+        "investigating-csp-violations": {
+            "audience": "customer"
         },
         "investigating-error-issue": {
             "audience": "customer"

@@ -32731,6 +32731,8 @@ export namespace Schemas {
       channel_name: string;
       /** Deep link that opens the mirrored Slack thread. */
       url: string;
+      /** Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin. */
+      can_unlink: boolean;
     }
 
     export interface Comment {
@@ -57903,12 +57905,16 @@ export namespace Schemas {
        * * `wizard` - wizard
        * * `self_driving` - self_driving */
       created_via?: ExternalDataSourceCreatedViaEnum | null;
+      /** Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule. */
       readonly status: string;
       client_secret: string;
       account_id: string;
       /** The source type (e.g. 'Postgres', 'Stripe'). */
       readonly source_type: string;
-      /** @nullable */
+      /**
+         * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+         * @nullable
+         */
       readonly latest_error: string | null;
       /**
          * @maxLength 100
@@ -73763,6 +73769,27 @@ export namespace Schemas {
       steps: LinkPlanStep[];
       /** The step to show for the whole plan: the first step in review, else the first waiting step, else the last step. */
       lead_step_id: string;
+    }
+
+    export interface LinkSlackThread {
+      /**
+         * Resource type the discussion is attached to (e.g. Ticket).
+         * @maxLength 79
+         */
+      scope: string;
+      /**
+         * ID of the resource the discussion is attached to.
+         * @maxLength 72
+         */
+      item_id: string;
+      /** ID of the Slack integration (kind='slack') whose bot reads and replies in the thread. */
+      integration_id: number;
+      /**
+         * Slack message link (Copy link in Slack) to the thread's first message or any reply in it. The bot must be a member of the channel.
+         * @maxLength 2048
+         * @pattern ^\s*https://([A-Za-z0-9-]+\.)*slack\.com/archives/[A-Z0-9]+/p\d{16}/?([?#]\S*)?\s*$
+         */
+      url: string;
     }
 
     /**
@@ -97854,12 +97881,16 @@ export namespace Schemas {
        * * `wizard` - wizard
        * * `self_driving` - self_driving */
       created_via?: ExternalDataSourceCreatedViaEnum | null;
+      /** Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule. */
       readonly status?: string;
       client_secret?: string;
       account_id?: string;
       /** The source type (e.g. 'Postgres', 'Stripe'). */
       readonly source_type?: string;
-      /** @nullable */
+      /**
+         * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+         * @nullable
+         */
       readonly latest_error?: string | null;
       /**
          * @maxLength 100
@@ -128932,6 +128963,8 @@ export namespace Schemas {
       passing: SourceFilterPreviewRecord[];
       /** The newest records that the filter excludes, at most 10. */
       excluded: SourceFilterPreviewRecord[];
+      /** Synced warehouse tables of the source that the preview did not read. The preview reads at most 20 tables, the most recently synced first, so the counts and records leave out the rest. 0 when it read every table, and 0 unless `status` is `ok`. */
+      skipped_table_count: number;
     }
 
     export interface SourceFilterValidateResponse {
