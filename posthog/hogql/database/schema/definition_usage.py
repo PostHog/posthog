@@ -13,10 +13,8 @@ from posthog.hogql.property_access_types import RestrictedProperty
 
 PROPERTY_DEFINITION_TYPES: dict[int, str] = {1: "event", 2: "person", 3: "group", 4: "session"}
 
-# The storage table merges the counts of one UTC hour into one row, so the hour is taken in UTC. HogQL reads a
-# timestamp in the timezone of the project. In a timezone that is half an hour off UTC, an hour taken there would
-# split one stored hour in two, and the split would go away when the rows merge. The hour is then shown in the
-# timezone of the project, like every other timestamp.
+# The storage table merges counts per UTC hour, so the hour is taken in UTC and then shown in the project's timezone.
+# An hour taken in a timezone half an hour off UTC would split one stored hour in two until the rows merge.
 _USAGE_HOUR = "toTimeZone(toStartOfHour(toTimeZone(timestamp, 'UTC')), {timezone})"
 
 # The app sources and the instance id formats below are the ones `posthog/hogql_queries/utils/event_usage.py`
