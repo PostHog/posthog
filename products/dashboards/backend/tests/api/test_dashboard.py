@@ -17,6 +17,7 @@ from django.utils.timezone import now
 from dateutil.parser import isoparse
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 
 from posthog.schema import DateRange, EventPropertyFilter, EventsNode, InsightVizNode, PropertyOperator, TrendsQuery
 
@@ -1411,6 +1412,22 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         log = ActivityLog.objects.get(scope="Dashboard", activity="restored", item_id=str(dashboard_id))
         assert log.detail["name"] == "Activity board"  # type: ignore
 
+    @patch(
+        "products.dashboards.backend.presentation.views.dashboard.DashboardSerializer._validate_tiles_before_saving",
+        side_effect=ValidationError("rejected"),
+    )
+    @patch("products.dashboards.backend.presentation.views.dashboard.clear_dashboard_from_group_type_mapping")
+    def test_rejected_delete_keeps_group_type_mapping(self, mock_clear, _mock_validate) -> None:
+        dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "Group board"})
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard_id}/", {"deleted": True}, format="json"
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        mock_clear.assert_not_called()
+
     def test_delete_does_not_delete_insights_by_default(self):
         dashboard_id, _ = self.dashboard_api.create_dashboard({"filters": {"date_from": "-14d"}})
         insight_id, _ = self.dashboard_api.create_insight(
@@ -1638,7 +1655,8 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         cache.set(cache_key, [{"stale": True}], 300)
         cache.set(stale_cache_key, [{"stale": True}], 300)
 
-        self.dashboard_api.soft_delete(dashboard_id, "dashboards", {"delete_insights": True})
+        with self.captureOnCommitCallbacks(execute=True):
+            self.dashboard_api.soft_delete(dashboard_id, "dashboards", {"delete_insights": True})
         self.assertIsNone(cache.get(cache_key))
         self.assertIsNone(cache.get(stale_cache_key))
         # Strong consistency bypasses the cache so this read doesn't re-populate the keys asserted above.

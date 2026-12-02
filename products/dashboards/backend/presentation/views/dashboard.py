@@ -2484,8 +2484,12 @@ class DashboardSerializer(DashboardMetadataSerializer):
             clear_home_tab_dashboard(team_id=instance.team_id, dashboard_id=instance.id)
             group_dashboard_ids = self.context.get("group_type_mapping_dashboard_ids")
             if group_dashboard_ids is None or instance.id in group_dashboard_ids:
-                clear_dashboard_from_group_type_mapping(
-                    team_id=instance.team_id, dashboard_id=instance.id, project_id=instance.team.project_id
+                team_id, dashboard_id, project_id = instance.team_id, instance.id, instance.team.project_id
+                # The RPC cannot roll back with this transaction, so only clear once the delete commits.
+                transaction.on_commit(
+                    lambda: clear_dashboard_from_group_type_mapping(
+                        team_id=team_id, dashboard_id=dashboard_id, project_id=project_id
+                    )
                 )
 
         request_filters = initial_data.get("filters")
