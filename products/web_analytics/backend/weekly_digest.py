@@ -1,5 +1,5 @@
 import time
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from functools import partial
 from typing import TypeVar
@@ -21,6 +21,7 @@ from posthog.schema import (
     WebAnalyticsOrderByFields,
     WebGoalsQuery,
     WebGoalsQueryResponse,
+    WebOverviewItem,
     WebOverviewQuery,
     WebOverviewQueryResponse,
     WebStatsBreakdown,
@@ -138,33 +139,24 @@ def _default_overview() -> dict:
     }
 
 
-def get_overview_for_team(
-    team: Team,
-    days: int = 7,
-    compare: bool = True,
-    *,
-    execution_mode: ExecutionMode = DEFAULT_DIGEST_EXECUTION_MODE,
-    user: User | None = None,
-    bypass_warehouse_access_control: bool = False,
-) -> dict:
-    tag_queries(product=ProductKey.WEB_ANALYTICS, team_id=team.pk, name="weekly_digest:web_overview")
-    result = _default_overview()
-
-    query = WebOverviewQuery(
+def overview_query(team: Team, days: int, compare: bool = True) -> WebOverviewQuery:
+    return WebOverviewQuery(
         dateRange=_digest_date_range_filter(days),
         compareFilter=CompareFilter(compare=compare),
         filterTestAccounts=_filter_test_accounts(team),
         properties=[],
     )
-    runner = WebOverviewQueryRunner(
-        team=team, query=query, bypass_warehouse_access_control=bypass_warehouse_access_control
-    )
-    response = _require_digest_response(runner.run(execution_mode=execution_mode, user=user))
-    if response.dateFrom and response.dateTo:
-        # A cached response can come from an earlier day, so keep the period that the numbers cover.
-        result.update(_period(team, response.dateFrom, response.dateTo))
 
-    items_by_key = {item.key: item for item in response.results}
+
+def overview_from_items(
+    team: Team, items: Iterable[WebOverviewItem], *, date_from: str | None, date_to: str | None, compare: bool
+) -> dict:
+    result = _default_overview()
+    if date_from and date_to:
+        # A cached response can come from an earlier day, so keep the period that the numbers cover.
+        result.update(_period(team, date_from, date_to))
+
+    items_by_key = {item.key: item for item in items}
 
     for key, output_key, higher_is_better in [
         ("visitors", "visitors", True),
@@ -210,6 +202,27 @@ def get_overview_for_team(
         }
 
     return result
+
+
+def get_overview_for_team(
+    team: Team,
+    days: int = 7,
+    compare: bool = True,
+    *,
+    execution_mode: ExecutionMode = DEFAULT_DIGEST_EXECUTION_MODE,
+    user: User | None = None,
+    bypass_warehouse_access_control: bool = False,
+) -> dict:
+    tag_queries(product=ProductKey.WEB_ANALYTICS, team_id=team.pk, name="weekly_digest:web_overview")
+    runner = WebOverviewQueryRunner(
+        team=team,
+        query=overview_query(team, days, compare),
+        bypass_warehouse_access_control=bypass_warehouse_access_control,
+    )
+    response = _require_digest_response(runner.run(execution_mode=execution_mode, user=user))
+    return overview_from_items(
+        team, response.results, date_from=response.dateFrom, date_to=response.dateTo, compare=compare
+    )
 
 
 def _format_duration(seconds: float | None) -> str:
@@ -274,6 +287,10 @@ def get_top_pages(
         bypass_warehouse_access_control=bypass_warehouse_access_control,
     )
 
+    return top_pages_from_rows(response.results)
+
+
+def top_pages_from_rows(rows: Iterable[Sequence]) -> list[dict]:
     return [
         {
             "host": "",
@@ -281,7 +298,7 @@ def get_top_pages(
             "visitors": row[1][0],
             "change": compute_week_over_week_change(row[1][0], row[1][1], higher_is_better=True),
         }
-        for row in response.results
+        for row in rows
     ]
 
 
@@ -307,13 +324,17 @@ def get_top_sources(
         bypass_warehouse_access_control=bypass_warehouse_access_control,
     )
 
+    return top_sources_from_rows(response.results)
+
+
+def top_sources_from_rows(rows: Iterable[Sequence]) -> list[dict]:
     return [
         {
             "name": row[0] or "",
             "visitors": row[1][0],
             "change": compute_week_over_week_change(row[1][0], row[1][1], higher_is_better=True),
         }
-        for row in response.results
+        for row in rows
         if row[0]
     ]
 
@@ -464,6 +485,27 @@ def build_team_digest(
         bypass_warehouse_access_control=bypass_warehouse_access_control,
     )
 
+    return assemble_team_digest(
+        team,
+        overview,
+        top_pages=top_pages,
+        top_sources=top_sources,
+        goals=goals,
+        days=days,
+        probe_sessions=probe_sessions,
+    )
+
+
+def assemble_team_digest(
+    team: Team,
+    overview: dict,
+    *,
+    top_pages: list[dict],
+    top_sources: list[dict],
+    goals: list[dict],
+    days: int,
+    probe_sessions: bool,
+) -> dict:
     return {
         "team": team,
         **overview,
@@ -481,16 +523,15 @@ def _dashboard_url(team: Team) -> str:
 
 def build_zero_traffic_digest(team: Team, days: int = 7) -> dict:
     date_range = _digest_date_range(team, days)
-    overview = {**_default_overview(), **_period(team, date_range.date_from_str, date_range.date_to_str)}
-    return {
-        "team": team,
-        **overview,
-        "top_pages": [],
-        "top_sources": [],
-        "goals": get_goals_for_team(team, days=days, bypass_warehouse_access_control=True),
-        "metadata": get_digest_metadata(team, overview, days=days, probe_sessions=False),
-        "dashboard_url": _dashboard_url(team),
-    }
+    return assemble_team_digest(
+        team,
+        {**_default_overview(), **_period(team, date_range.date_from_str, date_range.date_to_str)},
+        top_pages=[],
+        top_sources=[],
+        goals=get_goals_for_team(team, days=days, bypass_warehouse_access_control=True),
+        days=days,
+        probe_sessions=False,
+    )
 
 
 def get_visitor_counts(team_ids: Collection[int]) -> dict[int, int]:
