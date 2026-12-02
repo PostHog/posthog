@@ -9,6 +9,8 @@ on:
         # touch is never captured, and a reviewer has nothing to approve into
         # `frontend/snapshots.yml`. The label widens a run that happens anyway: a PR that
         # changes no path the `changes` job watches builds no Storybook, label or not.
+        # The label widens one run: Frontend CI removes it in the run for the same event,
+        # and this run still reads it from that event's payload.
         # The `no-ci` label does the opposite: it silences this workflow on a draft
         # entirely (prototypes).
         # No labeled/unlabeled triggers: GitHub cannot filter a label trigger by name,

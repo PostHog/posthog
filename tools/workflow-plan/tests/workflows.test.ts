@@ -887,27 +887,32 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         }))
     ),
     ...[
-        { name: 'ready PR labeled run-ci-backend', github: pullRequest({ labels: ['run-ci-backend'] }), runs: true },
-        {
-            name: 'draft PR labeled run-ci-backend',
-            github: pullRequest({ draft: true, labels: ['run-ci-backend'] }),
-            runs: true,
-        },
-        { name: 'unlabeled ready PR', github: pullRequest(), runs: false },
-        { name: 'merge queue labeled run-ci-backend', github: mergeQueue({ labels: ['run-ci-backend'] }), runs: false },
-        { name: 'master push', github: push(), runs: false },
-        { name: 'hourly schedule', github: schedule(), runs: false },
-    ].map(({ name, github, runs }) => ({
-        file: DEPOT_BACKEND,
-        job: 'django_tests',
-        step: 'full-run-label-token',
-        scenario: {
-            name,
-            github,
-            steps: { ...allFiltersChanged(workflow(DEPOT_BACKEND)), ...backendSelectors },
-        },
-        runs,
-    })),
+        { file: DEPOT_BACKEND, label: 'run-ci-backend', step: 'full-run-label-token' },
+        { file: 'ci-frontend.yml', label: 'run-ci-frontend', step: 'full-run-label' },
+    ].flatMap(({ file, label, step }) =>
+        [
+            { name: `ready PR labeled ${label}`, github: pullRequest({ labels: [label] }), runs: true },
+            { name: `draft PR labeled ${label}`, github: pullRequest({ draft: true, labels: [label] }), runs: true },
+            { name: 'unlabeled ready PR', github: pullRequest(), runs: false },
+            { name: `merge queue labeled ${label}`, github: mergeQueue({ labels: [label] }), runs: false },
+            { name: `fork PR labeled ${label}`, github: pullRequest({ fork: true, labels: [label] }), runs: false },
+            { name: 'master push', github: push(), runs: false },
+            { name: 'hourly schedule', github: schedule(), runs: false },
+        ].map(({ name, github, runs }) => ({
+            file,
+            job: 'changes',
+            step,
+            scenario: {
+                name,
+                github,
+                steps: {
+                    ...allFiltersChanged(workflow(file)),
+                    ...(file === DEPOT_BACKEND ? backendSelectors : frontendSelectors),
+                },
+            },
+            runs,
+        }))
+    ),
     ...(
         [
             {

@@ -115,7 +115,7 @@ on:
         # with a selection runs the subset instead, until a failed merge queue attempt
         # re-arms full runs (.github/scripts/backend-full-run-state.js).
         # Add the `run-ci-backend` label to force the full matrices on a PR's next run;
-        # the gate removes it once that run completes, so later pushes select again. The
+        # the `changes` job of that run removes it, so later pushes select again. The
         # `no-ci` label silences the workflow on a draft entirely. No
         # labeled/unlabeled triggers, so a label takes effect from the next push
         # or from ready_for_review. Every pull request event, merge-queue PRs included,
@@ -725,6 +725,38 @@ jobs:
                         - 'products/desktop/packages/api-client/package.json'
                         - 'products/desktop/packages/api-client/scripts/**'
                         - 'bin/build-desktop-api-client.sh'
+            # run-ci-backend buys one full run. Every job in this run reads the label from the
+            # event payload, so removing it here does not narrow this run. The removal happens in
+            # this short job because a push that supersedes the run cancels its later jobs, and a
+            # removal in a later job would then never run.
+            - name: Mint full-run label token
+              id: full-run-label-token
+              if: >-
+                  ${{ github.event_name == 'pull_request'
+                  && !startsWith(github.head_ref, 'trunk-merge/')
+                  && contains(github.event.pull_request.labels.*.name, 'run-ci-backend') }}
+              continue-on-error: true
+              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              with:
+                  client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
+                  permission-pull-requests: write
+            - name: Remove the run-ci-backend label
+              if: ${{ steps.full-run-label-token.outputs.token != '' }}
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ steps.full-run-label-token.outputs.token }}
+                  REPO: ${{ github.repository }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+              run: |
+                  if err=$(gh api "repos/$REPO/issues/$PR_NUMBER/labels/run-ci-backend" --method DELETE --silent 2>&1); then
+                      echo "Removed run-ci-backend. This run still runs the full matrices. Add the label again to force another full run."
+                  elif [[ "$err" == *"HTTP 404"* ]]; then
+                      echo "run-ci-backend is already gone. An earlier run of this pull request removed it."
+                  else
+                      echo "$err"
+                      echo "::warning::Could not remove the run-ci-backend label. Later pushes keep running the full matrices until it is removed."
+                  fi
 
     detect-snapshot-mode:
         name: Detect snapshot mode
@@ -5032,35 +5064,6 @@ jobs:
                   gh api "repos/$REPO/check-runs" --method POST -f name="$GATE_CHECK" \
                       -f head_sha="$SHA" -f status=completed -f conclusion="$CONCLUSION" -f details_url="$DEPOT_JOB_URL" \
                       -f external_id="backend-matrix=$MATRIX_SCOPE" --silent
-            - name: Mint full-run label token
-              id: full-run-label-token
-              if: >-
-                  ${{ !cancelled()
-                  && github.event_name == 'pull_request'
-                  && !startsWith(github.head_ref, 'trunk-merge/')
-                  && contains(github.event.pull_request.labels.*.name, 'run-ci-backend')
-                  && needs.changes.outputs.backend == 'true'
-                  && needs.repo-checks.outputs.deterministic_failure != 'true'
-                  && needs.check-openapi-types.outputs.deterministic_failure != 'true' }}
-              continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
-              with:
-                  client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
-                  private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
-                  permission-pull-requests: write
-            - name: Remove the run-ci-backend label
-              if: ${{ !cancelled() && steps.full-run-label-token.outputs.token != '' }}
-              continue-on-error: true
-              env:
-                  GH_TOKEN: ${{ steps.full-run-label-token.outputs.token }}
-                  REPO: ${{ github.repository }}
-                  PR_NUMBER: ${{ github.event.pull_request.number }}
-              run: |
-                  if gh api "repos/$REPO/issues/$PR_NUMBER/labels/run-ci-backend" --method DELETE --silent; then
-                      echo "Removed run-ci-backend. Add it again to force another full run."
-                  else
-                      echo "::warning::Could not remove the run-ci-backend label. Later pushes keep running the full matrices until it is removed."
-                  fi
     test-selection-verdict:
         needs: [django, turbo-tests, changes, turbo-discover]
         name: Test selection verdict

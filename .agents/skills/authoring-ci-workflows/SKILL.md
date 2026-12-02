@@ -499,9 +499,12 @@ The empty commit works because both labels are in `reuse-blocking-labels`.
 Without a blocking label, an empty commit changes no file, so a workflow that reuses results skips its suite and keeps the previous verdict.
 To make every suite that reuses results run again, add the `ci-no-reuse` label and push, or re-run the workflow: a re-run never reuses.
 
-`run-ci-backend` buys one full run, not one per push.
-The `Django Tests Pass on Depot` gate removes the label once a run with it completes, and later pushes select tests again.
-A run that is superseded, or that cancels itself on a deterministic failure, keeps the label for the next run.
+Each label buys one full run, not one per push.
+The `changes` job of the first run that carries the label removes it, and later pushes select tests again.
+That run still runs the full matrix, because every job reads labels from the event payload, not from the live PR.
+`ci-storybook.yml` runs for the same event and reads the same payload, so its run is full too.
+The removal sits in `changes`, not in the gate, because a push that supersedes a run cancels its later jobs, and a label left in place forces the full matrix on every following push.
+A run that is superseded, or that cancels itself on a deterministic failure, has still used the label.
 Add the label again for another full run.
 A `labeled` event is not a usable one-shot signal here, for the reasons below.
 
