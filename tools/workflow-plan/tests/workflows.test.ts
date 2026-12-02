@@ -1892,7 +1892,9 @@ describe('CI workflow run plans', () => {
             const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
             const groupFor = (github: Scenario['github']): unknown => evaluateValue(group, { github }, functions)
             const ready = groupFor(pullRequest({ labels: ['no-ci'] }))
-            expect(groupFor(pullRequest({ draft: true, labels: ['no-ci'] }))).not.toBe(ready)
+            const noCiDraft = groupFor(pullRequest({ draft: true, labels: ['no-ci'] }))
+            expect(noCiDraft).not.toBe(ready)
+            expect(groupFor(pullRequest({ headRef: 'feat/example-no-ci-draft' }))).not.toBe(noCiDraft)
             expect(groupFor(pullRequest({ draft: true }))).toBe(groupFor(pullRequest()))
             expect(groupFor(mergeQueue({ labels: ['no-ci'] }))).toBe(groupFor(mergeQueue()))
         }

@@ -14,7 +14,7 @@ on:
     workflow_dispatch:
 
 concurrency:
-    group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}${{ github.event.pull_request.draft == true && !startsWith(github.head_ref, 'trunk-merge/') && contains(github.event.pull_request.labels.*.name, 'no-ci') && '-no-ci-draft' || '' }}
+    group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}${{ github.event.pull_request.draft == true && !startsWith(github.head_ref, 'trunk-merge/') && contains(github.event.pull_request.labels.*.name, 'no-ci') && '~no-ci-draft' || '' }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

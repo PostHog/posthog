@@ -19,7 +19,7 @@ concurrency:
     # pending run per group.
     # A PR is keyed by its number, not its branch name, so that a PR branch named
     # `scheduled` cannot join the hourly group and cancel the hourly run.
-    group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'scheduled' || github.event.pull_request.number || github.ref }}${{ github.event.pull_request.draft == true && !startsWith(github.head_ref, 'trunk-merge/') && contains(github.event.pull_request.labels.*.name, 'no-ci') && '-no-ci-draft' || '' }}
+    group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'scheduled' || github.event.pull_request.number || github.ref }}${{ github.event.pull_request.draft == true && !startsWith(github.head_ref, 'trunk-merge/') && contains(github.event.pull_request.labels.*.name, 'no-ci') && '~no-ci-draft' || '' }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
