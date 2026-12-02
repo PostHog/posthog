@@ -22,12 +22,15 @@ export function DataTableCount({ nouns }: { nouns?: [string, string] }): JSX.Ele
         return null
     }
 
+    if (hasActiveFilters && filteredCount === null) {
+        return null
+    }
+
     const entityType = nouns ? { singular: nouns[0], plural: nouns[1] } : getEntityType(query)
-    const displayFilteredCount = filteredCount !== null ? filteredCount : 0
     const approximately = isActorsQuery(query) ? 'about ' : ''
 
     const text = hasActiveFilters
-        ? `${pluralize(displayFilteredCount, entityType.singular, entityType.plural)} matched out of ${approximately}${totalCount.toLocaleString()}`
+        ? `${pluralize(filteredCount ?? 0, entityType.singular, entityType.plural)} matched out of ${approximately}${totalCount.toLocaleString()}`
         : `Total count: ${approximately}${pluralize(totalCount, entityType.singular, entityType.plural)}`
 
     return <span className="text-small">{text}</span>
