@@ -83,7 +83,12 @@ class Command(BaseCommand):
         if not graders:
             raise CommandError("no grader can run")
 
-        models = {"expected_tools": "deterministic", "judge": judge_model, "jev": JEV_LATEST}
+        models = {
+            "expected_tools": "deterministic",
+            "tool_errors": "deterministic",
+            "judge": judge_model,
+            "jev": JEV_LATEST,
+        }
         report = GradedReport(
             server_origin=run.server_origin,
             model=run.model,

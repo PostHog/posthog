@@ -80,6 +80,16 @@ async def expected_tools_grader(scenario: Scenario, trial: AgentTrial) -> Judgme
     return Judgment(passed=True, score=1.0, rationale="every expected tool was called")
 
 
+async def tool_errors_grader(scenario: Scenario, trial: AgentTrial) -> Judgment:
+    if not trial.tool_calls:
+        return Judgment(passed=None, score=None, rationale="the trial called no tools")
+    errors = sum(1 for record in trial.tool_calls if record.is_error)
+    calls = len(trial.tool_calls)
+    return Judgment(
+        passed=errors == 0, score=(calls - errors) / calls, rationale=f"{errors} of {calls} tool calls errored"
+    )
+
+
 @frozen
 class TrialGrade:
     scenario_id: str

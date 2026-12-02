@@ -29,6 +29,7 @@ from products.mcp_analytics.backend.agent_evals.grading import (
     expected_tools_grader,
     format_grade_summary,
     grade_trial,
+    tool_errors_grader,
 )
 from products.mcp_analytics.backend.agent_evals.model_graders import make_jev, make_judge
 from products.mcp_analytics.backend.agent_evals.runner import AgentRunReport
@@ -108,6 +109,19 @@ class TestExpectedTools(SimpleTestCase):
         self, _name: str, scenario: Scenario, calls: tuple[ToolCallRecord, ...], expected: Judgment
     ) -> None:
         assert asyncio.run(expected_tools_grader(scenario, _trial(calls))) == expected
+
+
+class TestToolErrors(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("no_calls_nothing_to_grade", (), Judgment(passed=None, score=None, rationale="the trial called no tools")),
+            ("all_calls_succeed", (_call("a"), _exec("call b")), Judgment(passed=True, score=1.0, rationale="0 of 2 tool calls errored")),
+            ("one_error_fails_the_trial", (_call("a"), _call("b", is_error=True), _call("c"), _call("d")), Judgment(passed=False, score=0.75, rationale="1 of 4 tool calls errored")),
+            ("only_errors", (_call("a", is_error=True),), Judgment(passed=False, score=0.0, rationale="1 of 1 tool calls errored")),
+        ]
+    )  # fmt: skip
+    def test_judgment(self, _name: str, calls: tuple[ToolCallRecord, ...], expected: Judgment) -> None:
+        assert asyncio.run(tool_errors_grader(SCENARIO, _trial(calls))) == expected
 
 
 async def _passing(scenario: Scenario, trial: AgentTrial) -> Judgment:
@@ -325,4 +339,4 @@ class TestGradeCommand(SimpleTestCase):
 
         written = json.loads((self.directory / "graded.json").read_text())
         assert stderr.strip() == "skipping grader judge: judge needs ANTHROPIC_API_KEY"
-        assert written["grader_models"] == {"expected_tools": "deterministic"}
+        assert written["grader_models"] == {"expected_tools": "deterministic", "tool_errors": "deterministic"}
