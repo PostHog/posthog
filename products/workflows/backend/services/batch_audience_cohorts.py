@@ -4,7 +4,7 @@ from posthog.models.property import PropertyGroup
 from posthog.models.property.parse import parse_property_group_data
 from posthog.schema_enums import PropertyOperator
 
-from products.cohorts.backend.facade.readiness import reads_an_uncalculated_dynamic_cohort
+from products.cohorts.backend.facade.readiness import cohorts_reading_an_uncalculated_dynamic_cohort
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.util import get_all_cohort_dependencies
 from products.cohorts.backend.realtime_state import CohortRealtimeState, resolve_realtime_readiness
@@ -112,12 +112,18 @@ def reject_uncalculated_cohorts(project_id: int, filters: dict) -> None:
     Waiting for the calculation keeps the send from reaching people the cohort leaves out. The message names the
     cohort the audience lists, not a nested one the caller may not be allowed to read.
     """
-    for prop in parse_property_group_data((filters or {}).get("properties")).flat:
-        if prop.type not in ("cohort", "static-cohort", "precalculated-cohort") or not isinstance(
-            prop.value, str | int
-        ):
-            continue
-        if reads_an_uncalculated_dynamic_cohort(project_id=project_id, cohort_id=prop.value):
+    references = [
+        prop
+        for prop in parse_property_group_data((filters or {}).get("properties")).flat
+        if prop.type in ("cohort", "static-cohort", "precalculated-cohort") and isinstance(prop.value, str | int)
+    ]
+    if not references:
+        return
+    refused = cohorts_reading_an_uncalculated_dynamic_cohort(
+        project_id=project_id, cohort_ids=[prop.value for prop in references]
+    )
+    for prop in references:
+        if _as_cohort_id(prop.value) in refused:
             verb = "exclude" if prop.negation or prop.operator == PropertyOperator.NOT_IN.value else "send to"
             raise exceptions.ValidationError(
                 {
@@ -125,6 +131,13 @@ def reject_uncalculated_cohorts(project_id: int, filters: dict) -> None:
                     "Try again when its calculation finishes. If it keeps failing, check the cohort's conditions."
                 }
             )
+
+
+def _as_cohort_id(value: str | int) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def sole_audience_cohort_id(filters: object) -> int | str | None:

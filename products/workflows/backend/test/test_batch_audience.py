@@ -128,6 +128,7 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
             ("invalid_regex", {"key": "email", "type": "person", "value": "(@internal", "operator": "not_regex"}),
             ("missing_cohort", {"key": "id", "type": "cohort", "value": 999999999, "operator": "not_in"}),
             ("event_column_in_sql", {"key": "distinct_id != 'user-1'", "type": "hogql"}),
+            ("invalid_sql", {"key": "email = (", "type": "hogql"}),
         ]
     )
     def test_a_person_test_account_filter_that_cannot_be_evaluated_fails_the_run(self, _name, test_filter):
@@ -142,6 +143,14 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
                 dedupe_key=None,
                 limit=10,
                 settings=bounded_memory_settings(),
+            )
+        with self.assertRaises(ValidationError):
+            get_audience_size(
+                team_id=self.team.pk,
+                filters={**FILTERS, "filter_test_accounts": True},
+                group_type_index=None,
+                dedupe_key=None,
+                sends_email=False,
             )
 
     @parameterized.expand(
@@ -158,6 +167,11 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
             ("declared_as_precalculated", _NEGATED_GROUPS, {"reference_type": "precalculated-cohort"}),
             ("declared_as_static", _NEGATED_GROUPS, {"reference_type": "static-cohort"}),
             ("read_by_a_calculated_cohort", _NEGATED_GROUPS, {"nested": True}),
+            (
+                "read_by_a_calculated_cohort_as_precalculated",
+                _NEGATED_GROUPS,
+                {"nested": True, "nested_reference_type": "precalculated-cohort"},
+            ),
             ("deleted", _NEGATED_GROUPS, {"deleted": True}),
             ("deleted_and_read_by_a_calculated_cohort", _NEGATED_GROUPS, {"deleted": True, "nested": True}),
             (
@@ -197,7 +211,18 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
                 filters={
                     "properties": {
                         "type": "OR",
-                        "values": [{"type": "AND", "values": [{"key": "id", "type": "cohort", "value": cohort.pk}]}],
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {
+                                        "key": "id",
+                                        "type": options.get("nested_reference_type", "cohort"),
+                                        "value": cohort.pk,
+                                    }
+                                ],
+                            }
+                        ],
                     }
                 },
             )
