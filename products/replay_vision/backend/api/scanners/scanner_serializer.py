@@ -953,6 +953,11 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         stored = self.instance.scope if isinstance(self.instance.scope, dict) else None
         if not stored or stored.get("kind") != ExperimentScope.kind:
             return
+        # The read path redacts a scope this caller cannot view, so answering with the experiment's
+        # launch status here would disclose what that redaction hides. Such a caller takes the same
+        # path as a scanner with no scope.
+        if not self._can_view_scope(stored):
+            return
         experiment_id = stored.get("experiment_id")
         if not isinstance(experiment_id, int):
             return
