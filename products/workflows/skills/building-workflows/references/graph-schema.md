@@ -224,7 +224,6 @@ A `function` node with `template_id: "template-posthog-opt-out-of-messages"` add
 - The step fails, and the workflow log says why, when `identifier` is empty or the category was deleted. It never passes silently.
 - Set `"on_error": "abort"` on the node. Without it, a failed opt-out continues to the next step, which may send the message the person asked to stop.
 - Running it again for someone who is already opted out succeeds and logs "Already opted out".
-- The step is behind the `workflow-opt-out-of-messages-action` feature flag. Without the flag, the save fails with "Template not found".
 
 ## Duration strings (`delay_duration`, `max_wait_duration`)
 

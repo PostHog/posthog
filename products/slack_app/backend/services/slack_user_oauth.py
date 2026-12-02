@@ -68,6 +68,20 @@ def linked_slack_user_id(*, user: User, slack_team_id: str) -> str | None:
     )
 
 
+def linked_slack_user_ids(*, user_ids: QuerySet[Any] | list[int], slack_team_id: str) -> list[str]:
+    """The Slack users that these active PostHog users linked in this workspace."""
+    return sorted(
+        set(
+            UserIntegration.objects.filter(
+                kind=UserIntegration.IntegrationKind.SLACK,
+                user_id__in=user_ids,
+                user__is_active=True,
+                config__slack_team_id=slack_team_id,
+            ).values_list("integration_id", flat=True)
+        )
+    )
+
+
 def granted_user_scopes(user_scopes: str) -> frozenset[str]:
     return frozenset(user_scopes.replace(",", " ").split())
 
@@ -86,12 +100,6 @@ def linked_user_token(*, slack_user_id: str, slack_team_id: str) -> LinkedUserTo
     if link is None or not token:
         return None
     return LinkedUserToken(access_token=token, scopes=slack_link_scopes(link), user_distinct_id=link.user.distinct_id)
-
-
-def linked_search_token(*, slack_user_id: str, slack_team_id: str) -> LinkedUserToken | None:
-    """The link's token when it can search public channels, which the work focus needs. Otherwise None."""
-    token = linked_user_token(slack_user_id=slack_user_id, slack_team_id=slack_team_id)
-    return token if token is not None and "search:read.public" in token.scopes else None
 
 
 def linked_posthog_distinct_id(*, slack_user_id: str, slack_team_id: str) -> str | None:

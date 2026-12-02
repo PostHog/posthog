@@ -40,6 +40,7 @@ import {
     STATELESS_PROTOCOL_VERSION,
     validateModernRequest,
 } from '@/lib/stateless-protocol'
+import { getServedSkillFeatureFlags } from '@/skills/served-skills'
 import type { SkillCatalog } from '@/skills/skill-catalog'
 
 import { trackInitEvent } from './analytics'
@@ -215,7 +216,10 @@ class McpDispatcher {
         this.catalog = catalog
         const omnibusSkills = env.POSTHOG_MCP_OMNIBUS_SKILLS === 'off' ? undefined : new OmnibusSkillsCache(redis)
         this.resourceCatalog = new ResourceCatalog(env, redis, omnibusSkills)
-        this.stateResolver = new RequestStateResolver(catalog, redis, env)
+        // A context-mill skill names its flag in its header, so the set of flags changes with the loaded release.
+        this.stateResolver = new RequestStateResolver(catalog, redis, env, () =>
+            getServedSkillFeatureFlags(this.skillCatalogService.getServedSkills())
+        )
         this.instructionsBuilder = new InstructionsBuilder(GUIDELINES)
         this.skillCatalogService = new SkillCatalogService(redis, {
             archiveUrl: env.POSTHOG_MCP_SKILLS_URL,
@@ -608,7 +612,7 @@ class McpDispatcher {
 
     private servedSkillsFor(state: ResolvedState): { catalog: SkillCatalog; isServed: SkillPredicate } | undefined {
         const catalog = this.skillCatalogService.getCatalog()
-        const isServed = servedSkillFilter(state)
+        const isServed = servedSkillFilter(state, this.skillCatalogService.getServedSkills())
         return catalog && isServed && this.skillsExtensionEnabled(state) ? { catalog, isServed } : undefined
     }
 

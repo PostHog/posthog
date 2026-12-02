@@ -1,15 +1,16 @@
 import { strToU8, zipSync } from 'fflate'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { mockExecSkillsEnabled, mockGetCatalog, mockResolveState } = vi.hoisted(() => ({
+const { mockExecSkillsEnabled, mockGetCatalog, mockGetServedSkills, mockResolveState } = vi.hoisted(() => ({
     mockExecSkillsEnabled: vi.fn(),
     mockResolveState: vi.fn(),
     mockGetCatalog: vi.fn(),
+    mockGetServedSkills: vi.fn(),
 }))
 
 vi.mock('@/hono/skill-catalog-service', () => ({
     SkillCatalogService: vi.fn().mockImplementation(function () {
-        return { getCatalog: mockGetCatalog }
+        return { getCatalog: mockGetCatalog, getServedSkills: mockGetServedSkills }
     }),
 }))
 
@@ -50,6 +51,7 @@ import { ErrorCode, LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/sdk/ty
 import type { RedisLike } from '@/hono/cache/RedisCache'
 import { McpDispatcher } from '@/hono/dispatcher'
 import type { RequestProperties } from '@/lib/request-properties'
+import { PRODUCT_SERVED_SKILLS } from '@/skills/served-skills'
 import { SkillCatalog } from '@/skills/skill-catalog'
 
 const SKILL_URI = 'skill://funnels/SKILL.md'
@@ -93,12 +95,16 @@ describe('McpDispatcher skills extension', () => {
     beforeEach(() => {
         mockExecSkillsEnabled.mockReset().mockReturnValue(true)
         mockResolveState.mockReset().mockResolvedValue(resolvedState(ENABLED_FLAGS))
+        mockGetServedSkills
+            .mockReset()
+            .mockReturnValue(new Map([...PRODUCT_SERVED_SKILLS, ['instrument-web', { audience: 'customer' }]]))
         mockGetCatalog.mockReset().mockReturnValue(
             SkillCatalog.fromZip(
                 zipSync({
                     'funnels/SKILL.md': strToU8(SKILL_MD),
                     'flagged-skill/SKILL.md': strToU8(skillMd('flagged-skill')),
                     'internal-skill/SKILL.md': strToU8(skillMd('internal-skill')),
+                    'instrument-web/SKILL.md': strToU8(skillMd('instrument-web')),
                 })
             )
         )
@@ -113,7 +119,10 @@ describe('McpDispatcher skills extension', () => {
             resultType: 'complete',
             cacheScope: 'private',
             ttlMs: expect.any(Number),
-            skills: [{ uri: SKILL_URI, frontmatter: { name: 'funnels' } }],
+            skills: [
+                { uri: SKILL_URI, frontmatter: { name: 'funnels' } },
+                { uri: 'skill://instrument-web/SKILL.md', frontmatter: { name: 'instrument-web' } },
+            ],
         })
 
         const get = await call('skills/get', { uri: SKILL_URI })
@@ -149,9 +158,7 @@ describe('McpDispatcher skills extension', () => {
     ])('keeps %s out of every skills surface', async (_case, name) => {
         const uri = `skill://${name}/SKILL.md`
 
-        expect((await call('skills/list')).result.skills.map((skill: { uri: string }) => skill.uri)).toEqual([
-            SKILL_URI,
-        ])
+        expect((await call('skills/list')).result.skills.map((skill: { uri: string }) => skill.uri)).not.toContain(uri)
         expect((await call('skills/get', { uri })).error.code).toBe(ErrorCode.InvalidParams)
         expect((await call('resources/read', { uri })).error.code).toBe(ErrorCode.InvalidParams)
     })

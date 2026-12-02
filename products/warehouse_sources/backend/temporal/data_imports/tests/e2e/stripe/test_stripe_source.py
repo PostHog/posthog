@@ -264,6 +264,7 @@ async def test_stripe_source_incremental(team, mock_stripe_api, external_data_so
     api_calls_made = mock_stripe_api.get_all_api_calls()
     assert len(api_calls_made) == 1
     assert parse_qs(urlparse(api_calls_made[0].url).query) == {
+        "created[lte]": [mock.ANY],
         "limit": ["100"],
     }
 
@@ -291,6 +292,7 @@ async def test_stripe_source_incremental(team, mock_stripe_api, external_data_so
     }
     assert parse_qs(urlparse(api_calls_made[2].url).query) == {
         "created[gt]": [f"{third_item_created}"],
+        "created[lte]": [mock.ANY],
         "limit": ["100"],
     }
 

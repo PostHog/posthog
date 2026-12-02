@@ -53,6 +53,10 @@ tools:
             - evaluation_runtime
             - bucketing_identifier
         param_overrides:
+            filters:
+                description:
+                    Feature flag targeting configuration. If a save is refused because a cohort has an event-based condition,
+                    has realtime off or isn't ready, follow `cohorts-set-realtime`.
             is_remote_configuration:
                 description:
                     Whether this flag delivers a payload instead of gating a feature (Remote Config mode). When true, set the

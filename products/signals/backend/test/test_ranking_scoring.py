@@ -830,6 +830,8 @@ class TestScorerRecordsFacts(ClickhouseTestMixin, _ScorerTestMixin, BaseTest):
 
     def _signal(self, team_id: int, report_id: str, source_product: str) -> None:
         metadata = {"report_id": report_id, "source_product": source_product, "deleted": False}
+        # The table TTL drops rows three months after `timestamp`, so a fixed date expires the row.
+        at = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=1)).replace(microsecond=0, tzinfo=None)
         sync_execute(
             f"""
             INSERT INTO distributed_{self.signals_table} (
@@ -845,12 +847,12 @@ class TestScorerRecordsFacts(ClickhouseTestMixin, _ScorerTestMixin, BaseTest):
                     "signal",
                     "plain",
                     f"{team_id}-{report_id}",
-                    LANDED.replace(tzinfo=None),
-                    LANDED.replace(tzinfo=None),
+                    at,
+                    at,
                     "a signal",
                     json.dumps(metadata),
                     [0.0] * EMBEDDING_DIMENSIONS,
-                    LANDED.replace(tzinfo=None),
+                    at,
                     0,
                     0,
                 )

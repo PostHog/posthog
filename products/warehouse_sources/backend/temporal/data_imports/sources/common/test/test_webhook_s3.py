@@ -40,6 +40,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.web
     WebhookEvents,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_s3 import (
+    CatchUpReason,
     StagedWebhookFile,
     WebhookFallback,
     WebhookSourceManager,
@@ -705,32 +706,54 @@ class TestWebhookStateAndFallbackStamp(BaseTest):
                 "after_a_fallback_poll",
                 ExternalDataJob.Status.COMPLETED,
                 {"webhook_fallback": "incremental"},
-                WebhookState.CATCH_UP,
+                CatchUpReason.FALLBACK,
             ),
             (
                 "after_a_catch_up_poll",
                 ExternalDataJob.Status.COMPLETED,
                 {"webhook_catch_up": True},
-                WebhookState.ACTIVE,
+                None,
             ),
             (
                 "after_a_catch_up_poll_that_stopped_early",
                 ExternalDataJob.Status.COMPLETED,
                 {"webhook_catch_up": True, "webhook_catch_up_incomplete": True},
-                WebhookState.CATCH_UP,
+                CatchUpReason.CATCH_UP_INCOMPLETE,
             ),
-            ("after_a_webhook_read", ExternalDataJob.Status.COMPLETED, {}, WebhookState.ACTIVE),
+            ("after_a_webhook_read", ExternalDataJob.Status.COMPLETED, {}, None),
+            (
+                "after_an_append_poll",
+                ExternalDataJob.Status.COMPLETED,
+                {"sync_type": "append"},
+                CatchUpReason.SYNC_TYPE_SWITCH,
+            ),
+            (
+                "after_a_catch_up_poll_created_before_the_switch",
+                ExternalDataJob.Status.COMPLETED,
+                {"sync_type": "append", "webhook_catch_up": True},
+                None,
+            ),
+            (
+                "after_a_job_without_a_recorded_sync_type",
+                ExternalDataJob.Status.COMPLETED,
+                {"sync_type": None},
+                None,
+            ),
             (
                 "after_a_failed_fallback_poll",
                 ExternalDataJob.Status.FAILED,
                 {"webhook_fallback": "incremental"},
-                WebhookState.ACTIVE,
+                None,
             ),
-            ("first_run", None, None, WebhookState.ACTIVE),
+            ("first_run", None, None, None),
         ]
     )
     def test_polls_once_more_when_the_webhook_starts_to_deliver(
-        self, _name: str, previous_status: str | None, previous_marks: dict | None, expected_state: WebhookState
+        self,
+        _name: str,
+        previous_status: str | None,
+        previous_marks: dict | None,
+        expected_reason: CatchUpReason | None,
     ) -> None:
         source, schema, job = self._setup(sync_type="webhook", initial_sync_complete=True, webhook="enabled")
         if previous_status is not None:
@@ -749,11 +772,11 @@ class TestWebhookStateAndFallbackStamp(BaseTest):
         manager.record_catch_up_incomplete()
 
         job.refresh_from_db()
-        assert state is expected_state
+        assert state is (WebhookState.ACTIVE if expected_reason is None else WebhookState.CATCH_UP)
         assert not manager.webhook_missing
         expected_snapshot = {"name": "Customer", "sync_type": "webhook", "scheduled_full_refresh": True}
-        if expected_state is WebhookState.CATCH_UP:
-            expected_snapshot["webhook_catch_up"] = True
+        if expected_reason is not None:
+            expected_snapshot["webhook_catch_up"] = expected_reason.value
             expected_snapshot["webhook_catch_up_incomplete"] = True
         assert job.schema_snapshot == expected_snapshot
 

@@ -161,7 +161,6 @@ import {
     OrganizationFeatureFlag,
     OrganizationFeatureFlagKeysResponse,
     OrganizationFeatureFlagsCopyBody,
-    OrganizationMemberScopedApiKeysResponse,
     OrganizationMemberType,
     OrganizationType,
     PersonListParams,
@@ -1080,10 +1079,6 @@ export class ApiRequest {
 
     public organizationMember(uuid: OrganizationMemberType['user']['uuid']): ApiRequest {
         return this.organizationMembers().addPathComponent(uuid)
-    }
-
-    public organizationMemberScopedApiKeys(uuid: OrganizationMemberType['user']['uuid']): ApiRequest {
-        return this.organizationMember(uuid).addPathComponent('scoped_api_keys')
     }
 
     // # Persons
@@ -3187,6 +3182,9 @@ const api = {
             teamId?: TeamType['id']
             type?: PropertyDefinitionType
             group_type_index?: number
+            /** Comma-separated, such as `query_usage,example_values`. */
+            include?: string
+            ordering?: string
         }): string {
             return new ApiRequest()
                 .propertyDefinitions(teamId)
@@ -3600,11 +3598,6 @@ const api = {
             data: Partial<Pick<OrganizationMemberType, 'level'>>
         ): Promise<OrganizationMemberType> {
             return new ApiRequest().organizationMember(uuid).update({ data })
-        },
-        scopedApiKeys: {
-            async list(uuid: string): Promise<OrganizationMemberScopedApiKeysResponse> {
-                return new ApiRequest().organizationMemberScopedApiKeys(uuid).get()
-            },
         },
     },
 
@@ -4061,15 +4054,6 @@ const api = {
             assignee: ErrorTrackingIssue['assignee']
         ): Promise<{ content: string }> {
             return await new ApiRequest().errorTrackingAssignIssue(id).update({ data: { assignee } })
-        },
-
-        async bulkMarkStatus(
-            ids: ErrorTrackingIssue['id'][],
-            status: ErrorTrackingIssue['status']
-        ): Promise<{ content: string }> {
-            return await new ApiRequest().errorTrackingIssueBulk().create({
-                data: { action: 'set_status', ids, status: status },
-            })
         },
 
         async bulkAssign(
